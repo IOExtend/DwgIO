@@ -1,10 +1,10 @@
 using IOScene;
 
-namespace DwgIO.Scene;
+namespace DwgIO.Export;
 
 internal static class ViewerMeshGeometry
 {
-    // shortcut: IOViewer 0.3.1 draws triangles only; use thin display meshes until it supports lines and points.
+    // IOViewer 0.4.2 draws triangles and point clouds; convert lines and drawing points to display meshes in Scene3D mode.
     public static SceneDocument Adapt(SceneDocument scene)
     {
         if (!scene.Geometries.Any(g => g.Topology is SceneTopology.Lines or SceneTopology.Points))

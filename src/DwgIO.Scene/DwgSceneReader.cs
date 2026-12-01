@@ -2,8 +2,8 @@ using System.Globalization;
 using System.Reflection;
 using DwgIO.Model;
 using IOScene;
-using Vector3d = IOScene.Vector3d;
 using RgbaColor = IOScene.RgbaColor;
+using Vector3d = IOScene.Vector3d;
 
 namespace DwgIO.Scene;
 
@@ -34,7 +34,42 @@ public static class DwgSceneReader
     public static DwgSceneResult Read(string path, DwgSceneOptions? options = null)
     {
         ArgumentException.ThrowIfNullOrEmpty(path);
-        return Convert(DwgDocument.Open(path), options?.ModelKey ?? Path.GetFileName(path), path, options ?? new DwgSceneOptions());
+        var resolved = options ?? new DwgSceneOptions();
+        string key = resolved.ModelKey is { Length: > 0 } explicitKey ? explicitKey : Path.GetFileName(path);
+        if (resolved.ModelKey is { Length: 0 })
+        {
+            throw new ArgumentException("DwgSceneOptions.ModelKey must not be empty; leave it null to use the file name.", nameof(options));
+        }
+
+        var readerOptions = new DwgReaderOptions
+        {
+            ReleaseSectionBuffers = true,
+            Progress = resolved.ReadProgress,
+        };
+        return Convert(DwgDocument.Open(path, readerOptions), key, path, resolved);
+    }
+
+    /// <summary>Reads a drawing from <paramref name="stream"/> without closing it and converts it.</summary>
+    /// <param name="stream">Readable stream positioned at the start of the DWG bytes.</param>
+    /// <param name="documentName">Optional fallback document name when <see cref="DwgSceneOptions.ModelKey"/> is not set.</param>
+    /// <param name="options">Conversion options with <see cref="DwgSceneOptions.ModelKey"/> (or non-empty <paramref name="documentName"/>).</param>
+    /// <returns>The scene with a report of the conversion.</returns>
+    public static DwgSceneResult Read(Stream stream, string? documentName = null, DwgSceneOptions? options = null)
+    {
+        ArgumentNullException.ThrowIfNull(stream);
+        var resolved = options ?? new DwgSceneOptions();
+        string? key = resolved.ModelKey ?? documentName;
+        if (string.IsNullOrEmpty(key))
+        {
+            throw new ArgumentException("DwgSceneOptions.ModelKey or documentName must not be empty when reading a stream.", nameof(options));
+        }
+
+        var readerOptions = new DwgReaderOptions
+        {
+            ReleaseSectionBuffers = true,
+            Progress = resolved.ReadProgress,
+        };
+        return Convert(DwgDocument.Open(stream, documentName ?? key, readerOptions), key, null, resolved);
     }
 
     /// <summary>
@@ -55,7 +90,7 @@ public static class DwgSceneReader
             throw new ArgumentException("DwgSceneOptions.ModelKey must not be empty; a document converted from memory has no file name.", nameof(options));
         }
 
-        return Convert(document, options.ModelKey, null, options);
+        return Convert(document, options.ModelKey, document.SourcePath, options);
     }
 
     private static DwgSceneResult Convert(DwgDocument document, string key, string? path, DwgSceneOptions options)

@@ -12,9 +12,11 @@ change in any release and is visible only to the test project through `Internals
 
 | Type | Use |
 |---|---|
-| `DwgDocument` | Opens a drawing (`Open(path, options?)` or `Open(stream, documentName?, options?)`) and gives its version, file and container headers, section catalog, metadata, handle map, object inventory, entities and `Diagnostics`. `ReadSection(name)` returns the decompressed bytes of one named section. |
-| `DwgReaderOptions` | What `Open` reads: `ReadSectionMap`, `ReadSummaryInfo`, `ReadMetadata`, `ReadObjects`, `ReadEntities` (all on by default) and `VerifyChecksums` (off by default). |
-| `DwgException` | Thrown for a damaged or truncated file, and by `ReadSection` for an unknown section name, a document opened without its section map, or a checksum mismatch when `VerifyChecksums` is on. |
+| `DwgDocument` | Opens a drawing (`Open` / `OpenAsync` from path or stream) and gives `SourcePath` (null for streams), `Path`, `Version`, file and container headers, section catalog, metadata, handle map, object inventory, entities and `Diagnostics`. `ReadSection(name)` returns decompressed section bytes; `ReleaseSectionBuffers()` drops retained raw buffers; `SaveJson` / `ToJson` write JSON. |
+| `DwgReaderOptions` | What `Open` reads and enforces: `ReadSectionMap`, `ReadSummaryInfo`, `ReadMetadata`, `ReadObjects`, `ReadEntities`, `VerifyChecksums`, `Strict` (throws on diagnostics), `ReleaseSectionBuffers`, `MaxFileBytes`, `MaxSectionBytes`, `MaxDecompressedBytes`, `MaxObjectCount`, `Progress` and `DiagnosticOutput`. |
+| `DwgReadProgress` | Synchronous phase updates (`Phase`, `Completed`, `Total`) delivered via `DwgReaderOptions.Progress`. |
+| `DwgExitCodes` | Standard CLI exit codes (`Ok = 0`, `Usage = 1`, `FileNotFound = 2`, `UnsupportedVersion = 3`, `ParseError = 4`, `NoPreview = 5`). |
+| `DwgException` | Thrown for a damaged or truncated file, exceeded reader limits, `Strict` diagnostic failures, and by `ReadSection` when buffers were released or a section is missing. |
 | `DwgUnsupportedVersionException` | Thrown when the version is not recognised or its container is not implemented yet (R13 to R2000, R2007). Derives from `DwgException`. |
 
 `DwgDocument.Open` throws `FileNotFoundException` when the file does not exist.
@@ -60,24 +62,18 @@ and `objects`, the numbers `pageCount` and `entityCount`, the `entities` array a
 out. In `objects`, `byType` keeps hexadecimal keys and `byTypeName` gives the same counts by readable name.
 For `appInfoHistory`, the export reports the byte size. Section bytes can be embedded with `IncludeSectionContents`.
 
-## Scene conversion and export
+## Scene conversion (`DwgIO.Scene`)
 
-Install `DwgIO.Scene.Adapter` to turn a drawing into a neutral [IOScene](https://www.nuget.org/packages/IOScene)
-scene document. The adapter depends on the matching `DwgIO` version and IOScene. It produces one model per drawing
-and one element per decoded entity, with its handle as `SourceId`, line and point geometry in metres,
-ACI colours on placements and a report in `DwgSceneResult.Diagnostics`.
-
-The existing `DwgIO.Scene` package includes the adapter and provides the OBJ, GLB, SVG and HTML exporters.
-Both packages expose the conversion API in the `DwgIO.Scene` namespace.
+Install `DwgIO.Scene` to turn a drawing into a neutral [IOScene](https://www.nuget.org/packages/IOScene)
+scene document. Like `RvtIO.Scene` and `NwcIO.Scene`, `DwgIO.Scene` depends only on `DwgIO` and `IOScene`.
+It produces one model per drawing and one element per decoded entity, with its handle as `SourceId`,
+line and point geometry in metres, ACI colours on placements and a report in `DwgSceneResult.Diagnostics`.
 
 | Type | Use |
 |---|---|
-| `DwgSceneReader` | `Read(path, options?)` opens and converts a drawing file; `Read(document, options)` converts an already opened `DwgDocument` (which needs `ModelKey`, because a document from memory has no file name). |
-| `DwgSceneOptions` | `LengthUnit` (one of `mm`, `cm`, `m`, `ft`, `in`; default `m` — a DWG names no unit, so the caller chooses) and `ModelKey`. |
+| `DwgSceneReader` | `Read(path, options?)` opens and converts a drawing file (releasing raw section buffers automatically); `Read(stream, documentName?, options?)` converts a drawing from a stream; `Read(document, options)` converts an already opened `DwgDocument` (which needs `ModelKey`). |
+| `DwgSceneOptions` | `LengthUnit` (`mm`, `cm`, `m`, `ft`, `in`; default `m`), `ModelKey`, and `ReadProgress` (`IProgress<DwgReadProgress>?`). |
 | `DwgSceneResult` | The `Document` (an `IOScene.SceneDocument`), `Diagnostics`, element and geometry counters, the applied `MetresPerUnit` and `UnitAssumed`. |
-| `DwgSceneExport` | `SaveObj(document, objPath, options?)` writes an OBJ file with an adjacent MTL colour library; `SaveGlb(document, glbPath, options?)` writes binary glTF. Both return the conversion report; `WriteObj(scene, path)` and `WriteGlb(scene, path)` export an existing scene document. |
-| `DwgSvgExporter`, `DwgSvgOptions` | Draws model space (LINE, CIRCLE, ARC, POINT) to SVG in the top view, in ACI colours, with a view box that contains every drawn entity. `WriteFile(document, path, options?)`, `Write(document, stream, options?)`. `DwgSvgOptions` holds `Scale` (pixels per drawing unit), `StrokeWidth`, `Background` and an optional `ReportDiagnostic` callback for skipped entities. |
-| `DwgViewerExport` | `SaveViewer(document, htmlPath, options?, viewerOptions?)` writes a standalone interactive 3D HTML viewer (IOViewer) of the scene; `WriteViewer(scene, path, viewerOptions?)` embeds an existing scene document. |
 
 ```csharp
 using DwgIO.Scene;
@@ -87,15 +83,16 @@ IOScene.SceneJson.Save(result.Document, "drawing.scene.json");
 ```
 
 The scene validates against the IOScene contract (`SceneDocument.Validate` reports no error) and round-trips through
-IOScene JSON with its original line and point topology. Use `dwgio scene drawing.dwg drawing.scene.json --unit mm`
-for a millimetre drawing when the consumer supports that topology. `DwgSceneExport` also preserves lines and points
-when writing OBJ (with an adjacent MTL colour library) or GLB through the IOScene.Formats writers.
+IOScene JSON with its original line and point topology.
 
-For standalone HTML, use `dwgio drawing.dwg drawing.html` or `DwgViewerExport.SaveViewer`. DwgIO turns lines and
-points into display-only triangle meshes without changing the source scene. In contrast, passing the raw scene
-JSON to stock `ioviewer drawing.scene.json -o drawing.html` in IOViewer 0.3.1 warns about and skips non-triangle
-instances. For example, on LibreDWG's [R2010 example drawing][dwg-example], DwgIO 0.5.0 exported 74 line and 46 point
-instances. IOViewer 0.3.1 embedded no drawable instances from that JSON, while direct DwgIO HTML included all 120.
+## CLI Exporters (`dwgio`)
+
+`DwgIO.Cli` bundles the exchange exporters (`DwgSceneExport` for OBJ/GLB via `IOScene.Formats`, `DwgSvgExporter` for SVG,
+and `DwgViewerExport` for standalone HTML):
+
+- `dwgio drawing.dwg drawing.html` defaults to an AutoCAD-style 2D CAD canvas (`--mode 2d`, `--bg black|slate|light`): orthographic top view, crisp vector rendering of LINE, CIRCLE, ARC and POINT, ACI colours (white on dark backgrounds, black on light), pan/zoom, coordinate readout and entity properties inspector.
+- `dwgio drawing.dwg drawing.html --mode 3d` exports the interactive 3D WebGL viewer via [IOViewer](https://github.com/IOExtend/IOViewer).
+- `dwgio drawing.dwg out.obj --unit mm` and `dwgio drawing.dwg out.glb --unit mm` pass `--unit` to the scene converter.
 
 ## Diagnostics
 

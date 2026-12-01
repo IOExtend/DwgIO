@@ -1,6 +1,6 @@
 using System.Text.Json;
+using DwgIO.Export;
 using DwgIO.Model;
-using DwgIO.Scene;
 using Xunit;
 
 namespace DwgIO.Tests;
@@ -73,24 +73,68 @@ public class DwgViewerExportTests : IDisposable
         });
 
     [Fact]
-    public void SaveViewer_WritesSelfContainedHtml()
+    public void SaveViewer_DefaultMode_WritesAutoCad2DHtml()
+    {
+        string htmlPath = Path.Combine(_directory, "drawing.html");
+
+        var result = DwgViewerExport.SaveViewer(SampleDrawing(), htmlPath);
+
+        Assert.Equal(3, result.ElementCount);
+        string html = File.ReadAllText(htmlPath);
+        Assert.Contains("<!DOCTYPE html>", html, StringComparison.OrdinalIgnoreCase);
+        Assert.Contains("<canvas id=\"cad-canvas\">", html, StringComparison.Ordinal);
+        Assert.Contains("data-theme=\"black\"", html, StringComparison.Ordinal);
+        Assert.DoesNotContain("<script src=", html, StringComparison.OrdinalIgnoreCase);
+        Assert.DoesNotContain("<link rel=\"stylesheet\" href=\"http", html, StringComparison.OrdinalIgnoreCase);
+        Assert.Contains("id=\"dwgio-cad-data\"", html, StringComparison.Ordinal);
+
+        int dataStart = html.IndexOf('>', html.IndexOf("id=\"dwgio-cad-data\"", StringComparison.Ordinal)) + 1;
+        int dataEnd = html.IndexOf("</script>", dataStart, StringComparison.Ordinal);
+        using var payload = JsonDocument.Parse(html[dataStart..dataEnd]);
+        Assert.Equal("dwgio-cad2d", payload.RootElement.GetProperty("kind").GetString());
+        Assert.Equal(3, payload.RootElement.GetProperty("drawnCount").GetInt32());
+        Assert.Equal(3, payload.RootElement.GetProperty("entities").GetArrayLength());
+        Assert.Equal("#FF0000", payload.RootElement.GetProperty("entities")[0].GetProperty("rgb").GetString());
+        Assert.True(payload.RootElement.GetProperty("entities")[2].GetProperty("isAdaptiveColor").GetBoolean());
+    }
+
+    [Fact]
+    public void SaveViewer_Cad2D_ThemeOptionSetsHtmlAttributeAndPayload()
+    {
+        string htmlPath = Path.Combine(_directory, "slate.html");
+
+        DwgViewerExport.SaveViewer(SampleDrawing(), htmlPath, viewerOptions: new DwgViewerOptions
+        {
+            Mode = DwgViewerMode.Cad2D,
+            Theme = DwgCadTheme.Slate,
+            Title = "Floor Plan",
+        });
+
+        string html = File.ReadAllText(htmlPath);
+        Assert.Contains("data-theme=\"slate\"", html, StringComparison.Ordinal);
+        Assert.Contains("Floor Plan", html, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void SaveViewer_Scene3DMode_WritesSelfContainedIOViewerHtml()
     {
         string htmlPath = Environment.GetEnvironmentVariable("DWGIO_VIEWER_DEBUG_PATH") is { Length: > 0 } debug
             ? debug
-            : Path.Combine(_directory, "drawing.html");
+            : Path.Combine(_directory, "drawing-3d.html");
 
-        var result = DwgViewerExport.SaveViewer(SampleDrawing(), htmlPath);
+        var result = DwgViewerExport.SaveViewer(
+            SampleDrawing(),
+            htmlPath,
+            viewerOptions: new DwgViewerOptions { Mode = DwgViewerMode.Scene3D });
 
         Assert.Equal(3, result.ElementCount);
         Assert.Contains(result.Document.Geometries, geometry => geometry.Topology == IOScene.SceneTopology.Lines);
         Assert.Contains(result.Document.Geometries, geometry => geometry.Topology == IOScene.SceneTopology.Points);
         string html = File.ReadAllText(htmlPath);
-        // A standalone viewer: the WebGL runtime is embedded, no external script or stylesheet is referenced.
         Assert.Contains("<!DOCTYPE html>", html, StringComparison.OrdinalIgnoreCase);
         Assert.Contains("canvas", html, StringComparison.Ordinal);
         Assert.DoesNotContain("<script src=", html, StringComparison.OrdinalIgnoreCase);
         Assert.DoesNotContain("<link rel=\"stylesheet\" href=\"http", html, StringComparison.OrdinalIgnoreCase);
-        // The scene payload is embedded in script elements of the viewer runtime; no external file is needed.
         Assert.Contains("id=\"ioviewer-meta\"", html, StringComparison.Ordinal);
         int metaStart = html.IndexOf('>', html.IndexOf("id=\"ioviewer-meta\"", StringComparison.Ordinal)) + 1;
         int metaEnd = html.IndexOf("</script>", metaStart, StringComparison.Ordinal);
@@ -104,7 +148,7 @@ public class DwgViewerExportTests : IDisposable
     {
         string htmlPath = Path.Combine(_directory, "drawing.html");
 
-        DwgViewerExport.SaveViewer(SampleDrawing(), htmlPath);
+        DwgViewerExport.SaveViewer(SampleDrawing(), htmlPath, viewerOptions: new DwgViewerOptions { Mode = DwgViewerMode.Scene3D });
 
         string html = File.ReadAllText(htmlPath);
         Assert.Contains("drawing.html", html, StringComparison.Ordinal);

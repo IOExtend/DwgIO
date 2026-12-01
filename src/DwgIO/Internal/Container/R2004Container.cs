@@ -29,7 +29,10 @@ internal sealed class R2004Container
     private long _decompressedBytes;
 
     /// <summary>Ceiling on section buffers allocated plus page bytes produced by all section reads of one document.</summary>
-    public long MaxDecompressedBytes { get; init; } = 8L * 1024 * 1024 * 1024;
+    public long MaxDecompressedBytes { get; init; } = DwgReaderOptions.DefaultMaxDecompressedBytes;
+
+    /// <summary>Ceiling on the decompressed size of any single section.</summary>
+    public long MaxSectionBytes { get; init; } = DwgReaderOptions.DefaultMaxSectionBytes;
 
     private void Charge(long bytes)
     {
@@ -49,7 +52,10 @@ internal sealed class R2004Container
     public required SectionMap SectionMap { get; init; }
 
     /// <summary>Parses the header, page map and section map of an R2004-family file.</summary>
-    public static R2004Container Parse(byte[] fileBytes)
+    public static R2004Container Parse(
+        byte[] fileBytes,
+        long maxDecompressedBytes = DwgReaderOptions.DefaultMaxDecompressedBytes,
+        long maxSectionBytes = DwgReaderOptions.DefaultMaxSectionBytes)
     {
         var header = DwgContainerHeader.Parse(fileBytes);
         var pageMap = PageMap.Parse(fileBytes, header);
@@ -59,6 +65,8 @@ internal sealed class R2004Container
             Header = header,
             PageMap = pageMap,
             SectionMap = sectionMap,
+            MaxDecompressedBytes = maxDecompressedBytes,
+            MaxSectionBytes = maxSectionBytes,
         };
     }
 
@@ -91,7 +99,7 @@ internal sealed class R2004Container
 
         // The size comes from the file: check it before allocating the result.
         ulong pageBudget = (ulong)entry.PageCount * (ulong)pageLimits.MaxOutputBytes;
-        if (entry.Size > (ulong)Array.MaxLength || entry.Size > pageBudget + MaxSizeOvershoot)
+        if (entry.Size > (ulong)Array.MaxLength || entry.Size > (ulong)MaxSectionBytes || entry.Size > pageBudget + MaxSizeOvershoot)
         {
             throw new DwgException(
                 $"Section '{entry.Name}' declares {entry.Size} bytes, more than {entry.PageCount} pages of up to {pageLimits.MaxOutputBytes} bytes " +

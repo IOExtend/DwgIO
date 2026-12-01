@@ -18,4 +18,10 @@ public sealed class DwgSceneOptions
     /// is read, which has no file name.
     /// </summary>
     public string? ModelKey { get; set; }
+
+    /// <summary>
+    /// Receives file-read progress when <see cref="DwgSceneReader.Read(string, DwgSceneOptions?)"/> or
+    /// <see cref="DwgSceneReader.Read(Stream, string?, DwgSceneOptions?)"/> opens the drawing.
+    /// </summary>
+    public IProgress<DwgReadProgress>? ReadProgress { get; set; }
 }

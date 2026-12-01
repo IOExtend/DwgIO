@@ -1,5 +1,7 @@
+using System.Text;
 using DwgIO.Internal.Container;
 using DwgIO.Internal.Parsing;
+using DwgIO.Json;
 using DwgIO.Model;
 
 namespace DwgIO;
@@ -8,18 +10,27 @@ namespace DwgIO;
 /// An opened Autodesk DWG file parsed without AutoCAD installed.
 /// Exposes version info, the named-section catalog and per-section decompressed reads.
 /// </summary>
-public sealed class DwgDocument
+public sealed partial class DwgDocument
 {
-    private readonly byte[] _fileBytes;
     private readonly R2004Container? _container;
     private readonly bool _verifyChecksums;
     private readonly List<string> _diagnostics = [];
+    private byte[] _fileBytes;
     private byte[]? _objectStreamBytes;
+    private bool _buffersReleased;
 
-    private DwgDocument(string path, byte[] fileBytes, DwgFileHeader fileHeader, R2004Container? container, DwgReaderOptions options)
+    private DwgDocument(
+        string path,
+        string? sourcePath,
+        byte[] fileBytes,
+        DwgFileHeader fileHeader,
+        R2004Container? container,
+        DwgReaderOptions options)
     {
         Path = path;
+        SourcePath = sourcePath;
         _fileBytes = fileBytes;
+        FileSize = fileBytes.Length;
         FileHeader = fileHeader;
         _container = container;
         _verifyChecksums = options.VerifyChecksums;
@@ -27,12 +38,16 @@ public sealed class DwgDocument
         Sections = container is null
             ? []
             : [.. container.SectionMap.Sections.Select(ToSectionInfo)];
-        SummaryInfo = container is null || !options.ReadSummaryInfo ? null : ReadOptionalSummaryInfo();
         Diagnostics = _diagnostics;
+
+        options.Progress?.Report(new DwgReadProgress("container", Sections.Count, Sections.Count));
+        SummaryInfo = container is null || !options.ReadSummaryInfo ? null : ReadOptionalSummaryInfo();
+
         if (container is not null)
         {
             if (options.ReadMetadata)
             {
+                options.Progress?.Report(new DwgReadProgress("metadata"));
                 AppInfo = TryReadMetadata("AcDb:AppInfo", b => AppInfoParser.Parse(b, fileHeader.Codepage));
                 FileDepList = TryReadMetadata("AcDb:FileDepList", b => FileDepListParser.Parse(b, fileHeader.Codepage));
                 Preview = ReadOptionalPreview();
@@ -44,18 +59,44 @@ public sealed class DwgDocument
 
             if (options.ReadObjects)
             {
-                HandleMap = ReadOptionalHandleMap();
-                Objects = ReadOptionalObjects();
-                Entities = !options.ReadEntities ? [] : ReadOptionalEntities();
+                options.Progress?.Report(new DwgReadProgress("handles"));
+                HandleMap = ReadOptionalHandleMap(options.MaxObjectCount);
+                options.Progress?.Report(new DwgReadProgress("objects"));
+                Objects = ReadOptionalObjects(options.MaxObjectCount);
+                if (options.ReadEntities)
+                {
+                    options.Progress?.Report(new DwgReadProgress("entities", 0, Objects.Count));
+                    Entities = ReadOptionalEntities();
+                    options.Progress?.Report(new DwgReadProgress("entities", Entities.Count, Objects.Count));
+                }
+                else
+                {
+                    Entities = [];
+                }
             }
         }
+
+        if (options.Strict && _diagnostics.Count > 0)
+        {
+            throw new DwgException($"DWG read produced {_diagnostics.Count} diagnostic(s); first: {_diagnostics[0]}");
+        }
+
+        if (options.ReleaseSectionBuffers)
+        {
+            ReleaseSectionBuffers();
+        }
+
+        options.Progress?.Report(new DwgReadProgress("complete", Entities.Count, Objects.Count));
     }
 
-    /// <summary>Absolute or relative path the document was opened from.</summary>
+    /// <summary>Path or caller-supplied document name the drawing was opened with.</summary>
     public string Path { get; }
 
+    /// <summary>Full local file path when opened from disk; null when opened from a stream or in memory.</summary>
+    public string? SourcePath { get; }
+
     /// <summary>Size of the file in bytes.</summary>
-    public long FileSize => _fileBytes.Length;
+    public long FileSize { get; }
 
     /// <summary>The DWG release identified from the file's version magic.</summary>
     public DwgVersionInfo Version { get; }
@@ -116,7 +157,9 @@ public sealed class DwgDocument
         DwgPreview? preview = null, IReadOnlyList<DwgObjectInfo>? objects = null, IEnumerable<string>? diagnostics = null)
     {
         Path = path;
+        SourcePath = null;
         _fileBytes = [];
+        FileSize = 0;
         FileHeader = fileHeader;
         Version = fileHeader.Version;
         Sections = [];
@@ -129,7 +172,7 @@ public sealed class DwgDocument
 
     /// <summary>Creates a document over a container built in the tests; reads follow <paramref name="options"/>.</summary>
     internal DwgDocument(string path, R2004Container container, DwgFileHeader fileHeader, DwgReaderOptions options)
-        : this(path, [], fileHeader, container, options)
+        : this(path, null, [], fileHeader, container, options)
     {
     }
 
@@ -137,19 +180,37 @@ public sealed class DwgDocument
     /// <exception cref="FileNotFoundException">The file does not exist.</exception>
     /// <exception cref="DwgUnsupportedVersionException">The file's container is not implemented yet
     /// (R13-R2000, R2007).</exception>
-    /// <exception cref="DwgException">The file is corrupt or truncated.</exception>
+    /// <exception cref="DwgException">The file is corrupt, truncated, exceeds <see cref="DwgReaderOptions.MaxFileBytes"/>,
+    /// or triggers <see cref="DwgReaderOptions.Strict"/>.</exception>
     public static DwgDocument Open(string path, DwgReaderOptions? options = null)
     {
+        ArgumentException.ThrowIfNullOrEmpty(path);
         if (!File.Exists(path))
         {
             throw new FileNotFoundException($"DWG file not found: {path}", path);
         }
 
         options ??= DwgReaderOptions.Default;
-        var fileBytes = File.ReadAllBytes(path);
+        var info = new FileInfo(path);
+        if (info.Length > options.MaxFileBytes)
+        {
+            throw new DwgException($"DWG file '{path}' is {info.Length} bytes, exceeding MaxFileBytes ({options.MaxFileBytes}).");
+        }
+
+        byte[] fileBytes;
         try
         {
-            return Parse(path, fileBytes, options);
+            using var stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read);
+            fileBytes = ReadBoundedBytes(stream, options.MaxFileBytes, info.Length);
+        }
+        catch (Exception ex) when (ex is not DwgException && IsParseFailure(ex))
+        {
+            throw Corrupt(ex);
+        }
+
+        try
+        {
+            return Parse(path, System.IO.Path.GetFullPath(path), fileBytes, options);
         }
         catch (Exception ex) when (ex is not DwgException && IsParseFailure(ex))
         {
@@ -159,13 +220,13 @@ public sealed class DwgDocument
 
     /// <summary>
     /// Opens and parses a DWG from a stream (a network handle, an archive entry, an already-open file). The
-    /// stream is read to the end into memory once, so the results are identical to <see cref="Open(string, DwgReaderOptions?)"/>
-    /// on the same bytes; <paramref name="documentName"/> names the document in <see cref="Path"/>, error
-    /// messages and exports (the default is "stream").
+    /// stream is read to the end into memory once (without closing the caller's stream), so the results are
+    /// identical to <see cref="Open(string, DwgReaderOptions?)"/> on the same bytes; <paramref name="documentName"/>
+    /// names the document in <see cref="Path"/>, error messages and exports (the default is "stream").
     /// </summary>
     /// <exception cref="ArgumentException">The stream cannot be read.</exception>
     /// <exception cref="DwgUnsupportedVersionException">The file's container is not implemented yet (R13-R2000, R2007).</exception>
-    /// <exception cref="DwgException">The file is corrupt or truncated.</exception>
+    /// <exception cref="DwgException">The file is corrupt, truncated, or exceeds <see cref="DwgReaderOptions.MaxFileBytes"/>.</exception>
     public static DwgDocument Open(Stream stream, string? documentName = null, DwgReaderOptions? options = null)
     {
         ArgumentNullException.ThrowIfNull(stream);
@@ -177,14 +238,15 @@ public sealed class DwgDocument
         options ??= DwgReaderOptions.Default;
         string name = string.IsNullOrEmpty(documentName) ? "stream" : documentName;
         long? expectedLength = stream.CanSeek ? stream.Length - stream.Position : null;
+        if (expectedLength is long knownLength && knownLength > options.MaxFileBytes)
+        {
+            throw new DwgException($"DWG stream '{name}' is {knownLength} bytes, exceeding MaxFileBytes ({options.MaxFileBytes}).");
+        }
+
         byte[] fileBytes;
         try
         {
-            using var buffer = expectedLength is long length and >= 0
-                ? new MemoryStream((int)Math.Min(length, int.MaxValue))
-                : new MemoryStream();
-            stream.CopyTo(buffer);
-            fileBytes = buffer.ToArray();
+            fileBytes = ReadBoundedBytes(stream, options.MaxFileBytes, expectedLength);
         }
         catch (Exception ex) when (ex is not DwgException && IsParseFailure(ex))
         {
@@ -193,7 +255,7 @@ public sealed class DwgDocument
 
         try
         {
-            return Parse(name, fileBytes, options);
+            return Parse(name, null, fileBytes, options);
         }
         catch (Exception ex) when (ex is not DwgException && IsParseFailure(ex))
         {
@@ -201,8 +263,171 @@ public sealed class DwgDocument
         }
     }
 
-    private static DwgDocument Parse(string path, byte[] fileBytes, DwgReaderOptions options)
+    /// <summary>Opens and parses a DWG file using asynchronous I/O.</summary>
+    public static async Task<DwgDocument> OpenAsync(
+        string path,
+        DwgReaderOptions? options = null,
+        CancellationToken cancellationToken = default)
     {
+        cancellationToken.ThrowIfCancellationRequested();
+        ArgumentException.ThrowIfNullOrEmpty(path);
+        if (!File.Exists(path))
+        {
+            throw new FileNotFoundException($"DWG file not found: {path}", path);
+        }
+
+        options ??= DwgReaderOptions.Default;
+        var info = new FileInfo(path);
+        if (info.Length > options.MaxFileBytes)
+        {
+            throw new DwgException($"DWG file '{path}' is {info.Length} bytes, exceeding MaxFileBytes ({options.MaxFileBytes}).");
+        }
+
+        byte[] fileBytes;
+        try
+        {
+            var stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read, 81920, FileOptions.Asynchronous);
+            await using (stream.ConfigureAwait(false))
+            {
+                fileBytes = await ReadBoundedBytesAsync(stream, options.MaxFileBytes, info.Length, cancellationToken).ConfigureAwait(false);
+            }
+        }
+        catch (Exception ex) when (ex is not DwgException and not OperationCanceledException && IsParseFailure(ex))
+        {
+            throw Corrupt(ex);
+        }
+
+        cancellationToken.ThrowIfCancellationRequested();
+        try
+        {
+            return Parse(path, System.IO.Path.GetFullPath(path), fileBytes, options);
+        }
+        catch (Exception ex) when (ex is not DwgException && IsParseFailure(ex))
+        {
+            throw Corrupt(ex);
+        }
+    }
+
+    /// <summary>Opens and parses a DWG from a stream using asynchronous I/O without closing the caller's stream.</summary>
+    public static async Task<DwgDocument> OpenAsync(
+        Stream stream,
+        string? documentName = null,
+        DwgReaderOptions? options = null,
+        CancellationToken cancellationToken = default)
+    {
+        cancellationToken.ThrowIfCancellationRequested();
+        ArgumentNullException.ThrowIfNull(stream);
+        if (!stream.CanRead)
+        {
+            throw new ArgumentException("The stream cannot be read.", nameof(stream));
+        }
+
+        options ??= DwgReaderOptions.Default;
+        string name = string.IsNullOrEmpty(documentName) ? "stream" : documentName;
+        long? expectedLength = stream.CanSeek ? stream.Length - stream.Position : null;
+        if (expectedLength is long knownLength && knownLength > options.MaxFileBytes)
+        {
+            throw new DwgException($"DWG stream '{name}' is {knownLength} bytes, exceeding MaxFileBytes ({options.MaxFileBytes}).");
+        }
+
+        byte[] fileBytes;
+        try
+        {
+            fileBytes = await ReadBoundedBytesAsync(stream, options.MaxFileBytes, expectedLength, cancellationToken).ConfigureAwait(false);
+        }
+        catch (Exception ex) when (ex is not DwgException and not OperationCanceledException && IsParseFailure(ex))
+        {
+            throw Corrupt(ex);
+        }
+
+        cancellationToken.ThrowIfCancellationRequested();
+        try
+        {
+            return Parse(name, null, fileBytes, options);
+        }
+        catch (Exception ex) when (ex is not DwgException && IsParseFailure(ex))
+        {
+            throw Corrupt(ex);
+        }
+    }
+
+    /// <summary>Releases retained raw file and object-stream byte buffers when section reads are no longer needed.</summary>
+    public void ReleaseSectionBuffers()
+    {
+        _fileBytes = [];
+        _objectStreamBytes = null;
+        _buffersReleased = true;
+    }
+
+    /// <summary>Writes this document as JSON to <paramref name="output"/>.</summary>
+    public void SaveJson(Stream output, DwgJsonExportOptions? options = null)
+    {
+        ArgumentNullException.ThrowIfNull(output);
+        DwgJsonExporter.Write(this, output, options ?? DwgJsonExportOptions.Default);
+    }
+
+    /// <summary>Serializes this document to a JSON string.</summary>
+    public string ToJson(DwgJsonExportOptions? options = null)
+    {
+        using var ms = new MemoryStream();
+        SaveJson(ms, options);
+        return Encoding.UTF8.GetString(ms.ToArray());
+    }
+
+    private static byte[] ReadBoundedBytes(Stream stream, long maxFileBytes, long? expectedLength)
+    {
+        int capacity = expectedLength is long len and >= 0
+            ? (int)Math.Min(len, Math.Min(maxFileBytes, Array.MaxLength))
+            : 0;
+        using var buffer = capacity > 0 ? new MemoryStream(capacity) : new MemoryStream();
+        var chunk = new byte[81920];
+        long total = 0;
+        int read;
+        while ((read = stream.Read(chunk, 0, chunk.Length)) > 0)
+        {
+            total += read;
+            if (total > maxFileBytes)
+            {
+                throw new DwgException($"DWG input exceeds MaxFileBytes ({maxFileBytes} bytes).");
+            }
+
+            buffer.Write(chunk, 0, read);
+        }
+
+        return buffer.ToArray();
+    }
+
+    private static async Task<byte[]> ReadBoundedBytesAsync(
+        Stream stream,
+        long maxFileBytes,
+        long? expectedLength,
+        CancellationToken cancellationToken)
+    {
+        int capacity = expectedLength is long len and >= 0
+            ? (int)Math.Min(len, Math.Min(maxFileBytes, Array.MaxLength))
+            : 0;
+        using var buffer = capacity > 0 ? new MemoryStream(capacity) : new MemoryStream();
+        var chunk = new byte[81920];
+        long total = 0;
+        int read;
+        while ((read = await stream.ReadAsync(chunk, cancellationToken).ConfigureAwait(false)) > 0)
+        {
+            total += read;
+            if (total > maxFileBytes)
+            {
+                throw new DwgException($"DWG input exceeds MaxFileBytes ({maxFileBytes} bytes).");
+            }
+
+            buffer.Write(chunk, 0, read);
+        }
+
+        return buffer.ToArray();
+    }
+
+    private static DwgDocument Parse(string path, string? sourcePath, byte[] fileBytes, DwgReaderOptions options)
+    {
+        using var _ = DiagnosticSink.Use(options.DiagnosticOutput);
+        options.Progress?.Report(new DwgReadProgress("header"));
         var fileHeader = DwgFileHeader.Parse(fileBytes);
 
         if (fileHeader.Version.Family != DwgContainerFamily.R2004Family)
@@ -214,19 +439,26 @@ public sealed class DwgDocument
                     : "the R13-R2000 container is planned."));
         }
 
-        var container = options.ReadSectionMap ? R2004Container.Parse(fileBytes) : null;
-        return new DwgDocument(path, fileBytes, fileHeader, container, options);
+        var container = options.ReadSectionMap
+            ? R2004Container.Parse(fileBytes, options.MaxDecompressedBytes, options.MaxSectionBytes)
+            : null;
+        return new DwgDocument(path, sourcePath, fileBytes, fileHeader, container, options);
     }
 
     /// <summary>
     /// Reads and decompresses a named section (e.g. <c>"AcDb:Header"</c>, <c>"AcDb:SummaryInfo"</c>).
     /// </summary>
-    public byte[] ReadSection(string name) => ReadSection(name, _diagnostics.Add);
+    public byte[] ReadSection(string name) => ReadSection(name, AddDiagnostic);
 
     internal byte[] ReadSection(string name, Action<string>? reportDiagnostic)
     {
         var container = _container
             ?? throw new DwgException("The document was opened without its section map (ReadSectionMap = false).");
+        if (_buffersReleased)
+        {
+            throw new DwgException("Section buffers were released (DwgReaderOptions.ReleaseSectionBuffers = true).");
+        }
+
         var entry = container.SectionMap.FindByName(name)
             ?? throw new DwgException($"Section '{name}' not found. Available: {string.Join(", ", container.SectionMap.Sections.Select(s => s.Name))}");
         try
@@ -237,6 +469,12 @@ public sealed class DwgDocument
         {
             throw Corrupt(ex);
         }
+    }
+
+    private void AddDiagnostic(string message)
+    {
+        _diagnostics.Add(message);
+        DiagnosticSink.WriteLine(message);
     }
 
     // Malformed data can surface as these runtime exceptions before a parser check rejects it.
@@ -268,14 +506,14 @@ public sealed class DwgDocument
 
         if (entry.Encryption == 1)
         {
-            _diagnostics.Add($"{name}: the section is encrypted (encryption flag 1) and was skipped; decrypting it is not supported");
+            AddDiagnostic($"{name}: the section is encrypted (encryption flag 1) and was skipped; decrypting it is not supported");
             return false;
         }
 
         return true;
     }
 
-    private DwgHandleMap? ReadOptionalHandleMap()
+    private DwgHandleMap? ReadOptionalHandleMap(int maxObjectCount)
     {
         if (!TryGetReadableSection("AcDb:Handles", out var entry))
         {
@@ -284,16 +522,16 @@ public sealed class DwgDocument
 
         try
         {
-            return DwgHandleMap.Parse(ReadSectionCore(entry), _diagnostics.Add);
+            return DwgHandleMap.Parse(ReadSectionCore(entry), AddDiagnostic, maxObjectCount);
         }
         catch (Exception ex) when (IsParseFailure(ex))
         {
-            _diagnostics.Add($"AcDb:Handles: {ex.Message}");
+            AddDiagnostic($"AcDb:Handles: {ex.Message}");
             return null;
         }
     }
 
-    private IReadOnlyList<DwgObjectInfo> ReadOptionalObjects()
+    private IReadOnlyList<DwgObjectInfo> ReadOptionalObjects(int maxObjectCount)
     {
         if (!TryGetReadableSection("AcDb:AcDbObjects", out var entry))
         {
@@ -308,13 +546,18 @@ public sealed class DwgDocument
             var mapOffsets = HandleMap is null
                 ? null
                 : HandleMap.Entries.Select(e => e.Offset).Distinct().OrderBy(o => o).ToList();
-            var objects = ObjectStreamWalker.Walk(_objectStreamBytes, r2010Plus: FileHeader.Version.Year >= 2010, mapOffsets, _diagnostics.Add);
+            var objects = ObjectStreamWalker.Walk(
+                _objectStreamBytes,
+                r2010Plus: FileHeader.Version.Year >= 2010,
+                mapOffsets,
+                AddDiagnostic,
+                maxObjectCount);
             if (HandleMap is { Count: > 0 } map)
             {
                 int missing = CountUnreachedObjects(objects, map);
                 if (missing > 0)
                 {
-                    _diagnostics.Add($"AcDb:AcDbObjects: inventory holds {objects.Count} records; {missing} of {map.Count} handle-map entries were unreached");
+                    AddDiagnostic($"AcDb:AcDbObjects: inventory holds {objects.Count} records; {missing} of {map.Count} handle-map entries were unreached");
                 }
             }
 
@@ -322,7 +565,7 @@ public sealed class DwgDocument
         }
         catch (Exception ex) when (IsParseFailure(ex))
         {
-            _diagnostics.Add($"AcDb:AcDbObjects: {ex.Message}");
+            AddDiagnostic($"AcDb:AcDbObjects: {ex.Message}");
             return [];
         }
     }
@@ -358,7 +601,7 @@ public sealed class DwgDocument
             }
             catch (Exception ex) when (IsParseFailure(ex))
             {
-                _diagnostics.Add($"entity {info.Handle:X} @{info.StreamOffset} (type 0x{info.TypeCode:X}): {ex.Message}");
+                AddDiagnostic($"entity {info.Handle:X} @{info.StreamOffset} (type 0x{info.TypeCode:X}): {ex.Message}");
             }
         }
 
@@ -378,7 +621,7 @@ public sealed class DwgDocument
         }
         catch (Exception ex) when (IsParseFailure(ex))
         {
-            _diagnostics.Add($"AcDb:AppInfoHistory: {ex.Message}");
+            AddDiagnostic($"AcDb:AppInfoHistory: {ex.Message}");
             return ReadOnlyMemory<byte>.Empty;
         }
     }
@@ -397,13 +640,13 @@ public sealed class DwgDocument
         try
         {
             var pageLayout = new List<SectionPageLayout>();
-            var bytes = _container!.ReadSection(_fileBytes, entry, _verifyChecksums, _diagnostics.Add, pageLayout);
+            var bytes = _container!.ReadSection(_fileBytes, entry, _verifyChecksums, AddDiagnostic, pageLayout);
             return PreviewParser.Parse(bytes, pageLayout);
         }
         catch (Exception ex) when (IsParseFailure(ex))
         {
             PreviewReadError = $"AcDb:Preview: {ex.Message}";
-            _diagnostics.Add(PreviewReadError);
+            AddDiagnostic(PreviewReadError);
             return null;
         }
     }
@@ -429,13 +672,13 @@ public sealed class DwgDocument
         catch (Exception ex) when (IsParseFailure(ex))
         {
             // Metadata is best-effort: a malformed section must not fail the whole document.
-            _diagnostics.Add($"{sectionName}: {ex.Message}");
+            AddDiagnostic($"{sectionName}: {ex.Message}");
             return null;
         }
     }
 
     private byte[] ReadSectionCore(SectionEntry entry) =>
-        _container!.ReadSection(_fileBytes, entry, _verifyChecksums, _diagnostics.Add);
+        _container!.ReadSection(_fileBytes, entry, _verifyChecksums, AddDiagnostic);
 
     private static DwgSectionInfo ToSectionInfo(SectionEntry entry) => new()
     {

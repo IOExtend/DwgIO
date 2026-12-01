@@ -1,7 +1,7 @@
 using System.Text;
 using System.Xml;
+using DwgIO.Export;
 using DwgIO.Model;
-using DwgIO.Scene;
 using Xunit;
 
 namespace DwgIO.Tests;

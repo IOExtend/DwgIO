@@ -1,19 +1,16 @@
 using System.Globalization;
 using System.Xml;
-using DwgIO.Output;
 using DwgIO.Model;
+using DwgIO.Output;
+using DwgIO.Scene;
 
-namespace DwgIO.Scene;
+namespace DwgIO.Export;
 
 /// <summary>
 /// Draws the model space of a drawing as SVG: LINE, CIRCLE, ARC and POINT entities in the top view, with the
 /// drawing's X to the right and Y up, in the entities' ACI colours. The <c>viewBox</c> is the bounding box of
 /// everything drawn plus a margin, in drawing units with y flipped, so the output contains every exported entity.
 /// </summary>
-/// <remarks>
-/// This is the first step of issue #32: polylines, curves and text join as the core decodes them. SVG is a 2D
-/// format; the drawing's Z is dropped, so entities off the XY plane are drawn flattened onto it.
-/// </remarks>
 public static class DwgSvgExporter
 {
     /// <summary>Writes the model space of <paramref name="document"/> to a new SVG file at <paramref name="path"/>.</summary>
@@ -52,7 +49,6 @@ public static class DwgSvgExporter
 
         var shapes = Collect(document, options);
         (double minX, double minY, double width, double height) = ViewBox(shapes);
-        // Margins and markers are pixel values: they stay fixed while the scale zooms the drawing.
         double margin = Math.Max(0.02 * Math.Max(width, height), 8.0);
         if (!IsUsable(minX - margin, minY - margin, width + 2 * margin, height + 2 * margin))
         {
@@ -105,8 +101,6 @@ public static class DwgSvgExporter
                     break;
                 case SvgArc arc:
                     (double x1, double y1, double x2, double y2) = ArcEndpoints(arc);
-                    // The drawing's CCW arc becomes a CW trace in SVG's y-down space, hence sweep 0; the y flip
-                    // is baked into the endpoints already.
                     writer.WriteStartElement("path");
                     writer.WriteAttributeString(
                         "d",
@@ -115,10 +109,10 @@ public static class DwgSvgExporter
                     writer.WriteAttributeString("stroke", stroke);
                     writer.WriteEndElement();
                     break;
-                case SvgPoint:
+                case SvgPoint point:
                     writer.WriteStartElement("circle");
-                    writer.WriteAttributeString("cx", Num(((SvgPoint)shape).X));
-                    writer.WriteAttributeString("cy", Num(((SvgPoint)shape).Y));
+                    writer.WriteAttributeString("cx", Num(point.X));
+                    writer.WriteAttributeString("cy", Num(point.Y));
                     writer.WriteAttributeString("r", Num(markerRadius));
                     writer.WriteAttributeString("fill", stroke);
                     writer.WriteAttributeString("stroke", "none");
@@ -138,7 +132,6 @@ public static class DwgSvgExporter
 
     private sealed record SvgCircle(double Cx, double Cy, double Radius, int ColorIndex) : SvgShape(ColorIndex);
 
-    // Start and span are normalised (span > 0); the endpoints follow in SVG coordinates.
     private sealed record SvgArc(double Cx, double Cy, double Radius, double Start, double Span, int ColorIndex)
         : SvgShape(ColorIndex);
 
@@ -157,7 +150,7 @@ public static class DwgSvgExporter
 
             switch (entity.Kind, entity.Geometry)
             {
-                case (DwgEntityKind.Line, [var x1, var y1, var z1, var x2, var y2, var z2]):
+                case (DwgEntityKind.Line, [var x1, var y1, _, var x2, var y2, _]):
                     if (IsUsable(x1 * scale, y1 * scale, x2 * scale, y2 * scale))
                     {
                         shapes.Add(new SvgLine(x1 * scale, -y1 * scale, x2 * scale, -y2 * scale, entity.ColorIndex));
@@ -168,7 +161,7 @@ public static class DwgSvgExporter
                     }
 
                     break;
-                case (DwgEntityKind.Circle, [var cx, var cy, var cz, var r]):
+                case (DwgEntityKind.Circle, [var cx, var cy, _, var r]):
                     if (IsUsable((Math.Abs(cx) + r) * scale, (Math.Abs(cy) + r) * scale) && r > 0)
                     {
                         shapes.Add(new SvgCircle(cx * scale, -cy * scale, r * scale, entity.ColorIndex));
@@ -243,8 +236,6 @@ public static class DwgSvgExporter
                     (double x1, double y1, double x2, double y2) = ArcEndpoints(arc);
                     Expand(x1, y1);
                     Expand(x2, y2);
-                    // The extremes of the four cardinal directions lie inside the arc when their angle falls
-                    // within its span; without them the view box could cut through the drawn curve.
                     for (int k = 0; k < 4; k++)
                     {
                         double angle = k * Math.PI / 2.0;
@@ -279,8 +270,6 @@ public static class DwgSvgExporter
 
     private static string ColourOf(int colorIndex)
     {
-        // BYBLOCK (0) and BYLAYER (256) resolve to the default layer colour, which is 7; on a light background
-        // AutoCAD renders 7 (white) as black.
         int resolved = colorIndex is > 0 and < 256 ? colorIndex : 7;
         if (resolved == 7)
         {
@@ -295,7 +284,7 @@ public static class DwgSvgExporter
     {
         if (value == 0.0)
         {
-            value = 0.0;   // normalise -0
+            value = 0.0;
         }
 
         return value.ToString("0.######", CultureInfo.InvariantCulture);

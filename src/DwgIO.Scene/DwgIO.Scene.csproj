@@ -1,8 +1,11 @@
 <Project Sdk="Microsoft.NET.Sdk">
 
   <PropertyGroup>
-    <Description>Preserves the DwgIO scene API and writes DWG drawings as OBJ, GLB, SVG and standalone HTML.</Description>
-    <PackageTags>dwg;autocad;cad;ioscene;export</PackageTags>
+    <IsPackable>true</IsPackable>
+    <PackageId>DwgIO.Scene</PackageId>
+    <Description>Converts a DWG drawing read by DwgIO into an IOScene scene document.</Description>
+    <PackageTags>dwg;autocad;cad;ioscene;scene</PackageTags>
+    <!-- The prerelease upper bound keeps previews of the next breaking IOScene line out. -->
     <NoWarn>$(NoWarn);NU5104</NoWarn>
     <PinProjectReferencesExactly>true</PinProjectReferencesExactly>
   </PropertyGroup>
@@ -11,20 +14,14 @@
     <IsPackable>false</IsPackable>
   </PropertyGroup>
 
-  <ItemGroup>
-    <ProjectReference Include="..\DwgIO\DwgIO.csproj" />
-    <ProjectReference Include="..\DwgIO.Scene.Adapter\DwgIO.Scene.Adapter.csproj" />
-  </ItemGroup>
-
   <ItemGroup Condition="'$(BuildNativeCoreOnly)' == 'true'">
     <Compile Remove="Compatibility/**/*.cs" />
   </ItemGroup>
 
-  <ItemGroup Condition="'$(BuildNativeCoreOnly)' != 'true'">
-    <PackageReference Include="IOScene.Formats" />
-    <PackageReference Include="IOViewer" />
-    <Compile Include="..\Shared\AtomicOutput.cs;..\Shared\ArcAngles.cs;..\Shared\DwgAciPalette.cs"
-             Link="Compatibility\%(Filename)%(Extension)" />
+  <ItemGroup>
+    <ProjectReference Include="..\DwgIO\DwgIO.csproj" />
+    <PackageReference Include="IOScene" />
+    <Compile Include="..\Shared\ArcAngles.cs;..\Shared\DwgAciPalette.cs" Link="%(Filename)%(Extension)" />
   </ItemGroup>
 
   <!-- The shared pack metadata expects icon.png beside the project; the adapter ships the engine's icon. -->
