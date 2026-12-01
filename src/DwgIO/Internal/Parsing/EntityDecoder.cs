@@ -27,7 +27,8 @@ internal static class EntityDecoder
         byte[] stream,
         int year,
         bool forceEntity = false,
-        IReadOnlyDictionary<ulong, DwgLayerInfo>? layersByHandle = null)
+        IReadOnlyDictionary<ulong, DwgLayerInfo>? layersByHandle = null,
+        ushort codepage = 30)
     {
         if (!forceEntity && !IsEntityCode(info.TypeCode))
         {
@@ -75,14 +76,18 @@ internal static class EntityDecoder
             reader.ReadPackedInt(); // transparency
         }
 
+        RecordStringStream? strings = null;
+        RecordStringStream GetStrings() =>
+            strings ??= RecordStringStream.Open(info, stream, year, codepage, handleStreamBits, reader.PositionBit, info.TypeName);
+
         if ((colorFlags & 0x41) == 0x41)
         {
-            SkipText(reader, year);
+            _ = GetStrings().Read(reader, info.TypeName, year);
         }
 
         if ((colorFlags & 0x42) == 0x42)
         {
-            SkipText(reader, year);
+            _ = GetStrings().Read(reader, info.TypeName, year);
         }
 
         double lineTypeScale = reader.ReadPackedDouble();
@@ -100,17 +105,19 @@ internal static class EntityDecoder
         reader.ReadPackedShort(); // invisibility
         reader.ReadRawByte(); // lineweight (R2000+)
 
-        (DwgEntityKind kind, double[]? geometry)? body = info.TypeCode switch
+        (DwgEntityKind kind, double[]? geometry, string? text)? body = info.TypeCode switch
         {
-            0x11 => DecodeArc(reader),
-            0x12 => DecodeCircle(reader),
-            0x13 => DecodeLine(reader),
-            0x1B => DecodePoint(reader),
-            0x1C => DecodeFace3d(reader),
-            0x1F or 0x20 => DecodeSolidOrTrace(reader),
-            0x23 => DecodeEllipse(reader),
-            0x28 or 0x29 => DecodeRayOrXLine(reader, info.TypeCode == 0x28 ? DwgEntityKind.Ray : DwgEntityKind.XLine),
-            0x4D => DecodeLwPolyline(reader, year),
+            0x01 => DecodeText(reader, GetStrings(), year),
+            0x11 => WithNoText(DecodeArc(reader)),
+            0x12 => WithNoText(DecodeCircle(reader)),
+            0x13 => WithNoText(DecodeLine(reader)),
+            0x1B => WithNoText(DecodePoint(reader)),
+            0x1C => WithNoText(DecodeFace3d(reader)),
+            0x1F or 0x20 => WithNoText(DecodeSolidOrTrace(reader)),
+            0x23 => WithNoText(DecodeEllipse(reader)),
+            0x28 or 0x29 => WithNoText(DecodeRayOrXLine(reader, info.TypeCode == 0x28 ? DwgEntityKind.Ray : DwgEntityKind.XLine)),
+            0x2C => DecodeMText(reader, GetStrings(), year),
+            0x4D => WithNoText(DecodeLwPolyline(reader, year)),
             _ => null,
         };
 
@@ -134,6 +141,7 @@ internal static class EntityDecoder
             TypeName = info.TypeName,
             Kind = body?.kind ?? DwgEntityKind.Unknown,
             Geometry = body?.geometry,
+            Text = body?.text,
             ColorIndex = colorIndex,
             TrueColorRgb = trueColorRgb,
             LineTypeScale = lineTypeScale,
@@ -144,6 +152,9 @@ internal static class EntityDecoder
             LayerTrueColorRgb = layer?.TrueColorRgb,
         };
     }
+
+    private static (DwgEntityKind kind, double[]? geometry, string? text) WithNoText((DwgEntityKind kind, double[] geometry) item) =>
+        (item.kind, item.geometry, null);
 
     private static ulong? TryReadLayerHandle(
         BitReaderMsb reader,
@@ -241,17 +252,90 @@ internal static class EntityDecoder
         throw new DwgException("Extended data loop exceeded 256 iterations; payload is malformed.");
     }
 
-    private static void SkipText(BitReaderMsb reader, int year)
+    private static (DwgEntityKind, double[], string) DecodeText(BitReaderMsb reader, RecordStringStream strings, int year)
     {
-        int length = (int)reader.ReadPackedShort();
+        byte dataFlags = reader.ReadRawByte();
+        double elevation = (dataFlags & 0x01) == 0 ? reader.ReadRawDouble() : 0.0;
+        double insX = reader.ReadRawDouble();
+        double insY = reader.ReadRawDouble();
+        bool hasAlign = (dataFlags & 0x02) == 0;
+        double alignX = hasAlign ? reader.ReadRawDouble() : insX;
+        double alignY = hasAlign ? reader.ReadRawDouble() : insY;
+
+        _ = ReadExtrusion(reader);
+        _ = ReadThickness(reader);
+        double oblique = (dataFlags & 0x04) == 0 ? reader.ReadRawDouble() : 0.0;
+        double rotation = (dataFlags & 0x08) == 0 ? reader.ReadRawDouble() : 0.0;
+        double height = reader.ReadRawDouble();
+        double widthFactor = (dataFlags & 0x10) == 0 ? reader.ReadRawDouble() : 1.0;
+
+        string text = strings.Read(reader, "TEXT", year);
+
+        if ((dataFlags & 0x20) == 0)
+        {
+            _ = reader.ReadPackedShort(); // generation
+        }
+
+        short horizAlign = (dataFlags & 0x40) == 0 ? (short)reader.ReadPackedShort() : (short)0;
+        short vertAlign = (dataFlags & 0x80) == 0 ? (short)reader.ReadPackedShort() : (short)0;
+
+        // When alignment is specified (neither Left/Baseline nor Aligned/Fit), AutoCAD anchors at alignmentPt.
+        bool useAlign = hasAlign && (horizAlign != 0 || vertAlign != 0) && horizAlign is not (3 or 5);
+        double x = useAlign ? alignX : insX;
+        double y = useAlign ? alignY : insY;
+
+        return (DwgEntityKind.Text, [x, y, elevation, height, rotation, widthFactor, oblique], text);
+    }
+
+    private static (DwgEntityKind, double[], string) DecodeMText(BitReaderMsb reader, RecordStringStream strings, int year)
+    {
+        double x = reader.ReadPackedDouble();
+        double y = reader.ReadPackedDouble();
+        double z = reader.ReadPackedDouble();
+
+        _ = reader.ReadPackedDouble();
+        _ = reader.ReadPackedDouble();
+        _ = reader.ReadPackedDouble(); // 3BD extrusion
+
+        double xAxisX = reader.ReadPackedDouble();
+        double xAxisY = reader.ReadPackedDouble();
+        _ = reader.ReadPackedDouble(); // 3BD XAxisDir
+
+        double rectWidth = reader.ReadPackedDouble();
         if (year >= 2007)
         {
-            reader.SkipBytes(length * 2);
+            _ = reader.ReadPackedDouble(); // RectHeight
         }
-        else
+
+        double textHeight = reader.ReadPackedDouble();
+        uint attachment = reader.ReadPackedShort();
+        _ = reader.ReadPackedShort(); // DrawingDir
+        _ = reader.ReadPackedDouble(); // ExtentsHeight
+        _ = reader.ReadPackedDouble(); // ExtentsWidth
+
+        string text = strings.Read(reader, "MTEXT", year);
+
+        _ = reader.ReadPackedShort(); // LinespacingStyle
+        _ = reader.ReadPackedDouble(); // LinespacingFactor
+        _ = reader.ReadBit(); // Unknown
+        if (year >= 2004)
         {
-            reader.SkipBytes(length);
+            uint bgFlags = reader.ReadPackedInt();
+            if ((bgFlags & 0x01) != 0)
+            {
+                _ = reader.ReadPackedDouble(); // BackgroundScaleFactor
+                _ = reader.ReadPackedShort();
+                _ = reader.ReadPackedInt();
+                _ = reader.ReadRawByte();
+                if ((bgFlags & 0x02) == 0)
+                {
+                    _ = reader.ReadPackedInt();
+                }
+            }
         }
+
+        double rotation = Math.Atan2(xAxisY, xAxisX);
+        return (DwgEntityKind.MText, [x, y, z, textHeight, rotation, rectWidth, attachment], text);
     }
 
     private static double ReadThickness(BitReaderMsb reader) => reader.ReadBit() ? 0.0 : reader.ReadPackedDouble();
