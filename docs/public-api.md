@@ -35,8 +35,9 @@ change in any release and is visible only to the test project through `Internals
 | `DwgFileDepList`, `DwgFileDependency` | External files the drawing refers to (fonts, images, references). |
 | `DwgPreview`, `DwgPreviewImageKind` | The embedded thumbnail and its format (BMP, PNG or WMF). `DwgDocument.PreviewReadError` provides the reason when the thumbnail section could not be read. |
 | `DwgHandleMap`, `DwgHandleMapEntry` | The handle to offset index of the object stream; `Find(handle)` looks up one object. |
-| `DwgObjectInfo`, `DwgHandle` | One record of the object stream: offset, size, type code (`TypeName` names it) and handle. |
-| `DwgEntity`, `DwgEntityKind` | A decoded entity with its handle, type, colour, linetype scale, `IsModelSpace` flag and the `Geometry` decoded for LINE, CIRCLE, ARC and POINT. |
+| `DwgObjectInfo`, `DwgHandle` | One record of the object stream: offset, size, type code (`TypeName` resolves fixed names and `AcDb:Classes` names) and handle. |
+| `DwgClassInfo` | One class definition from `AcDb:Classes` (codes 500+): `ClassNumber`, `AppName`, `CppClassName`, `DxfName`, `ItemClassId`, `IsEntity`, `InstanceCount`. |
+| `DwgEntity`, `DwgEntityKind` | A decoded entity with its handle, type, colour (`ColorIndex` and optional `TrueColorRgb`), linetype scale, `IsModelSpace` flag and decoded `Geometry` for LINE, CIRCLE, ARC, POINT, LWPOLYLINE, ELLIPSE, SOLID/TRACE, 3DFACE, RAY and XLINE. |
 | `DwgDocument.AppInfoHistory` | Decompressed bytes of `AcDb:AppInfoHistory` when available. The record layout is unknown. |
 | `DwgRevHistory` | The save references of `AcDb:RevHistory`: layout version pair and one value per recorded save. |
 | `DwgAuxHeader` | The auxiliary header of `AcDb:AuxHeader`: version pair, save counter, creation and last-update times, next handle. |

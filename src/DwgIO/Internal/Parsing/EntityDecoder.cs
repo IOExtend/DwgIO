@@ -5,37 +5,31 @@ namespace DwgIO.Internal.Parsing;
 
 /// <summary>
 /// Decodes entity records: the common entity preamble followed by the
-/// type-specific body. This milestone decodes geometry for LINE, CIRCLE, ARC and POINT;
+/// type-specific body for LINE, CIRCLE, ARC, POINT, LWPOLYLINE, ELLIPSE, SOLID, TRACE, 3DFACE, RAY and XLINE;
 /// other entity codes are reported by name only.
 /// </summary>
 internal static class EntityDecoder
 {
-    /// <summary>
-    /// Name for a fixed type code, via <see cref="DwgObjectTypes.Name"/>.
-    /// </summary>
+    private const int MaxPolylineVertices = 1_000_000;
+
+    /// <summary>Name for a fixed type code, via <see cref="DwgObjectTypes.Name"/>.</summary>
     public static string TypeName(ushort typeCode) => DwgObjectTypes.Name(typeCode);
 
-    /// <summary>
-    /// Tells whether a record of this code is a drawable entity; see <see cref="DwgObjectTypes.IsEntity"/>.
-    /// </summary>
+    /// <summary>Tells whether a record of this code is a drawable entity; see <see cref="DwgObjectTypes.IsEntity"/>.</summary>
     public static bool IsEntityCode(ushort typeCode) => DwgObjectTypes.IsEntity(typeCode);
 
     /// <summary>
     /// Decodes an entity from the record payload (starting right after the size prefix).
-    /// Returns null when the type has no geometry decoder yet or the record is not an entity.
+    /// Returns null when the record is not an entity.
     /// </summary>
-    public static DwgEntity? Decode(DwgObjectInfo info, byte[] stream, int year)
+    public static DwgEntity? Decode(DwgObjectInfo info, byte[] stream, int year, bool forceEntity = false)
     {
-        if (!IsEntityCode(info.TypeCode))
+        if (!forceEntity && !IsEntityCode(info.TypeCode))
         {
             return null;
         }
 
         var reader = new BitReaderMsb(stream[info.BitsStart..(info.BitsStart + info.BitsLength)]);
-        // -- Record header re-read ---------------------------------------------
-        // The payload layout is [handle-stream size in bits (R2010+)][type][handle][common data…];
-        // the inventory walk already consumed these fields for its own fields, so the body
-        // decoder re-reads them to position itself at the common entity data.
         if (year >= 2010)
         {
             reader.ReadVarUInt();
@@ -44,11 +38,9 @@ internal static class EntityDecoder
         reader.ReadObjectType(year >= 2010);
         reader.ReadHandle();
 
-        // -- Common entity data ------------------------------------------------
         SkipExtendedData(reader);
         if (reader.ReadBit())
         {
-            // graphics preview block: raw 32-bit size up to R2007, packed 64-bit size from R2010
             ulong graphicsSize = year >= 2010 ? reader.ReadPackedLong() : reader.ReadRawUInt32();
             if (graphicsSize > 64 * 1024 * 1024)
             {
@@ -59,7 +51,7 @@ internal static class EntityDecoder
         }
 
         bool isModelSpace = reader.ReadTwoBits() == 2;
-        reader.ReadPackedInt(); // reactor count: back-reference handles consumed from the tail later
+        reader.ReadPackedInt(); // reactor count
         reader.ReadBit(); // no extension dictionary flag (R2004+)
         if (year >= 2013)
         {
@@ -67,14 +59,12 @@ internal static class EntityDecoder
         }
 
         uint colorValue = reader.ReadPackedShort();
-        // The colour index takes the low 9 bits (0 BYBLOCK, 1-255 indexed, 256 BYLAYER); the upper byte holds
-        // the flag bits, whose bit 0 doubles as the "index 256" bit of a discrete colour (see libredwg's
-        // common_entity_data.spec, which keeps the same flag = raw >> 8 split).
         int colorIndex = (int)(colorValue & 0x1FF);
         uint colorFlags = colorValue >> 8;
+        uint? trueColorRgb = null;
         if ((colorFlags & 0x40) == 0 && (colorFlags & 0x80) != 0)
         {
-            reader.ReadPackedInt(); // true-colour RGB
+            trueColorRgb = reader.ReadPackedInt() & 0x00FFFFFF;
         }
 
         if ((colorFlags & 0x20) != 0)
@@ -107,13 +97,17 @@ internal static class EntityDecoder
         reader.ReadPackedShort(); // invisibility
         reader.ReadRawByte(); // lineweight (R2000+)
 
-        // -- Type-specific body ------------------------------------------------
         (DwgEntityKind kind, double[]? geometry)? body = info.TypeCode switch
         {
-            0x13 => DecodeLine(reader),
-            0x12 => DecodeCircle(reader),
             0x11 => DecodeArc(reader),
+            0x12 => DecodeCircle(reader),
+            0x13 => DecodeLine(reader),
             0x1B => DecodePoint(reader),
+            0x1C => DecodeFace3d(reader),
+            0x1F or 0x20 => DecodeSolidOrTrace(reader),
+            0x23 => DecodeEllipse(reader),
+            0x28 or 0x29 => DecodeRayOrXLine(reader, info.TypeCode == 0x28 ? DwgEntityKind.Ray : DwgEntityKind.XLine),
+            0x4D => DecodeLwPolyline(reader, year),
             _ => null,
         };
 
@@ -121,10 +115,11 @@ internal static class EntityDecoder
         {
             Handle = info.Handle,
             TypeCode = info.TypeCode,
-            TypeName = TypeName(info.TypeCode),
+            TypeName = info.TypeName,
             Kind = body?.kind ?? DwgEntityKind.Unknown,
             Geometry = body?.geometry,
             ColorIndex = colorIndex,
+            TrueColorRgb = trueColorRgb,
             LineTypeScale = lineTypeScale,
             IsModelSpace = isModelSpace,
         };
@@ -140,7 +135,7 @@ internal static class EntityDecoder
                 return;
             }
 
-            reader.ReadHandle(); // appid
+            reader.ReadHandle();
             for (uint j = 0; j < size; j++)
             {
                 reader.ReadRawByte();
@@ -152,8 +147,6 @@ internal static class EntityDecoder
 
     private static void SkipText(BitReaderMsb reader, int year)
     {
-        // Text value: packed 16-bit length; R2007+ counts UTF-16 characters, earlier releases count
-        // codepage bytes.
         int length = (int)reader.ReadPackedShort();
         if (year >= 2007)
         {
@@ -171,7 +164,7 @@ internal static class EntityDecoder
     {
         if (reader.ReadBit())
         {
-            return [0.0, 0.0, 1.0]; // default extrusion
+            return [0.0, 0.0, 1.0];
         }
 
         return [reader.ReadPackedDouble(), reader.ReadPackedDouble(), reader.ReadPackedDouble()];
@@ -179,8 +172,6 @@ internal static class EntityDecoder
 
     private static (DwgEntityKind, double[]) DecodeLine(BitReaderMsb reader)
     {
-        // R2000+: z-is-zero flag, start coordinates as raw doubles, end coordinates relative
-        // to them, thickness, extrusion.
         bool zIsZero = reader.ReadBit();
         double x1 = reader.ReadRawDouble();
         double x2 = reader.ReadDoubleWithDefault(x1);
@@ -230,7 +221,148 @@ internal static class EntityDecoder
         double z = reader.ReadPackedDouble();
         ReadThickness(reader);
         ReadExtrusion(reader);
-        reader.ReadPackedDouble(); // x-axis angle
+        reader.ReadPackedDouble();
         return (DwgEntityKind.Point, [x, y, z]);
+    }
+
+    private static (DwgEntityKind, double[]) DecodeEllipse(BitReaderMsb reader)
+    {
+        double cx = reader.ReadPackedDouble();
+        double cy = reader.ReadPackedDouble();
+        double cz = reader.ReadPackedDouble();
+        double mx = reader.ReadPackedDouble();
+        double my = reader.ReadPackedDouble();
+        double mz = reader.ReadPackedDouble();
+        _ = reader.ReadPackedDouble();
+        _ = reader.ReadPackedDouble();
+        _ = reader.ReadPackedDouble(); // 3BD extrusion
+        double ratio = reader.ReadPackedDouble();
+        double startAngle = reader.ReadPackedDouble();
+        double endAngle = reader.ReadPackedDouble();
+        return (DwgEntityKind.Ellipse, [cx, cy, cz, mx, my, mz, ratio, startAngle, endAngle]);
+    }
+
+    private static (DwgEntityKind, double[]) DecodeRayOrXLine(BitReaderMsb reader, DwgEntityKind kind)
+    {
+        double x = reader.ReadPackedDouble();
+        double y = reader.ReadPackedDouble();
+        double z = reader.ReadPackedDouble();
+        double dx = reader.ReadPackedDouble();
+        double dy = reader.ReadPackedDouble();
+        double dz = reader.ReadPackedDouble();
+        return (kind, [x, y, z, dx, dy, dz]);
+    }
+
+    private static (DwgEntityKind, double[]) DecodeSolidOrTrace(BitReaderMsb reader)
+    {
+        ReadThickness(reader);
+        double elevation = reader.ReadPackedDouble();
+        double x1 = reader.ReadRawDouble();
+        double y1 = reader.ReadRawDouble();
+        double x2 = reader.ReadRawDouble();
+        double y2 = reader.ReadRawDouble();
+        double x3 = reader.ReadRawDouble();
+        double y3 = reader.ReadRawDouble();
+        double x4 = reader.ReadRawDouble();
+        double y4 = reader.ReadRawDouble();
+        ReadExtrusion(reader);
+        return (DwgEntityKind.Solid, [x1, y1, elevation, x2, y2, elevation, x3, y3, elevation, x4, y4, elevation]);
+    }
+
+    private static (DwgEntityKind, double[]) DecodeFace3d(BitReaderMsb reader)
+    {
+        bool hasNoFlags = reader.ReadBit();
+        bool zIsZero = reader.ReadBit();
+        double x1 = reader.ReadRawDouble();
+        double y1 = reader.ReadRawDouble();
+        double z1 = zIsZero ? 0.0 : reader.ReadRawDouble();
+        double x2 = reader.ReadDoubleWithDefault(x1);
+        double y2 = reader.ReadDoubleWithDefault(y1);
+        double z2 = zIsZero ? 0.0 : reader.ReadDoubleWithDefault(z1);
+        double x3 = reader.ReadDoubleWithDefault(x2);
+        double y3 = reader.ReadDoubleWithDefault(y2);
+        double z3 = zIsZero ? 0.0 : reader.ReadDoubleWithDefault(z2);
+        double x4 = reader.ReadDoubleWithDefault(x3);
+        double y4 = reader.ReadDoubleWithDefault(y3);
+        double z4 = zIsZero ? 0.0 : reader.ReadDoubleWithDefault(z3);
+        if (!hasNoFlags)
+        {
+            reader.ReadPackedShort(); // invisible edge flags
+        }
+
+        return (DwgEntityKind.Face3d, [x1, y1, z1, x2, y2, z2, x3, y3, z3, x4, y4, z4]);
+    }
+
+    private static (DwgEntityKind, double[]) DecodeLwPolyline(BitReaderMsb reader, int year)
+    {
+        uint flags = reader.ReadPackedShort();
+        if ((flags & 0x04) != 0)
+        {
+            reader.ReadPackedDouble(); // constant width
+        }
+
+        double elevation = (flags & 0x08) != 0 ? reader.ReadPackedDouble() : 0.0;
+        if ((flags & 0x02) != 0)
+        {
+            reader.ReadPackedDouble(); // thickness
+        }
+
+        if ((flags & 0x01) != 0)
+        {
+            reader.ReadPackedDouble();
+            reader.ReadPackedDouble();
+            reader.ReadPackedDouble(); // extrusion
+        }
+
+        uint pointCount = reader.ReadPackedInt();
+        uint bulgeCount = (flags & 0x10) != 0 ? reader.ReadPackedInt() : 0;
+        uint vertexIdCount = (flags & 0x400) != 0 && year >= 2010 ? reader.ReadPackedInt() : 0;
+        uint widthCount = (flags & 0x20) != 0 ? reader.ReadPackedInt() : 0;
+
+        if (pointCount > MaxPolylineVertices || bulgeCount > MaxPolylineVertices ||
+            vertexIdCount > MaxPolylineVertices || widthCount > MaxPolylineVertices)
+        {
+            throw new DwgException($"LWPOLYLINE vertex count ({pointCount}) exceeds safety cap.");
+        }
+
+        var xs = new double[pointCount];
+        var ys = new double[pointCount];
+        for (int i = 0; i < (int)pointCount; i++)
+        {
+            if (i == 0)
+            {
+                xs[0] = reader.ReadRawDouble();
+                ys[0] = reader.ReadRawDouble();
+            }
+            else
+            {
+                xs[i] = reader.ReadDoubleWithDefault(xs[i - 1]);
+                ys[i] = reader.ReadDoubleWithDefault(ys[i - 1]);
+            }
+        }
+
+        var bulges = new double[pointCount];
+        for (int i = 0; i < (int)bulgeCount; i++)
+        {
+            double bulge = reader.ReadPackedDouble();
+            if (i < bulges.Length)
+            {
+                bulges[i] = bulge;
+            }
+        }
+
+        bool isClosed = (flags & 0x200) != 0;
+        var payload = new double[2 + (int)pointCount * 3];
+        payload[0] = isClosed ? 1.0 : 0.0;
+        payload[1] = elevation;
+        for (int i = 0; i < (int)pointCount; i++)
+        {
+            int offset = 2 + i * 3;
+            payload[offset] = xs[i];
+            payload[offset + 1] = ys[i];
+            payload[offset + 2] = bulges[i];
+        }
+
+        return (DwgEntityKind.Polyline, payload);
     }
 }

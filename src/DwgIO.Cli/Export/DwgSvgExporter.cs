@@ -79,7 +79,7 @@ public static class DwgSvgExporter
 
         foreach (var shape in shapes)
         {
-            string stroke = ColourOf(shape.ColorIndex);
+            string stroke = ColourOf(shape.ColorIndex, shape.TrueColorRgb);
             switch (shape)
             {
                 case SvgLine line:
@@ -109,6 +109,17 @@ public static class DwgSvgExporter
                     writer.WriteAttributeString("stroke", stroke);
                     writer.WriteEndElement();
                     break;
+                case SvgPath path:
+                    writer.WriteStartElement("path");
+                    writer.WriteAttributeString("d", path.Data);
+                    if (path.Fill)
+                    {
+                        writer.WriteAttributeString("fill", stroke);
+                    }
+
+                    writer.WriteAttributeString("stroke", stroke);
+                    writer.WriteEndElement();
+                    break;
                 case SvgPoint point:
                     writer.WriteStartElement("circle");
                     writer.WriteAttributeString("cx", Num(point.X));
@@ -126,16 +137,22 @@ public static class DwgSvgExporter
         writer.WriteEndDocument();
     }
 
-    private abstract record SvgShape(int ColorIndex);
+    private abstract record SvgShape(int ColorIndex, uint? TrueColorRgb);
 
-    private sealed record SvgLine(double X1, double Y1, double X2, double Y2, int ColorIndex) : SvgShape(ColorIndex);
+    private sealed record SvgLine(double X1, double Y1, double X2, double Y2, int ColorIndex, uint? TrueColorRgb)
+        : SvgShape(ColorIndex, TrueColorRgb);
 
-    private sealed record SvgCircle(double Cx, double Cy, double Radius, int ColorIndex) : SvgShape(ColorIndex);
+    private sealed record SvgCircle(double Cx, double Cy, double Radius, int ColorIndex, uint? TrueColorRgb)
+        : SvgShape(ColorIndex, TrueColorRgb);
 
-    private sealed record SvgArc(double Cx, double Cy, double Radius, double Start, double Span, int ColorIndex)
-        : SvgShape(ColorIndex);
+    private sealed record SvgArc(double Cx, double Cy, double Radius, double Start, double Span, int ColorIndex, uint? TrueColorRgb)
+        : SvgShape(ColorIndex, TrueColorRgb);
 
-    private sealed record SvgPoint(double X, double Y, int ColorIndex) : SvgShape(ColorIndex);
+    private sealed record SvgPoint(double X, double Y, int ColorIndex, uint? TrueColorRgb)
+        : SvgShape(ColorIndex, TrueColorRgb);
+
+    private sealed record SvgPath(string Data, IReadOnlyList<(double X, double Y)> BoundsPoints, bool Fill, int ColorIndex, uint? TrueColorRgb)
+        : SvgShape(ColorIndex, TrueColorRgb);
 
     private static List<SvgShape> Collect(DwgDocument document, DwgSvgOptions options)
     {
@@ -153,7 +170,7 @@ public static class DwgSvgExporter
                 case (DwgEntityKind.Line, [var x1, var y1, _, var x2, var y2, _]):
                     if (IsUsable(x1 * scale, y1 * scale, x2 * scale, y2 * scale))
                     {
-                        shapes.Add(new SvgLine(x1 * scale, -y1 * scale, x2 * scale, -y2 * scale, entity.ColorIndex));
+                        shapes.Add(new SvgLine(x1 * scale, -y1 * scale, x2 * scale, -y2 * scale, entity.ColorIndex, entity.TrueColorRgb));
                     }
                     else
                     {
@@ -164,7 +181,7 @@ public static class DwgSvgExporter
                 case (DwgEntityKind.Circle, [var cx, var cy, _, var r]):
                     if (IsUsable((Math.Abs(cx) + r) * scale, (Math.Abs(cy) + r) * scale) && r > 0)
                     {
-                        shapes.Add(new SvgCircle(cx * scale, -cy * scale, r * scale, entity.ColorIndex));
+                        shapes.Add(new SvgCircle(cx * scale, -cy * scale, r * scale, entity.ColorIndex, entity.TrueColorRgb));
                     }
                     else
                     {
@@ -177,8 +194,8 @@ public static class DwgSvgExporter
                     {
                         var (arcStart, span) = ArcAngles.Normalize(start, end);
                         shapes.Add(span == Math.Tau
-                            ? new SvgCircle(cx * scale, -cy * scale, r * scale, entity.ColorIndex)
-                            : new SvgArc(cx * scale, -cy * scale, r * scale, arcStart, span, entity.ColorIndex));
+                            ? new SvgCircle(cx * scale, -cy * scale, r * scale, entity.ColorIndex, entity.TrueColorRgb)
+                            : new SvgArc(cx * scale, -cy * scale, r * scale, arcStart, span, entity.ColorIndex, entity.TrueColorRgb));
                     }
                     else
                     {
@@ -189,7 +206,40 @@ public static class DwgSvgExporter
                 case (DwgEntityKind.Point, [var x, var y, _]):
                     if (IsUsable(x * scale, y * scale))
                     {
-                        shapes.Add(new SvgPoint(x * scale, -y * scale, entity.ColorIndex));
+                        shapes.Add(new SvgPoint(x * scale, -y * scale, entity.ColorIndex, entity.TrueColorRgb));
+                    }
+                    else
+                    {
+                        Skip(options.ReportDiagnostic, entity, "non-finite coordinates");
+                    }
+
+                    break;
+                case (DwgEntityKind.Polyline, { Length: >= 5 } g):
+                    if (TryBuildPolyline(g, scale, entity, out var poly))
+                    {
+                        shapes.Add(poly);
+                    }
+                    else
+                    {
+                        Skip(options.ReportDiagnostic, entity, "non-finite or insufficient vertices");
+                    }
+
+                    break;
+                case (DwgEntityKind.Ellipse, [var cx, var cy, _, var mx, var my, _, var ratio, var start, var end]):
+                    if (TryBuildEllipse(cx, cy, mx, my, ratio, start, end, scale, entity, out var ellipse))
+                    {
+                        shapes.Add(ellipse);
+                    }
+                    else
+                    {
+                        Skip(options.ReportDiagnostic, entity, "non-finite or invalid ellipse");
+                    }
+
+                    break;
+                case (DwgEntityKind.Solid or DwgEntityKind.Face3d, { Length: 12 } g):
+                    if (TryBuildQuad(g, scale, entity, out var quad))
+                    {
+                        shapes.Add(quad);
                     }
                     else
                     {
@@ -201,6 +251,114 @@ public static class DwgSvgExporter
         }
 
         return shapes;
+    }
+
+    private static bool TryBuildPolyline(double[] g, double scale, DwgEntity entity, out SvgPath path)
+    {
+        int count = (g.Length - 2) / 3;
+        if (count < 2 || !IsUsable(g))
+        {
+            path = null!;
+            return false;
+        }
+
+        bool closed = g[0] != 0.0;
+        var sb = new System.Text.StringBuilder();
+        var bounds = new List<(double X, double Y)>(count);
+        double x0 = g[2] * scale;
+        double y0 = -g[3] * scale;
+        sb.Append(FormattableString.Invariant($"M {Num(x0)} {Num(y0)}"));
+        bounds.Add((x0, y0));
+
+        int segments = closed ? count : count - 1;
+        for (int i = 0; i < segments; i++)
+        {
+            int next = (i + 1) % count;
+            double x1 = g[2 + i * 3] * scale;
+            double y1 = -g[2 + i * 3 + 1] * scale;
+            double bulge = g[2 + i * 3 + 2];
+            double x2 = g[2 + next * 3] * scale;
+            double y2 = -g[2 + next * 3 + 1] * scale;
+            bounds.Add((x2, y2));
+
+            if (Math.Abs(bulge) < 1e-12)
+            {
+                sb.Append(FormattableString.Invariant($" L {Num(x2)} {Num(y2)}"));
+            }
+            else
+            {
+                double chord = double.Hypot(x2 - x1, y2 - y1);
+                double r = chord * (1.0 + bulge * bulge) / (4.0 * Math.Abs(bulge));
+                int largeArc = Math.Abs(bulge) > 1.0 ? 1 : 0;
+                // In SVG y-down space, positive world bulge (CCW) sweeps with flag 0, negative with flag 1.
+                int sweep = bulge > 0 ? 0 : 1;
+                sb.Append(FormattableString.Invariant($" A {Num(r)} {Num(r)} 0 {largeArc} {sweep} {Num(x2)} {Num(y2)}"));
+            }
+        }
+
+        if (closed)
+        {
+            sb.Append(" Z");
+        }
+
+        path = new SvgPath(sb.ToString(), bounds, Fill: false, entity.ColorIndex, entity.TrueColorRgb);
+        return true;
+    }
+
+    private static bool TryBuildEllipse(
+        double cx, double cy, double mx, double my, double ratio, double startRaw, double endRaw,
+        double scale, DwgEntity entity, out SvgPath path)
+    {
+        if (!IsUsable(cx, cy, mx, my, ratio, startRaw, endRaw) || ratio <= 0)
+        {
+            path = null!;
+            return false;
+        }
+
+        double scx = cx * scale, scy = -cy * scale;
+        double smx = mx * scale, smy = -my * scale;
+        double snx = -my * ratio * scale, sny = -(mx * ratio * scale);
+        var (start, span) = ArcAngles.Normalize(startRaw, endRaw);
+        bool closed = span >= Math.Tau - 1e-9;
+        int steps = Math.Clamp((int)Math.Ceiling(span / (5.0 * Math.PI / 180.0)), 16, 256);
+        var sb = new System.Text.StringBuilder();
+        var bounds = new List<(double X, double Y)>(steps + 1);
+        for (int i = 0; i <= steps; i++)
+        {
+            double angle = start + span * i / steps;
+            double px = scx + smx * Math.Cos(angle) + snx * Math.Sin(angle);
+            double py = scy + smy * Math.Cos(angle) + sny * Math.Sin(angle);
+            bounds.Add((px, py));
+            sb.Append(i == 0
+                ? FormattableString.Invariant($"M {Num(px)} {Num(py)}")
+                : FormattableString.Invariant($" L {Num(px)} {Num(py)}"));
+        }
+
+        if (closed)
+        {
+            sb.Append(" Z");
+        }
+
+        path = new SvgPath(sb.ToString(), bounds, Fill: false, entity.ColorIndex, entity.TrueColorRgb);
+        return true;
+    }
+
+    private static bool TryBuildQuad(double[] g, double scale, DwgEntity entity, out SvgPath path)
+    {
+        if (!IsUsable(g))
+        {
+            path = null!;
+            return false;
+        }
+
+        bool bowtie = entity.Kind == DwgEntityKind.Solid;
+        (double x0, double y0) = (g[0] * scale, -g[1] * scale);
+        (double x1, double y1) = (g[3] * scale, -g[4] * scale);
+        (double x2, double y2) = bowtie ? (g[9] * scale, -g[10] * scale) : (g[6] * scale, -g[7] * scale);
+        (double x3, double y3) = bowtie ? (g[6] * scale, -g[7] * scale) : (g[9] * scale, -g[10] * scale);
+        string data = FormattableString.Invariant($"M {Num(x0)} {Num(y0)} L {Num(x1)} {Num(y1)} L {Num(x2)} {Num(y2)} L {Num(x3)} {Num(y3)} Z");
+        path = new SvgPath(data, [(x0, y0), (x1, y1), (x2, y2), (x3, y3)], Fill: entity.Kind == DwgEntityKind.Solid, entity.ColorIndex, entity.TrueColorRgb);
+        return true;
     }
 
     private static void Skip(Action<string>? reportDiagnostic, DwgEntity entity, string reason) =>
@@ -246,6 +404,13 @@ public static class DwgSvgExporter
                     }
 
                     break;
+                case SvgPath path:
+                    foreach ((double px, double py) in path.BoundsPoints)
+                    {
+                        Expand(px, py);
+                    }
+
+                    break;
                 case SvgPoint point:
                     Expand(point.X, point.Y);
                     break;
@@ -268,8 +433,13 @@ public static class DwgSvgExporter
         }
     }
 
-    private static string ColourOf(int colorIndex)
+    private static string ColourOf(int colorIndex, uint? trueColorRgb)
     {
+        if (trueColorRgb is { } rgb)
+        {
+            return FormattableString.Invariant($"#{rgb:X6}");
+        }
+
         int resolved = colorIndex is > 0 and < 256 ? colorIndex : 7;
         if (resolved == 7)
         {

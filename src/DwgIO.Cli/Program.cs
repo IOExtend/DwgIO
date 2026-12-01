@@ -194,6 +194,11 @@ internal static class Program
             }
         }
 
+        if (doc.Classes.Count > 0)
+        {
+            output.WriteLine($"Classes: {Count(doc.Classes.Count)}");
+        }
+
         if (doc.Objects.Count > 0)
         {
             output.WriteLine($"Objects: {Count(doc.Objects.Count)}  (handle map: {Count(doc.HandleMap?.Count ?? 0)})");
@@ -720,6 +725,11 @@ internal static class Program
                 }
 
                 writer.WriteNumber("colorIndex", entity.ColorIndex);
+                if (entity.TrueColorRgb is { } trueColor)
+                {
+                    writer.WriteString("trueColorRgb", $"#{trueColor:X6}");
+                }
+
                 writer.WriteEndObject();
             }
 

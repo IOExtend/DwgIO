@@ -1,0 +1,320 @@
+using System.Text;
+using System.Text.Json;
+using DwgIO.Export;
+using DwgIO.Internal.Container;
+using DwgIO.Internal.Parsing;
+using DwgIO.Model;
+using DwgIO.Scene;
+using IOScene;
+using Xunit;
+using Vector3d = IOScene.Vector3d;
+
+namespace DwgIO.Tests;
+
+public class ClassesAndEntitiesTests : IDisposable
+{
+    private readonly string _directory = Path.Combine(Path.GetTempPath(), "dwgio-cls-" + Guid.NewGuid().ToString("N"));
+
+    public ClassesAndEntitiesTests()
+    {
+        Directory.CreateDirectory(_directory);
+    }
+
+    public void Dispose()
+    {
+        GC.SuppressFinalize(this);
+        try
+        {
+            Directory.Delete(_directory, recursive: true);
+        }
+        catch (DirectoryNotFoundException)
+        {
+        }
+    }
+
+    [Theory]
+    [InlineData("primitives-ac1024.dwg")]
+    [InlineData("primitives-ac1027.dwg")]
+    [InlineData("primitives-ac1032.dwg")]
+    public void PublicDrawings_ParseClassesAndResolveObjectNames(string fileName)
+    {
+        var doc = DwgDocument.Open(TestFiles.PublicDrawing(fileName));
+
+        Assert.Equal(6, doc.Classes.Count);
+        Assert.Equal("SCALE", doc.Classes[0].DxfName);
+        Assert.Equal("AcDbScale", doc.Classes[0].CppClassName);
+        Assert.Equal("ObjectDBX Classes", doc.Classes[0].AppName);
+        Assert.Equal(500, doc.Classes[0].ClassNumber);
+        Assert.False(doc.Classes[0].IsEntity);
+
+        Assert.Contains(doc.Classes, c => c.ClassNumber == 503 && c.DxfName == "DICTIONARYVAR");
+        Assert.Contains(doc.Classes, c => c.ClassNumber == 504 && c.DxfName == "MATERIAL");
+        Assert.Contains(doc.Classes, c => c.ClassNumber == 505 && c.DxfName == "LAYOUT");
+
+        // Objects with codes >= 500 resolve through the class table.
+        Assert.Contains(doc.Objects, o => o.TypeCode == 500 && o.TypeName == "SCALE");
+        Assert.DoesNotContain(doc.Objects, o => o.TypeName.StartsWith("Class_", StringComparison.Ordinal));
+
+        using var jsonDoc = JsonDocument.Parse(doc.ToJson());
+        Assert.Equal(6, jsonDoc.RootElement.GetProperty("classes").GetArrayLength());
+        Assert.True(jsonDoc.RootElement.GetProperty("objects").GetProperty("byTypeName").TryGetProperty("SCALE", out _));
+    }
+
+    [Fact]
+    public void ClassesParser_RejectsMissingSentinelAndTruncatedPayload()
+    {
+        Assert.Throws<DwgException>(() => ClassesParser.Parse(new byte[10], 2018, 30));
+        Assert.Throws<DwgException>(() => ClassesParser.Parse(new byte[32], 2018, 30));
+    }
+
+    [Fact]
+    public void EntityDecoder_DecodesTrueColorAndLwPolylineWithBulge()
+    {
+        var stream = BuildStream(0x4D, w =>
+        {
+            w.WriteTwoBits(0);     // flags: full 16-bit LE
+            w.WriteRawByte(0x18);  // 0x218 = closed (0x200) | bulges (0x10) | elevation (0x08)
+            w.WriteRawByte(0x02);
+            WritePackedDouble(w, 2.5); // elevation
+            WritePackedInt(w, 3);      // 3 vertices
+            WritePackedInt(w, 1);      // 1 bulge
+            w.WriteRawDouble(0.0);
+            w.WriteRawDouble(0.0);
+            WriteNewDouble(w, 10.0);
+            WriteNewDouble(w, 0.0);
+            WriteNewDouble(w, 10.0);
+            WriteNewDouble(w, 10.0);
+            WritePackedDouble(w, 1.0); // semicircle bulge on segment 0 -> 1
+        }, colorValue: 0x8007); // 0x80 true-color flag
+
+        var objects = ObjectStreamWalker.Walk(stream, r2010Plus: true);
+        var info = Assert.Single(objects);
+        var entity = EntityDecoder.Decode(info, stream, 2018);
+
+        Assert.NotNull(entity);
+        Assert.Equal(DwgEntityKind.Polyline, entity.Kind);
+        Assert.Equal(0x00123456u, entity.TrueColorRgb);
+        Assert.NotNull(entity.Geometry);
+        Assert.Equal(11, entity.Geometry.Length);
+        Assert.Equal(1.0, entity.Geometry[0]); // closed
+        Assert.Equal(2.5, entity.Geometry[1]); // elevation
+        Assert.Equal(0.0, entity.Geometry[2]);
+        Assert.Equal(0.0, entity.Geometry[3]);
+        Assert.Equal(1.0, entity.Geometry[4]); // bulge 0
+        Assert.Equal(10.0, entity.Geometry[5]);
+        Assert.Equal(0.0, entity.Geometry[6]);
+        Assert.Equal(10.0, entity.Geometry[8]);
+        Assert.Equal(10.0, entity.Geometry[9]);
+    }
+
+    [Fact]
+    public void EntityDecoder_DecodesEllipseSolidFace3dAndRay()
+    {
+        byte[] ellipseStream = BuildStream(0x23, w =>
+        {
+            WritePackedDouble(w, 1.0); WritePackedDouble(w, 2.0); WritePackedDouble(w, 0.0); // center
+            WritePackedDouble(w, 5.0); WritePackedDouble(w, 0.0); WritePackedDouble(w, 0.0); // major axis
+            WritePackedDouble(w, 0.0); WritePackedDouble(w, 0.0); WritePackedDouble(w, 1.0); // extrusion
+            WritePackedDouble(w, 0.5);                                                       // ratio
+            WritePackedDouble(w, 0.0);
+            WritePackedDouble(w, Math.PI);
+        });
+        var ellipse = EntityDecoder.Decode(Assert.Single(ObjectStreamWalker.Walk(ellipseStream, true)), ellipseStream, 2018)!;
+        Assert.Equal(DwgEntityKind.Ellipse, ellipse.Kind);
+        Assert.Equal([1.0, 2.0, 0.0, 5.0, 0.0, 0.0, 0.5, 0.0, Math.PI], ellipse.Geometry!);
+
+        byte[] solidStream = BuildStream(0x1F, w =>
+        {
+            w.WriteBit(true);          // thickness 0
+            WritePackedDouble(w, 3.0); // elevation
+            w.WriteRawDouble(0.0); w.WriteRawDouble(0.0);
+            w.WriteRawDouble(4.0); w.WriteRawDouble(0.0);
+            w.WriteRawDouble(0.0); w.WriteRawDouble(2.0);
+            w.WriteRawDouble(4.0); w.WriteRawDouble(2.0);
+            w.WriteBit(true);          // default extrusion
+        });
+        var solid = EntityDecoder.Decode(Assert.Single(ObjectStreamWalker.Walk(solidStream, true)), solidStream, 2018)!;
+        Assert.Equal(DwgEntityKind.Solid, solid.Kind);
+        Assert.Equal(12, solid.Geometry!.Length);
+        Assert.Equal(3.0, solid.Geometry[2]);
+
+        byte[] faceStream = BuildStream(0x1C, w =>
+        {
+            w.WriteBit(true); // hasNoFlags
+            w.WriteBit(true); // zIsZero
+            w.WriteRawDouble(0.0); w.WriteRawDouble(0.0);
+            WriteNewDouble(w, 1.0); WriteNewDouble(w, 0.0);
+            WriteNewDouble(w, 1.0); WriteNewDouble(w, 1.0);
+            WriteNewDouble(w, 0.0); WriteNewDouble(w, 1.0);
+        });
+        var face = EntityDecoder.Decode(Assert.Single(ObjectStreamWalker.Walk(faceStream, true)), faceStream, 2018)!;
+        Assert.Equal(DwgEntityKind.Face3d, face.Kind);
+        Assert.Equal([0, 0, 0, 1, 0, 0, 1, 1, 0, 0, 1, 0], face.Geometry!);
+
+        byte[] rayStream = BuildStream(0x28, w =>
+        {
+            WritePackedDouble(w, 2.0); WritePackedDouble(w, 3.0); WritePackedDouble(w, 0.0);
+            WritePackedDouble(w, 1.0); WritePackedDouble(w, 0.0); WritePackedDouble(w, 0.0);
+        });
+        var ray = EntityDecoder.Decode(Assert.Single(ObjectStreamWalker.Walk(rayStream, true)), rayStream, 2018)!;
+        Assert.Equal(DwgEntityKind.Ray, ray.Kind);
+        Assert.Equal([2.0, 3.0, 0.0, 1.0, 0.0, 0.0], ray.Geometry!);
+    }
+
+    [Fact]
+    public void SceneSvgAndViewer_RenderPolylineEllipseSolidAndTrueColor()
+    {
+        var doc = new DwgDocument(
+            "entities.dwg",
+            new DwgFileHeader
+            {
+                Version = new DwgVersionInfo
+                {
+                    Magic = "AC1032",
+                    Release = "R2018",
+                    Family = DwgContainerFamily.R2004Family,
+                    Year = 2018,
+                },
+                MaintenanceVersion = 0,
+                PreviewOffset = 0,
+                Codepage = 30,
+            },
+            [
+                new DwgEntity
+                {
+                    Handle = 0x10,
+                    TypeCode = 0x4D,
+                    TypeName = "LWPOLYLINE",
+                    Kind = DwgEntityKind.Polyline,
+                    Geometry = [1.0, 0.0, 0.0, 0.0, 1.0, 10.0, 0.0, 0.0, 10.0, 10.0, 0.0],
+                    ColorIndex = 256,
+                    TrueColorRgb = 0x112233u,
+                },
+                new DwgEntity
+                {
+                    Handle = 0x11,
+                    TypeCode = 0x23,
+                    TypeName = "ELLIPSE",
+                    Kind = DwgEntityKind.Ellipse,
+                    Geometry = [5.0, 5.0, 0.0, 4.0, 0.0, 0.0, 0.5, 0.0, Math.Tau],
+                    ColorIndex = 3,
+                },
+                new DwgEntity
+                {
+                    Handle = 0x12,
+                    TypeCode = 0x1F,
+                    TypeName = "SOLID",
+                    Kind = DwgEntityKind.Solid,
+                    Geometry = [0, 0, 0, 2, 0, 0, 0, 2, 0, 2, 2, 0],
+                    ColorIndex = 1,
+                },
+            ]);
+
+        // IOScene
+        var sceneResult = DwgSceneReader.Read(doc, new DwgSceneOptions { ModelKey = "entities" });
+        Assert.Equal(3, sceneResult.ElementsWithGeometry);
+        Assert.DoesNotContain(sceneResult.Document.Validate(), d => d.Severity == SceneSeverity.Error);
+        Assert.Equal(new RgbaColor(0x11, 0x22, 0x33), sceneResult.Document.Instances[0].Color);
+        Assert.Equal(SceneTopology.Lines, sceneResult.Document.Geometries[0].Topology);
+        Assert.True(sceneResult.Document.Geometries[0].Vertices.Count > 10); // bulge tessellated
+        Assert.Equal(SceneTopology.Lines, sceneResult.Document.Geometries[1].Topology);
+        Assert.Equal(SceneTopology.Triangles, sceneResult.Document.Geometries[2].Topology);
+        Assert.Equal(new Vector3d(2.0, 2.0, 0.0), sceneResult.Document.Geometries[2].Vertices[2]);
+
+        // SVG
+        using var svgStream = new MemoryStream();
+        DwgSvgExporter.Write(doc, svgStream);
+        string svg = Encoding.UTF8.GetString(svgStream.ToArray());
+        Assert.Contains("stroke=\"#112233\"", svg, StringComparison.Ordinal);
+        Assert.Contains("A ", svg, StringComparison.Ordinal); // bulge arc in SVG path
+
+        // 2D AutoCAD HTML viewer
+        string htmlPath = Path.Combine(_directory, "entities.html");
+        DwgViewerExport.SaveViewer(doc, htmlPath);
+        string html = File.ReadAllText(htmlPath);
+        Assert.Contains("\"trueColorRgb\":\"#112233\"", html, StringComparison.Ordinal);
+        Assert.Contains("\"kind\":\"polyline\"", html, StringComparison.Ordinal);
+        Assert.Contains("\"kind\":\"ellipse\"", html, StringComparison.Ordinal);
+        Assert.Contains("\"kind\":\"solid\"", html, StringComparison.Ordinal);
+    }
+
+    private static byte[] BuildStream(ushort typeCode, Action<RecordBitWriter> writeBody, ushort colorValue = 2)
+    {
+        var w = new RecordBitWriter();
+        w.WriteRawByte(0xCA);
+        w.WriteRawByte(0x0D);
+        w.WriteRawByte(0x00);
+        w.WriteRawByte(0x00);
+        w.WriteRecord(p =>
+        {
+            p.WriteRawByte(0x00); // R2010+ handle-stream size placeholder
+            p.WriteTwoBits(0);
+            p.WriteRawByte((byte)typeCode);
+            p.WriteHandle(0, 1);
+            p.WriteTwoBits(2); // no extended data
+            p.WriteBit(false); // no graphics
+            p.WriteTwoBits(2); // model space
+            p.WriteTwoBits(2); // 0 reactors
+            p.WriteBit(false); // no xdict
+            p.WriteBit(false); // no AcDs (R2013+)
+            if (colorValue == 2)
+            {
+                p.WriteTwoBits(2); // BYBLOCK
+            }
+            else
+            {
+                p.WritePackedShortRaw(colorValue);
+                if ((colorValue & 0x8000) != 0)
+                {
+                    WritePackedInt(p, 0x00123456);
+                }
+            }
+
+            p.WriteTwoBits(1); // ltscale = 1.0
+            p.WriteTwoBits(0); // lt flags
+            p.WriteTwoBits(0); // plot style flags
+            p.WriteTwoBits(0); // material flags
+            p.WriteRawByte(0); // shadow flags
+            p.WriteBit(false); // full visual style
+            p.WriteBit(false); // face visual style
+            p.WriteBit(false); // edge visual style
+            p.WriteTwoBits(2); // invisibility 0
+            p.WriteRawByte(0); // lineweight
+            writeBody(p);
+        });
+        return w.ToArray();
+    }
+
+    private static void WritePackedInt(RecordBitWriter w, uint value)
+    {
+        w.WriteTwoBits(0);
+        w.WriteRawByte((byte)(value & 0xFF));
+        w.WriteRawByte((byte)((value >> 8) & 0xFF));
+        w.WriteRawByte((byte)((value >> 16) & 0xFF));
+        w.WriteRawByte((byte)((value >> 24) & 0xFF));
+    }
+
+    private static void WritePackedDouble(RecordBitWriter w, double value)
+    {
+        if (value == 0.0)
+        {
+            w.WriteTwoBits(2);
+            return;
+        }
+
+        if (value == 1.0)
+        {
+            w.WriteTwoBits(1);
+            return;
+        }
+
+        w.WriteTwoBits(0);
+        w.WriteRawDouble(value);
+    }
+
+    private static void WriteNewDouble(RecordBitWriter w, double value)
+    {
+        w.WriteTwoBits(3);
+        w.WriteRawDouble(value);
+    }
+}

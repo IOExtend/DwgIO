@@ -31,6 +31,9 @@ public sealed class DwgReaderOptions
     /// <summary>Parse metadata sections: AppInfo, FileDepList, Preview, RevHistory, AuxHeader, Template (default: true).</summary>
     public bool ReadMetadata { get; set; } = true;
 
+    /// <summary>Parse the <c>AcDb:Classes</c> section to resolve class names and entity flags (default: true).</summary>
+    public bool ReadClasses { get; set; } = true;
+
     /// <summary>
     /// Decompress <c>AcDb:Handles</c> + <c>AcDb:AcDbObjects</c> and build the
     /// handle→offset index and object inventory (default: true).
