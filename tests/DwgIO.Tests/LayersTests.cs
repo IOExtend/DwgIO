@@ -1,0 +1,331 @@
+using System.Text;
+using System.Text.Json;
+using DwgIO.Cli;
+using DwgIO.Export;
+using DwgIO.Internal.Parsing;
+using DwgIO.Model;
+using DwgIO.Scene;
+using IOScene;
+using Xunit;
+
+namespace DwgIO.Tests;
+
+public class LayersTests
+{
+    [Theory]
+    [InlineData("primitives-ac1024.dwg")]
+    [InlineData("primitives-ac1027.dwg")]
+    [InlineData("primitives-ac1032.dwg")]
+    public void PublicDrawings_DecodeLayerTableAndResolveEntityLayerHandles(string fileName)
+    {
+        var doc = DwgDocument.Open(TestFiles.PublicDrawing(fileName));
+
+        var layer = Assert.Single(doc.Layers);
+        Assert.Equal("0", layer.Name);
+        Assert.Equal(0x3CUL, layer.Handle);
+        Assert.Equal(7, layer.ColorIndex);
+        Assert.True(layer.IsOn);
+        Assert.False(layer.IsFrozen);
+        Assert.False(layer.IsLocked);
+        Assert.True(layer.IsPlottable);
+        Assert.True(layer.IsVisible);
+        Assert.Equal((short)-3, layer.LineWeight);
+
+        Assert.NotEmpty(doc.Entities);
+        foreach (var entity in doc.Entities)
+        {
+            Assert.Equal(0x3CUL, entity.LayerHandle);
+            Assert.Equal("0", entity.LayerName);
+            Assert.Equal(7, entity.LayerColorIndex);
+        }
+    }
+
+    [Fact]
+    public void ReadLayers_Disabled_SkipsLayerDecoding()
+    {
+        var doc = DwgDocument.Open(
+            TestFiles.PublicDrawing("primitives-ac1032.dwg"),
+            new DwgReaderOptions { ReadLayers = false });
+
+        Assert.Empty(doc.Layers);
+        Assert.NotEmpty(doc.Entities);
+        Assert.All(doc.Entities, entity =>
+        {
+            Assert.Null(entity.LayerName);
+            Assert.Null(entity.LayerColorIndex);
+        });
+    }
+
+    [Theory]
+    [InlineData(2, 1, 0x3CUL, 0x50UL, 0x3CUL)]   // absolute handle
+    [InlineData(2, 0, 0x00UL, 0x50UL, 0x00UL)]   // null handle (counter = 0)
+    [InlineData(6, 0, 0x00UL, 0x50UL, 0x51UL)]   // owner + 1
+    [InlineData(8, 0, 0x00UL, 0x50UL, 0x4FUL)]   // owner - 1
+    [InlineData(10, 1, 0x07UL, 0x50UL, 0x57UL)]  // owner + offset
+    [InlineData(12, 1, 0x14UL, 0x50UL, 0x3CUL)]  // owner - offset
+    public void DwgHandle_ResolveTarget_HandlesAbsoluteAndRelativeCodes(
+        byte code,
+        byte counter,
+        ulong rawValue,
+        ulong ownerHandle,
+        ulong expected)
+    {
+        var handle = new DwgHandle(code, counter, rawValue);
+        Assert.Equal(expected, handle.ResolveTarget(ownerHandle));
+    }
+
+    [Fact]
+    public void SyntheticR2018AndR2004Layers_DecodeFlagsColorsAndByLayerResolution()
+    {
+        byte[] stream2018 = BuildSyntheticR2018LayerStream(
+            handle: 0x3C,
+            name: "Walls",
+            flags: 0x0001 | 0x0002 | 0x0008 | (9 << 5), // frozen + off + locked + not plottable + lw=30
+            colorMethod: 0xC3000001); // ACI 1 (Red)
+
+        var info2018 = new DwgObjectInfo
+        {
+            StreamOffset = 0,
+            SizeBytes = (uint)stream2018.Length,
+            TypeCode = LayerParser.LayerTypeCode,
+            Handle = 0x3C,
+            StreamHandle = new DwgHandle(0, 1, 0x3C),
+            BitsStart = 0,
+            BitsLength = stream2018.Length,
+        };
+
+        var layer2018 = LayerParser.Parse(info2018, stream2018, year: 2018, codepage: 30);
+        Assert.Equal("Walls", layer2018.Name);
+        Assert.Equal(1, layer2018.ColorIndex);
+        Assert.True(layer2018.IsFrozen);
+        Assert.True(layer2018.IsOff);
+        Assert.False(layer2018.IsOn);
+        Assert.True(layer2018.IsLocked);
+        Assert.False(layer2018.IsPlottable);
+        Assert.False(layer2018.IsVisible);
+        Assert.Equal((short)35, layer2018.LineWeight);
+
+        byte[] stream2004 = BuildSyntheticR2004LayerStream(
+            handle: 0x40,
+            name: "Glass",
+            flags: 0x0010 | (0x1F << 5),
+            colorMethod: 0xC2112233); // TrueColor #112233
+
+        var info2004 = new DwgObjectInfo
+        {
+            StreamOffset = 0,
+            SizeBytes = (uint)stream2004.Length,
+            TypeCode = LayerParser.LayerTypeCode,
+            Handle = 0x40,
+            StreamHandle = new DwgHandle(0, 1, 0x40),
+            BitsStart = 0,
+            BitsLength = stream2004.Length,
+        };
+
+        var layer2004 = LayerParser.Parse(info2004, stream2004, year: 2004, codepage: 30);
+        Assert.Equal("Glass", layer2004.Name);
+        Assert.Equal(0x112233U, layer2004.TrueColorRgb);
+        Assert.True(layer2004.IsVisible);
+        Assert.True(layer2004.IsPlottable);
+        Assert.Equal((short)-3, layer2004.LineWeight);
+    }
+
+    [Fact]
+    public void Consumers_ResolveByLayerColorsAndLayersInJsonSceneSvgCliAndHtmlViewer()
+    {
+        var walls = new DwgLayerInfo
+        {
+            Handle = 0x3C,
+            Name = "Walls",
+            ColorIndex = 1, // Red
+            IsFrozen = false,
+            IsOff = false,
+        };
+        var hiddenLayer = new DwgLayerInfo
+        {
+            Handle = 0x3D,
+            Name = "Defpoints",
+            ColorIndex = 8,
+            IsFrozen = true,
+            IsPlottable = false,
+        };
+        var line = new DwgEntity
+        {
+            Handle = 0x48,
+            TypeCode = 0x13,
+            TypeName = "LINE",
+            Kind = DwgEntityKind.Line,
+            Geometry = [0, 0, 0, 10, 0, 0],
+            ColorIndex = 256, // BYLAYER
+            LineTypeScale = 1.0,
+            LayerHandle = walls.Handle,
+            LayerName = walls.Name,
+            LayerColorIndex = walls.ColorIndex,
+        };
+        var doc = new DwgDocument(
+            "layers.dwg",
+            new DwgFileHeader
+            {
+                Version = new DwgVersionInfo
+                {
+                    Magic = "AC1032",
+                    Release = "R2018",
+                    Family = DwgContainerFamily.R2004Family,
+                    Year = 2018,
+                },
+                MaintenanceVersion = 0,
+                PreviewOffset = 0,
+                Codepage = 30,
+            },
+            [line],
+            layers: [walls, hiddenLayer]);
+
+        Assert.Equal(1, line.EffectiveColorIndex);
+
+        // Scene resolves BYLAYER to red (255, 0, 0).
+        var sceneResult = DwgSceneReader.Read(doc, new DwgSceneOptions { ModelKey = "layers" });
+        Assert.Equal(new RgbaColor(255, 0, 0), Assert.Single(sceneResult.Document.Instances).Color);
+
+        // SVG resolves BYLAYER to #FF0000.
+        using var svgStream = new MemoryStream();
+        DwgSvgExporter.Write(doc, svgStream);
+        string svg = Encoding.UTF8.GetString(svgStream.ToArray());
+        Assert.Contains("stroke=\"#FF0000\"", svg, StringComparison.Ordinal);
+
+        // JSON exports layers and entity layer metadata.
+        using var jsonDoc = JsonDocument.Parse(doc.ToJson());
+        var layersJson = jsonDoc.RootElement.GetProperty("layers");
+        Assert.Equal(2, layersJson.GetArrayLength());
+        Assert.Equal("Walls", layersJson[0].GetProperty("name").GetString());
+        var entJson = jsonDoc.RootElement.GetProperty("entities")[0];
+        Assert.Equal("Walls", entJson.GetProperty("layer").GetString());
+        Assert.Equal("3C", entJson.GetProperty("layerHandle").GetString());
+        Assert.Equal(1, entJson.GetProperty("effectiveColorIndex").GetInt32());
+
+        // CLI inspect lists layers.
+        using var stdout = new StringWriter();
+        int exit = Program.InspectDocument(doc, stdout);
+        Assert.Equal(DwgExitCodes.Ok, exit);
+        string inspectText = stdout.ToString();
+        Assert.Contains("Layers: 2", inspectText, StringComparison.Ordinal);
+        Assert.Contains("Walls  (aci=1, on)", inspectText, StringComparison.Ordinal);
+        Assert.Contains("Defpoints  (aci=8, frozen)", inspectText, StringComparison.Ordinal);
+
+        // 2D HTML viewer exports layers, layer filter state, and resolved #ff0000 color.
+        using var htmlStream = new MemoryStream();
+        DwgCadHtmlViewer.Export(doc, htmlStream, new DwgViewerOptions(), "m");
+        string html = Encoding.UTF8.GetString(htmlStream.ToArray());
+        Assert.Contains("\"name\":\"Walls\"", html, StringComparison.Ordinal);
+        Assert.Contains("\"name\":\"Defpoints\",\"colorIndex\":8,\"isAdaptiveColor\":false,\"rgb\":\"#808080\",\"isOn\":true,\"isFrozen\":true,\"isLocked\":false,\"visible\":false", html, StringComparison.Ordinal);
+        Assert.Contains("\"layer\":\"Walls\"", html, StringComparison.Ordinal);
+        Assert.Contains("\"rgb\":\"#FF0000\"", html, StringComparison.Ordinal);
+    }
+
+    private static byte[] BuildSyntheticR2018LayerStream(ulong handle, string name, ushort flags, uint colorMethod)
+    {
+        var data = new RecordBitWriter();
+        data.WriteTwoBits(0); // type 00 -> next byte
+        data.WriteRawByte(0x33);
+        data.WriteRawByte(0x01); // handle code 0, cnt 1
+        data.WriteRawByte((byte)handle);
+        data.WriteTwoBits(2); // XDATA end (0)
+        data.WriteTwoBits(2); // reactors (0)
+        data.WriteBit(true);  // noXdic
+        data.WriteBit(false); // hasAcDs
+
+        data.WriteBit(true);  // 64-flag (no xrefindex)
+        data.WriteBit(false); // xref dependent
+        data.WritePackedShortRaw(flags);
+        data.WriteTwoBits(2); // CMC index = 0
+        data.WriteTwoBits(0); // CMC rgbAndMethod (32-bit)
+        WriteRawUInt32(data, colorMethod);
+        data.WriteRawByte(0); // color flags
+
+        int dataBits = data.BitsUsed;
+        var strWriter = new RecordBitWriter();
+        byte[] nameBytes = Encoding.Unicode.GetBytes(name);
+        if (name.Length == 0)
+        {
+            strWriter.WriteTwoBits(2);
+        }
+        else
+        {
+            strWriter.WriteTwoBits(1);
+            strWriter.WriteRawByte((byte)name.Length);
+            foreach (byte b in nameBytes)
+            {
+                strWriter.WriteRawByte(b);
+            }
+        }
+
+        int stringBits = strWriter.BitsUsed;
+        foreach (bool bit in GetBits(strWriter.ToArray(), stringBits))
+        {
+            data.WriteBit(bit);
+        }
+
+        data.WriteRawByte((byte)(stringBits & 0xFF));
+        data.WriteRawByte((byte)(stringBits >> 8));
+        data.WriteBit(true); // hasStrings
+
+        // 16 bits of dummy handle (owner 0x2) at end.
+        int totalBeforeHandles = data.BitsUsed;
+        data.WriteRawByte(0x41);
+        data.WriteRawByte(0x02);
+        int handleBits = data.BitsUsed - totalBeforeHandles;
+        // Include trailing padding to byte boundary in handleStreamBits.
+        int padBits = (8 - (data.BitsUsed % 8)) % 8;
+        handleBits += padBits;
+
+        byte[] bodyBytes = data.ToArray();
+        byte[] full = new byte[1 + bodyBytes.Length];
+        full[0] = (byte)handleBits;
+        bodyBytes.CopyTo(full, 1);
+        return full;
+    }
+
+    private static byte[] BuildSyntheticR2004LayerStream(ulong handle, string name, ushort flags, uint colorMethod)
+    {
+        var w = new RecordBitWriter();
+        w.WriteTwoBits(1); // type < 0x1F0 -> wait: R2004 uses packed short
+        w.WriteRawByte(0x33);
+        w.WriteRawByte(0x01);
+        w.WriteRawByte((byte)handle);
+        w.WriteTwoBits(2); // XDATA end
+        w.WriteTwoBits(2); // reactors
+        w.WriteBit(true);  // noXdic
+
+        // Inline ASCII string
+        w.WriteTwoBits(1);
+        w.WriteRawByte((byte)name.Length);
+        foreach (byte b in Encoding.ASCII.GetBytes(name))
+        {
+            w.WriteRawByte(b);
+        }
+
+        w.WriteBit(true);  // 64-flag
+        w.WriteBit(false); // xref dependent
+        w.WritePackedShortRaw(flags);
+        w.WriteTwoBits(2); // CMC index = 0
+        w.WriteTwoBits(0);
+        WriteRawUInt32(w, colorMethod);
+        w.WriteRawByte(0);
+        return w.ToArray();
+    }
+
+    private static void WriteRawUInt32(RecordBitWriter w, uint value)
+    {
+        w.WriteRawByte((byte)(value & 0xFF));
+        w.WriteRawByte((byte)((value >> 8) & 0xFF));
+        w.WriteRawByte((byte)((value >> 16) & 0xFF));
+        w.WriteRawByte((byte)((value >> 24) & 0xFF));
+    }
+
+    private static IEnumerable<bool> GetBits(byte[] bytes, int bitCount)
+    {
+        for (int i = 0; i < bitCount; i++)
+        {
+            yield return ((bytes[i >> 3] >> (7 - (i & 7))) & 1) != 0;
+        }
+    }
+}

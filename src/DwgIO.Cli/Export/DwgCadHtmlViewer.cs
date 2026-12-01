@@ -75,6 +75,25 @@ internal static class DwgCadHtmlViewer
             });
             w.WriteNumber("totalEntities", document.Entities.Count);
 
+            w.WriteStartArray("layers");
+            foreach (var layer in document.Layers)
+            {
+                w.WriteStartObject();
+                w.WriteString("handle", layer.Handle.ToString("X", CultureInfo.InvariantCulture));
+                w.WriteString("name", layer.Name);
+                w.WriteNumber("colorIndex", layer.ColorIndex);
+                bool layerAdaptive = layer.TrueColorRgb is null && IsAdaptiveColor(layer.ColorIndex);
+                w.WriteBoolean("isAdaptiveColor", layerAdaptive);
+                w.WriteString("rgb", FormatFixedRgb(layer.ColorIndex, layer.TrueColorRgb));
+                w.WriteBoolean("isOn", layer.IsOn);
+                w.WriteBoolean("isFrozen", layer.IsFrozen);
+                w.WriteBoolean("isLocked", layer.IsLocked);
+                w.WriteBoolean("visible", layer.IsVisible);
+                w.WriteEndObject();
+            }
+
+            w.WriteEndArray();
+
             w.WriteStartArray("entities");
             int drawnCount = 0;
             int skippedNonFinite = 0;
@@ -102,15 +121,28 @@ internal static class DwgCadHtmlViewer
                 }
 
                 drawnCount++;
+                int effColorIndex = entity.EffectiveColorIndex;
+                uint? effTrueColor = entity.EffectiveTrueColorRgb;
                 w.WriteStartObject();
                 w.WriteString("handle", entity.Handle.ToString("X", CultureInfo.InvariantCulture));
                 w.WriteString("type", entity.TypeName);
                 w.WriteString("kind", entity.Kind.ToString().ToLowerInvariant());
-                w.WriteNumber("colorIndex", entity.ColorIndex);
-                bool adaptive = entity.TrueColorRgb is null && IsAdaptiveColor(entity.ColorIndex);
+                w.WriteString("layer", entity.LayerName ?? "0");
+                if (entity.LayerHandle is { } layerHandle)
+                {
+                    w.WriteString("layerHandle", layerHandle.ToString("X", CultureInfo.InvariantCulture));
+                }
+
+                w.WriteNumber("colorIndex", effColorIndex);
+                if (effColorIndex != entity.ColorIndex)
+                {
+                    w.WriteNumber("rawColorIndex", entity.ColorIndex);
+                }
+
+                bool adaptive = effTrueColor is null && IsAdaptiveColor(effColorIndex);
                 w.WriteBoolean("isAdaptiveColor", adaptive);
-                w.WriteString("rgb", FormatFixedRgb(entity.ColorIndex, entity.TrueColorRgb));
-                if (entity.TrueColorRgb is { } trueColor)
+                w.WriteString("rgb", FormatFixedRgb(effColorIndex, effTrueColor));
+                if (effTrueColor is { } trueColor)
                 {
                     w.WriteString("trueColorRgb", string.Create(CultureInfo.InvariantCulture, $"#{trueColor:X6}"));
                 }
@@ -419,6 +451,29 @@ internal static class DwgCadHtmlViewer
     color: var(--text);
     border-color: var(--accent);
   }
+  .layer-list {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 4px;
+    max-height: 76px;
+    overflow-y: auto;
+  }
+  .layer-chip {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    background: var(--bg-item);
+    color: var(--text);
+    border: 1px solid var(--border);
+    border-radius: 3px;
+    padding: 2px 6px;
+    font-size: 10px;
+    cursor: pointer;
+  }
+  .layer-chip.hidden-layer {
+    opacity: 0.45;
+    text-decoration: line-through;
+  }
   .entity-list {
     flex: 1;
     overflow-y: auto;
@@ -551,6 +606,7 @@ internal static class DwgCadHtmlViewer
     <aside class="sidebar" id="sidebar">
       <div class="sidebar-head">
         <input type="search" class="search" id="search-input" />
+        <div class="layer-list" id="layer-chips"></div>
         <div class="chips" id="type-chips"></div>
       </div>
       <div class="entity-list" id="entity-list"></div>
@@ -586,6 +642,7 @@ internal static class DwgCadHtmlViewer
   const ctx = canvas.getContext('2d');
   const sidebar = document.getElementById('sidebar');
   const entityList = document.getElementById('entity-list');
+  const layerChips = document.getElementById('layer-chips');
   const typeChips = document.getElementById('type-chips');
   const searchInput = document.getElementById('search-input');
   const propsPanel = document.getElementById('props-panel');
@@ -622,6 +679,7 @@ internal static class DwgCadHtmlViewer
       type: 'Type',
       handle: 'Handle',
       color: 'ACI Color',
+      layer: 'Layer',
       ltscale: 'LT Scale',
       space: 'Space',
       model: 'Model',
@@ -655,6 +713,7 @@ internal static class DwgCadHtmlViewer
       type: 'Тип',
       handle: 'Handle',
       color: 'Цвет ACI',
+      layer: 'Слой',
       ltscale: 'Масштаб линий',
       space: 'Пространство',
       model: 'Модель',
@@ -698,7 +757,21 @@ internal static class DwgCadHtmlViewer
   let drag = null;
 
   const entities = data.entities || [];
+  const rawLayers = data.layers || [];
+  const layerMap = new Map(rawLayers.map((l) => [l.name, l]));
+  const layerNames = rawLayers.length > 0
+    ? rawLayers.map((l) => l.name)
+    : Array.from(new Set(entities.map((e) => e.layer || '0')));
+  const layerVisible = new Map(layerNames.map((name) => {
+    const info = layerMap.get(name);
+    return [name, info ? info.visible !== false : true];
+  }));
   const types = ['ALL', ...Array.from(new Set(entities.map((e) => e.type)))];
+
+  function isEntityVisible(e) {
+    const lname = e.layer || '0';
+    return layerVisible.has(lname) ? layerVisible.get(lname) : true;
+  }
 
   function t(key) {
     return i18n[lang][key] ?? key;
@@ -1080,13 +1153,14 @@ internal static class DwgCadHtmlViewer
     ctx.lineJoin = 'round';
     for (let i = 0; i < entities.length; i++) {
       if (i === selectedIndex || i === hoveredIndex) continue;
+      if (!isEntityVisible(entities[i])) continue;
       drawEntity(entities[i], w, h, null, 1.35);
     }
 
-    if (hoveredIndex >= 0 && hoveredIndex !== selectedIndex) {
+    if (hoveredIndex >= 0 && hoveredIndex !== selectedIndex && isEntityVisible(entities[hoveredIndex])) {
       drawEntity(entities[hoveredIndex], w, h, '#38bdf8', 2.4);
     }
-    if (selectedIndex >= 0) {
+    if (selectedIndex >= 0 && isEntityVisible(entities[selectedIndex])) {
       drawEntity(entities[selectedIndex], w, h, '#38bdf8', 3.0);
     }
 
@@ -1123,6 +1197,7 @@ internal static class DwgCadHtmlViewer
     let bestDist = tol;
     for (let i = 0; i < entities.length; i++) {
       const e = entities[i];
+      if (!isEntityVisible(e)) continue;
       const g = e.geom;
       let d = Infinity;
       if (e.kind === 'line') {
@@ -1213,6 +1288,7 @@ internal static class DwgCadHtmlViewer
     const rows = [
       [t('type'), e.type],
       [t('handle'), e.handle],
+      [t('layer'), e.layer || '0'],
       [t('color'), colorLabel(e)],
       [t('ltscale'), fmt(e.lineTypeScale)],
       [t('space'), e.modelSpace ? t('model') : t('paper')],
@@ -1272,7 +1348,37 @@ internal static class DwgCadHtmlViewer
     draw();
   }
 
+  function renderLayerChips() {
+    layerChips.innerHTML = '';
+    if (layerNames.length === 0) {
+      layerChips.style.display = 'none';
+      return;
+    }
+    layerChips.style.display = 'flex';
+    for (const lname of layerNames) {
+      const info = layerMap.get(lname);
+      const vis = layerVisible.get(lname) !== false;
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = 'layer-chip' + (vis ? '' : ' hidden-layer');
+      const sw = document.createElement('span');
+      sw.className = 'swatch';
+      sw.style.background = info ? resolveColor(info) : (theme === 'light' ? '#000000' : '#ffffff');
+      const txt = document.createElement('span');
+      txt.textContent = lname;
+      btn.append(sw, txt);
+      btn.addEventListener('click', () => {
+        layerVisible.set(lname, !vis);
+        renderLayerChips();
+        renderList();
+        draw();
+      });
+      layerChips.append(btn);
+    }
+  }
+
   function renderChips() {
+    renderLayerChips();
     typeChips.innerHTML = '';
     for (const type of types) {
       const btn = document.createElement('button');
@@ -1295,8 +1401,9 @@ internal static class DwgCadHtmlViewer
     const frag = document.createDocumentFragment();
     for (let i = 0; i < entities.length; i++) {
       const e = entities[i];
+      if (!isEntityVisible(e)) continue;
       if (activeType !== 'ALL' && e.type !== activeType) continue;
-      if (q && !e.type.toLowerCase().includes(q) && !e.handle.toLowerCase().includes(q)) continue;
+      if (q && !e.type.toLowerCase().includes(q) && !e.handle.toLowerCase().includes(q) && !(e.layer || '').toLowerCase().includes(q)) continue;
       const row = document.createElement('div');
       row.className = 'entity-row' + (i === selectedIndex ? ' selected' : '');
       const swatch = document.createElement('span');

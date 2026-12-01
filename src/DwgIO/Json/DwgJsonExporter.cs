@@ -240,6 +240,31 @@ public static partial class DwgJsonExporter
             writer.WriteEndArray();
         }
 
+        if (document.Layers.Count > 0)
+        {
+            writer.WriteStartArray("layers");
+            foreach (var layer in document.Layers)
+            {
+                writer.WriteStartObject();
+                writer.WriteString("handle", layer.Handle.ToString("X", System.Globalization.CultureInfo.InvariantCulture));
+                writer.WriteString("name", layer.Name);
+                writer.WriteNumber("colorIndex", layer.ColorIndex);
+                if (layer.TrueColorRgb is { } layerTrueColor)
+                {
+                    writer.WriteString("trueColorRgb", $"#{layerTrueColor:X6}");
+                }
+
+                writer.WriteBoolean("isOn", layer.IsOn);
+                writer.WriteBoolean("isFrozen", layer.IsFrozen);
+                writer.WriteBoolean("isLocked", layer.IsLocked);
+                writer.WriteBoolean("isPlottable", layer.IsPlottable);
+                writer.WriteNumber("lineWeight", layer.LineWeight);
+                writer.WriteEndObject();
+            }
+
+            writer.WriteEndArray();
+        }
+
         writer.WriteNumber("entityCount", document.Entities.Count);
         writer.WriteStartArray("entities");
         foreach (var entity in document.Entities)
@@ -278,6 +303,21 @@ public static partial class DwgJsonExporter
             if (entity.TrueColorRgb is { } trueColor)
             {
                 writer.WriteString("trueColorRgb", $"#{trueColor:X6}");
+            }
+
+            if (entity.LayerName is { } layerName)
+            {
+                writer.WriteString("layer", layerName);
+            }
+
+            if (entity.LayerHandle is { } layerHandle)
+            {
+                writer.WriteString("layerHandle", layerHandle.ToString("X", System.Globalization.CultureInfo.InvariantCulture));
+            }
+
+            if (entity.ColorIndex == 256 && entity.LayerColorIndex is int resolvedColor)
+            {
+                writer.WriteNumber("effectiveColorIndex", resolvedColor);
             }
 
             writer.WriteEndObject();

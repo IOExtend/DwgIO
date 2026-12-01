@@ -75,10 +75,12 @@ public sealed partial class DwgDocument
                 HandleMap = ReadOptionalHandleMap(options.MaxObjectCount);
                 options.Progress?.Report(new DwgReadProgress("objects"));
                 Objects = ReadOptionalObjects(options.MaxObjectCount, classesByCode);
+                Layers = options.ReadLayers ? ReadOptionalLayers() : [];
+                var layersByHandle = BuildLayerLookup(Layers);
                 if (options.ReadEntities)
                 {
                     options.Progress?.Report(new DwgReadProgress("entities", 0, Objects.Count));
-                    Entities = ReadOptionalEntities(classesByCode);
+                    Entities = ReadOptionalEntities(classesByCode, layersByHandle);
                     options.Progress?.Report(new DwgReadProgress("entities", Entities.Count, Objects.Count));
                 }
                 else
@@ -164,7 +166,10 @@ public sealed partial class DwgDocument
     /// <summary>Object inventory from <c>AcDb:AcDbObjects</c> (framing + identity, bodies decode later).</summary>
     public IReadOnlyList<DwgObjectInfo> Objects { get; } = [];
 
-    /// <summary>Decoded entities with geometry (LINE/CIRCLE/ARC/POINT) — requires ReadObjects.</summary>
+    /// <summary>Layer table records decoded from <c>LAYER</c> objects in <c>AcDb:AcDbObjects</c>.</summary>
+    public IReadOnlyList<DwgLayerInfo> Layers { get; } = [];
+
+    /// <summary>Decoded entities with geometry — requires ReadObjects.</summary>
     public IReadOnlyList<DwgEntity> Entities { get; } = [];
 
     /// <summary>Read diagnostics from opening the document and from explicit calls to <see cref="ReadSection(string)"/>.</summary>
@@ -173,7 +178,7 @@ public sealed partial class DwgDocument
     /// <summary>Creates an in-memory document over a file header and a fixed entity list (tests).</summary>
     internal DwgDocument(string path, DwgFileHeader fileHeader, IReadOnlyList<DwgEntity> entities,
         DwgPreview? preview = null, IReadOnlyList<DwgObjectInfo>? objects = null, IEnumerable<string>? diagnostics = null,
-        DwgHeaderVariables? headerVariables = null)
+        DwgHeaderVariables? headerVariables = null, IReadOnlyList<DwgLayerInfo>? layers = null)
     {
         Path = path;
         SourcePath = null;
@@ -186,6 +191,7 @@ public sealed partial class DwgDocument
         Entities = entities;
         Preview = preview;
         HeaderVariables = headerVariables;
+        Layers = layers ?? [];
         Objects = objects ?? [];
         _diagnostics.AddRange(diagnostics ?? []);
     }
@@ -653,7 +659,55 @@ public sealed partial class DwgDocument
         return map.Entries.Count(e => !reached.Contains((e.Handle, e.Offset)));
     }
 
-    private List<DwgEntity> ReadOptionalEntities(Dictionary<ushort, DwgClassInfo>? classesByCode)
+    private List<DwgLayerInfo> ReadOptionalLayers()
+    {
+        if (_objectStreamBytes is null)
+        {
+            return [];
+        }
+
+        int year = FileHeader.Version.Year;
+        ushort codepage = FileHeader.Codepage;
+        var layers = new List<DwgLayerInfo>();
+        foreach (var info in Objects)
+        {
+            if (info.TypeCode != LayerParser.LayerTypeCode)
+            {
+                continue;
+            }
+
+            try
+            {
+                layers.Add(LayerParser.Parse(info, _objectStreamBytes, year, codepage));
+            }
+            catch (Exception ex) when (IsParseFailure(ex))
+            {
+                AddDiagnostic($"layer {info.Handle:X} @{info.StreamOffset}: {ex.Message}");
+            }
+        }
+
+        return layers;
+    }
+
+    private static Dictionary<ulong, DwgLayerInfo>? BuildLayerLookup(IReadOnlyList<DwgLayerInfo> layers)
+    {
+        if (layers.Count == 0)
+        {
+            return null;
+        }
+
+        var map = new Dictionary<ulong, DwgLayerInfo>(layers.Count);
+        foreach (var layer in layers)
+        {
+            map.TryAdd(layer.Handle, layer);
+        }
+
+        return map;
+    }
+
+    private List<DwgEntity> ReadOptionalEntities(
+        Dictionary<ushort, DwgClassInfo>? classesByCode,
+        Dictionary<ulong, DwgLayerInfo>? layersByHandle)
     {
         if (_objectStreamBytes is null)
         {
@@ -673,7 +727,7 @@ public sealed partial class DwgDocument
 
             try
             {
-                if (EntityDecoder.Decode(info, _objectStreamBytes, year, isEntity) is { } entity)
+                if (EntityDecoder.Decode(info, _objectStreamBytes, year, isEntity, layersByHandle) is { } entity)
                 {
                     entities.Add(entity);
                 }

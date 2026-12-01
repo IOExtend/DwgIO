@@ -22,7 +22,12 @@ internal static class EntityDecoder
     /// Decodes an entity from the record payload (starting right after the size prefix).
     /// Returns null when the record is not an entity.
     /// </summary>
-    public static DwgEntity? Decode(DwgObjectInfo info, byte[] stream, int year, bool forceEntity = false)
+    public static DwgEntity? Decode(
+        DwgObjectInfo info,
+        byte[] stream,
+        int year,
+        bool forceEntity = false,
+        IReadOnlyDictionary<ulong, DwgLayerInfo>? layersByHandle = null)
     {
         if (!forceEntity && !IsEntityCode(info.TypeCode))
         {
@@ -30,10 +35,7 @@ internal static class EntityDecoder
         }
 
         var reader = new BitReaderMsb(stream[info.BitsStart..(info.BitsStart + info.BitsLength)]);
-        if (year >= 2010)
-        {
-            reader.ReadVarUInt();
-        }
+        ulong handleStreamBits = year >= 2010 ? reader.ReadVarUInt() : 0UL;
 
         reader.ReadObjectType(year >= 2010);
         reader.ReadHandle();
@@ -50,9 +52,10 @@ internal static class EntityDecoder
             reader.SkipBytes((int)graphicsSize);
         }
 
-        bool isModelSpace = reader.ReadTwoBits() == 2;
-        reader.ReadPackedInt(); // reactor count
-        reader.ReadBit(); // no extension dictionary flag (R2004+)
+        uint entityMode = reader.ReadTwoBits();
+        bool isModelSpace = entityMode == 2;
+        uint reactorCount = reader.ReadPackedInt(); // reactor count
+        bool noXdic = reader.ReadBit(); // no extension dictionary flag (R2004+)
         if (year >= 2013)
         {
             reader.ReadBit(); // has AcDs binary data
@@ -111,6 +114,19 @@ internal static class EntityDecoder
             _ => null,
         };
 
+        ulong? layerHandle = TryReadLayerHandle(
+            reader,
+            info,
+            year,
+            handleStreamBits,
+            entityMode,
+            reactorCount,
+            noXdic,
+            bodyDecoded: body is not null);
+        DwgLayerInfo? layer = layerHandle is ulong lh && layersByHandle is not null && layersByHandle.TryGetValue(lh, out var resolved)
+            ? resolved
+            : null;
+
         return new DwgEntity
         {
             Handle = info.Handle,
@@ -122,10 +138,90 @@ internal static class EntityDecoder
             TrueColorRgb = trueColorRgb,
             LineTypeScale = lineTypeScale,
             IsModelSpace = isModelSpace,
+            LayerHandle = layerHandle,
+            LayerName = layer?.Name,
+            LayerColorIndex = layer?.ColorIndex,
+            LayerTrueColorRgb = layer?.TrueColorRgb,
         };
     }
 
-    private static void SkipExtendedData(BitReaderMsb reader)
+    private static ulong? TryReadLayerHandle(
+        BitReaderMsb reader,
+        DwgObjectInfo info,
+        int year,
+        ulong handleStreamBits,
+        uint entityMode,
+        uint reactorCount,
+        bool noXdic,
+        bool bodyDecoded)
+    {
+        if (year >= 2010)
+        {
+            if (handleStreamBits == 0 || handleStreamBits > (ulong)info.BitsLength * 8)
+            {
+                return null;
+            }
+
+            int handleStartBit = info.BitsLength * 8 - (int)handleStreamBits;
+            if (handleStartBit < 0 || handleStartBit >= info.BitsLength * 8)
+            {
+                return null;
+            }
+
+            reader.SeekBit(handleStartBit);
+        }
+        else if (year >= 2007 || !bodyDecoded)
+        {
+            return null;
+        }
+
+        try
+        {
+            if (entityMode == 0)
+            {
+                if (reader.RemainingBits < 8)
+                {
+                    return null;
+                }
+
+                _ = reader.ReadHandle(); // Owner
+            }
+
+            for (uint i = 0; i < reactorCount && i < 65535; i++)
+            {
+                if (reader.RemainingBits < 8)
+                {
+                    return null;
+                }
+
+                _ = reader.ReadHandle();
+            }
+
+            if (!noXdic)
+            {
+                if (reader.RemainingBits < 8)
+                {
+                    return null;
+                }
+
+                _ = reader.ReadHandle(); // XdicObj
+            }
+
+            if (reader.RemainingBits < 8)
+            {
+                return null;
+            }
+
+            ulong resolved = reader.ReadHandle().ResolveTarget(info.Handle);
+            return resolved == 0 ? null : resolved;
+        }
+        catch (DwgException)
+        {
+            return null;
+        }
+    }
+
+    internal static void SkipExtendedData(BitReaderMsb reader)
     {
         for (int i = 0; i < 256; i++)
         {

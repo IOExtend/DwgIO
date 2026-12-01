@@ -47,6 +47,10 @@ public sealed class DwgReaderOptions
     /// into <see cref="DwgDocument.Entities"/> (default: true; requires ReadObjects).</summary>
     public bool ReadEntities { get; set; } = true;
 
+    /// <summary>Decode <c>LAYER</c> table records from <c>AcDb:AcDbObjects</c> into
+    /// <see cref="DwgDocument.Layers"/> and resolve entity layer names/BYLAYER colours (default: true; requires ReadObjects).</summary>
+    public bool ReadLayers { get; set; } = true;
+
     /// <summary>
     /// Throw <see cref="DwgException"/> when opening the document records any diagnostic warning
     /// (default: false; diagnostics are collected in <see cref="DwgDocument.Diagnostics"/>).

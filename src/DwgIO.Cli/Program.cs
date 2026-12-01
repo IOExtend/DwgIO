@@ -205,6 +205,17 @@ internal static class Program
             output.WriteLine($"Classes: {Count(doc.Classes.Count)}");
         }
 
+        if (doc.Layers.Count > 0)
+        {
+            output.WriteLine($"Layers: {Count(doc.Layers.Count)}");
+            foreach (var layer in doc.Layers.Take(8))
+            {
+                string state = layer.IsFrozen ? "frozen" : layer.IsOff ? "off" : "on";
+                string colorDesc = layer.TrueColorRgb is { } rgb ? $"#{rgb:X6}" : $"aci={layer.ColorIndex}";
+                output.WriteLine($"  {layer.Name}  ({colorDesc}, {state})");
+            }
+        }
+
         if (doc.Objects.Count > 0)
         {
             output.WriteLine($"Objects: {Count(doc.Objects.Count)}  (handle map: {Count(doc.HandleMap?.Count ?? 0)})");

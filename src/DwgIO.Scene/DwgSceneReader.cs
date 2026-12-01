@@ -251,19 +251,19 @@ public static class DwgSceneReader
 
     private static RgbaColor? ColourOf(DwgEntity entity)
     {
-        if (entity.TrueColorRgb is { } rgb)
+        if (entity.EffectiveTrueColorRgb is { } rgb)
         {
             return new RgbaColor((byte)(rgb >> 16), (byte)(rgb >> 8), (byte)rgb);
         }
 
-        if (entity.ColorIndex is <= 0 or >= 256)
+        int colorIndex = entity.EffectiveColorIndex;
+        if (colorIndex is <= 0 or >= 256)
         {
-            // BYBLOCK (0) and BYLAYER (256) have no colour of their own; the scene leaves the choice to the
-            // consumer until layers and blocks are decoded.
+            // Unresolved BYBLOCK (0) or BYLAYER (256) has no fixed colour of its own.
             return null;
         }
 
-        (byte r, byte g, byte b) = DwgAciPalette.RgbOf(entity.ColorIndex);
+        (byte r, byte g, byte b) = DwgAciPalette.RgbOf(colorIndex);
         return new RgbaColor(r, g, b);
     }
 

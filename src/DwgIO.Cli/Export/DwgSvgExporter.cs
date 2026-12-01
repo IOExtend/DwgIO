@@ -170,7 +170,7 @@ public static class DwgSvgExporter
                 case (DwgEntityKind.Line, [var x1, var y1, _, var x2, var y2, _]):
                     if (IsUsable(x1 * scale, y1 * scale, x2 * scale, y2 * scale))
                     {
-                        shapes.Add(new SvgLine(x1 * scale, -y1 * scale, x2 * scale, -y2 * scale, entity.ColorIndex, entity.TrueColorRgb));
+                        shapes.Add(new SvgLine(x1 * scale, -y1 * scale, x2 * scale, -y2 * scale, entity.EffectiveColorIndex, entity.EffectiveTrueColorRgb));
                     }
                     else
                     {
@@ -181,7 +181,7 @@ public static class DwgSvgExporter
                 case (DwgEntityKind.Circle, [var cx, var cy, _, var r]):
                     if (IsUsable((Math.Abs(cx) + r) * scale, (Math.Abs(cy) + r) * scale) && r > 0)
                     {
-                        shapes.Add(new SvgCircle(cx * scale, -cy * scale, r * scale, entity.ColorIndex, entity.TrueColorRgb));
+                        shapes.Add(new SvgCircle(cx * scale, -cy * scale, r * scale, entity.EffectiveColorIndex, entity.EffectiveTrueColorRgb));
                     }
                     else
                     {
@@ -194,8 +194,8 @@ public static class DwgSvgExporter
                     {
                         var (arcStart, span) = ArcAngles.Normalize(start, end);
                         shapes.Add(span == Math.Tau
-                            ? new SvgCircle(cx * scale, -cy * scale, r * scale, entity.ColorIndex, entity.TrueColorRgb)
-                            : new SvgArc(cx * scale, -cy * scale, r * scale, arcStart, span, entity.ColorIndex, entity.TrueColorRgb));
+                            ? new SvgCircle(cx * scale, -cy * scale, r * scale, entity.EffectiveColorIndex, entity.EffectiveTrueColorRgb)
+                            : new SvgArc(cx * scale, -cy * scale, r * scale, arcStart, span, entity.EffectiveColorIndex, entity.EffectiveTrueColorRgb));
                     }
                     else
                     {
@@ -206,7 +206,7 @@ public static class DwgSvgExporter
                 case (DwgEntityKind.Point, [var x, var y, _]):
                     if (IsUsable(x * scale, y * scale))
                     {
-                        shapes.Add(new SvgPoint(x * scale, -y * scale, entity.ColorIndex, entity.TrueColorRgb));
+                        shapes.Add(new SvgPoint(x * scale, -y * scale, entity.EffectiveColorIndex, entity.EffectiveTrueColorRgb));
                     }
                     else
                     {
@@ -301,7 +301,7 @@ public static class DwgSvgExporter
             sb.Append(" Z");
         }
 
-        path = new SvgPath(sb.ToString(), bounds, Fill: false, entity.ColorIndex, entity.TrueColorRgb);
+        path = new SvgPath(sb.ToString(), bounds, Fill: false, entity.EffectiveColorIndex, entity.EffectiveTrueColorRgb);
         return true;
     }
 
@@ -339,7 +339,7 @@ public static class DwgSvgExporter
             sb.Append(" Z");
         }
 
-        path = new SvgPath(sb.ToString(), bounds, Fill: false, entity.ColorIndex, entity.TrueColorRgb);
+        path = new SvgPath(sb.ToString(), bounds, Fill: false, entity.EffectiveColorIndex, entity.EffectiveTrueColorRgb);
         return true;
     }
 
@@ -357,7 +357,7 @@ public static class DwgSvgExporter
         (double x2, double y2) = bowtie ? (g[9] * scale, -g[10] * scale) : (g[6] * scale, -g[7] * scale);
         (double x3, double y3) = bowtie ? (g[6] * scale, -g[7] * scale) : (g[9] * scale, -g[10] * scale);
         string data = FormattableString.Invariant($"M {Num(x0)} {Num(y0)} L {Num(x1)} {Num(y1)} L {Num(x2)} {Num(y2)} L {Num(x3)} {Num(y3)} Z");
-        path = new SvgPath(data, [(x0, y0), (x1, y1), (x2, y2), (x3, y3)], Fill: entity.Kind == DwgEntityKind.Solid, entity.ColorIndex, entity.TrueColorRgb);
+        path = new SvgPath(data, [(x0, y0), (x1, y1), (x2, y2), (x3, y3)], Fill: entity.Kind == DwgEntityKind.Solid, entity.EffectiveColorIndex, entity.EffectiveTrueColorRgb);
         return true;
     }
 
