@@ -57,6 +57,11 @@ public sealed partial class DwgDocument
                 Template = TryReadMetadata("AcDb:Template", b => TemplateParser.Parse(b, fileHeader.Codepage));
             }
 
+            if (options.ReadHeader)
+            {
+                HeaderVariables = ReadOptionalHeader();
+            }
+
             if (options.ReadClasses)
             {
                 options.Progress?.Report(new DwgReadProgress("classes"));
@@ -150,6 +155,9 @@ public sealed partial class DwgDocument
     /// <summary>Custom and class-indexed object definitions from <c>AcDb:Classes</c> (codes 500+).</summary>
     public IReadOnlyList<DwgClassInfo> Classes { get; } = [];
 
+    /// <summary>Drawing system variables decoded from <c>AcDb:Header</c>, when present and read.</summary>
+    public DwgHeaderVariables? HeaderVariables { get; }
+
     /// <summary>Handle→offset index from <c>AcDb:Handles</c> (R2004-family files, ReadObjects on).</summary>
     public DwgHandleMap? HandleMap { get; }
 
@@ -164,7 +172,8 @@ public sealed partial class DwgDocument
 
     /// <summary>Creates an in-memory document over a file header and a fixed entity list (tests).</summary>
     internal DwgDocument(string path, DwgFileHeader fileHeader, IReadOnlyList<DwgEntity> entities,
-        DwgPreview? preview = null, IReadOnlyList<DwgObjectInfo>? objects = null, IEnumerable<string>? diagnostics = null)
+        DwgPreview? preview = null, IReadOnlyList<DwgObjectInfo>? objects = null, IEnumerable<string>? diagnostics = null,
+        DwgHeaderVariables? headerVariables = null)
     {
         Path = path;
         SourcePath = null;
@@ -176,6 +185,7 @@ public sealed partial class DwgDocument
         Diagnostics = _diagnostics;
         Entities = entities;
         Preview = preview;
+        HeaderVariables = headerVariables;
         Objects = objects ?? [];
         _diagnostics.AddRange(diagnostics ?? []);
     }
@@ -521,6 +531,28 @@ public sealed partial class DwgDocument
         }
 
         return true;
+    }
+
+    private DwgHeaderVariables? ReadOptionalHeader()
+    {
+        if (!TryGetReadableSection("AcDb:Header", out var entry))
+        {
+            return null;
+        }
+
+        try
+        {
+            return HeaderParser.Parse(
+                ReadSectionCore(entry),
+                FileHeader.Version.Year,
+                FileHeader.Codepage,
+                Template?.Measurement);
+        }
+        catch (Exception ex) when (IsParseFailure(ex))
+        {
+            AddDiagnostic($"AcDb:Header: {ex.Message}");
+            return null;
+        }
     }
 
     private IReadOnlyList<DwgClassInfo> ReadOptionalClasses()

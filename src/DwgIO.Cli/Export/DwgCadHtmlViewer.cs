@@ -60,6 +60,13 @@ internal static class DwgCadHtmlViewer
             w.WriteString("title", title);
             w.WriteString("version", document.Version.ToString());
             w.WriteString("unit", lengthUnit);
+            if (document.HeaderVariables is { } header)
+            {
+                w.WriteNumber("pdmode", header.PdMode);
+                w.WriteNumber("pdsize", double.IsFinite(header.PdSize) ? header.PdSize : 0.0);
+                w.WriteString("insunits", header.InsUnits.ToString());
+            }
+
             w.WriteString("theme", options.Theme switch
             {
                 DwgCadTheme.Slate => "slate",
@@ -672,7 +679,13 @@ internal static class DwgCadHtmlViewer
   let theme = data.theme || 'black';
   let showGrid = true;
   let showCrosshair = true;
-  let pointStyle = 'target';
+  let pointStyle = (() => {
+    const pm = typeof data.pdmode === 'number' ? data.pdmode : 0;
+    if ((pm & 0x20) !== 0 || (pm & 0x0F) === 3) return 'target';
+    if (pm === 1) return 'dot';
+    if (pm === 0 || (pm & 0x0F) === 2) return 'target';
+    return 'target';
+  })();
   let activeType = 'ALL';
   let searchQuery = '';
   let selectedIndex = -1;
@@ -1423,6 +1436,7 @@ internal static class DwgCadHtmlViewer
   });
 
   new ResizeObserver(resizeCanvas).observe(canvas);
+  selPoint.value = pointStyle;
   applyTexts();
   applyTheme(theme);
   requestAnimationFrame(() => {

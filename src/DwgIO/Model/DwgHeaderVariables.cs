@@ -1,0 +1,199 @@
+namespace DwgIO.Model;
+
+/// <summary>
+/// Drawing insertion units (<c>$INSUNITS</c>), used to scale blocks, xrefs and scene exports to physical units.
+/// </summary>
+public enum DwgInsUnits : ushort
+{
+    /// <summary>Unspecified / unitless (0).</summary>
+    Unitless = 0,
+
+    /// <summary>Inches (1).</summary>
+    Inches = 1,
+
+    /// <summary>Feet (2).</summary>
+    Feet = 2,
+
+    /// <summary>Miles (3).</summary>
+    Miles = 3,
+
+    /// <summary>Millimetres (4).</summary>
+    Millimeters = 4,
+
+    /// <summary>Centimetres (5).</summary>
+    Centimeters = 5,
+
+    /// <summary>Metres (6).</summary>
+    Meters = 6,
+
+    /// <summary>Kilometres (7).</summary>
+    Kilometers = 7,
+
+    /// <summary>Microinches (8).</summary>
+    Microinches = 8,
+
+    /// <summary>Mils (9).</summary>
+    Mils = 9,
+
+    /// <summary>Yards (10).</summary>
+    Yards = 10,
+
+    /// <summary>Angstroms (11).</summary>
+    Angstroms = 11,
+
+    /// <summary>Nanometres (12).</summary>
+    Nanometers = 12,
+
+    /// <summary>Micrometres / microns (13).</summary>
+    Microns = 13,
+
+    /// <summary>Decimetres (14).</summary>
+    Decimeters = 14,
+
+    /// <summary>Decametres (15).</summary>
+    Decameters = 15,
+
+    /// <summary>Hectometres (16).</summary>
+    Hectometers = 16,
+
+    /// <summary>Gigametres (17).</summary>
+    Gigameters = 17,
+
+    /// <summary>Astronomical units (18).</summary>
+    AstronomicalUnits = 18,
+
+    /// <summary>Light years (19).</summary>
+    LightYears = 19,
+
+    /// <summary>Parsecs (20).</summary>
+    Parsecs = 20,
+
+    /// <summary>US Survey Feet (21).</summary>
+    UsSurveyFeet = 21,
+
+    /// <summary>US Survey Inches (22).</summary>
+    UsSurveyInches = 22,
+
+    /// <summary>US Survey Yards (23).</summary>
+    UsSurveyYards = 23,
+
+    /// <summary>US Survey Miles (24).</summary>
+    UsSurveyMiles = 24,
+}
+
+/// <summary>A 2D Cartesian point in drawing coordinates.</summary>
+/// <param name="X">X coordinate.</param>
+/// <param name="Y">Y coordinate.</param>
+public readonly record struct DwgPoint2D(double X, double Y);
+
+/// <summary>A 3D Cartesian point in drawing coordinates.</summary>
+/// <param name="X">X coordinate.</param>
+/// <param name="Y">Y coordinate.</param>
+/// <param name="Z">Z coordinate.</param>
+public readonly record struct DwgPoint3D(double X, double Y, double Z);
+
+/// <summary>
+/// Core drawing system variables decoded from the <c>AcDb:Header</c> section.
+/// </summary>
+public sealed class DwgHeaderVariables
+{
+    /// <summary>Default block and xref insertion units (<c>$INSUNITS</c>).</summary>
+    public DwgInsUnits InsUnits { get; init; }
+
+    /// <summary>
+    /// Drawing measurement system (<c>$MEASUREMENT</c>, mirrored from <c>AcDb:Template</c> when present):
+    /// <c>0</c> = English (imperial), <c>1</c> = metric.
+    /// </summary>
+    public int? Measurement { get; init; }
+
+    /// <summary>True when <see cref="Measurement"/> indicates metric units.</summary>
+    public bool? IsMetric => Measurement is int m ? m != 0 : null;
+
+    /// <summary>Model-space drawing insertion base point (<c>$INSBASE</c>).</summary>
+    public DwgPoint3D InsBase { get; init; }
+
+    /// <summary>Minimum X, Y, Z extents of the drawing (<c>$EXTMIN</c>).</summary>
+    public DwgPoint3D ExtMin { get; init; }
+
+    /// <summary>Maximum X, Y, Z extents of the drawing (<c>$EXTMAX</c>).</summary>
+    public DwgPoint3D ExtMax { get; init; }
+
+    /// <summary>Lower-left drawing limits (<c>$LIMMIN</c>).</summary>
+    public DwgPoint2D LimMin { get; init; }
+
+    /// <summary>Upper-right drawing limits (<c>$LIMMAX</c>).</summary>
+    public DwgPoint2D LimMax { get; init; }
+
+    /// <summary>Linear display units format (<c>$LUNITS</c>: 1=Scientific, 2=Decimal, 3=Engineering, 4=Architectural, 5=Fractional).</summary>
+    public short LUnits { get; init; }
+
+    /// <summary>Linear display decimal precision (<c>$LUPREC</c>).</summary>
+    public short LUprec { get; init; }
+
+    /// <summary>Angular display units format (<c>$AUNITS</c>: 0=DecimalDegrees, 1=DMS, 2=Grads, 3=Radians, 4=Surveyor).</summary>
+    public short AUnits { get; init; }
+
+    /// <summary>Angular display decimal precision (<c>$AUPREC</c>).</summary>
+    public short AUprec { get; init; }
+
+    /// <summary>Point display style (<c>$PDMODE</c>).</summary>
+    public short PdMode { get; init; }
+
+    /// <summary>Point display size (<c>$PDSIZE</c>).</summary>
+    public double PdSize { get; init; }
+
+    /// <summary>Global linetype scale (<c>$LTSCALE</c>).</summary>
+    public double LtScale { get; init; }
+
+    /// <summary>Default text height (<c>$TEXTSIZE</c>).</summary>
+    public double TextSize { get; init; }
+
+    /// <summary>Current entity linetype scale (<c>$CELTSCALE</c>).</summary>
+    public double CeLtScale { get; init; }
+
+    /// <summary>Global dimension scale (<c>$DIMSCALE</c>).</summary>
+    public double DimScale { get; init; }
+
+    /// <summary>Current entity ACI colour index (<c>$CECOLOR</c>; 0=BYBLOCK, 256=BYLAYER).</summary>
+    public short CeColorIndex { get; init; }
+
+    /// <summary>Raw encoded current entity lineweight index (<c>$CELWEIGHT</c> from header flags).</summary>
+    public short CeLWeight { get; init; }
+
+    /// <summary>Drawing creation timestamp in UTC (<c>$TDCREATE</c>), when valid.</summary>
+    public DateTime? CreatedUtc { get; init; }
+
+    /// <summary>Drawing last-update timestamp in UTC (<c>$TDUPDATE</c>), when valid.</summary>
+    public DateTime? ModifiedUtc { get; init; }
+
+    /// <summary>Next available handle seed recorded in the header (<c>$HANDSEED</c>).</summary>
+    public ulong Handseed { get; init; }
+
+    /// <summary>Menu file name (<c>$MENUNAME</c>).</summary>
+    public string MenuName { get; init; } = "";
+
+    /// <summary>Unique drawing fingerprint GUID (<c>$FINGERPRINTGUID</c>).</summary>
+    public string FingerprintGuid { get; init; } = "";
+
+    /// <summary>Drawing version GUID (<c>$VERSIONGUID</c>).</summary>
+    public string VersionGuid { get; init; } = "";
+
+    /// <summary>
+    /// Attempts to map <see cref="InsUnits"/> to a scene length unit symbol (<c>mm</c>, <c>cm</c>, <c>m</c>, <c>ft</c>, or <c>in</c>).
+    /// </summary>
+    /// <param name="unit">Set to the unit symbol when <see cref="InsUnits"/> is one of the directly supported scene units.</param>
+    /// <returns><see langword="true"/> when <see cref="InsUnits"/> maps to a supported scene unit; otherwise <see langword="false"/>.</returns>
+    public bool TryGetSceneUnit(out string unit)
+    {
+        unit = InsUnits switch
+        {
+            DwgInsUnits.Millimeters => "mm",
+            DwgInsUnits.Centimeters => "cm",
+            DwgInsUnits.Meters => "m",
+            DwgInsUnits.Feet => "ft",
+            DwgInsUnits.Inches => "in",
+            _ => "",
+        };
+        return unit.Length > 0;
+    }
+}

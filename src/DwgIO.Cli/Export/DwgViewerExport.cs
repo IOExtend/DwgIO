@@ -49,7 +49,7 @@ public static class DwgViewerExport
         }
         else
         {
-            AtomicOutput.Write(htmlPath, stream => DwgCadHtmlViewer.Export(document, stream, viewerOptions, sceneOptions.LengthUnit));
+            AtomicOutput.Write(htmlPath, stream => DwgCadHtmlViewer.Export(document, stream, viewerOptions, result.LengthUnit ?? sceneOptions.LengthUnit));
         }
 
         return result;
@@ -83,6 +83,7 @@ public static class DwgViewerExport
         return new DwgSceneOptions
         {
             LengthUnit = options?.LengthUnit ?? "m",
+            UseDrawingUnits = options?.UseDrawingUnits ?? false,
             ModelKey = Path.GetFileName(path),
             ReadProgress = options?.ReadProgress,
         };

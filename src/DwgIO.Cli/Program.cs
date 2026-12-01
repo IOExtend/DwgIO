@@ -180,6 +180,12 @@ internal static class Program
             output.WriteLine($"Template: \"{Truncate(template.Description, 60)}\"  units={units}");
         }
 
+        if (doc.HeaderVariables is { } hv)
+        {
+            output.WriteLine(
+                $"Header: insunits={hv.InsUnits}  lunits={hv.LUnits}  pdmode={hv.PdMode}  ltscale={Plain(hv.LtScale)}  handseed={hv.Handseed:X}");
+        }
+
         if (doc.Preview is { } preview)
         {
             output.WriteLine($"Preview: {preview.ImageKind} {Count(preview.ImageBytes.Length)} bytes");
@@ -355,7 +361,9 @@ internal static class Program
             return DwgExitCodes.Usage;
         }
 
-        var sceneOptions = unit is null ? null : new DwgSceneOptions { LengthUnit = unit };
+        var sceneOptions = unit is null
+            ? new DwgSceneOptions { UseDrawingUnits = true }
+            : new DwgSceneOptions { LengthUnit = unit };
 
         if (Path.GetExtension(target).Equals(".obj", StringComparison.OrdinalIgnoreCase))
         {
@@ -502,6 +510,10 @@ internal static class Program
             }
 
             options.LengthUnit = unit;
+        }
+        else
+        {
+            options.UseDrawingUnits = true;
         }
 
         var result = DwgSceneReader.Read(positional[0], options);
