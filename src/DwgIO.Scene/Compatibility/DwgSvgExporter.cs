@@ -134,6 +134,14 @@ public static class DwgSvgExporter
                     writer.WriteAttributeString("y", Num(label.Y));
                     writer.WriteAttributeString("font-size", Num(label.Height));
                     writer.WriteAttributeString("font-family", "sans-serif");
+                    writer.WriteAttributeString("text-anchor", label.Column switch { 1 => "middle", 2 => "end", _ => "start" });
+                    writer.WriteAttributeString("dominant-baseline", label.Row switch
+                    {
+                        0 => "text-before-edge",
+                        1 => "central",
+                        2 => "text-after-edge",
+                        _ => "alphabetic",
+                    });
                     writer.WriteAttributeString("fill", stroke);
                     writer.WriteAttributeString("stroke", "none");
                     if (Math.Abs(label.RotationRad) > 1e-6)
@@ -143,6 +151,11 @@ public static class DwgSvgExporter
                     }
 
                     string[] lines = label.Text.Split('\n');
+                    if (label.Row > 0 && lines.Length > 1)
+                    {
+                        writer.WriteAttributeString("dy", Num(-(lines.Length - 1) * label.Height * 1.25 * label.Row / 2));
+                    }
+
                     if (lines.Length == 1)
                     {
                         writer.WriteString(lines[0]);
@@ -191,7 +204,7 @@ public static class DwgSvgExporter
         : SvgShape(ColorIndex, TrueColorRgb);
 
     private sealed record SvgText(
-        double X, double Y, double Height, double RotationRad, string Text, int ColorIndex, uint? TrueColorRgb)
+        double X, double Y, double Height, double RotationRad, string Text, int Column, int Row, int ColorIndex, uint? TrueColorRgb)
         : SvgShape(ColorIndex, TrueColorRgb);
 
     private static List<SvgShape> Collect(DwgDocument document, DwgSvgOptions options)
@@ -290,12 +303,15 @@ public static class DwgSvgExporter
                 case (DwgEntityKind.Text or DwgEntityKind.MText, { Length: >= 5 } g):
                     if (IsUsable(g[0] * scale, g[1] * scale, g[3] * scale, g[4]) && g[3] > 0 && entity.PlainText is { Length: > 0 } plain)
                     {
+                        var (column, row) = TextPlacement.Alignment(entity.Kind, g);
                         shapes.Add(new SvgText(
                             g[0] * scale,
                             -g[1] * scale,
                             g[3] * scale,
                             g[4],
                             plain,
+                            column,
+                            row,
                             entity.EffectiveColorIndex,
                             entity.EffectiveTrueColorRgb));
                     }
@@ -467,8 +483,10 @@ public static class DwgSvgExporter
                     Expand(point.X, point.Y);
                     break;
                 case SvgText label:
-                    Expand(label.X, label.Y);
-                    Expand(label.X + label.Height * Math.Max(1, label.Text.Length) * 0.6, label.Y - label.Height);
+                    var textBounds = TextPlacement.EstimateBounds(
+                        label.X, label.Y, label.Height, label.RotationRad, label.Text, label.Column, label.Row);
+                    Expand(textBounds.MinX, textBounds.MinY);
+                    Expand(textBounds.MaxX, textBounds.MaxY);
                     break;
             }
         }

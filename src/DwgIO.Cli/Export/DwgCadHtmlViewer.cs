@@ -115,7 +115,8 @@ internal static class DwgCadHtmlViewer
                     continue;
                 }
 
-                if (!TryExpandBounds(entity, ref minX, ref minY, ref maxX, ref maxY, out var ellipseMinor))
+                string? textValue = entity.PlainText;
+                if (!TryExpandBounds(entity, textValue, ref minX, ref minY, ref maxX, ref maxY, out var ellipseMinor))
                 {
                     continue;
                 }
@@ -149,9 +150,12 @@ internal static class DwgCadHtmlViewer
 
                 w.WriteNumber("lineTypeScale", double.IsFinite(entity.LineTypeScale) ? Math.Round(entity.LineTypeScale, 6) : 1.0);
                 w.WriteBoolean("modelSpace", entity.IsModelSpace);
-                if (entity.PlainText is { } textValue)
+                if (textValue is not null)
                 {
                     w.WriteString("text", textValue);
+                    var (column, row) = TextPlacement.Alignment(entity.Kind, entity.Geometry);
+                    w.WriteNumber("textColumn", column);
+                    w.WriteNumber("textRow", row);
                 }
 
                 if (ellipseMinor is { } minor)
@@ -218,7 +222,7 @@ internal static class DwgCadHtmlViewer
     }
 
     private static bool TryExpandBounds(
-        DwgEntity entity, ref double minX, ref double minY, ref double maxX, ref double maxY,
+        DwgEntity entity, string? text, ref double minX, ref double minY, ref double maxX, ref double maxY,
         out (double X, double Y, double Z)? ellipseMinor)
     {
         ellipseMinor = null;
@@ -279,11 +283,11 @@ internal static class DwgCadHtmlViewer
             case (DwgEntityKind.Ray or DwgEntityKind.XLine, [var rx, var ry, _, _, _, _]):
                 Expand(rx, ry, ref minX, ref minY, ref maxX, ref maxY);
                 return true;
-            case (DwgEntityKind.Text or DwgEntityKind.MText, { Length: >= 5 } g):
-                double th = Math.Max(Math.Abs(g[3]), 0.1);
-                double approxW = Math.Max(th, (entity.PlainText?.Length ?? 1) * th * 0.6);
-                Expand(g[0], g[1], ref minX, ref minY, ref maxX, ref maxY);
-                Expand(g[0] + approxW, g[1] + th, ref minX, ref minY, ref maxX, ref maxY);
+            case (DwgEntityKind.Text or DwgEntityKind.MText, { Length: >= 5 } g) when g[3] > 0 && text is { Length: > 0 }:
+                var (column, row) = TextPlacement.Alignment(entity.Kind, g);
+                var textBounds = TextPlacement.EstimateBounds(g[0], -g[1], g[3], g[4], text, column, row);
+                Expand(textBounds.MinX, -textBounds.MaxY, ref minX, ref minY, ref maxX, ref maxY);
+                Expand(textBounds.MaxX, -textBounds.MinY, ref minX, ref minY, ref maxX, ref maxY);
                 return true;
             default:
                 return false;
@@ -1172,19 +1176,13 @@ internal static class DwgCadHtmlViewer
       if (Math.abs(rot) > 1e-6) ctx.rotate(-rot);
       ctx.fillStyle = color;
       ctx.font = `${hPx}px ui-sans-serif, system-ui, sans-serif`;
-      if (entity.kind === 'mtext') {
-        const att = g[6] || 1;
-        const col = (att - 1) % 3;
-        const row = Math.floor((att - 1) / 3);
-        ctx.textAlign = col === 1 ? 'center' : col === 2 ? 'right' : 'left';
-        ctx.textBaseline = row === 1 ? 'middle' : row === 2 ? 'bottom' : 'top';
-      } else {
-        ctx.textAlign = 'left';
-        ctx.textBaseline = 'alphabetic';
-      }
+      const col = entity.textColumn, row = entity.textRow;
+      ctx.textAlign = col === 1 ? 'center' : col === 2 ? 'right' : 'left';
+      ctx.textBaseline = row === 0 ? 'top' : row === 1 ? 'middle' : row === 2 ? 'bottom' : 'alphabetic';
       const lineStep = hPx * 1.25;
+      const firstBaseline = row > 0 ? -(lines.length - 1) * lineStep * row / 2 : 0;
       for (let li = 0; li < lines.length; li++) {
-        ctx.fillText(lines[li], 0, li * lineStep);
+        ctx.fillText(lines[li], 0, firstBaseline + li * lineStep);
       }
       ctx.restore();
     }

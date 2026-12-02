@@ -1,8 +1,10 @@
 using System.Text;
 using System.Text.Json;
+using System.Xml.Linq;
 using DwgIO.Export;
 using DwgIO.Internal.Parsing;
 using DwgIO.Model;
+using DwgIO.Scene;
 using Xunit;
 
 namespace DwgIO.Tests;
@@ -45,7 +47,7 @@ public class TextEntitiesTests
         Assert.Equal("Level 1 Plan", entity.PlainText);
         Assert.Equal("Annotations", entity.LayerName);
         Assert.NotNull(entity.Geometry);
-        Assert.Equal([12.5, 25.0, 3.0, 2.5, Math.PI / 4, 0.85, 0.1], entity.Geometry!);
+        Assert.Equal([12.5, 25.0, 3.0, 2.5, Math.PI / 4, 0.85, 0.1, 0.0, 0.0], entity.Geometry!);
         Assert.Contains("Level 1 Plan", entity.ToString(), StringComparison.Ordinal);
 
         // Alignment anchor test in R2004 inline mode (DataFlags omits elevation/oblique/rotation, sets HorizAlign=1 -> uses AlignPt).
@@ -76,6 +78,29 @@ public class TextEntitiesTests
         Assert.Equal(40.0, aligned.Geometry![0]);
         Assert.Equal(50.0, aligned.Geometry![1]);
         Assert.Equal(4.0, aligned.Geometry![3]);
+    }
+
+    [Fact]
+    public void PublicDrawing_RightAlignedTextPreservesItsAnchorInSvgAndHtml()
+    {
+        var document = DwgDocument.Open(TestFiles.PublicDrawing("text-aligned-ac1032.dwg"));
+        var text = Assert.Single(document.Entities, entity => entity.Kind == DwgEntityKind.Text);
+        Assert.Equal("Right aligned", text.PlainText);
+        Assert.Equal([20.0, 10.0, 0.0, 2.0, 0.0, 1.0, 0.0, 2.0, 0.0], text.Geometry!);
+
+        using var svg = new MemoryStream();
+        DwgSvgExporter.Write(document, svg);
+        svg.Position = 0;
+        var label = Assert.Single(XDocument.Load(svg).Descendants(XName.Get("text", "http://www.w3.org/2000/svg")));
+        Assert.Equal("20", (string?)label.Attribute("x"));
+        Assert.Equal("-10", (string?)label.Attribute("y"));
+        Assert.Equal("2", (string?)label.Attribute("font-size"));
+        Assert.Equal("end", (string?)label.Attribute("text-anchor"));
+
+        using var html = new MemoryStream();
+        DwgCadHtmlViewer.Export(document, html, new DwgViewerOptions(), "m");
+        string content = Encoding.UTF8.GetString(html.ToArray());
+        Assert.Contains("\"text\":\"Right aligned\",\"textColumn\":2", content, StringComparison.Ordinal);
     }
 
     [Fact]
@@ -208,7 +233,9 @@ public class TextEntitiesTests
         w.WriteRawByte(0xBD);
         w.WriteRawDouble(insX);
         w.WriteRawDouble(insY);
+        w.WriteTwoBits(3); // full double relative to the insertion X
         w.WriteRawDouble(alignX);
+        w.WriteTwoBits(3); // full double relative to the insertion Y
         w.WriteRawDouble(alignY);
         w.WriteBit(true); // Extrusion default
         w.WriteBit(true); // Thickness 0

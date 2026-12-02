@@ -57,6 +57,26 @@ above identify the committed drawings, not all equivalent regenerations. Validat
 geometry with DwgIO before replacing a file, then update the recorded hash. These fixtures exercise
 the independent writer's output, not every DWG writer or entity kind.
 
+### Right-aligned TEXT
+
+`text-aligned-ac1032.dwg` is an original MIT-licensed drawing created for the TEXT alignment regression test
+with the same ACadSharp 3.8.35 writer. Its SHA-256 is
+`e1ffab79f12b9eee13047be11ca02d42675ab78c7859af267dda0861b633690d`.
+It contains one model-space TEXT on layer `0`, with insertion point (1, 2, 0), alignment point (20, 10, 0),
+height 2 and right alignment. To regenerate it with the console project above, replace the primitive loop with:
+
+```csharp
+var drawing = new CadDocument(ACadVersion.AC1032);
+drawing.Entities.Add(new TextEntity("Right aligned")
+{
+    InsertPoint = new XYZ(1, 2, 0),
+    AlignmentPoint = new XYZ(20, 10, 0),
+    Height = 2,
+    HorizontalAlignment = TextHorizontalAlignment.Right,
+});
+DwgWriter.Write("text-aligned-ac1032.dwg", drawing);
+```
+
 ## How a drawing qualifies
 
 Before committing a file, record here, next to the file name:
@@ -73,6 +93,5 @@ see `docs/test-fixtures.md`) remains the place for larger local test sets.
 
 For optional fixture checks, `TestFiles` looks in `DWGIO_TEST_FILES`, ancestor `test_files` and
 `test-files/public` folders, and one level of subfolders. Unsupported versions are skipped and counted;
-checks with no eligible drawing are skipped. The required `PublicDrawing_DecodesAuthoredPrimitives` theory
-instead reads the three committed files copied into the test output at build time. A missing copy fails
-that theory even when no private drawings are configured.
+checks with no eligible drawing are skipped. The required public fixture tests read the files copied into
+the test output at build time. A missing copy fails its test even when no private drawings are configured.

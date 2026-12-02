@@ -259,8 +259,8 @@ internal static class EntityDecoder
         double insX = reader.ReadRawDouble();
         double insY = reader.ReadRawDouble();
         bool hasAlign = (dataFlags & 0x02) == 0;
-        double alignX = hasAlign ? reader.ReadRawDouble() : insX;
-        double alignY = hasAlign ? reader.ReadRawDouble() : insY;
+        double alignX = hasAlign ? reader.ReadDoubleWithDefault(insX) : insX;
+        double alignY = hasAlign ? reader.ReadDoubleWithDefault(insY) : insY;
 
         _ = ReadExtrusion(reader);
         _ = ReadThickness(reader);
@@ -284,7 +284,7 @@ internal static class EntityDecoder
         double x = useAlign ? alignX : insX;
         double y = useAlign ? alignY : insY;
 
-        return (DwgEntityKind.Text, [x, y, elevation, height, rotation, widthFactor, oblique], text);
+        return (DwgEntityKind.Text, [x, y, elevation, height, rotation, widthFactor, oblique, horizAlign, vertAlign], text);
     }
 
     private static (DwgEntityKind, double[], string) DecodeMText(BitReaderMsb reader, RecordStringStream strings, int year)

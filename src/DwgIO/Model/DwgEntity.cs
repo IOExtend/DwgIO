@@ -74,7 +74,7 @@ public sealed class DwgEntity
     /// <item><description><see cref="DwgEntityKind.Ellipse"/>: <c>[cx, cy, cz, mx, my, mz, ratio, startRad, endRad, nx, ny, nz]</c></description></item>
     /// <item><description><see cref="DwgEntityKind.Solid"/> / <see cref="DwgEntityKind.Face3d"/>: <c>[x1, y1, z1, x2, y2, z2, x3, y3, z3, x4, y4, z4]</c></description></item>
     /// <item><description><see cref="DwgEntityKind.Ray"/> / <see cref="DwgEntityKind.XLine"/>: <c>[x, y, z, dx, dy, dz]</c></description></item>
-    /// <item><description><see cref="DwgEntityKind.Text"/>: <c>[x, y, elevation, height, rotationRad, widthFactor, obliqueRad]</c></description></item>
+    /// <item><description><see cref="DwgEntityKind.Text"/>: <c>[x, y, elevation, height, rotationRad, widthFactor, obliqueRad, horizontalAlignment, verticalAlignment]</c></description></item>
     /// <item><description><see cref="DwgEntityKind.MText"/>: <c>[x, y, z, height, rotationRad, rectWidth, attachment]</c></description></item>
     /// </list>
     /// Null for non-decoded kinds.
