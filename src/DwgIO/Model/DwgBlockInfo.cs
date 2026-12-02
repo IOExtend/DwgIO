@@ -1,0 +1,40 @@
+namespace DwgIO.Model;
+
+/// <summary>
+/// A decoded <c>BLOCK_RECORD</c> (<c>BLOCK_HEADER</c>) entry: model space, paper space layouts, internal blocks and external references (XREFs).
+/// </summary>
+public sealed class DwgBlockInfo
+{
+    /// <summary>Handle of the <c>BLOCK_RECORD</c> object.</summary>
+    public required ulong Handle { get; init; }
+
+    /// <summary>Block name (e.g. <c>*Model_Space</c>, <c>*Paper_Space</c>, or a block/XREF name).</summary>
+    public required string Name { get; init; }
+
+    /// <summary>True when the block is anonymous (e.g. <c>*U1</c>, <c>*D1</c>).</summary>
+    public bool IsAnonymous { get; init; }
+
+    /// <summary>True when the block contains attribute definitions.</summary>
+    public bool HasAttributes { get; init; }
+
+    /// <summary>True when the block references an external drawing (XREF).</summary>
+    public bool IsXref { get; init; }
+
+    /// <summary>True when the external reference is an overlay rather than an attachment.</summary>
+    public bool IsXrefOverlay { get; init; }
+
+    /// <summary>True when an external reference is flagged as loaded in the host file.</summary>
+    public bool IsLoaded { get; init; }
+
+    /// <summary>Optional external reference file path recorded on the block header.</summary>
+    public string? XrefPath { get; init; }
+
+    /// <summary>Base point subtracted when inserting this block's entities (populated from <c>BLOCK</c> if non-zero).</summary>
+    public DwgPoint3D BasePoint { get; init; }
+
+    /// <summary>Optional handle of the owning <c>LAYOUT</c> object when this block backs a space/layout.</summary>
+    public ulong? LayoutHandle { get; init; }
+
+    /// <summary>Handles of entities directly owned by this block record, in drawing order.</summary>
+    public IReadOnlyList<ulong> OwnedEntityHandles { get; init; } = [];
+}

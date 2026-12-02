@@ -98,9 +98,10 @@ public class TextEntitiesTests
         Assert.Equal("end", (string?)label.Attribute("text-anchor"));
 
         using var html = new MemoryStream();
-        DwgCadHtmlViewer.Export(document, html, new DwgViewerOptions(), "m");
+        DwgIO.Export.DwgViewerExport.ExportToStream(document, html, new DwgViewerOptions { Mode = DwgViewerMode.Cad2D }, "m");
         string content = Encoding.UTF8.GetString(html.ToArray());
-        Assert.Contains("\"text\":\"Right aligned\",\"textColumn\":2", content, StringComparison.Ordinal);
+        Assert.Contains("id=\"ioviewer-meta\"", content, StringComparison.Ordinal);
+        Assert.Contains("\"text\":\"Right aligned\"", content, StringComparison.Ordinal);
     }
 
     [Fact]
@@ -173,9 +174,10 @@ public class TextEntitiesTests
         Assert.Contains("Area 42 m1/2", svg, StringComparison.Ordinal);
 
         using var htmlStream = new MemoryStream();
-        DwgCadHtmlViewer.Export(doc, htmlStream, new DwgViewerOptions(), "m");
+        DwgIO.Export.DwgViewerExport.ExportToStream(doc, htmlStream, new DwgViewerOptions { Mode = DwgViewerMode.Cad2D }, "m");
         string html = Encoding.UTF8.GetString(htmlStream.ToArray());
-        Assert.Contains("\"kind\":\"mtext\"", html, StringComparison.Ordinal);
+        Assert.Contains("id=\"ioviewer-meta\"", html, StringComparison.Ordinal);
+        Assert.Contains("\"annotations\":[", html, StringComparison.Ordinal);
         Assert.Contains("Room 101\\nArea 42 m1/2", html, StringComparison.Ordinal);
     }
 

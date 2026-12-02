@@ -1,0 +1,260 @@
+using System.Text;
+using DwgIO.Export;
+using DwgIO.Model;
+using DwgIO.Scene;
+using IOScene;
+using Xunit;
+
+namespace DwgIO.Tests;
+
+public class BlocksAndSheetsTests
+{
+    private static readonly DwgFileHeader TestHeader = new()
+    {
+        Version = new DwgVersionInfo
+        {
+            Magic = "AC1032",
+            Release = "R2018",
+            Family = DwgContainerFamily.R2004Family,
+            Year = 2018,
+        },
+        MaintenanceVersion = 0,
+        PreviewOffset = 0,
+        Codepage = 30,
+    };
+
+    [Fact]
+    public void Insert_ExpandsBlockGeometry_WithTransformBasePointAndByBlockColor()
+    {
+        const ulong modelHandle = 0x1F;
+        const ulong doorBlockHandle = 0x50;
+
+        var blocks = new DwgBlockInfo[]
+        {
+            new()
+            {
+                Handle = modelHandle,
+                Name = "*Model_Space",
+                OwnedEntityHandles = [0x101],
+            },
+            new()
+            {
+                Handle = doorBlockHandle,
+                Name = "DoorBlock",
+                BasePoint = new DwgPoint3D(1, 0, 0),
+                OwnedEntityHandles = [0x102],
+            },
+        };
+
+        var entities = new DwgEntity[]
+        {
+            new()
+            {
+                Handle = 0x102,
+                TypeCode = 0x13,
+                TypeName = "LINE",
+                Kind = DwgEntityKind.Line,
+                IsModelSpace = false,
+                OwnerHandle = doorBlockHandle,
+                ColorIndex = 0, // BYBLOCK -> should inherit INSERT red (ACI 1)
+                Geometry = [1.0, 0.0, 0.0, 2.0, 0.0, 0.0],
+            },
+            new()
+            {
+                Handle = 0x101,
+                TypeCode = 0x07,
+                TypeName = "INSERT",
+                Kind = DwgEntityKind.Insert,
+                IsModelSpace = true,
+                OwnerHandle = modelHandle,
+                BlockHeaderHandle = doorBlockHandle,
+                ColorIndex = 1, // ACI 1 = Red
+                Geometry = [10.0, 5.0, 0.0, 2.0, 1.0, 1.0, 0.0, 0.0, 0.0, 1.0, 1.0, 1.0, 0.0, 0.0],
+            },
+        };
+
+        var doc = new DwgDocument("blocks.dwg", TestHeader, entities, blocks: blocks);
+        var result = DwgSceneReader.Read(doc, new DwgSceneOptions { LengthUnit = "m", ModelKey = "blocks.dwg" });
+
+        Assert.Single(result.Document.Geometries);
+        var geom = result.Document.Geometries[0];
+        Assert.Equal(SceneTopology.Lines, geom.Topology);
+        // BasePoint (1,0,0) subtracted -> [0..1] on X; scaled by sx=2 -> [0..2]; translated by (10,5,0) -> (10,5,0)..(12,5,0)
+        Assert.Equal(new Vector3d(10, 5, 0), geom.Vertices[0]);
+        Assert.Equal(new Vector3d(12, 5, 0), geom.Vertices[1]);
+
+        var inst = Assert.Single(result.Document.Instances);
+        Assert.Equal(new RgbaColor(255, 0, 0), inst.Color);
+    }
+
+    [Fact]
+    public void PaperSpaceLayoutAndViewport_ProjectAndClipModelSpaceGeometryIntoSheet()
+    {
+        const ulong modelHandle = 0x1F;
+        const ulong paperHandle = 0x20;
+
+        var blocks = new DwgBlockInfo[]
+        {
+            new()
+            {
+                Handle = modelHandle,
+                Name = "*Model_Space",
+                LayoutHandle = 0x200,
+                OwnedEntityHandles = [0x101],
+            },
+            new()
+            {
+                Handle = paperHandle,
+                Name = "*Paper_Space",
+                LayoutHandle = 0x201,
+                OwnedEntityHandles = [0x102, 0x103],
+            },
+        };
+
+        var layouts = new DwgLayoutInfo[]
+        {
+            new()
+            {
+                Handle = 0x200,
+                Name = "Model",
+                BlockHeaderHandle = modelHandle,
+                IsModelSpace = true,
+            },
+            new()
+            {
+                Handle = 0x201,
+                Name = "A102 - Plans",
+                BlockHeaderHandle = paperHandle,
+                OverallViewportHandle = 0x102,
+                ViewportHandles = [0x102, 0x103],
+                IsModelSpace = false,
+            },
+        };
+
+        var entities = new DwgEntity[]
+        {
+            // Long model-space horizontal line from X=-20 to X=20 along Y=0
+            new()
+            {
+                Handle = 0x101,
+                TypeCode = 0x13,
+                TypeName = "LINE",
+                Kind = DwgEntityKind.Line,
+                IsModelSpace = true,
+                OwnerHandle = modelHandle,
+                ColorIndex = 7,
+                Geometry = [-20.0, 0.0, 0.0, 20.0, 0.0, 0.0],
+            },
+            // Paper space overall viewport (#1, skipped as portal)
+            new()
+            {
+                Handle = 0x102,
+                TypeCode = 0x22,
+                TypeName = "VIEWPORT",
+                Kind = DwgEntityKind.Viewport,
+                IsModelSpace = false,
+                OwnerHandle = paperHandle,
+                Viewport = new DwgViewportData
+                {
+                    Center = new DwgPoint3D(10, 5, 0),
+                    Width = 30,
+                    Height = 20,
+                    ViewHeight = 20,
+                    StatusFlags = 0,
+                },
+            },
+            // Floating viewport centered on paper at (10, 5), paper box [8..12, 4..6], looking at model (0,0) with ViewHeight=2 -> 1:1 scale
+            new()
+            {
+                Handle = 0x103,
+                TypeCode = 0x22,
+                TypeName = "VIEWPORT",
+                Kind = DwgEntityKind.Viewport,
+                IsModelSpace = false,
+                OwnerHandle = paperHandle,
+                Viewport = new DwgViewportData
+                {
+                    Center = new DwgPoint3D(10, 5, 0),
+                    Width = 4,
+                    Height = 2,
+                    ViewTarget = new DwgPoint3D(0, 0, 0),
+                    ViewDirection = new DwgPoint3D(0, 0, 1),
+                    ViewCenter = new DwgPoint2D(0, 0),
+                    ViewHeight = 2,
+                    StatusFlags = 0,
+                },
+            },
+        };
+
+        var doc = new DwgDocument("sheets.dwg", TestHeader, entities, blocks: blocks, layouts: layouts);
+        var result = DwgSceneReader.Read(doc, new DwgSceneOptions
+        {
+            LengthUnit = "m",
+            ModelKey = "sheets.dwg",
+            IncludePaperSpace = true,
+        });
+
+        Assert.Equal(2, result.Sheets.Count);
+        Assert.False(result.Sheets[0].IsModelSpace);
+        Assert.Equal("A102 - Plans", result.Sheets[0].Name);
+        Assert.True(result.Sheets[1].IsModelSpace);
+
+        // Projected line inside viewport must be clipped strictly inside paper box X=[8..12], Y=5
+        var sheetIds = result.Sheets[0].ElementIds.ToHashSet();
+        var sheetGeomIds = result.Document.Instances
+            .Where(i => sheetIds.Contains(i.ElementId))
+            .Select(i => i.GeometryId)
+            .ToHashSet();
+        var sheetVerts = result.Document.Geometries
+            .Where(g => sheetGeomIds.Contains(g.Id))
+            .SelectMany(g => g.Vertices)
+            .ToArray();
+
+        Assert.True(sheetVerts.Length >= 2);
+        Assert.All(sheetVerts, v =>
+        {
+            Assert.InRange(v.X, 7.999, 12.001);
+            Assert.InRange(v.Y, 3.999, 6.001);
+        });
+    }
+
+    [Fact]
+    public void Polyline3dAndSpline_ConvertToLines_AndAutoModeDetects2dVs3d()
+    {
+        var flatDoc = new DwgDocument("flat.dwg", TestHeader,
+        [
+            new DwgEntity
+            {
+                Handle = 0x301,
+                TypeCode = 0x11,
+                TypeName = "SPLINE",
+                Kind = DwgEntityKind.Spline,
+                ColorIndex = 3,
+                Geometry = [0.0, 0.0, 0.0, 0.0, 5.0, 2.0, 0.0, 10.0, 0.0, 0.0],
+            },
+        ]);
+
+        var terrainDoc = new DwgDocument("terrain.dwg", TestHeader,
+        [
+            new DwgEntity
+            {
+                Handle = 0x302,
+                TypeCode = 0x10,
+                TypeName = "POLYLINE_3D",
+                Kind = DwgEntityKind.Polyline3d,
+                ColorIndex = 5,
+                Geometry = [0.0, 0.0, 0.0, 0.0, 5.0, 0.0, 12.0, 10.0, 5.0, 2.0],
+            },
+        ]);
+
+        using var flatStream = new MemoryStream();
+        Export.DwgViewerExport.ExportToStream(flatDoc, flatStream, new DwgViewerOptions { Mode = DwgViewerMode.Auto }, "m");
+        string flatHtml = Encoding.UTF8.GetString(flatStream.ToArray());
+        Assert.Contains("\"initial2DMode\":true", flatHtml, StringComparison.Ordinal);
+
+        using var terrainStream = new MemoryStream();
+        Export.DwgViewerExport.ExportToStream(terrainDoc, terrainStream, new DwgViewerOptions { Mode = DwgViewerMode.Auto }, "m");
+        string terrainHtml = Encoding.UTF8.GetString(terrainStream.ToArray());
+        Assert.DoesNotContain("\"initial2DMode\":true", terrainHtml, StringComparison.Ordinal);
+    }
+}

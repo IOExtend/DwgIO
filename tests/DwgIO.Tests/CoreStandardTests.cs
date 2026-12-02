@@ -169,8 +169,9 @@ public class CoreStandardTests : IDisposable
         using var e1 = new StringWriter();
         Assert.Equal(DwgExitCodes.Ok, Program.Run([fixture, html2d, "--mode", "2d", "--bg", "slate"], o1, e1));
         string cadContent = File.ReadAllText(html2d);
-        Assert.Contains("id=\"dwgio-cad-data\"", cadContent, StringComparison.Ordinal);
-        Assert.Contains("data-theme=\"slate\"", cadContent, StringComparison.Ordinal);
+        Assert.Contains("id=\"ioviewer-meta\"", cadContent, StringComparison.Ordinal);
+        Assert.Contains("\"initial2DMode\":true", cadContent, StringComparison.Ordinal);
+        Assert.Contains("\"initialBackground\":\"#212830\"", cadContent, StringComparison.Ordinal);
 
         using var o2 = new StringWriter();
         using var e2 = new StringWriter();

@@ -91,37 +91,49 @@ internal static class EntityDecoder
         }
 
         double lineTypeScale = reader.ReadPackedDouble();
-        reader.ReadTwoBits(); // linetype flags
-        reader.ReadTwoBits(); // plot-style flags (R2000+)
-        reader.ReadTwoBits(); // material flag (R2007+)
+        uint ltypeFlags = reader.ReadTwoBits(); // linetype flags
+        uint plotFlags = reader.ReadTwoBits(); // plot-style flags (R2000+)
+        uint materialFlags = reader.ReadTwoBits(); // material flag (R2007+)
         reader.ReadRawByte(); // shadow flags (R2007+)
+        bool hasFullVisualStyle = false;
+        bool hasFaceVisualStyle = false;
+        bool hasEdgeVisualStyle = false;
         if (year >= 2010)
         {
-            reader.ReadBit(); // full visual style
-            reader.ReadBit(); // face visual style
-            reader.ReadBit(); // edge visual style
+            hasFullVisualStyle = reader.ReadBit();
+            hasFaceVisualStyle = reader.ReadBit();
+            hasEdgeVisualStyle = reader.ReadBit();
         }
 
         reader.ReadPackedShort(); // invisibility
         reader.ReadRawByte(); // lineweight (R2000+)
 
+        DwgViewportData? viewportData = null;
         (DwgEntityKind kind, double[]? geometry, string? text)? body = info.TypeCode switch
         {
             0x01 => DecodeText(reader, GetStrings(), year),
+            0x07 => WithNoText(DecodeInsert(reader, year, isMInsert: false)),
+            0x08 => WithNoText(DecodeInsert(reader, year, isMInsert: true)),
+            0x0A => WithNoText(DecodeVertex2d(reader, year)),
+            0x0B => WithNoText(DecodeVertex3d(reader)),
+            0x0F => WithNoText(DecodePolyline2d(reader, year)),
+            0x10 => WithNoText(DecodePolyline3d(reader)),
             0x11 => WithNoText(DecodeArc(reader)),
             0x12 => WithNoText(DecodeCircle(reader)),
             0x13 => WithNoText(DecodeLine(reader)),
             0x1B => WithNoText(DecodePoint(reader)),
             0x1C => WithNoText(DecodeFace3d(reader)),
             0x1F or 0x20 => WithNoText(DecodeSolidOrTrace(reader)),
+            0x22 => DecodeViewport(reader, year, out viewportData),
             0x23 => WithNoText(DecodeEllipse(reader)),
+            0x24 => WithNoText(DecodeSpline(reader, year)),
             0x28 or 0x29 => WithNoText(DecodeRayOrXLine(reader, info.TypeCode == 0x28 ? DwgEntityKind.Ray : DwgEntityKind.XLine)),
             0x2C => DecodeMText(reader, GetStrings(), year),
             0x4D => WithNoText(DecodeLwPolyline(reader, year)),
             _ => null,
         };
 
-        ulong? layerHandle = TryReadLayerHandle(
+        (ulong? ownerHandle, ulong? layerHandle, ulong? blockHeaderHandle) = TryReadEntityHandles(
             reader,
             info,
             year,
@@ -129,6 +141,12 @@ internal static class EntityDecoder
             entityMode,
             reactorCount,
             noXdic,
+            ltypeFlags,
+            plotFlags,
+            materialFlags,
+            hasFullVisualStyle,
+            hasFaceVisualStyle,
+            hasEdgeVisualStyle,
             bodyDecoded: body is not null);
         DwgLayerInfo? layer = layerHandle is ulong lh && layersByHandle is not null && layersByHandle.TryGetValue(lh, out var resolved)
             ? resolved
@@ -146,6 +164,9 @@ internal static class EntityDecoder
             TrueColorRgb = trueColorRgb,
             LineTypeScale = lineTypeScale,
             IsModelSpace = isModelSpace,
+            OwnerHandle = ownerHandle,
+            BlockHeaderHandle = blockHeaderHandle,
+            Viewport = viewportData,
             LayerHandle = layerHandle,
             LayerName = layer?.Name,
             LayerColorIndex = layer?.ColorIndex,
@@ -156,7 +177,7 @@ internal static class EntityDecoder
     private static (DwgEntityKind kind, double[]? geometry, string? text) WithNoText((DwgEntityKind kind, double[] geometry) item) =>
         (item.kind, item.geometry, null);
 
-    private static ulong? TryReadLayerHandle(
+    private static (ulong? OwnerHandle, ulong? LayerHandle, ulong? BlockHeaderHandle) TryReadEntityHandles(
         BitReaderMsb reader,
         DwgObjectInfo info,
         int year,
@@ -164,45 +185,55 @@ internal static class EntityDecoder
         uint entityMode,
         uint reactorCount,
         bool noXdic,
+        uint ltypeFlags,
+        uint plotFlags,
+        uint materialFlags,
+        bool hasFullVisualStyle,
+        bool hasFaceVisualStyle,
+        bool hasEdgeVisualStyle,
         bool bodyDecoded)
     {
         if (year >= 2010)
         {
             if (handleStreamBits == 0 || handleStreamBits > (ulong)info.BitsLength * 8)
             {
-                return null;
+                return (null, null, null);
             }
 
             int handleStartBit = info.BitsLength * 8 - (int)handleStreamBits;
             if (handleStartBit < 0 || handleStartBit >= info.BitsLength * 8)
             {
-                return null;
+                return (null, null, null);
             }
 
             reader.SeekBit(handleStartBit);
         }
         else if (year >= 2007 || !bodyDecoded)
         {
-            return null;
+            return (null, null, null);
         }
 
+        ulong? ownerHandle = null;
+        ulong? layerHandle = null;
+        ulong? blockHeaderHandle = null;
         try
         {
             if (entityMode == 0)
             {
                 if (reader.RemainingBits < 8)
                 {
-                    return null;
+                    return (ownerHandle, layerHandle, blockHeaderHandle);
                 }
 
-                _ = reader.ReadHandle(); // Owner
+                ulong resolvedOwner = reader.ReadHandle().ResolveTarget(info.Handle);
+                ownerHandle = resolvedOwner == 0 ? null : resolvedOwner;
             }
 
             for (uint i = 0; i < reactorCount && i < 65535; i++)
             {
                 if (reader.RemainingBits < 8)
                 {
-                    return null;
+                    return (ownerHandle, layerHandle, blockHeaderHandle);
                 }
 
                 _ = reader.ReadHandle();
@@ -212,7 +243,7 @@ internal static class EntityDecoder
             {
                 if (reader.RemainingBits < 8)
                 {
-                    return null;
+                    return (ownerHandle, layerHandle, blockHeaderHandle);
                 }
 
                 _ = reader.ReadHandle(); // XdicObj
@@ -220,15 +251,57 @@ internal static class EntityDecoder
 
             if (reader.RemainingBits < 8)
             {
-                return null;
+                return (ownerHandle, layerHandle, blockHeaderHandle);
             }
 
-            ulong resolved = reader.ReadHandle().ResolveTarget(info.Handle);
-            return resolved == 0 ? null : resolved;
+            ulong resolvedLayer = reader.ReadHandle().ResolveTarget(info.Handle);
+            layerHandle = resolvedLayer == 0 ? null : resolvedLayer;
+
+            // Optional common entity handles preceding entity-specific handles (BLOCK_RECORD for INSERT/MINSERT).
+            if (ltypeFlags == 3 && reader.RemainingBits >= 8)
+            {
+                _ = reader.ReadHandle();
+            }
+
+            if (year >= 2000 && plotFlags == 3 && reader.RemainingBits >= 8)
+            {
+                _ = reader.ReadHandle();
+            }
+
+            if (year >= 2007 && materialFlags == 3 && reader.RemainingBits >= 8)
+            {
+                _ = reader.ReadHandle();
+            }
+
+            if (year >= 2010)
+            {
+                if (hasFullVisualStyle && reader.RemainingBits >= 8)
+                {
+                    _ = reader.ReadHandle();
+                }
+
+                if (hasFaceVisualStyle && reader.RemainingBits >= 8)
+                {
+                    _ = reader.ReadHandle();
+                }
+
+                if (hasEdgeVisualStyle && reader.RemainingBits >= 8)
+                {
+                    _ = reader.ReadHandle();
+                }
+            }
+
+            if (info.TypeCode is 0x07 or 0x08 && reader.RemainingBits >= 8)
+            {
+                ulong resolvedBlock = reader.ReadHandle().ResolveTarget(info.Handle);
+                blockHeaderHandle = resolvedBlock == 0 ? null : resolvedBlock;
+            }
+
+            return (ownerHandle, layerHandle, blockHeaderHandle);
         }
         catch (DwgException)
         {
-            return null;
+            return (ownerHandle, layerHandle, blockHeaderHandle);
         }
     }
 
@@ -544,5 +617,252 @@ internal static class EntityDecoder
         }
 
         return (DwgEntityKind.Polyline, payload);
+    }
+
+    private static (DwgEntityKind, double[]) DecodeInsert(BitReaderMsb reader, int year, bool isMInsert)
+    {
+        double x = reader.ReadPackedDouble();
+        double y = reader.ReadPackedDouble();
+        double z = reader.ReadPackedDouble();
+
+        uint scaleFlag = reader.ReadTwoBits();
+        double sx = 1.0, sy = 1.0, sz = 1.0;
+        switch (scaleFlag)
+        {
+            case 0:
+                sx = reader.ReadRawDouble();
+                sy = reader.ReadDoubleWithDefault(sx);
+                sz = reader.ReadDoubleWithDefault(sx);
+                break;
+            case 1:
+                sx = 1.0;
+                sy = reader.ReadDoubleWithDefault(1.0);
+                sz = reader.ReadDoubleWithDefault(1.0);
+                break;
+            case 2:
+                sx = reader.ReadRawDouble();
+                sy = sx;
+                sz = sx;
+                break;
+        }
+
+        double rotation = reader.ReadPackedDouble();
+        double nx = reader.ReadPackedDouble();
+        double ny = reader.ReadPackedDouble();
+        double nz = reader.ReadPackedDouble();
+
+        bool hasAttribs = reader.ReadBit();
+        if (hasAttribs && year >= 2004)
+        {
+            _ = reader.ReadPackedInt(); // owned attrib count
+        }
+
+        double colCount = 1, rowCount = 1, colSpacing = 0, rowSpacing = 0;
+        if (isMInsert)
+        {
+            colCount = reader.ReadPackedShort();
+            rowCount = reader.ReadPackedShort();
+            colSpacing = reader.ReadPackedDouble();
+            rowSpacing = reader.ReadPackedDouble();
+        }
+
+        return (DwgEntityKind.Insert, [x, y, z, sx, sy, sz, rotation, nx, ny, nz, colCount, rowCount, colSpacing, rowSpacing]);
+    }
+
+    private static (DwgEntityKind, double[]) DecodePolyline2d(BitReaderMsb reader, int year)
+    {
+        uint flags = reader.ReadPackedShort();
+        _ = reader.ReadPackedShort(); // curve type
+        _ = reader.ReadPackedDouble(); // start width
+        _ = reader.ReadPackedDouble(); // end width
+        _ = ReadThickness(reader);
+        double elevation = reader.ReadPackedDouble();
+        _ = ReadExtrusion(reader);
+        if (year >= 2004)
+        {
+            _ = reader.ReadPackedInt(); // owned vertex count
+        }
+
+        return (DwgEntityKind.Polyline, [(flags & 1) != 0 ? 1.0 : 0.0, elevation]);
+    }
+
+    private static (DwgEntityKind, double[]) DecodeVertex2d(BitReaderMsb reader, int year)
+    {
+        _ = reader.ReadRawByte(); // flags
+        double x = reader.ReadPackedDouble();
+        double y = reader.ReadPackedDouble();
+        double z = reader.ReadPackedDouble();
+        double startWidth = reader.ReadPackedDouble();
+        if (startWidth < 0)
+        {
+            _ = Math.Abs(startWidth);
+        }
+        else
+        {
+            _ = reader.ReadPackedDouble(); // end width
+        }
+
+        double bulge = reader.ReadPackedDouble();
+        if (year >= 2010)
+        {
+            _ = reader.ReadPackedInt(); // vertex id
+        }
+
+        _ = reader.ReadPackedDouble(); // tangent dir
+        return (DwgEntityKind.Unknown, [x, y, z, bulge]);
+    }
+
+    private static (DwgEntityKind, double[]) DecodePolyline3d(BitReaderMsb reader)
+    {
+        byte splineFlags = reader.ReadRawByte();
+        byte flags = reader.ReadRawByte();
+        _ = splineFlags;
+        return (DwgEntityKind.Polyline3d, [(flags & 1) != 0 ? 1.0 : 0.0]);
+    }
+
+    private static (DwgEntityKind, double[]) DecodeVertex3d(BitReaderMsb reader)
+    {
+        _ = reader.ReadRawByte(); // flags
+        double x = reader.ReadPackedDouble();
+        double y = reader.ReadPackedDouble();
+        double z = reader.ReadPackedDouble();
+        return (DwgEntityKind.Unknown, [x, y, z, 0.0]);
+    }
+
+    private static (DwgEntityKind kind, double[]? geometry, string? text) DecodeViewport(
+        BitReaderMsb reader,
+        int year,
+        out DwgViewportData data)
+    {
+        double cx = reader.ReadPackedDouble();
+        double cy = reader.ReadPackedDouble();
+        double cz = reader.ReadPackedDouble();
+        double width = reader.ReadPackedDouble();
+        double height = reader.ReadPackedDouble();
+        double tx = reader.ReadPackedDouble();
+        double ty = reader.ReadPackedDouble();
+        double tz = reader.ReadPackedDouble();
+        double dx = reader.ReadPackedDouble();
+        double dy = reader.ReadPackedDouble();
+        double dz = reader.ReadPackedDouble();
+        double twist = reader.ReadPackedDouble();
+        double viewHeight = reader.ReadPackedDouble();
+        double lens = reader.ReadPackedDouble();
+        _ = reader.ReadPackedDouble(); // front clip Z
+        _ = reader.ReadPackedDouble(); // back clip Z
+        _ = reader.ReadPackedDouble(); // snap angle
+
+        double vcx = reader.ReadRawDouble();
+        double vcy = reader.ReadRawDouble();
+        for (int i = 0; i < 6; i++)
+        {
+            _ = reader.ReadRawDouble(); // snapBase(2), snapSpacing(2), gridSpacing(2)
+        }
+
+        _ = reader.ReadPackedShort(); // circle zoom
+        if (year >= 2007)
+        {
+            _ = reader.ReadPackedShort(); // grid major
+        }
+
+        uint frozenCount = reader.ReadPackedInt();
+        _ = frozenCount;
+        uint statusFlags = reader.ReadPackedInt();
+
+        data = new DwgViewportData
+        {
+            Center = new DwgPoint3D(cx, cy, cz),
+            Width = width,
+            Height = height,
+            ViewTarget = new DwgPoint3D(tx, ty, tz),
+            ViewDirection = new DwgPoint3D(dx, dy, dz),
+            ViewCenter = new DwgPoint2D(vcx, vcy),
+            ViewHeight = viewHeight,
+            TwistAngleRadians = twist,
+            LensLength = lens,
+            StatusFlags = statusFlags,
+        };
+
+        return (DwgEntityKind.Viewport, null, null);
+    }
+
+    private static (DwgEntityKind, double[]) DecodeSpline(BitReaderMsb reader, int year)
+    {
+        uint scenario = reader.ReadPackedInt();
+        if (year >= 2013)
+        {
+            _ = reader.ReadPackedInt(); // spline flags 1
+            _ = reader.ReadPackedInt(); // knot parameterization
+        }
+
+        bool closed = false;
+        var pts = new List<(double X, double Y, double Z)>();
+
+        if (scenario == 1)
+        {
+            int degree = (int)reader.ReadPackedInt();
+            _ = reader.ReadBit(); // rational
+            closed = reader.ReadBit();
+            _ = reader.ReadBit(); // periodic
+            _ = reader.ReadPackedDouble(); // knot tolerance
+            _ = reader.ReadPackedDouble(); // control tolerance
+            uint numKnots = reader.ReadPackedInt();
+            uint numCtrl = reader.ReadPackedInt();
+            bool weighted = reader.ReadBit();
+
+            if (numKnots > MaxPolylineVertices || numCtrl > MaxPolylineVertices)
+            {
+                throw new DwgException($"SPLINE element count ({numCtrl}) exceeds safety cap.");
+            }
+
+            var knots = new double[numKnots];
+            for (int i = 0; i < (int)numKnots; i++)
+            {
+                knots[i] = reader.ReadPackedDouble();
+            }
+
+            var ctrls = new (double X, double Y, double Z, double W)[numCtrl];
+            for (int i = 0; i < (int)numCtrl; i++)
+            {
+                double x = reader.ReadPackedDouble();
+                double y = reader.ReadPackedDouble();
+                double z = reader.ReadPackedDouble();
+                double w = weighted ? reader.ReadPackedDouble() : 1.0;
+                ctrls[i] = (x, y, z, w);
+            }
+
+            pts = SplineEvaluator.Evaluate(degree, knots, ctrls, closed);
+        }
+        else if (scenario == 2)
+        {
+            _ = reader.ReadPackedDouble(); // fit tolerance
+            for (int i = 0; i < 6; i++)
+            {
+                _ = reader.ReadPackedDouble(); // start + end tangents
+            }
+
+            uint numFit = reader.ReadPackedInt();
+            if (numFit > MaxPolylineVertices)
+            {
+                throw new DwgException($"SPLINE fit point count ({numFit}) exceeds safety cap.");
+            }
+
+            for (int i = 0; i < (int)numFit; i++)
+            {
+                pts.Add((reader.ReadPackedDouble(), reader.ReadPackedDouble(), reader.ReadPackedDouble()));
+            }
+        }
+
+        var payload = new double[1 + pts.Count * 3];
+        payload[0] = closed ? 1.0 : 0.0;
+        for (int i = 0; i < pts.Count; i++)
+        {
+            int o = 1 + i * 3;
+            payload[o] = pts[i].X;
+            payload[o + 1] = pts[i].Y;
+            payload[o + 2] = pts[i].Z;
+        }
+
+        return (DwgEntityKind.Spline, payload);
     }
 }

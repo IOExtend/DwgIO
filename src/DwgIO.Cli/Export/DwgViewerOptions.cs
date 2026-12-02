@@ -5,6 +5,9 @@ namespace DwgIO.Export;
 /// <summary>Presentation mode for standalone HTML viewer exports.</summary>
 public enum DwgViewerMode
 {
+    /// <summary>Automatically choose 2D CAD view for flat plans or sheets and 3D view for 3D models.</summary>
+    Auto,
+
     /// <summary>AutoCAD-style 2D top-down vector canvas viewer.</summary>
     Cad2D,
 
@@ -28,8 +31,8 @@ public enum DwgCadTheme
 /// <summary>Options for <see cref="DwgViewerExport"/>.</summary>
 public sealed class DwgViewerOptions
 {
-    /// <summary>Viewer mode: <see cref="DwgViewerMode.Cad2D"/> or <see cref="DwgViewerMode.Scene3D"/> (default).</summary>
-    public DwgViewerMode Mode { get; set; } = DwgViewerMode.Scene3D;
+    /// <summary>Viewer mode: <see cref="DwgViewerMode.Auto"/> (default), <see cref="DwgViewerMode.Cad2D"/>, or <see cref="DwgViewerMode.Scene3D"/>.</summary>
+    public DwgViewerMode Mode { get; set; } = DwgViewerMode.Auto;
 
     /// <summary>Document title shown in the browser tab and header; defaults to the file or scene title.</summary>
     public string? Title { get; set; }
@@ -37,8 +40,8 @@ public sealed class DwgViewerOptions
     /// <summary>Initial colour theme in <see cref="DwgViewerMode.Cad2D"/> mode (default: <see cref="DwgCadTheme.Black"/>).</summary>
     public DwgCadTheme Theme { get; set; } = DwgCadTheme.Black;
 
-    /// <summary>Include paper-space entities alongside model space in <see cref="DwgViewerMode.Cad2D"/> mode (default: false).</summary>
-    public bool IncludePaperSpace { get; set; }
+    /// <summary>Include Paper Space sheets and floating viewports alongside Model Space (default: true).</summary>
+    public bool IncludePaperSpace { get; set; } = true;
 
     /// <summary>Options forwarded to IOViewer when <see cref="Mode"/> is <see cref="DwgViewerMode.Scene3D"/>.</summary>
     public HtmlViewerOptions? Scene3DOptions { get; set; }

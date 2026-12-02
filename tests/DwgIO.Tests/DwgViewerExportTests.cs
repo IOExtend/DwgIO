@@ -73,7 +73,7 @@ public class DwgViewerExportTests : IDisposable
         });
 
     [Fact]
-    public void SaveViewer_Cad2DMode_WritesAutoCad2DHtml()
+    public void SaveViewer_Cad2DMode_WritesUnifiedIOViewer2DHtml()
     {
         string htmlPath = Path.Combine(_directory, "drawing.html");
 
@@ -82,24 +82,23 @@ public class DwgViewerExportTests : IDisposable
         Assert.Equal(3, result.ElementCount);
         string html = File.ReadAllText(htmlPath);
         Assert.Contains("<!DOCTYPE html>", html, StringComparison.OrdinalIgnoreCase);
-        Assert.Contains("<canvas id=\"cad-canvas\">", html, StringComparison.Ordinal);
-        Assert.Contains("data-theme=\"black\"", html, StringComparison.Ordinal);
+        Assert.Contains("id=\"ioviewer-canvas\"", html, StringComparison.Ordinal);
         Assert.DoesNotContain("<script src=", html, StringComparison.OrdinalIgnoreCase);
         Assert.DoesNotContain("<link rel=\"stylesheet\" href=\"http", html, StringComparison.OrdinalIgnoreCase);
-        Assert.Contains("id=\"dwgio-cad-data\"", html, StringComparison.Ordinal);
+        Assert.Contains("id=\"ioviewer-meta\"", html, StringComparison.Ordinal);
 
-        int dataStart = html.IndexOf('>', html.IndexOf("id=\"dwgio-cad-data\"", StringComparison.Ordinal)) + 1;
-        int dataEnd = html.IndexOf("</script>", dataStart, StringComparison.Ordinal);
-        using var payload = JsonDocument.Parse(html[dataStart..dataEnd]);
-        Assert.Equal("dwgio-cad2d", payload.RootElement.GetProperty("kind").GetString());
-        Assert.Equal(3, payload.RootElement.GetProperty("drawnCount").GetInt32());
-        Assert.Equal(3, payload.RootElement.GetProperty("entities").GetArrayLength());
-        Assert.Equal("#FF0000", payload.RootElement.GetProperty("entities")[0].GetProperty("rgb").GetString());
-        Assert.True(payload.RootElement.GetProperty("entities")[2].GetProperty("isAdaptiveColor").GetBoolean());
+        int metaStart = html.IndexOf('>', html.IndexOf("id=\"ioviewer-meta\"", StringComparison.Ordinal)) + 1;
+        int metaEnd = html.IndexOf("</script>", metaStart, StringComparison.Ordinal);
+        using var payload = JsonDocument.Parse(html[metaStart..metaEnd]);
+        Assert.True(payload.RootElement.GetProperty("options").GetProperty("initial2DMode").GetBoolean());
+        Assert.Equal("#14171c", payload.RootElement.GetProperty("options").GetProperty("initialBackground").GetString());
+        Assert.Equal(2, payload.RootElement.GetProperty("lines").GetProperty("count").GetInt32());
+        Assert.Equal(1, payload.RootElement.GetProperty("points").GetProperty("count").GetInt32());
+        Assert.Equal(3, payload.RootElement.GetProperty("elements").GetArrayLength());
     }
 
     [Fact]
-    public void SaveViewer_Cad2D_ThemeOptionSetsHtmlAttributeAndPayload()
+    public void SaveViewer_Cad2D_ThemeOptionSetsBackgroundInIOViewer()
     {
         string htmlPath = Path.Combine(_directory, "slate.html");
 
@@ -111,7 +110,7 @@ public class DwgViewerExportTests : IDisposable
         });
 
         string html = File.ReadAllText(htmlPath);
-        Assert.Contains("data-theme=\"slate\"", html, StringComparison.Ordinal);
+        Assert.Contains("\"initialBackground\":\"#212830\"", html, StringComparison.Ordinal);
         Assert.Contains("Floor Plan", html, StringComparison.Ordinal);
     }
 

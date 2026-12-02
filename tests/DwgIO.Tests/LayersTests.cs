@@ -211,14 +211,13 @@ public class LayersTests
         Assert.Contains("Walls  (aci=1, on)", inspectText, StringComparison.Ordinal);
         Assert.Contains("Defpoints  (aci=8, frozen)", inspectText, StringComparison.Ordinal);
 
-        // 2D HTML viewer exports layers, layer filter state, and resolved #ff0000 color.
+        // Unified IOViewer HTML exports layer name as category and resolved #ff0000 material color.
         using var htmlStream = new MemoryStream();
-        DwgCadHtmlViewer.Export(doc, htmlStream, new DwgViewerOptions(), "m");
+        DwgIO.Export.DwgViewerExport.ExportToStream(doc, htmlStream, new DwgViewerOptions { Mode = DwgViewerMode.Cad2D }, "m");
         string html = Encoding.UTF8.GetString(htmlStream.ToArray());
-        Assert.Contains("\"name\":\"Walls\"", html, StringComparison.Ordinal);
-        Assert.Contains("\"name\":\"Defpoints\",\"colorIndex\":8,\"isAdaptiveColor\":false,\"rgb\":\"#808080\",\"isOn\":true,\"isFrozen\":true,\"isLocked\":false,\"visible\":false", html, StringComparison.Ordinal);
-        Assert.Contains("\"layer\":\"Walls\"", html, StringComparison.Ordinal);
-        Assert.Contains("\"rgb\":\"#FF0000\"", html, StringComparison.Ordinal);
+        Assert.Contains("id=\"ioviewer-meta\"", html, StringComparison.Ordinal);
+        Assert.Contains("\"category\":\"Walls\"", html, StringComparison.Ordinal);
+        Assert.Contains("\"color\":[1,0,0]", html, StringComparison.Ordinal);
     }
 
     private static byte[] BuildSyntheticR2018LayerStream(ulong handle, string name, ushort flags, uint colorMethod)

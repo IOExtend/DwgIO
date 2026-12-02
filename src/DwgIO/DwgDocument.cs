@@ -77,6 +77,8 @@ public sealed partial class DwgDocument
                 Objects = ReadOptionalObjects(options.MaxObjectCount, classesByCode);
                 Layers = options.ReadLayers ? ReadOptionalLayers() : [];
                 var layersByHandle = BuildLayerLookup(Layers);
+                Blocks = ReadOptionalBlocks();
+                Layouts = ReadOptionalLayouts(Blocks, Objects);
                 if (options.ReadEntities)
                 {
                     options.Progress?.Report(new DwgReadProgress("entities", 0, Objects.Count));
@@ -169,6 +171,12 @@ public sealed partial class DwgDocument
     /// <summary>Layer table records decoded from <c>LAYER</c> objects in <c>AcDb:AcDbObjects</c>.</summary>
     public IReadOnlyList<DwgLayerInfo> Layers { get; } = [];
 
+    /// <summary>Block records decoded from <c>BLOCK_RECORD</c> objects in <c>AcDb:AcDbObjects</c>.</summary>
+    public IReadOnlyList<DwgBlockInfo> Blocks { get; } = [];
+
+    /// <summary>Layouts decoded from <c>LAYOUT</c> objects in <c>AcDb:AcDbObjects</c>.</summary>
+    public IReadOnlyList<DwgLayoutInfo> Layouts { get; } = [];
+
     /// <summary>Decoded entities with geometry — requires ReadObjects.</summary>
     public IReadOnlyList<DwgEntity> Entities { get; } = [];
 
@@ -178,7 +186,8 @@ public sealed partial class DwgDocument
     /// <summary>Creates an in-memory document over a file header and a fixed entity list (tests).</summary>
     internal DwgDocument(string path, DwgFileHeader fileHeader, IReadOnlyList<DwgEntity> entities,
         DwgPreview? preview = null, IReadOnlyList<DwgObjectInfo>? objects = null, IEnumerable<string>? diagnostics = null,
-        DwgHeaderVariables? headerVariables = null, IReadOnlyList<DwgLayerInfo>? layers = null)
+        DwgHeaderVariables? headerVariables = null, IReadOnlyList<DwgLayerInfo>? layers = null,
+        IReadOnlyList<DwgBlockInfo>? blocks = null, IReadOnlyList<DwgLayoutInfo>? layouts = null)
     {
         Path = path;
         SourcePath = null;
@@ -192,6 +201,8 @@ public sealed partial class DwgDocument
         Preview = preview;
         HeaderVariables = headerVariables;
         Layers = layers ?? [];
+        Blocks = blocks ?? [];
+        Layouts = layouts ?? [];
         Objects = objects ?? [];
         _diagnostics.AddRange(diagnostics ?? []);
     }
@@ -705,6 +716,92 @@ public sealed partial class DwgDocument
         return map;
     }
 
+    private List<DwgBlockInfo> ReadOptionalBlocks()
+    {
+        if (_objectStreamBytes is null)
+        {
+            return [];
+        }
+
+        int year = FileHeader.Version.Year;
+        ushort codepage = FileHeader.Codepage;
+        var layoutHandles = new HashSet<ulong>();
+        foreach (var obj in Objects)
+        {
+            if (obj.TypeCode == LayoutParser.LayoutTypeCode)
+            {
+                layoutHandles.Add(obj.Handle);
+            }
+        }
+
+        var blocks = new List<DwgBlockInfo>();
+        foreach (var info in Objects)
+        {
+            if (info.TypeCode != BlockRecordParser.BlockRecordTypeCode)
+            {
+                continue;
+            }
+
+            try
+            {
+                blocks.Add(BlockRecordParser.Parse(info, _objectStreamBytes, year, codepage, layoutHandles));
+            }
+            catch (Exception ex) when (IsParseFailure(ex))
+            {
+                AddDiagnostic($"block {info.Handle:X} @{info.StreamOffset}: {ex.Message}");
+            }
+        }
+
+        return blocks;
+    }
+
+    private List<DwgLayoutInfo> ReadOptionalLayouts(
+        IReadOnlyList<DwgBlockInfo> blocks,
+        IReadOnlyList<DwgObjectInfo> objects)
+    {
+        if (_objectStreamBytes is null)
+        {
+            return [];
+        }
+
+        int year = FileHeader.Version.Year;
+        ushort codepage = FileHeader.Codepage;
+        var blockNames = new Dictionary<ulong, string>(blocks.Count);
+        foreach (var b in blocks)
+        {
+            blockNames.TryAdd(b.Handle, b.Name);
+        }
+
+        var viewportHandles = new HashSet<ulong>();
+        foreach (var obj in objects)
+        {
+            if (obj.TypeCode == 0x22)
+            {
+                viewportHandles.Add(obj.Handle);
+            }
+        }
+
+        var layouts = new List<DwgLayoutInfo>();
+        foreach (var info in objects)
+        {
+            if (info.TypeCode != LayoutParser.LayoutTypeCode)
+            {
+                continue;
+            }
+
+            try
+            {
+                layouts.Add(LayoutParser.Parse(info, _objectStreamBytes, year, codepage, blockNames, viewportHandles));
+            }
+            catch (Exception ex) when (IsParseFailure(ex))
+            {
+                AddDiagnostic($"layout {info.Handle:X} @{info.StreamOffset}: {ex.Message}");
+            }
+        }
+
+        return layouts;
+    }
+
     private List<DwgEntity> ReadOptionalEntities(
         Dictionary<ushort, DwgClassInfo>? classesByCode,
         Dictionary<ulong, DwgLayerInfo>? layersByHandle)
@@ -716,6 +813,9 @@ public sealed partial class DwgDocument
 
         int year = FileHeader.Version.Year;
         var entities = new List<DwgEntity>();
+        var polylineVerticesByOwner = new Dictionary<ulong, List<(double X, double Y, double Z, double Bulge)>>();
+        ulong? activePolylineHandle = null;
+
         foreach (var info in Objects)
         {
             bool isEntity = EntityDecoder.IsEntityCode(info.TypeCode)
@@ -729,6 +829,31 @@ public sealed partial class DwgDocument
             {
                 if (EntityDecoder.Decode(info, _objectStreamBytes, year, isEntity, layersByHandle, FileHeader.Codepage) is { } entity)
                 {
+                    if (entity.TypeCode is 0x0F or 0x10)
+                    {
+                        activePolylineHandle = entity.Handle;
+                    }
+                    else if (entity.TypeCode is 0x0A or 0x0B && entity.Geometry is { Length: >= 4 } vg)
+                    {
+                        ulong? owner = entity.OwnerHandle ?? activePolylineHandle;
+                        if (owner is ulong ownerKey)
+                        {
+                            if (!polylineVerticesByOwner.TryGetValue(ownerKey, out var list))
+                            {
+                                list = [];
+                                polylineVerticesByOwner[ownerKey] = list;
+                            }
+
+                            list.Add((vg[0], vg[1], vg[2], vg[3]));
+                        }
+
+                        entity = WithGeometry(entity, null);
+                    }
+                    else if (entity.TypeCode == 0x06)
+                    {
+                        activePolylineHandle = null;
+                    }
+
                     entities.Add(entity);
                 }
             }
@@ -738,8 +863,75 @@ public sealed partial class DwgDocument
             }
         }
 
+        if (polylineVerticesByOwner.Count > 0)
+        {
+            for (int i = 0; i < entities.Count; i++)
+            {
+                var entity = entities[i];
+                if (entity.TypeCode is not (0x0F or 0x10)
+                    || !polylineVerticesByOwner.TryGetValue(entity.Handle, out var verts)
+                    || verts.Count < 2)
+                {
+                    continue;
+                }
+
+                double isClosed = entity.Geometry is { Length: > 0 } ? entity.Geometry[0] : 0.0;
+                if (entity.TypeCode == 0x0F)
+                {
+                    double elevation = entity.Geometry is { Length: > 1 } ? entity.Geometry[1] : verts[0].Z;
+                    var payload = new double[2 + verts.Count * 3];
+                    payload[0] = isClosed;
+                    payload[1] = elevation;
+                    for (int v = 0; v < verts.Count; v++)
+                    {
+                        int o = 2 + v * 3;
+                        payload[o] = verts[v].X;
+                        payload[o + 1] = verts[v].Y;
+                        payload[o + 2] = verts[v].Bulge;
+                    }
+
+                    entities[i] = WithGeometry(entity, payload);
+                }
+                else
+                {
+                    var payload = new double[1 + verts.Count * 3];
+                    payload[0] = isClosed;
+                    for (int v = 0; v < verts.Count; v++)
+                    {
+                        int o = 1 + v * 3;
+                        payload[o] = verts[v].X;
+                        payload[o + 1] = verts[v].Y;
+                        payload[o + 2] = verts[v].Z;
+                    }
+
+                    entities[i] = WithGeometry(entity, payload);
+                }
+            }
+        }
+
         return entities;
     }
+
+    private static DwgEntity WithGeometry(DwgEntity source, double[]? geometry) => new()
+    {
+        Handle = source.Handle,
+        TypeCode = source.TypeCode,
+        TypeName = source.TypeName,
+        Kind = source.Kind,
+        Geometry = geometry,
+        Text = source.Text,
+        IsModelSpace = source.IsModelSpace,
+        OwnerHandle = source.OwnerHandle,
+        BlockHeaderHandle = source.BlockHeaderHandle,
+        Viewport = source.Viewport,
+        ColorIndex = source.ColorIndex,
+        TrueColorRgb = source.TrueColorRgb,
+        LineTypeScale = source.LineTypeScale,
+        LayerHandle = source.LayerHandle,
+        LayerName = source.LayerName,
+        LayerColorIndex = source.LayerColorIndex,
+        LayerTrueColorRgb = source.LayerTrueColorRgb,
+    };
 
     private ReadOnlyMemory<byte> ReadAppInfoHistory()
     {

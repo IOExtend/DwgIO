@@ -303,9 +303,10 @@ internal static class Program
 
                     mode = args[++i].ToLowerInvariant() switch
                     {
+                        "auto" => DwgViewerMode.Auto,
                         "2d" => DwgViewerMode.Cad2D,
                         "3d" => DwgViewerMode.Scene3D,
-                        var bad => throw new UsageException($"unknown viewer mode '{bad}'. Use 2d or 3d."),
+                        var bad => throw new UsageException($"unknown viewer mode '{bad}'. Use auto, 2d or 3d."),
                     };
                     break;
                 case "--bg":
@@ -393,12 +394,13 @@ internal static class Program
         }
         else if (Path.GetExtension(target).Equals(".html", StringComparison.OrdinalIgnoreCase))
         {
+            var htmlSceneOptions = unit is null ? new DwgSceneOptions { UseDrawingUnits = true } : sceneOptions;
             var viewerOptions = new DwgViewerOptions
             {
-                Mode = mode ?? DwgViewerMode.Scene3D,
+                Mode = mode ?? DwgViewerMode.Auto,
                 Theme = theme ?? DwgCadTheme.Black,
             };
-            var htmlResult = DwgViewerExport.SaveViewer(doc, target, sceneOptions, viewerOptions);
+            var htmlResult = DwgViewerExport.SaveViewer(doc, target, htmlSceneOptions, viewerOptions);
             output.WriteLine($"{doc.Version}  elements={htmlResult.ElementCount} ({htmlResult.ElementsWithGeometry} with geometry)  ->  {target}");
         }
         else

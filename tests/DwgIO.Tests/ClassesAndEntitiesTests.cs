@@ -232,15 +232,14 @@ public class ClassesAndEntitiesTests : IDisposable
         Assert.Contains("stroke=\"#112233\"", svg, StringComparison.Ordinal);
         Assert.Contains("A ", svg, StringComparison.Ordinal); // bulge arc in SVG path
 
-        // 2D AutoCAD HTML viewer
+        // Unified IOViewer HTML keeps entity geometries and colors natively.
         string htmlPath = Path.Combine(_directory, "entities.html");
         Export.DwgViewerExport.SaveViewer(doc, htmlPath, viewerOptions: new DwgViewerOptions { Mode = DwgViewerMode.Cad2D });
         string html = File.ReadAllText(htmlPath);
-        Assert.Contains("\"trueColorRgb\":\"#112233\"", html, StringComparison.Ordinal);
-        Assert.Contains("\"kind\":\"polyline\"", html, StringComparison.Ordinal);
-        Assert.Contains("\"kind\":\"ellipse\"", html, StringComparison.Ordinal);
-        Assert.Contains("\"ellipseMinorY\":0", html, StringComparison.Ordinal);
-        Assert.Contains("\"kind\":\"solid\"", html, StringComparison.Ordinal);
+        Assert.Contains("id=\"ioviewer-meta\"", html, StringComparison.Ordinal);
+        Assert.Contains("\"lines\":{\"count\":2", html, StringComparison.Ordinal);
+        Assert.Contains("\"instances\":{\"count\":1", html, StringComparison.Ordinal);
+        Assert.Contains("\"initial2DMode\":true", html, StringComparison.Ordinal);
     }
 
     private static byte[] BuildStream(ushort typeCode, Action<RecordBitWriter> writeBody, ushort colorValue = 2)
