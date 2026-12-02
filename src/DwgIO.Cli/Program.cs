@@ -103,7 +103,7 @@ internal static class Program
 
             Usage:
               dwgio inspect <file.dwg>                 Print version + section table
-              dwgio <file.dwg> <output> [--unit u] [--mode 2d|3d] [--bg black|slate|light]
+              dwgio <file.dwg> <output> [--unit u] [--mode 2d|3d|auto] [--bg black|slate|light]
                                                        Export metadata, section catalog and entities to JSON,
                                                        or the scene to OBJ (.obj), GLB (.glb) or a standalone
                                                        interactive HTML viewer (.html; 3D IOViewer by default)
@@ -297,15 +297,16 @@ internal static class Program
                 case "--mode":
                     if (i + 1 >= args.Length)
                     {
-                        error.WriteLine("error: --mode needs a value (2d or 3d).");
+                        error.WriteLine("error: --mode needs a value (2d, 3d or auto).");
                         return DwgExitCodes.Usage;
                     }
 
                     mode = args[++i].ToLowerInvariant() switch
                     {
+                        "auto" => DwgViewerMode.Auto,
                         "2d" => DwgViewerMode.Cad2D,
                         "3d" => DwgViewerMode.Scene3D,
-                        var bad => throw new UsageException($"unknown viewer mode '{bad}'. Use 2d or 3d."),
+                        var bad => throw new UsageException($"unknown viewer mode '{bad}'. Use auto, 2d or 3d."),
                     };
                     break;
                 case "--bg":

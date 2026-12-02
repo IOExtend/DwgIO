@@ -81,7 +81,7 @@ Draw model space to SVG (X to the right, Y up, ACI colours; `--scale` sets pixel
 dwgio svg drawing.dwg drawing.svg --scale 2
 ```
 
-Open the drawing in the standalone 3D viewer, or choose the AutoCAD-style top view with `--mode 2d`:
+Open the drawing in the standalone 3D viewer, or choose the AutoCAD-style top view with `--mode 2d`. Use `--mode auto` to start in 2D when the drawing has paper sheets or flat linework:
 
 ```sh
 dwgio drawing.dwg drawing.html

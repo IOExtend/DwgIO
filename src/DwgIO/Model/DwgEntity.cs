@@ -43,6 +43,18 @@ public enum DwgEntityKind
 
     /// <summary>MTEXT: multiline text annotation (position, height, rotation, reference width, attachment).</summary>
     MText,
+
+    /// <summary>INSERT / MINSERT: block or XREF placement with transform and optional grid tiling.</summary>
+    Insert,
+
+    /// <summary>POLYLINE_3D: 3D polyline with vertices and closed flag.</summary>
+    Polyline3d,
+
+    /// <summary>SPLINE: evaluated B-spline / NURBS curve as sampled 3D vertices.</summary>
+    Spline,
+
+    /// <summary>VIEWPORT: Paper Space viewport window into Model Space.</summary>
+    Viewport,
 }
 
 /// <summary>
@@ -83,6 +95,15 @@ public sealed class DwgEntity
 
     /// <summary>Whether the entity belongs directly to model space.</summary>
     public bool IsModelSpace { get; init; } = true;
+
+    /// <summary>Explicit owner object handle (for entities inside named blocks or polylines, when <c>entityMode == 0</c>).</summary>
+    public ulong? OwnerHandle { get; init; }
+
+    /// <summary>Referenced <c>BLOCK_RECORD</c> handle when the entity is an <c>INSERT</c> or <c>MINSERT</c>.</summary>
+    public ulong? BlockHeaderHandle { get; init; }
+
+    /// <summary>Decoded Paper Space viewport portal data when the entity is a <c>VIEWPORT</c>.</summary>
+    public DwgViewportData? Viewport { get; init; }
 
     /// <summary>DXF 62 colour index from the common preamble: the low 9 bits of the stored colour value,
     /// so 0 is BYBLOCK, 1 to 255 are indexed colours and 256 is BYLAYER.</summary>

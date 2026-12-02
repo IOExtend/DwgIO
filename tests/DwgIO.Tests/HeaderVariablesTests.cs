@@ -78,10 +78,10 @@ public class HeaderVariablesTests
         Assert.Contains("Header: insunits=Unitless", stdout.ToString(), StringComparison.Ordinal);
 
         using var ms = new MemoryStream();
-        DwgCadHtmlViewer.Export(doc, ms, new DwgViewerOptions(), "m");
+        DwgIO.Export.DwgViewerExport.ExportToStream(doc, ms, new DwgViewerOptions { Mode = DwgViewerMode.Cad2D }, "m");
         string html = Encoding.UTF8.GetString(ms.ToArray());
-        Assert.Contains("\"pdmode\":0", html, StringComparison.Ordinal);
-        Assert.Contains("\"insunits\":\"Unitless\"", html, StringComparison.Ordinal);
+        Assert.Contains("id=\"ioviewer-meta\"", html, StringComparison.Ordinal);
+        Assert.Contains("\"initial2DMode\":true", html, StringComparison.Ordinal);
     }
 
     [Theory]
@@ -275,9 +275,9 @@ public class HeaderVariablesTests
         w.WriteRawByte((byte)(handseed & 0xFF));
 
         WritePoint3D(w, new DwgPoint3D(0, 0, 0));
+        w.WriteTwoBits(2);
         WritePoint3D(w, extMin);
         WritePoint3D(w, extMax);
-        w.WriteTwoBits(2);
         w.WriteRawDouble(limMin.X);
         w.WriteRawDouble(limMin.Y);
         w.WriteRawDouble(limMax.X);

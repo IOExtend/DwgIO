@@ -31,4 +31,14 @@ public sealed class DwgSceneOptions
     /// <see cref="DwgSceneReader.Read(Stream, string?, DwgSceneOptions?)"/> opens the drawing.
     /// </summary>
     public IProgress<DwgReadProgress>? ReadProgress { get; set; }
+
+    /// <summary>When true (default), expands <c>INSERT</c>/<c>MINSERT</c> block references into scene geometry.</summary>
+    public bool ExpandBlocks { get; set; } = true;
+
+    /// <summary>When true, reads external reference (<c>XREF</c>) files by name from the host drawing's directory.
+    /// Defaults to false. Enable only when the sibling files are trusted.</summary>
+    public bool ResolveXrefs { get; set; }
+
+    /// <summary>When true (default), includes active Paper Space sheets and floating <c>VIEWPORT</c> projections.</summary>
+    public bool IncludePaperSpace { get; set; } = true;
 }

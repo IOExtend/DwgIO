@@ -191,10 +191,12 @@ internal static class HeaderParser
         short ceColorIndex = ReadCmcColorIndex(reader, stringReader, encoding, year, stringEndBit);
         ulong handseed = reader.ReadHandle().Value;
 
+        // DWG R2000+ header streams include a trailing packed short after HANDSEED/INSBASE before EXTMIN;
+        // skipping it after EXTMAX only worked when ExtMax.Z was 0 (2 bits).
         var insBase = ReadPoint3D(reader);
+        _ = reader.ReadPackedShort();
         var extMin = ReadPoint3D(reader);
         var extMax = ReadPoint3D(reader);
-        _ = reader.ReadPackedShort();
 
         var limMin = new DwgPoint2D(reader.ReadRawDouble(), reader.ReadRawDouble());
         var limMax = new DwgPoint2D(reader.ReadRawDouble(), reader.ReadRawDouble());
