@@ -57,16 +57,23 @@ public sealed partial class DwgDocument
                 Template = TryReadMetadata("AcDb:Template", b => TemplateParser.Parse(b, fileHeader.Codepage));
             }
 
+            if (options.ReadClasses)
+            {
+                options.Progress?.Report(new DwgReadProgress("classes"));
+                Classes = ReadOptionalClasses();
+            }
+
             if (options.ReadObjects)
             {
+                var classesByCode = BuildClassLookup(Classes);
                 options.Progress?.Report(new DwgReadProgress("handles"));
                 HandleMap = ReadOptionalHandleMap(options.MaxObjectCount);
                 options.Progress?.Report(new DwgReadProgress("objects"));
-                Objects = ReadOptionalObjects(options.MaxObjectCount);
+                Objects = ReadOptionalObjects(options.MaxObjectCount, classesByCode);
                 if (options.ReadEntities)
                 {
                     options.Progress?.Report(new DwgReadProgress("entities", 0, Objects.Count));
-                    Entities = ReadOptionalEntities();
+                    Entities = ReadOptionalEntities(classesByCode);
                     options.Progress?.Report(new DwgReadProgress("entities", Entities.Count, Objects.Count));
                 }
                 else
@@ -139,6 +146,9 @@ public sealed partial class DwgDocument
 
     /// <summary>Reason the thumbnail section could not be read, when reading it failed.</summary>
     public string? PreviewReadError { get; private set; }
+
+    /// <summary>Custom and class-indexed object definitions from <c>AcDb:Classes</c> (codes 500+).</summary>
+    public IReadOnlyList<DwgClassInfo> Classes { get; } = [];
 
     /// <summary>Handle→offset index from <c>AcDb:Handles</c> (R2004-family files, ReadObjects on).</summary>
     public DwgHandleMap? HandleMap { get; }
@@ -513,6 +523,40 @@ public sealed partial class DwgDocument
         return true;
     }
 
+    private IReadOnlyList<DwgClassInfo> ReadOptionalClasses()
+    {
+        if (!TryGetReadableSection("AcDb:Classes", out var entry))
+        {
+            return [];
+        }
+
+        try
+        {
+            return ClassesParser.Parse(ReadSectionCore(entry), FileHeader.Version.Year, FileHeader.Codepage);
+        }
+        catch (Exception ex) when (IsParseFailure(ex))
+        {
+            AddDiagnostic($"AcDb:Classes: {ex.Message}");
+            return [];
+        }
+    }
+
+    private static Dictionary<ushort, DwgClassInfo>? BuildClassLookup(IReadOnlyList<DwgClassInfo> classes)
+    {
+        if (classes.Count == 0)
+        {
+            return null;
+        }
+
+        var map = new Dictionary<ushort, DwgClassInfo>(classes.Count);
+        foreach (var cls in classes)
+        {
+            map.TryAdd(cls.ClassNumber, cls);
+        }
+
+        return map;
+    }
+
     private DwgHandleMap? ReadOptionalHandleMap(int maxObjectCount)
     {
         if (!TryGetReadableSection("AcDb:Handles", out var entry))
@@ -531,7 +575,7 @@ public sealed partial class DwgDocument
         }
     }
 
-    private IReadOnlyList<DwgObjectInfo> ReadOptionalObjects(int maxObjectCount)
+    private IReadOnlyList<DwgObjectInfo> ReadOptionalObjects(int maxObjectCount, Dictionary<ushort, DwgClassInfo>? classesByCode)
     {
         if (!TryGetReadableSection("AcDb:AcDbObjects", out var entry))
         {
@@ -551,7 +595,8 @@ public sealed partial class DwgDocument
                 r2010Plus: FileHeader.Version.Year >= 2010,
                 mapOffsets,
                 AddDiagnostic,
-                maxObjectCount);
+                maxObjectCount,
+                classesByCode);
             if (HandleMap is { Count: > 0 } map)
             {
                 int missing = CountUnreachedObjects(objects, map);
@@ -576,7 +621,7 @@ public sealed partial class DwgDocument
         return map.Entries.Count(e => !reached.Contains((e.Handle, e.Offset)));
     }
 
-    private List<DwgEntity> ReadOptionalEntities()
+    private List<DwgEntity> ReadOptionalEntities(Dictionary<ushort, DwgClassInfo>? classesByCode)
     {
         if (_objectStreamBytes is null)
         {
@@ -587,14 +632,16 @@ public sealed partial class DwgDocument
         var entities = new List<DwgEntity>();
         foreach (var info in Objects)
         {
-            if (!EntityDecoder.IsEntityCode(info.TypeCode))
+            bool isEntity = EntityDecoder.IsEntityCode(info.TypeCode)
+                || (classesByCode is not null && classesByCode.TryGetValue(info.TypeCode, out var cls) && cls.IsEntity);
+            if (!isEntity)
             {
                 continue;
             }
 
             try
             {
-                if (EntityDecoder.Decode(info, _objectStreamBytes, year) is { } entity)
+                if (EntityDecoder.Decode(info, _objectStreamBytes, year, isEntity) is { } entity)
                 {
                     entities.Add(entity);
                 }

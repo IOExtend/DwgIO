@@ -25,9 +25,12 @@ public sealed record DwgObjectInfo
     /// <summary>Object type code (e.g. LINE, LWPOLYLINE).</summary>
     public required ushort TypeCode { get; init; }
 
-    /// <summary>Name for <see cref="TypeCode"/>: the AutoCAD or table name, or <c>Object_XX</c>/<c>Class_XX</c>
-    /// when the code is not in the fixed table (see <see cref="DwgObjectTypes"/>).</summary>
-    public string TypeName => DwgObjectTypes.Name(TypeCode);
+    /// <summary>Optional resolved class name from <c>AcDb:Classes</c> for codes 500 and above.</summary>
+    public string? ClassName { get; init; }
+
+    /// <summary>Name for <see cref="TypeCode"/>: the AutoCAD or table name, the resolved class name from
+    /// <c>AcDb:Classes</c>, or <c>Object_XX</c>/<c>Class_XX</c> when unresolved (see <see cref="DwgObjectTypes"/>).</summary>
+    public string TypeName => ClassName ?? DwgObjectTypes.Name(TypeCode);
 
     /// <summary>Absolute object handle as read from the record (the value of <see cref="StreamHandle"/>).</summary>
     public required ulong Handle { get; init; }

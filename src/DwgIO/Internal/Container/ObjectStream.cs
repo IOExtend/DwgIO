@@ -25,12 +25,14 @@ internal static class ObjectStreamWalker
     /// <param name="mapOffsets">Handle-map offsets into the stream, ascending, or null when the map is absent.</param>
     /// <param name="diagnostic">Receives one message per early stop or gap that was skipped.</param>
     /// <param name="maxRecords">Maximum number of object records to collect before stopping with a diagnostic.</param>
+    /// <param name="classesByCode">Optional class table keyed by class number (500+) to resolve class names.</param>
     public static IReadOnlyList<DwgObjectInfo> Walk(
         byte[] data,
         bool r2010Plus,
         IReadOnlyList<ulong>? mapOffsets = null,
         Action<string>? diagnostic = null,
-        int maxRecords = DefaultMaxRecords)
+        int maxRecords = DefaultMaxRecords,
+        IReadOnlyDictionary<ushort, DwgClassInfo>? classesByCode = null)
     {
         var objects = new List<DwgObjectInfo>();
         int pos = StartOffset(data);
@@ -41,7 +43,8 @@ internal static class ObjectStreamWalker
                 Report(diagnostic, $"object stream: stopped after reaching MaxObjectCount ({maxRecords})");
                 break;
             }
-            var (end, failure, nextPos) = TryReadRecord(data, pos, r2010Plus, objects);
+
+            var (end, failure, nextPos) = TryReadRecord(data, pos, r2010Plus, objects, classesByCode);
             if (!end && failure is null)
             {
                 pos = nextPos;
@@ -77,7 +80,12 @@ internal static class ObjectStreamWalker
     /// Returns <c>End</c> true for a clean stream end (zero-length record) and <c>Failure</c> naming a broken
     /// record that a gap resync may recover from.
     /// </summary>
-    private static (bool End, string? Failure, int NextPos) TryReadRecord(byte[] data, int pos, bool r2010Plus, List<DwgObjectInfo> objects)
+    private static (bool End, string? Failure, int NextPos) TryReadRecord(
+        byte[] data,
+        int pos,
+        bool r2010Plus,
+        List<DwgObjectInfo> objects,
+        IReadOnlyDictionary<ushort, DwgClassInfo>? classesByCode)
     {
         int nextPos = pos;
         var (sizeBytes, prefixLength) = ReadSizePrefix(data, pos);
@@ -118,11 +126,15 @@ internal static class ObjectStreamWalker
 
             ushort typeCode = reader.ReadObjectType(r2010Plus);
             var handle = reader.ReadHandle();
+            string? className = typeCode >= 500 && classesByCode is not null && classesByCode.TryGetValue(typeCode, out var cls)
+                ? cls.DisplayName
+                : null;
             objects.Add(new DwgObjectInfo
             {
                 StreamOffset = pos,
                 SizeBytes = sizeBytes,
                 TypeCode = typeCode,
+                ClassName = className,
                 Handle = handle.Value,
                 StreamHandle = handle,
                 BitsStart = bitsStart,

@@ -17,7 +17,7 @@ internal sealed class MetadataByteCursor(byte[] bytes, int codepage)
 
     public int Remaining => bytes.Length - _pos;
 
-    private static Encoding GetEncoding(int codepage)
+    internal static Encoding GetEncoding(int codepage)
     {
         // AutoCAD's own codepage enumeration → Windows codepage numbers.
         var windowsCodepage = codepage switch

@@ -16,6 +16,18 @@ internal sealed class BitReaderMsb(byte[] bytes)
     /// <summary>Bits left between the cursor and the end of the buffer.</summary>
     public int RemainingBits => (bytes.Length - _bytePos) * 8 - _bitPos;
 
+    /// <summary>Moves the bit cursor to an absolute bit offset within the buffer.</summary>
+    public void SeekBit(int bitOffset)
+    {
+        if (bitOffset < 0 || bitOffset > bytes.Length * 8L)
+        {
+            throw new DwgException($"Bit offset {bitOffset} is outside the {bytes.Length * 8L}-bit buffer.");
+        }
+
+        _bytePos = bitOffset / 8;
+        _bitPos = bitOffset % 8;
+    }
+
 
     /// <summary>Reads <paramref name="n"/> raw bits, MSB-first.</summary>
     public ulong ReadBits(int n)

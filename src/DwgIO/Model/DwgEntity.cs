@@ -1,3 +1,5 @@
+using System.Globalization;
+
 namespace DwgIO.Model;
 
 /// <summary>The decoded geometry flavour of an entity.</summary>
@@ -17,11 +19,29 @@ public enum DwgEntityKind
 
     /// <summary>POINT: a single location.</summary>
     Point,
+
+    /// <summary>LWPOLYLINE: 2D lightweight polyline with elevation, closed flag, vertices and bulges.</summary>
+    Polyline,
+
+    /// <summary>ELLIPSE: centre, major axis, axis ratio, start/end parameters and plane normal.</summary>
+    Ellipse,
+
+    /// <summary>SOLID / TRACE: planar 4-corner filled quadrilateral (bowtie corner order).</summary>
+    Solid,
+
+    /// <summary>3DFACE: 3D 3- or 4-corner planar face.</summary>
+    Face3d,
+
+    /// <summary>RAY: semi-infinite ray (origin + unit direction).</summary>
+    Ray,
+
+    /// <summary>XLINE: infinite construction line (base point + unit direction).</summary>
+    XLine,
 }
 
 /// <summary>
-/// A decoded drawing entity (LINE/CIRCLE/ARC/POINT): common data plus geometry.
-/// Entities of other type codes remain inventory-only in this milestone.
+/// A decoded drawing entity: common data plus geometry for supported entity types.
+/// Entities of other type codes remain inventory-only.
 /// </summary>
 public sealed class DwgEntity
 {
@@ -37,9 +57,20 @@ public sealed class DwgEntity
     /// <summary>Which geometry, if any, was decoded.</summary>
     public required DwgEntityKind Kind { get; init; }
 
-    /// <summary>Geometry payload — meaning depends on <see cref="Kind"/>:
-    /// Line = [x1,y1,z1,x2,y2,z2]; Circle/Arc = [cx,cy,cz,radius] (+ [start,end] radians for Arc);
-    /// Point = [x,y,z]. Null for non-decoded kinds.</summary>
+    /// <summary>
+    /// Geometry payload — meaning depends on <see cref="Kind"/>:
+    /// <list type="bullet">
+    /// <item><description><see cref="DwgEntityKind.Line"/>: <c>[x1, y1, z1, x2, y2, z2]</c></description></item>
+    /// <item><description><see cref="DwgEntityKind.Circle"/>: <c>[cx, cy, cz, radius]</c></description></item>
+    /// <item><description><see cref="DwgEntityKind.Arc"/>: <c>[cx, cy, cz, radius, startRad, endRad]</c></description></item>
+    /// <item><description><see cref="DwgEntityKind.Point"/>: <c>[x, y, z]</c></description></item>
+    /// <item><description><see cref="DwgEntityKind.Polyline"/>: <c>[isClosed (0|1), elevation, x0, y0, bulge0, ...]</c></description></item>
+    /// <item><description><see cref="DwgEntityKind.Ellipse"/>: <c>[cx, cy, cz, mx, my, mz, ratio, startRad, endRad, nx, ny, nz]</c></description></item>
+    /// <item><description><see cref="DwgEntityKind.Solid"/> / <see cref="DwgEntityKind.Face3d"/>: <c>[x1, y1, z1, x2, y2, z2, x3, y3, z3, x4, y4, z4]</c></description></item>
+    /// <item><description><see cref="DwgEntityKind.Ray"/> / <see cref="DwgEntityKind.XLine"/>: <c>[x, y, z, dx, dy, dz]</c></description></item>
+    /// </list>
+    /// Null for non-decoded kinds.
+    /// </summary>
     public double[]? Geometry { get; init; }
 
     /// <summary>Whether the entity belongs directly to model space.</summary>
@@ -49,6 +80,9 @@ public sealed class DwgEntity
     /// so 0 is BYBLOCK, 1 to 255 are indexed colours and 256 is BYLAYER.</summary>
     public int ColorIndex { get; init; }
 
+    /// <summary>Optional 24-bit true colour (<c>0x00RRGGBB</c>) from the common preamble when stored.</summary>
+    public uint? TrueColorRgb { get; init; }
+
     /// <summary>DXF 48 linetype scale from the common preamble.</summary>
     public double LineTypeScale { get; init; }
 
@@ -57,13 +91,23 @@ public sealed class DwgEntity
         Kind switch
         {
             DwgEntityKind.Line when Geometry is { Length: 6 } g =>
-                $"LINE {Handle:X}: ({g[0]:F3},{g[1]:F3},{g[2]:F3}) → ({g[3]:F3},{g[4]:F3},{g[5]:F3})",
+                string.Create(CultureInfo.InvariantCulture, $"LINE {Handle:X}: ({g[0]:F3},{g[1]:F3},{g[2]:F3}) → ({g[3]:F3},{g[4]:F3},{g[5]:F3})"),
             DwgEntityKind.Circle when Geometry is { Length: 4 } g =>
-                $"CIRCLE {Handle:X}: c=({g[0]:F3},{g[1]:F3},{g[2]:F3}) r={g[3]:F3}",
+                string.Create(CultureInfo.InvariantCulture, $"CIRCLE {Handle:X}: c=({g[0]:F3},{g[1]:F3},{g[2]:F3}) r={g[3]:F3}"),
             DwgEntityKind.Arc when Geometry is { Length: 6 } g =>
-                $"ARC {Handle:X}: c=({g[0]:F3},{g[1]:F3},{g[2]:F3}) r={g[3]:F3} [{g[4]:F3}..{g[5]:F3} rad]",
+                string.Create(CultureInfo.InvariantCulture, $"ARC {Handle:X}: c=({g[0]:F3},{g[1]:F3},{g[2]:F3}) r={g[3]:F3} [{g[4]:F3}..{g[5]:F3} rad]"),
             DwgEntityKind.Point when Geometry is { Length: 3 } g =>
-                $"POINT {Handle:X}: ({g[0]:F3},{g[1]:F3},{g[2]:F3})",
+                string.Create(CultureInfo.InvariantCulture, $"POINT {Handle:X}: ({g[0]:F3},{g[1]:F3},{g[2]:F3})"),
+            DwgEntityKind.Polyline when Geometry is { Length: >= 2 } g =>
+                string.Create(CultureInfo.InvariantCulture, $"LWPOLYLINE {Handle:X}: {(g.Length - 2) / 3} vertices{(g[0] != 0 ? " (closed)" : "")}"),
+            DwgEntityKind.Ellipse when Geometry is { Length: 12 } g =>
+                string.Create(CultureInfo.InvariantCulture, $"ELLIPSE {Handle:X}: c=({g[0]:F3},{g[1]:F3},{g[2]:F3}) major=({g[3]:F3},{g[4]:F3},{g[5]:F3}) ratio={g[6]:F3}"),
+            DwgEntityKind.Solid when Geometry is { Length: 12 } g =>
+                string.Create(CultureInfo.InvariantCulture, $"{TypeName} {Handle:X}: ({g[0]:F3},{g[1]:F3},{g[2]:F3}) .. ({g[9]:F3},{g[10]:F3},{g[11]:F3})"),
+            DwgEntityKind.Face3d when Geometry is { Length: 12 } g =>
+                string.Create(CultureInfo.InvariantCulture, $"3DFACE {Handle:X}: ({g[0]:F3},{g[1]:F3},{g[2]:F3}) .. ({g[9]:F3},{g[10]:F3},{g[11]:F3})"),
+            DwgEntityKind.Ray or DwgEntityKind.XLine when Geometry is { Length: 6 } g =>
+                string.Create(CultureInfo.InvariantCulture, $"{TypeName} {Handle:X}: p=({g[0]:F3},{g[1]:F3},{g[2]:F3}) d=({g[3]:F3},{g[4]:F3},{g[5]:F3})"),
             _ => $"{TypeName} {Handle:X}",
         };
 }

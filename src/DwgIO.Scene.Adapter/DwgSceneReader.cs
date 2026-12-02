@@ -144,15 +144,27 @@ public static class DwgSceneReader
                 continue;
             }
 
-            Vector3d[]? vertices = entity.Kind switch
+            (SceneTopology topology, Vector3d[] vertices, IReadOnlyList<int> indices)? built = entity.Kind switch
             {
-                DwgEntityKind.Line when entity.Geometry is { Length: 6 } g => LineVertices(g, metresPerUnit),
-                DwgEntityKind.Circle when entity.Geometry is { Length: 4 } g => CircleVertices(g, metresPerUnit),
-                DwgEntityKind.Arc when entity.Geometry is { Length: 6 } g => ArcVertices(g, metresPerUnit),
-                DwgEntityKind.Point when entity.Geometry is { Length: 3 } g => PointVertices(g, metresPerUnit),
+                DwgEntityKind.Line when entity.Geometry is { Length: 6 } g =>
+                    (SceneTopology.Lines, LineVertices(g, metresPerUnit), Array.Empty<int>()),
+                DwgEntityKind.Circle when entity.Geometry is { Length: 4 } g =>
+                    BuildCircle(g, metresPerUnit),
+                DwgEntityKind.Arc when entity.Geometry is { Length: 6 } g =>
+                    BuildArc(g, metresPerUnit),
+                DwgEntityKind.Point when entity.Geometry is { Length: 3 } g =>
+                    (SceneTopology.Points, PointVertices(g, metresPerUnit), Array.Empty<int>()),
+                DwgEntityKind.Polyline when entity.Geometry is { Length: >= 5 } g =>
+                    BuildPolyline(g, metresPerUnit),
+                DwgEntityKind.Ellipse when entity.Geometry is { Length: 12 } g =>
+                    BuildEllipse(g, metresPerUnit),
+                DwgEntityKind.Solid when entity.Geometry is { Length: 12 } g =>
+                    BuildQuad(g, metresPerUnit, bowtieOrder: true),
+                DwgEntityKind.Face3d when entity.Geometry is { Length: 12 } g =>
+                    BuildQuad(g, metresPerUnit, bowtieOrder: false),
                 _ => null,
             };
-            if (vertices is null)
+            if (built is null)
             {
                 if (entity.Kind == DwgEntityKind.Unknown || entity.Geometry is null)
                 {
@@ -162,7 +174,7 @@ public static class DwgSceneReader
                 continue;
             }
 
-            if (!vertices.All(IsFinite))
+            if (!built.Value.vertices.All(IsFinite))
             {
                 // The IOScene contract forbids non-finite coordinates; the core JSON export writes them as null,
                 // the scene drops the geometry and reports it.
@@ -172,27 +184,19 @@ public static class DwgSceneReader
 
             elementsWithGeometry++;
             geometryId++;
-            bool isPoint = entity.Kind == DwgEntityKind.Point;
-            // The contract wants whole pairs for non-indexed lines; polylines share their joints through indices.
-            IReadOnlyList<int> indices = entity.Kind switch
-            {
-                DwgEntityKind.Circle => SharedIndices(CircleSegments, closed: true),
-                DwgEntityKind.Arc => SharedIndices(vertices!.Length, closed: false),
-                _ => [],
-            };
             var geometry = new SceneGeometry
             {
                 Id = geometryId,
-                Topology = isPoint ? SceneTopology.Points : SceneTopology.Lines,
-                Vertices = vertices!,
-                Indices = indices,
+                Topology = built.Value.topology,
+                Vertices = built.Value.vertices,
+                Indices = built.Value.indices,
             };
             scene.Geometries.Add(geometry);
             scene.Instances.Add(new SceneInstance
             {
                 ElementId = element.Id,
                 GeometryId = geometry.Id,
-                Color = ColourOf(entity.ColorIndex),
+                Color = ColourOf(entity),
             });
         }
 
@@ -235,17 +239,153 @@ public static class DwgSceneReader
         _ => throw new ArgumentException($"DwgSceneOptions.LengthUnit '{unit}' is not supported; use mm, cm, m, ft or in.", nameof(unit)),
     };
 
-    private static RgbaColor? ColourOf(int colorIndex)
+    private static RgbaColor? ColourOf(DwgEntity entity)
     {
-        if (colorIndex is <= 0 or >= 256)
+        if (entity.TrueColorRgb is { } rgb)
+        {
+            return new RgbaColor((byte)(rgb >> 16), (byte)(rgb >> 8), (byte)rgb);
+        }
+
+        if (entity.ColorIndex is <= 0 or >= 256)
         {
             // BYBLOCK (0) and BYLAYER (256) have no colour of their own; the scene leaves the choice to the
             // consumer until layers and blocks are decoded.
             return null;
         }
 
-        (byte r, byte g, byte b) = DwgAciPalette.RgbOf(colorIndex);
+        (byte r, byte g, byte b) = DwgAciPalette.RgbOf(entity.ColorIndex);
         return new RgbaColor(r, g, b);
+    }
+
+    private static (SceneTopology, Vector3d[], IReadOnlyList<int>) BuildCircle(double[] g, double scale)
+    {
+        var vertices = CircleVertices(g, scale);
+        return (SceneTopology.Lines, vertices, SharedIndices(CircleSegments, closed: true));
+    }
+
+    private static (SceneTopology, Vector3d[], IReadOnlyList<int>) BuildArc(double[] g, double scale)
+    {
+        var vertices = ArcVertices(g, scale);
+        return (SceneTopology.Lines, vertices, SharedIndices(vertices.Length, closed: false));
+    }
+
+    private static (SceneTopology, Vector3d[], IReadOnlyList<int>)? BuildPolyline(double[] g, double scale)
+    {
+        int count = (g.Length - 2) / 3;
+        if (count < 2)
+        {
+            return null;
+        }
+
+        bool closed = g[0] != 0.0;
+        double z = g[1] * scale;
+        var vertices = new List<Vector3d>(count);
+        var indices = new List<int>(count * 2);
+
+        int segments = closed ? count : count - 1;
+        for (int i = 0; i < segments; i++)
+        {
+            int next = (i + 1) % count;
+            double x1 = g[2 + i * 3] * scale;
+            double y1 = g[2 + i * 3 + 1] * scale;
+            double bulge = g[2 + i * 3 + 2];
+            double x2 = g[2 + next * 3] * scale;
+            double y2 = g[2 + next * 3 + 1] * scale;
+
+            if (Math.Abs(bulge) < 1e-12)
+            {
+                int a = vertices.Count;
+                vertices.Add(new Vector3d(x1, y1, z));
+                vertices.Add(new Vector3d(x2, y2, z));
+                indices.Add(a);
+                indices.Add(a + 1);
+            }
+            else
+            {
+                AppendBulgeSegments(vertices, indices, x1, y1, x2, y2, z, bulge);
+            }
+        }
+
+        return vertices.Count >= 2 ? (SceneTopology.Lines, vertices.ToArray(), indices) : null;
+    }
+
+    private static void AppendBulgeSegments(
+        List<Vector3d> vertices,
+        List<int> indices,
+        double x1,
+        double y1,
+        double x2,
+        double y2,
+        double z,
+        double bulge)
+    {
+        double dx = x2 - x1;
+        double dy = y2 - y1;
+        double chord = double.Hypot(dx, dy);
+        if (chord <= 1e-15)
+        {
+            return;
+        }
+
+        double theta = 4.0 * Math.Atan(bulge);
+        double radius = chord * (1.0 + bulge * bulge) / (4.0 * Math.Abs(bulge));
+        double h = chord * (1.0 - bulge * bulge) / (4.0 * bulge);
+        double cx = (x1 + x2) * 0.5 - h * (dy / chord);
+        double cy = (y1 + y2) * 0.5 + h * (dx / chord);
+        double start = Math.Atan2(y1 - cy, x1 - cx);
+
+        int steps = Math.Clamp((int)Math.Ceiling(Math.Abs(theta) / ArcRadiansPerSegment), MinArcSegments, CircleSegments * 4);
+        int first = vertices.Count;
+        vertices.Add(new Vector3d(x1, y1, z));
+        for (int s = 1; s < steps; s++)
+        {
+            double angle = start + theta * s / steps;
+            vertices.Add(new Vector3d(cx + radius * Math.Cos(angle), cy + radius * Math.Sin(angle), z));
+        }
+
+        vertices.Add(new Vector3d(x2, y2, z));
+        for (int s = 0; s < steps; s++)
+        {
+            indices.Add(first + s);
+            indices.Add(first + s + 1);
+        }
+    }
+
+    private static (SceneTopology, Vector3d[], IReadOnlyList<int>)? BuildEllipse(double[] g, double scale)
+    {
+        double cx = g[0] * scale, cy = g[1] * scale, cz = g[2] * scale;
+        double mx = g[3] * scale, my = g[4] * scale, mz = g[5] * scale;
+        if (!EllipseAxes.TryGetMinor(g, out var minor))
+        {
+            return null;
+        }
+
+        double nx = minor.X * scale, ny = minor.Y * scale, nz = minor.Z * scale;
+        var (start, span) = ArcAngles.Normalize(g[7], g[8]);
+        bool closed = span >= Math.Tau - 1e-9;
+        int steps = closed ? CircleSegments : Math.Clamp((int)Math.Ceiling(span / ArcRadiansPerSegment), MinArcSegments, CircleSegments * 4);
+        var vertices = new Vector3d[closed ? steps : steps + 1];
+        for (int i = 0; i < vertices.Length; i++)
+        {
+            double angle = start + span * i / steps;
+            double cos = Math.Cos(angle);
+            double sin = Math.Sin(angle);
+            vertices[i] = new Vector3d(cx + mx * cos + nx * sin, cy + my * cos + ny * sin, cz + mz * cos + nz * sin);
+        }
+
+        return (SceneTopology.Lines, vertices, SharedIndices(vertices.Length, closed));
+    }
+
+    private static (SceneTopology, Vector3d[], IReadOnlyList<int>) BuildQuad(double[] g, double scale, bool bowtieOrder)
+    {
+        var p0 = new Vector3d(g[0] * scale, g[1] * scale, g[2] * scale);
+        var p1 = new Vector3d(g[3] * scale, g[4] * scale, g[5] * scale);
+        var p2 = new Vector3d(g[6] * scale, g[7] * scale, g[8] * scale);
+        var p3 = new Vector3d(g[9] * scale, g[10] * scale, g[11] * scale);
+        // SOLID/TRACE store corners in bowtie order (0, 1, 2, 3 -> quad perimeter 0-1-3-2).
+        Vector3d[] vertices = bowtieOrder ? [p0, p1, p3, p2] : [p0, p1, p2, p3];
+        int[] indices = [0, 1, 2, 0, 2, 3];
+        return (SceneTopology.Triangles, vertices, indices);
     }
 
     private static Vector3d[] LineVertices(double[] g, double scale) =>

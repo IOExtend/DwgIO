@@ -176,11 +176,32 @@ public static partial class DwgJsonExporter
         writer.WriteStartObject("byTypeName");
         foreach (var group in typesByCode)
         {
-            writer.WriteNumber(DwgIO.Model.DwgObjectTypes.Name(group.Key), group.Count());
+            writer.WriteNumber(group.First().TypeName, group.Count());
         }
 
         writer.WriteEndObject();
         writer.WriteEndObject();
+
+        if (document.Classes.Count > 0)
+        {
+            writer.WriteStartArray("classes");
+            foreach (var cls in document.Classes)
+            {
+                writer.WriteStartObject();
+                writer.WriteNumber("classNumber", cls.ClassNumber);
+                writer.WriteNumber("proxyFlags", cls.ProxyFlags);
+                writer.WriteString("appName", cls.AppName);
+                writer.WriteString("cppClassName", cls.CppClassName);
+                writer.WriteString("dxfName", cls.DxfName);
+                writer.WriteBoolean("wasZombie", cls.WasZombie);
+                writer.WriteNumber("itemClassId", cls.ItemClassId);
+                writer.WriteBoolean("isEntity", cls.IsEntity);
+                writer.WriteNumber("instanceCount", cls.InstanceCount);
+                writer.WriteEndObject();
+            }
+
+            writer.WriteEndArray();
+        }
 
         writer.WriteNumber("entityCount", document.Entities.Count);
         writer.WriteStartArray("entities");
@@ -217,6 +238,11 @@ public static partial class DwgJsonExporter
 
             // Written always: 0 (BYBLOCK) and 256 (BYLAYER) must be distinguishable.
             writer.WriteNumber("colorIndex", entity.ColorIndex);
+            if (entity.TrueColorRgb is { } trueColor)
+            {
+                writer.WriteString("trueColorRgb", $"#{trueColor:X6}");
+            }
+
             writer.WriteEndObject();
         }
 

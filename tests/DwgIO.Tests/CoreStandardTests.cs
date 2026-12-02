@@ -94,7 +94,7 @@ public class CoreStandardTests : IDisposable
             DiagnosticOutput = writer,
         });
 
-        Assert.Equal(["header", "container", "metadata", "handles", "objects", "entities", "entities", "complete"], phases);
+        Assert.Equal(["header", "container", "metadata", "classes", "handles", "objects", "entities", "entities", "complete"], phases);
         Assert.Equal(doc.Diagnostics.Count > 0, writer.ToString().Length > 0);
     }
 
