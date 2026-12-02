@@ -114,14 +114,14 @@ public class ClassesAndEntitiesTests : IDisposable
         {
             WritePackedDouble(w, 1.0); WritePackedDouble(w, 2.0); WritePackedDouble(w, 0.0); // center
             WritePackedDouble(w, 5.0); WritePackedDouble(w, 0.0); WritePackedDouble(w, 0.0); // major axis
-            WritePackedDouble(w, 0.0); WritePackedDouble(w, 0.0); WritePackedDouble(w, 1.0); // extrusion
+            WritePackedDouble(w, 0.0); WritePackedDouble(w, 1.0); WritePackedDouble(w, 0.0); // normal
             WritePackedDouble(w, 0.5);                                                       // ratio
             WritePackedDouble(w, 0.0);
             WritePackedDouble(w, Math.PI);
         });
         var ellipse = EntityDecoder.Decode(Assert.Single(ObjectStreamWalker.Walk(ellipseStream, true)), ellipseStream, 2018)!;
         Assert.Equal(DwgEntityKind.Ellipse, ellipse.Kind);
-        Assert.Equal([1.0, 2.0, 0.0, 5.0, 0.0, 0.0, 0.5, 0.0, Math.PI], ellipse.Geometry!);
+        Assert.Equal([1.0, 2.0, 0.0, 5.0, 0.0, 0.0, 0.5, 0.0, Math.PI, 0.0, 1.0, 0.0], ellipse.Geometry!);
 
         byte[] solidStream = BuildStream(0x1F, w =>
         {
@@ -196,7 +196,7 @@ public class ClassesAndEntitiesTests : IDisposable
                     TypeCode = 0x23,
                     TypeName = "ELLIPSE",
                     Kind = DwgEntityKind.Ellipse,
-                    Geometry = [5.0, 5.0, 0.0, 4.0, 0.0, 0.0, 0.5, 0.0, Math.Tau],
+                    Geometry = [5.0, 5.0, 0.0, 4.0, 0.0, 0.0, 0.5, 0.0, Math.Tau, 0.0, 1.0, 0.0],
                     ColorIndex = 3,
                 },
                 new DwgEntity
@@ -218,6 +218,10 @@ public class ClassesAndEntitiesTests : IDisposable
         Assert.Equal(SceneTopology.Lines, sceneResult.Document.Geometries[0].Topology);
         Assert.True(sceneResult.Document.Geometries[0].Vertices.Count > 10); // bulge tessellated
         Assert.Equal(SceneTopology.Lines, sceneResult.Document.Geometries[1].Topology);
+        var ellipseVertices = sceneResult.Document.Geometries[1].Vertices;
+        Assert.All(ellipseVertices, vertex => Assert.Equal(5.0, vertex.Y));
+        Assert.Equal(-2.0, ellipseVertices.Min(vertex => vertex.Z), 10);
+        Assert.Equal(2.0, ellipseVertices.Max(vertex => vertex.Z), 10);
         Assert.Equal(SceneTopology.Triangles, sceneResult.Document.Geometries[2].Topology);
         Assert.Equal(new Vector3d(2.0, 2.0, 0.0), sceneResult.Document.Geometries[2].Vertices[2]);
 
@@ -230,11 +234,12 @@ public class ClassesAndEntitiesTests : IDisposable
 
         // 2D AutoCAD HTML viewer
         string htmlPath = Path.Combine(_directory, "entities.html");
-        DwgViewerExport.SaveViewer(doc, htmlPath);
+        Export.DwgViewerExport.SaveViewer(doc, htmlPath, viewerOptions: new DwgViewerOptions { Mode = DwgViewerMode.Cad2D });
         string html = File.ReadAllText(htmlPath);
         Assert.Contains("\"trueColorRgb\":\"#112233\"", html, StringComparison.Ordinal);
         Assert.Contains("\"kind\":\"polyline\"", html, StringComparison.Ordinal);
         Assert.Contains("\"kind\":\"ellipse\"", html, StringComparison.Ordinal);
+        Assert.Contains("\"ellipseMinorY\":0", html, StringComparison.Ordinal);
         Assert.Contains("\"kind\":\"solid\"", html, StringComparison.Ordinal);
     }
 

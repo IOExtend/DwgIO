@@ -224,8 +224,8 @@ public static class DwgSvgExporter
                     }
 
                     break;
-                case (DwgEntityKind.Ellipse, [var cx, var cy, _, var mx, var my, _, var ratio, var start, var end]):
-                    if (TryBuildEllipse(cx, cy, mx, my, ratio, start, end, scale, entity, out var ellipse))
+                case (DwgEntityKind.Ellipse, { Length: 12 } g):
+                    if (TryBuildEllipse(g, scale, entity, out var ellipse))
                     {
                         shapes.Add(ellipse);
                     }
@@ -304,20 +304,18 @@ public static class DwgSvgExporter
         return true;
     }
 
-    private static bool TryBuildEllipse(
-        double cx, double cy, double mx, double my, double ratio, double startRaw, double endRaw,
-        double scale, DwgEntity entity, out SvgPath path)
+    private static bool TryBuildEllipse(double[] g, double scale, DwgEntity entity, out SvgPath path)
     {
-        if (!IsUsable(cx, cy, mx, my, ratio, startRaw, endRaw) || ratio <= 0)
+        if (!IsUsable(g) || !EllipseAxes.TryGetMinor(g, out var minor))
         {
             path = null!;
             return false;
         }
 
-        double scx = cx * scale, scy = -cy * scale;
-        double smx = mx * scale, smy = -my * scale;
-        double snx = -my * ratio * scale, sny = -(mx * ratio * scale);
-        var (start, span) = ArcAngles.Normalize(startRaw, endRaw);
+        double scx = g[0] * scale, scy = -g[1] * scale;
+        double smx = g[3] * scale, smy = -g[4] * scale;
+        double snx = minor.X * scale, sny = -minor.Y * scale;
+        var (start, span) = ArcAngles.Normalize(g[7], g[8]);
         bool closed = span >= Math.Tau - 1e-9;
         int steps = Math.Clamp((int)Math.Ceiling(span / (5.0 * Math.PI / 180.0)), 16, 256);
         var sb = new System.Text.StringBuilder();

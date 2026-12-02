@@ -156,7 +156,7 @@ public static class DwgSceneReader
                     (SceneTopology.Points, PointVertices(g, metresPerUnit), Array.Empty<int>()),
                 DwgEntityKind.Polyline when entity.Geometry is { Length: >= 5 } g =>
                     BuildPolyline(g, metresPerUnit),
-                DwgEntityKind.Ellipse when entity.Geometry is { Length: 9 } g =>
+                DwgEntityKind.Ellipse when entity.Geometry is { Length: 12 } g =>
                     BuildEllipse(g, metresPerUnit),
                 DwgEntityKind.Solid when entity.Geometry is { Length: 12 } g =>
                     BuildQuad(g, metresPerUnit, bowtieOrder: true),
@@ -355,13 +355,12 @@ public static class DwgSceneReader
     {
         double cx = g[0] * scale, cy = g[1] * scale, cz = g[2] * scale;
         double mx = g[3] * scale, my = g[4] * scale, mz = g[5] * scale;
-        double ratio = g[6];
-        if (!double.IsFinite(ratio) || ratio <= 0)
+        if (!EllipseAxes.TryGetMinor(g, out var minor))
         {
             return null;
         }
 
-        double nx = -my * ratio, ny = mx * ratio, nz = mz * ratio;
+        double nx = minor.X * scale, ny = minor.Y * scale, nz = minor.Z * scale;
         var (start, span) = ArcAngles.Normalize(g[7], g[8]);
         bool closed = span >= Math.Tau - 1e-9;
         int steps = closed ? CircleSegments : Math.Clamp((int)Math.Ceiling(span / ArcRadiansPerSegment), MinArcSegments, CircleSegments * 4);
