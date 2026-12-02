@@ -31,11 +31,6 @@ public static class DwgViewerExport
         ArgumentException.ThrowIfNullOrEmpty(htmlPath);
 
         var resolved = NormalizeOptions(result.Document, viewerOptions);
-        if (viewerOptions is null && (result.Sheets.Count > 0 || IsFlatScene(result.Document)))
-        {
-            resolved.Initial2DMode = true;
-        }
-
         var viewerDoc = ToViewerDocument(result, resolved);
         AtomicOutput.Write(htmlPath, stream => HtmlViewerExporter.Export(viewerDoc, stream, resolved));
     }
@@ -88,7 +83,9 @@ public static class DwgViewerExport
     {
         var viewer = new ViewerDocument(result.Document)
         {
-            InitialSheetKey = result.InitialSheetKey,
+            InitialSheetKey = options.Initial2DMode
+                ? result.InitialSheetKey
+                : result.Sheets.FirstOrDefault(s => s.IsModelSpace)?.Key ?? result.InitialSheetKey,
         };
 
         foreach (var a in result.Annotations)
@@ -125,17 +122,6 @@ public static class DwgViewerExport
         return viewer;
     }
 
-    private static bool IsFlatScene(SceneDocument scene)
-    {
-        var bounds = scene.ComputeBounds();
-        if (bounds.IsEmpty) return false;
-        double dx = bounds.Max.X - bounds.Min.X;
-        double dy = bounds.Max.Y - bounds.Min.Y;
-        double dz = bounds.Max.Z - bounds.Min.Z;
-        double xy = Math.Max(dx, dy);
-        return xy > 0 && dz <= xy * 1e-4;
-    }
-
     private static DwgSceneOptions ViewerOptionsFor(DwgDocument document, string path, DwgSceneOptions? options)
     {
         if (options?.ModelKey is { Length: > 0 })
@@ -148,7 +134,7 @@ public static class DwgViewerExport
             LengthUnit = options?.LengthUnit ?? "m",
             UseDrawingUnits = options?.UseDrawingUnits ?? false,
             ExpandBlocks = options?.ExpandBlocks ?? true,
-            ResolveXrefs = options?.ResolveXrefs ?? true,
+            ResolveXrefs = options?.ResolveXrefs ?? false,
             IncludePaperSpace = options?.IncludePaperSpace ?? true,
             ModelKey = Path.GetFileName(path),
             ReadProgress = options?.ReadProgress,

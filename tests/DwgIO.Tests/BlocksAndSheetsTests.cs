@@ -216,6 +216,49 @@ public class BlocksAndSheetsTests
             Assert.InRange(v.X, 7.999, 12.001);
             Assert.InRange(v.Y, 3.999, 6.001);
         });
+
+        using var defaultStream = new MemoryStream();
+        Export.DwgViewerExport.ExportToStream(doc, defaultStream);
+        string defaultHtml = Encoding.UTF8.GetString(defaultStream.ToArray());
+        Assert.Contains("\"initialSheet\":\"model\"", defaultHtml, StringComparison.Ordinal);
+        Assert.DoesNotContain("\"initial2DMode\":true", defaultHtml, StringComparison.Ordinal);
+
+        using var autoStream = new MemoryStream();
+        Export.DwgViewerExport.ExportToStream(doc, autoStream, new DwgViewerOptions { Mode = DwgViewerMode.Auto });
+        string autoHtml = Encoding.UTF8.GetString(autoStream.ToArray());
+        Assert.Contains("\"initialSheet\":\"sheet:201\"", autoHtml, StringComparison.Ordinal);
+        Assert.Contains("\"initial2DMode\":true", autoHtml, StringComparison.Ordinal);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void ExternalReferenceRequiresOptIn(bool resolveXrefs)
+    {
+        var doc = new DwgDocument("drawing.dwg", TestHeader,
+        [
+            new DwgEntity
+            {
+                Handle = 0x101,
+                TypeCode = 0x07,
+                TypeName = "INSERT",
+                Kind = DwgEntityKind.Insert,
+                IsModelSpace = true,
+                OwnerHandle = 0x1F,
+                BlockHeaderHandle = 0x50,
+                Geometry = [0, 0, 0, 1, 1, 1, 0, 0, 0, 1, 1, 1, 0, 0],
+            },
+        ], blocks:
+        [
+            new DwgBlockInfo { Handle = 0x1F, Name = "*Model_Space", OwnedEntityHandles = [0x101] },
+            new DwgBlockInfo { Handle = 0x50, Name = "Reference", IsXref = true, XrefPath = "reference.dwg" },
+        ]);
+
+        var options = new DwgSceneOptions { ModelKey = "drawing.dwg" };
+        if (resolveXrefs) options.ResolveXrefs = true;
+        var result = DwgSceneReader.Read(doc, options);
+
+        Assert.Equal(resolveXrefs, result.Diagnostics.Any(d => d.Code == "missing-xref"));
     }
 
     [Fact]

@@ -62,8 +62,8 @@ public static class DwgViewerExport
         bool is2D = viewerOptions.Mode switch
         {
             DwgViewerMode.Cad2D => true,
-            DwgViewerMode.Scene3D => (baseOpts?.Initial2DMode ?? false) || hasSheets,
-            _ => (baseOpts?.Initial2DMode ?? false) || hasSheets || IsFlat2DScene(result.Document),
+            DwgViewerMode.Auto => (baseOpts?.Initial2DMode ?? false) || hasSheets || IsFlat2DScene(result.Document),
+            _ => baseOpts?.Initial2DMode ?? false,
         };
         string? bg = baseOpts?.InitialBackground ?? ThemeBackground(viewerOptions, is2D);
 
@@ -123,8 +123,8 @@ public static class DwgViewerExport
             LengthUnit = options?.LengthUnit ?? "m",
             UseDrawingUnits = options?.UseDrawingUnits ?? false,
             ExpandBlocks = options?.ExpandBlocks ?? true,
-            ResolveXrefs = options?.ResolveXrefs ?? true,
-            IncludePaperSpace = options?.IncludePaperSpace ?? viewerOptions.IncludePaperSpace,
+            ResolveXrefs = options?.ResolveXrefs ?? false,
+            IncludePaperSpace = viewerOptions.IncludePaperSpace && (options?.IncludePaperSpace ?? true),
             ModelKey = key,
             ReadProgress = options?.ReadProgress,
         };

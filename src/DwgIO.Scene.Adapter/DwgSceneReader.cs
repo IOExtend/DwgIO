@@ -38,7 +38,8 @@ public static class DwgSceneReader
             ReleaseSectionBuffers = true,
             Progress = resolved.ReadProgress,
         };
-        return Convert(DwgDocument.Open(path, readerOptions), key, path, resolved);
+        var document = DwgDocument.Open(path, readerOptions);
+        return Convert(document, key, document.SourcePath, resolved);
     }
 
     /// <summary>Reads a drawing from <paramref name="stream"/> without closing it and converts it.</summary>
@@ -405,42 +406,24 @@ public static class DwgSceneReader
 
         private static string? ResolveXrefFilePath(string xrefRawPath, string? hostPath)
         {
-            if (File.Exists(xrefRawPath))
-            {
-                return Path.GetFullPath(xrefRawPath);
-            }
-
             if (string.IsNullOrEmpty(hostPath))
             {
                 return null;
             }
 
             string? hostDir = Path.GetDirectoryName(hostPath);
-            if (string.IsNullOrEmpty(hostDir))
+            string fileName = Path.GetFileName(xrefRawPath.Replace('\\', '/'));
+            if (string.IsNullOrEmpty(hostDir) || string.IsNullOrEmpty(fileName)
+                || !Path.GetExtension(fileName).Equals(".dwg", StringComparison.OrdinalIgnoreCase)
+                || fileName.IndexOfAny(Path.GetInvalidFileNameChars()) >= 0)
             {
                 return null;
             }
 
-            if (!Path.IsPathRooted(xrefRawPath))
-            {
-                string combined = Path.GetFullPath(Path.Combine(hostDir, xrefRawPath));
-                if (File.Exists(combined))
-                {
-                    return combined;
-                }
-            }
-
-            string fileName = Path.GetFileName(xrefRawPath);
-            if (!string.IsNullOrEmpty(fileName))
-            {
-                string sibling = Path.Combine(hostDir, fileName);
-                if (File.Exists(sibling))
-                {
-                    return Path.GetFullPath(sibling);
-                }
-            }
-
-            return null;
+            var sibling = new FileInfo(Path.Combine(hostDir, fileName));
+            return sibling.Exists && (sibling.Attributes & FileAttributes.ReparsePoint) == 0
+                ? sibling.FullName
+                : null;
         }
 
         private void EmitEntity(

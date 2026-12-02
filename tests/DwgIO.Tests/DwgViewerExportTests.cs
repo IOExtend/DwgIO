@@ -73,6 +73,13 @@ public class DwgViewerExportTests : IDisposable
         });
 
     [Fact]
+    public void ViewerMode_KeepsExistingNumericValues()
+    {
+        Assert.Equal(0, (int)DwgViewerMode.Cad2D);
+        Assert.Equal(1, (int)DwgViewerMode.Scene3D);
+    }
+
+    [Fact]
     public void SaveViewer_Cad2DMode_WritesUnifiedIOViewer2DHtml()
     {
         string htmlPath = Path.Combine(_directory, "drawing.html");

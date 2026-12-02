@@ -103,7 +103,7 @@ internal static class Program
 
             Usage:
               dwgio inspect <file.dwg>                 Print version + section table
-              dwgio <file.dwg> <output> [--unit u] [--mode 2d|3d] [--bg black|slate|light]
+              dwgio <file.dwg> <output> [--unit u] [--mode 2d|3d|auto] [--bg black|slate|light]
                                                        Export metadata, section catalog and entities to JSON,
                                                        or the scene to OBJ (.obj), GLB (.glb) or a standalone
                                                        interactive HTML viewer (.html; 3D IOViewer by default)
@@ -297,7 +297,7 @@ internal static class Program
                 case "--mode":
                     if (i + 1 >= args.Length)
                     {
-                        error.WriteLine("error: --mode needs a value (2d or 3d).");
+                        error.WriteLine("error: --mode needs a value (2d, 3d or auto).");
                         return DwgExitCodes.Usage;
                     }
 
@@ -394,13 +394,12 @@ internal static class Program
         }
         else if (Path.GetExtension(target).Equals(".html", StringComparison.OrdinalIgnoreCase))
         {
-            var htmlSceneOptions = unit is null ? new DwgSceneOptions { UseDrawingUnits = true } : sceneOptions;
             var viewerOptions = new DwgViewerOptions
             {
-                Mode = mode ?? DwgViewerMode.Auto,
+                Mode = mode ?? DwgViewerMode.Scene3D,
                 Theme = theme ?? DwgCadTheme.Black,
             };
-            var htmlResult = DwgViewerExport.SaveViewer(doc, target, htmlSceneOptions, viewerOptions);
+            var htmlResult = DwgViewerExport.SaveViewer(doc, target, sceneOptions, viewerOptions);
             output.WriteLine($"{doc.Version}  elements={htmlResult.ElementCount} ({htmlResult.ElementsWithGeometry} with geometry)  ->  {target}");
         }
         else
