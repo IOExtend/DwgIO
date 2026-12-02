@@ -8,6 +8,21 @@ public sealed record DwgHandle(byte Code, byte Counter, ulong Value)
 {
     /// <summary>The handle value in hex, as AutoCAD displays handles.</summary>
     public override string ToString() => $"{Value:X}";
+
+    /// <summary>
+    /// Resolves this handle reference to an absolute handle relative to <paramref name="ownerHandle"/>
+    /// (DWG handle codes 2–5 are absolute; 6 = owner + 1, 8 = owner - 1, 10 = owner + offset, 12 = owner - offset).
+    /// </summary>
+    /// <param name="ownerHandle">Absolute handle of the owning record.</param>
+    /// <returns>The resolved target handle, or <c>0</c> for a null handle.</returns>
+    public ulong ResolveTarget(ulong ownerHandle) => Code switch
+    {
+        6 => ownerHandle + 1,
+        8 => ownerHandle > 0 ? ownerHandle - 1 : 0,
+        10 => ownerHandle + Value,
+        12 => ownerHandle >= Value ? ownerHandle - Value : 0,
+        _ => Counter == 0 ? 0UL : Value,
+    };
 }
 
 /// <summary>

@@ -86,6 +86,24 @@ public sealed class DwgEntity
     /// <summary>DXF 48 linetype scale from the common preamble.</summary>
     public double LineTypeScale { get; init; }
 
+    /// <summary>Resolved handle of the entity's <c>LAYER</c> table record, when decoded.</summary>
+    public ulong? LayerHandle { get; init; }
+
+    /// <summary>Name of the entity's layer, resolved from <see cref="DwgDocument.Layers"/> when decoded.</summary>
+    public string? LayerName { get; init; }
+
+    /// <summary>ACI colour index inherited from the entity's layer, when <see cref="LayerHandle"/> resolved.</summary>
+    public int? LayerColorIndex { get; init; }
+
+    /// <summary>24-bit true colour inherited from the entity's layer, when configured on that layer.</summary>
+    public uint? LayerTrueColorRgb { get; init; }
+
+    /// <summary>Effective ACI colour index: resolves BYLAYER (256) to <see cref="LayerColorIndex"/> when known.</summary>
+    public int EffectiveColorIndex => ColorIndex == 256 && LayerColorIndex is int layerIdx ? layerIdx : ColorIndex;
+
+    /// <summary>Effective 24-bit true colour: uses entity true colour, else resolves BYLAYER (256) to <see cref="LayerTrueColorRgb"/>.</summary>
+    public uint? EffectiveTrueColorRgb => TrueColorRgb ?? (ColorIndex == 256 ? LayerTrueColorRgb : null);
+
     /// <summary>One-line description: type, handle and decoded geometry.</summary>
     public override string ToString() =>
         Kind switch
