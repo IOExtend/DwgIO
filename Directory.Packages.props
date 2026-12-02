@@ -13,7 +13,7 @@
     <!-- The scene adapter depends on IOScene. The compatibility exporters use IOScene.Formats and IOViewer. -->
     <PackageVersion Include="IOScene" Version="[0.1.2, 0.2.0-0.0)" />
     <PackageVersion Include="IOScene.Formats" Version="[0.1.0-preview.2]" />
-    <PackageVersion Include="IOViewer" Version="[0.4.3-cad.1]" />
+    <PackageVersion Include="IOViewer" Version="[0.4.3]" />
   </ItemGroup>
 
   <ItemGroup>
