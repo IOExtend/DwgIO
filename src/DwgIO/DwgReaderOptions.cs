@@ -31,6 +31,9 @@ public sealed class DwgReaderOptions
     /// <summary>Parse metadata sections: AppInfo, FileDepList, Preview, RevHistory, AuxHeader, Template (default: true).</summary>
     public bool ReadMetadata { get; set; } = true;
 
+    /// <summary>Parse drawing system variables from <c>AcDb:Header</c> (default: true).</summary>
+    public bool ReadHeader { get; set; } = true;
+
     /// <summary>Parse the <c>AcDb:Classes</c> section to resolve class names and entity flags (default: true).</summary>
     public bool ReadClasses { get; set; } = true;
 

@@ -1,4 +1,5 @@
 using System.Buffers.Binary;
+using System.Text;
 using DwgIO.Model;
 
 namespace DwgIO.Internal.Container;
@@ -15,6 +16,9 @@ internal sealed class BitReaderMsb(byte[] bytes)
 
     /// <summary>Bits left between the cursor and the end of the buffer.</summary>
     public int RemainingBits => (bytes.Length - _bytePos) * 8 - _bitPos;
+
+    /// <summary>Current zero-based bit position from the start of the buffer.</summary>
+    public int PositionBit => _bytePos * 8 + _bitPos;
 
     /// <summary>Moves the bit cursor to an absolute bit offset within the buffer.</summary>
     public void SeekBit(int bitOffset)
@@ -311,5 +315,52 @@ internal sealed class BitReaderMsb(byte[] bytes)
         }
 
         return new DwgHandle(code, counter, value);
+    }
+
+    /// <summary>Packed-short character count followed by UTF-16LE bytes (R2007+ string stream).</summary>
+    public string ReadUtf16String(string sectionName)
+    {
+        int charCount = (int)ReadPackedShort();
+        if (charCount == 0)
+        {
+            return string.Empty;
+        }
+
+        int byteCount = charCount * 2;
+        if (byteCount * 8L > RemainingBits)
+        {
+            throw new DwgException($"{sectionName} UTF-16 string of {charCount} chars exceeds remaining bits.");
+        }
+
+        var raw = new byte[byteCount];
+        for (int i = 0; i < byteCount; i++)
+        {
+            raw[i] = ReadRawByte();
+        }
+
+        return Encoding.Unicode.GetString(raw).TrimEnd('\0');
+    }
+
+    /// <summary>Packed-short byte count followed by codepage-encoded bytes (R2004 inline string).</summary>
+    public string ReadCodepageString(Encoding encoding, string sectionName)
+    {
+        int byteCount = (int)ReadPackedShort();
+        if (byteCount == 0)
+        {
+            return string.Empty;
+        }
+
+        if (byteCount * 8L > RemainingBits)
+        {
+            throw new DwgException($"{sectionName} string of {byteCount} bytes exceeds remaining bits.");
+        }
+
+        var raw = new byte[byteCount];
+        for (int i = 0; i < byteCount; i++)
+        {
+            raw[i] = ReadRawByte();
+        }
+
+        return encoding.GetString(raw).TrimEnd('\0');
     }
 }

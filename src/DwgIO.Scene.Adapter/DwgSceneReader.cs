@@ -95,7 +95,17 @@ public static class DwgSceneReader
 
     private static DwgSceneResult Convert(DwgDocument document, string key, string? path, DwgSceneOptions options)
     {
-        double metresPerUnit = MetresPerUnit(options.LengthUnit);
+        string effectiveUnit = options.LengthUnit;
+        bool unitAssumed = true;
+        if (options.UseDrawingUnits &&
+            document.HeaderVariables is { } header &&
+            header.TryGetSceneUnit(out string headerUnit))
+        {
+            effectiveUnit = headerUnit;
+            unitAssumed = false;
+        }
+
+        double metresPerUnit = MetresPerUnit(effectiveUnit);
         var scene = new SceneDocument { Title = key };
         var diagnostics = new List<SceneDiagnostic>();
 
@@ -107,7 +117,7 @@ public static class DwgSceneReader
             Path = path,
             SourceFormat = "dwg",
             Producer = Producer,
-            SourceLengthUnit = options.LengthUnit,
+            SourceLengthUnit = effectiveUnit,
             Application = document.AppInfo is { Name.Length: > 0 } appInfo ? appInfo.Name : null,
             CreatedAt = document.SummaryInfo?.CreatedUtc?.ToString("yyyy-MM-ddTHH:mm:ssZ", CultureInfo.InvariantCulture),
         });
@@ -220,9 +230,9 @@ public static class DwgSceneReader
             ElementCount = elementCount,
             ElementsWithGeometry = elementsWithGeometry,
             EntitiesWithoutGeometry = withoutGeometry.Values.Sum(),
-            LengthUnit = options.LengthUnit,
+            LengthUnit = effectiveUnit,
             MetresPerUnit = metresPerUnit,
-            UnitAssumed = true,
+            UnitAssumed = unitAssumed,
         };
     }
 

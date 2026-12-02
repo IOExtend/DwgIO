@@ -6,11 +6,18 @@ public sealed class DwgSceneOptions
     /// <summary>
     /// Length unit of the drawing's coordinates and the scale the conversion applies, as one value:
     /// <c>mm</c>, <c>cm</c>, <c>m</c> (the default, one drawing unit = one metre), <c>ft</c> or <c>in</c>.
-    /// A DWG stores plain numbers without a unit; the header variable that names the unit is not decoded yet,
-    /// so the unit is a caller decision. The scene records the choice in <see cref="IOScene.SceneModel.SourceLengthUnit"/>
-    /// and reports it in <see cref="DwgSceneResult.UnitAssumed"/>.
+    /// Used when <see cref="UseDrawingUnits"/> is <see langword="false"/>, or as the fallback when
+    /// <c>$INSUNITS</c> is unitless or not mapped to a scene unit. The scene records the choice in
+    /// <see cref="IOScene.SceneModel.SourceLengthUnit"/> and reports it in <see cref="DwgSceneResult.UnitAssumed"/>.
     /// </summary>
     public string LengthUnit { get; set; } = "m";
+
+    /// <summary>
+    /// When <see langword="true"/>, prefers <c>$INSUNITS</c> from <see cref="DwgDocument.HeaderVariables"/>
+    /// whenever it maps to a supported scene unit (<c>mm</c>, <c>cm</c>, <c>m</c>, <c>ft</c>, or <c>in</c>),
+    /// and sets <see cref="DwgSceneResult.UnitAssumed"/> to <see langword="false"/>. Defaults to <see langword="false"/>.
+    /// </summary>
+    public bool UseDrawingUnits { get; set; }
 
     /// <summary>
     /// Key of the scene model: stable, unique and non-empty, written to <see cref="IOScene.SceneModel.Key"/>. The

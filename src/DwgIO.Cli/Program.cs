@@ -110,7 +110,7 @@ internal static class Program
               dwgio extract <file.dwg> <section> <out> Write a named section's decompressed bytes
               dwgio preview <file.dwg> <out>           Write the embedded thumbnail image
               dwgio scene <file.dwg> <out.json> [--unit u]  Export a neutral IOScene scene document
-                                                       (u: mm, cm, m (default), ft or in)
+                                                       (u: mm, cm, m (default), ft, in or auto)
               dwgio svg <file.dwg> <out.svg> [--scale s]    Draw model space to SVG (s: px per unit, default 1)
               dwgio entities <file.dwg> [--type LINE,CIRCLE] [--json]
                                                        List decoded entities, one line each or as JSON
@@ -179,6 +179,12 @@ internal static class Program
         {
             string units = template.IsMetric ? "metric" : "english";
             output.WriteLine($"Template: \"{Truncate(template.Description, 60)}\"  units={units}");
+        }
+
+        if (doc.HeaderVariables is { } hv)
+        {
+            output.WriteLine(
+                $"Header: insunits={hv.InsUnits}  lunits={hv.LUnits}  pdmode={hv.PdMode}  ltscale={Plain(hv.LtScale)}  handseed={hv.Handseed:X}");
         }
 
         if (doc.Preview is { } preview)
@@ -265,14 +271,14 @@ internal static class Program
                 case "--unit":
                     if (i + 1 >= args.Length)
                     {
-                        error.WriteLine("error: --unit needs a value (mm, cm, m, ft or in).");
+                        error.WriteLine("error: --unit needs a value (mm, cm, m, ft, in or auto).");
                         return DwgExitCodes.Usage;
                     }
 
                     unit = args[++i];
-                    if (!DwgSceneReader.IsSupportedUnit(unit))
+                    if (!IsAutoUnit(unit) && !DwgSceneReader.IsSupportedUnit(unit))
                     {
-                        error.WriteLine($"error: unknown length unit '{unit}'. Use mm, cm, m, ft or in.");
+                        error.WriteLine($"error: unknown length unit '{unit}'. Use mm, cm, m, ft, in or auto.");
                         return DwgExitCodes.Usage;
                     }
 
@@ -356,7 +362,7 @@ internal static class Program
             return DwgExitCodes.Usage;
         }
 
-        var sceneOptions = unit is null ? null : new DwgSceneOptions { LengthUnit = unit };
+        var sceneOptions = SceneOptionsFor(unit);
 
         if (Path.GetExtension(target).Equals(".obj", StringComparison.OrdinalIgnoreCase))
         {
@@ -466,7 +472,7 @@ internal static class Program
             {
                 if (i + 1 >= args.Length)
                 {
-                    error.WriteLine("error: --unit needs a value (mm, cm, m, ft or in).");
+                    error.WriteLine("error: --unit needs a value (mm, cm, m, ft, in or auto).");
                     return DwgExitCodes.Usage;
                 }
 
@@ -493,19 +499,13 @@ internal static class Program
             return DwgExitCodes.Usage;
         }
 
-        var options = new DwgSceneOptions();
-        if (unit is not null)
+        if (unit is not null && !IsAutoUnit(unit) && !DwgSceneReader.IsSupportedUnit(unit))
         {
-            if (!DwgSceneReader.IsSupportedUnit(unit))
-            {
-                error.WriteLine($"error: unknown length unit '{unit}'. Use mm, cm, m, ft or in.");
-                return DwgExitCodes.Usage;
-            }
-
-            options.LengthUnit = unit;
+            error.WriteLine($"error: unknown length unit '{unit}'. Use mm, cm, m, ft, in or auto.");
+            return DwgExitCodes.Usage;
         }
 
-        var result = DwgSceneReader.Read(positional[0], options);
+        var result = DwgSceneReader.Read(positional[0], SceneOptionsFor(unit));
         AtomicOutput.Write(positional[1], stream => SceneJson.Write(result.Document, stream));
         output.WriteLine(
             $"{result.Document.Title}: {Count(result.ElementCount)} elements ({Count(result.ElementsWithGeometry)} with geometry)  ->  {positional[1]}");
@@ -521,6 +521,12 @@ internal static class Program
 
         return DwgExitCodes.Ok;
     }
+
+    private static bool IsAutoUnit(string? unit) => string.Equals(unit, "auto", StringComparison.OrdinalIgnoreCase);
+
+    private static DwgSceneOptions SceneOptionsFor(string? unit) => IsAutoUnit(unit)
+        ? new DwgSceneOptions { UseDrawingUnits = true }
+        : new DwgSceneOptions { LengthUnit = unit ?? "m" };
 
     private static int Preview(string[] args, TextWriter output, TextWriter error)
     {

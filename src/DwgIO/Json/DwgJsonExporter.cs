@@ -1,4 +1,5 @@
 using System.Text.Json;
+using DwgIO.Model;
 
 namespace DwgIO.Json;
 
@@ -126,6 +127,42 @@ public static partial class DwgJsonExporter
             writer.WriteStartObject("template");
             writer.WriteString("description", template.Description);
             writer.WriteNumber("measurement", template.Measurement);
+            writer.WriteEndObject();
+        }
+
+        if (document.HeaderVariables is { } headerVariables)
+        {
+            writer.WriteStartObject("headerVariables");
+            writer.WriteString("insUnits", headerVariables.InsUnits.ToString());
+            writer.WriteNumber("insUnitsCode", (ushort)headerVariables.InsUnits);
+            if (headerVariables.Measurement is int measurement)
+            {
+                writer.WriteNumber("measurement", measurement);
+            }
+
+            writer.WriteNumber("lUnits", headerVariables.LUnits);
+            writer.WriteNumber("lUprec", headerVariables.LUprec);
+            writer.WriteNumber("aUnits", headerVariables.AUnits);
+            writer.WriteNumber("aUprec", headerVariables.AUprec);
+            writer.WriteNumber("pdMode", headerVariables.PdMode);
+            writer.WriteNumber("pdSize", headerVariables.PdSize);
+            writer.WriteNumber("ltScale", headerVariables.LtScale);
+            writer.WriteNumber("textSize", headerVariables.TextSize);
+            writer.WriteNumber("ceLtScale", headerVariables.CeLtScale);
+            writer.WriteNumber("dimScale", headerVariables.DimScale);
+            writer.WriteNumber("ceColorIndex", headerVariables.CeColorIndex);
+            writer.WriteNumber("ceLWeight", headerVariables.CeLWeight);
+            WritePoint3D(writer, "insBase", headerVariables.InsBase);
+            WritePoint3D(writer, "extMin", headerVariables.ExtMin);
+            WritePoint3D(writer, "extMax", headerVariables.ExtMax);
+            WritePoint2D(writer, "limMin", headerVariables.LimMin);
+            WritePoint2D(writer, "limMax", headerVariables.LimMax);
+            writer.WriteString("createdUtc", headerVariables.CreatedUtc?.ToString("O"));
+            writer.WriteString("modifiedUtc", headerVariables.ModifiedUtc?.ToString("O"));
+            writer.WriteNumber("handseed", headerVariables.Handseed);
+            writer.WriteString("menuName", headerVariables.MenuName);
+            writer.WriteString("fingerprintGuid", headerVariables.FingerprintGuid);
+            writer.WriteString("versionGuid", headerVariables.VersionGuid);
             writer.WriteEndObject();
         }
 
@@ -283,4 +320,21 @@ public static partial class DwgJsonExporter
 
     private static bool IsIncluded(string name, DwgJsonExportOptions options) =>
         options.SectionsToInclude.Count == 0 || options.SectionsToInclude.Contains(name);
+
+    private static void WritePoint2D(Utf8JsonWriter writer, string propertyName, DwgPoint2D point)
+    {
+        writer.WriteStartObject(propertyName);
+        writer.WriteNumber("x", point.X);
+        writer.WriteNumber("y", point.Y);
+        writer.WriteEndObject();
+    }
+
+    private static void WritePoint3D(Utf8JsonWriter writer, string propertyName, DwgPoint3D point)
+    {
+        writer.WriteStartObject(propertyName);
+        writer.WriteNumber("x", point.X);
+        writer.WriteNumber("y", point.Y);
+        writer.WriteNumber("z", point.Z);
+        writer.WriteEndObject();
+    }
 }

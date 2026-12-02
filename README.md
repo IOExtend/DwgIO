@@ -60,13 +60,15 @@ Save the embedded thumbnail preview. Without an extension, `.png`, `.wmf` or `.b
 dwgio preview drawing.dwg thumbnail
 ```
 
-Export a neutral IOScene scene document (geometry in metres, ACI colours, one element per decoded entity). `--unit` names the drawing unit the coordinates are scaled from — one of `mm`, `cm`, `m` (default), `ft`, `in`:
+Export a neutral IOScene scene document (geometry in metres, ACI colours, one element per decoded entity). Use
+`--unit mm|cm|m|ft|in` to set the drawing unit. With `--unit auto`, a supported `$INSUNITS` provides the unit.
+The default and the fallback for missing or unsupported drawing units are both metres.
 
 ```sh
 dwgio scene drawing.dwg drawing.scene.json --unit mm
 ```
 
-The plain export command writes OBJ, GLB and HTML by output extension (with `--unit mm|cm|m|ft|in`):
+The plain export command writes OBJ, GLB and HTML by output extension and accepts the same `--unit` values:
 
 ```sh
 dwgio drawing.dwg drawing.obj --unit mm   # Wavefront OBJ + drawing.mtl with the ACI colours

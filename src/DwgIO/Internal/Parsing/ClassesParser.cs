@@ -193,48 +193,9 @@ internal static class ClassesParser
         return classes;
     }
 
-    private static string ReadUtf16String(BitReaderMsb reader)
-    {
-        int charCount = (int)reader.ReadPackedShort();
-        if (charCount == 0)
-        {
-            return string.Empty;
-        }
+    private static string ReadUtf16String(BitReaderMsb reader) =>
+        reader.ReadUtf16String("AcDb:Classes");
 
-        int byteCount = charCount * 2;
-        if (byteCount * 8L > reader.RemainingBits)
-        {
-            throw new DwgException($"AcDb:Classes UTF-16 string of {charCount} chars exceeds remaining bits.");
-        }
-
-        var bytes = new byte[byteCount];
-        for (int i = 0; i < byteCount; i++)
-        {
-            bytes[i] = reader.ReadRawByte();
-        }
-
-        return Encoding.Unicode.GetString(bytes).TrimEnd('\0');
-    }
-
-    private static string ReadCodepageString(BitReaderMsb reader, Encoding encoding)
-    {
-        int byteCount = (int)reader.ReadPackedShort();
-        if (byteCount == 0)
-        {
-            return string.Empty;
-        }
-
-        if (byteCount * 8L > reader.RemainingBits)
-        {
-            throw new DwgException($"AcDb:Classes string of {byteCount} bytes exceeds remaining bits.");
-        }
-
-        var bytes = new byte[byteCount];
-        for (int i = 0; i < byteCount; i++)
-        {
-            bytes[i] = reader.ReadRawByte();
-        }
-
-        return encoding.GetString(bytes).TrimEnd('\0');
-    }
+    private static string ReadCodepageString(BitReaderMsb reader, Encoding encoding) =>
+        reader.ReadCodepageString(encoding, "AcDb:Classes");
 }
