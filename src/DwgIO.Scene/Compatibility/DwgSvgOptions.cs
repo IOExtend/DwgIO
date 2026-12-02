@@ -1,4 +1,4 @@
-namespace DwgIO.Export;
+namespace DwgIO.Scene;
 
 /// <summary>Options of the SVG export of model space.</summary>
 public sealed class DwgSvgOptions

@@ -12,10 +12,10 @@ DwgIO is a .NET library and command line tool that reads Autodesk AutoCAD drawin
 - Parses drawing metadata: summary information with custom properties and dates, application information, file dependencies and the embedded thumbnail preview.
 - Lists the objects of a drawing through its handle map and decodes the geometry of LINE, CIRCLE, ARC and POINT entities.
 - Writes a JSON export of the metadata, the section catalog and the decoded entities.
-- Converts a drawing into a neutral [IOScene](https://www.nuget.org/packages/IOScene) scene document (`DwgIO.Scene` package): geometry in metres, ACI entity colours, one element per entity with its handle.
+- Converts a drawing into a neutral [IOScene](https://www.nuget.org/packages/IOScene) scene document (`DwgIO.Scene.Adapter` package): geometry in metres, ACI entity colours, one element per entity with its handle.
 - Exports the scene to Wavefront OBJ (with an MTL colour library) and binary glTF (GLB) through the CLI.
 - Draws model space to SVG (`dwgio svg`): LINE, CIRCLE, ARC and POINT in the top view, in their ACI colours.
-- Writes a standalone interactive HTML viewer (`.html`): defaults to an AutoCAD-style 2D CAD canvas (dark model-space background, orthographic top view, ACI colours, entity selection & properties), with `--mode 3d` for the WebGL viewer of [IOViewer](https://github.com/IOExtend/IOViewer).
+- Writes a standalone interactive [IOViewer](https://github.com/IOExtend/IOViewer) HTML file. Use `--mode 2d` for the AutoCAD-style top view.
 
 ## Install
 
@@ -60,13 +60,15 @@ Save the embedded thumbnail preview. Without an extension, `.png`, `.wmf` or `.b
 dwgio preview drawing.dwg thumbnail
 ```
 
-Export a neutral IOScene scene document (geometry in metres, ACI colours, one element per decoded entity). `--unit` names the drawing unit the coordinates are scaled from — one of `mm`, `cm`, `m` (default), `ft`, `in`:
+Export a neutral IOScene scene document (geometry in metres, ACI colours, one element per decoded entity). Use
+`--unit mm|cm|m|ft|in` to set the drawing unit. With `--unit auto`, a supported `$INSUNITS` provides the unit.
+The default and the fallback for missing or unsupported drawing units are both metres.
 
 ```sh
 dwgio scene drawing.dwg drawing.scene.json --unit mm
 ```
 
-The plain export command writes OBJ, GLB and HTML by output extension (with `--unit mm|cm|m|ft|in`):
+The plain export command writes OBJ, GLB and HTML by output extension and accepts the same `--unit` values:
 
 ```sh
 dwgio drawing.dwg drawing.obj --unit mm   # Wavefront OBJ + drawing.mtl with the ACI colours
@@ -79,11 +81,11 @@ Draw model space to SVG (X to the right, Y up, ACI colours; `--scale` sets pixel
 dwgio svg drawing.dwg drawing.svg --scale 2
 ```
 
-Open the drawing in a standalone interactive HTML viewer (AutoCAD-style 2D CAD view by default, or `--mode 3d` for WebGL 3D):
+Open the drawing in the standalone 3D viewer, or choose the AutoCAD-style top view with `--mode 2d`:
 
 ```sh
 dwgio drawing.dwg drawing.html
-dwgio drawing.dwg drawing-slate.html --bg slate
+dwgio drawing.dwg drawing-slate.html --mode 2d --bg slate
 dwgio drawing.dwg drawing-3d.html --mode 3d
 ```
 
@@ -145,7 +147,8 @@ foreach (var entity in doc.Entities)
 
 The JSON export is `DwgJsonExporter` in the `DwgIO.Json` namespace. See [Getting started](docs/getting-started.md) and [Public API](docs/public-api.md) for the supported types.
 
-`DwgSceneReader` converts a drawing into an `IOScene.SceneDocument`, the neutral model shared with RvtIO and NwcIO (`DwgIO.Scene` package).
+`DwgSceneReader` converts a drawing into an `IOScene.SceneDocument`, the neutral model shared with RvtIO and NwcIO.
+Install `DwgIO.Scene.Adapter` for conversion or `DwgIO.Scene` for conversion and the existing export APIs.
 
 ```csharp
 using DwgIO.Scene;

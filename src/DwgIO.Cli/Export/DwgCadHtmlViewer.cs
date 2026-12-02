@@ -115,7 +115,7 @@ internal static class DwgCadHtmlViewer
                     continue;
                 }
 
-                if (!TryExpandBounds(entity, ref minX, ref minY, ref maxX, ref maxY))
+                if (!TryExpandBounds(entity, ref minX, ref minY, ref maxX, ref maxY, out var ellipseMinor))
                 {
                     continue;
                 }
@@ -152,6 +152,12 @@ internal static class DwgCadHtmlViewer
                 if (entity.PlainText is { } textValue)
                 {
                     w.WriteString("text", textValue);
+                }
+
+                if (ellipseMinor is { } minor)
+                {
+                    w.WriteNumber("ellipseMinorX", minor.X);
+                    w.WriteNumber("ellipseMinorY", minor.Y);
                 }
 
                 w.WriteStartArray("geom");
@@ -211,8 +217,11 @@ internal static class DwgCadHtmlViewer
         return string.Create(CultureInfo.InvariantCulture, $"#{r:X2}{g:X2}{b:X2}");
     }
 
-    private static bool TryExpandBounds(DwgEntity entity, ref double minX, ref double minY, ref double maxX, ref double maxY)
+    private static bool TryExpandBounds(
+        DwgEntity entity, ref double minX, ref double minY, ref double maxX, ref double maxY,
+        out (double X, double Y, double Z)? ellipseMinor)
     {
+        ellipseMinor = null;
         switch (entity.Kind, entity.Geometry)
         {
             case (DwgEntityKind.Line, [var x1, var y1, _, var x2, var y2, _]):
@@ -248,13 +257,14 @@ internal static class DwgCadHtmlViewer
                 }
 
                 return count > 0;
-            case (DwgEntityKind.Ellipse, [var cx, var cy, _, var mx, var my, _, var ratio, var startRaw, var endRaw]) when ratio > 0:
-                double nx = -my * ratio, ny = mx * ratio;
-                var (eStart, eSpan) = ArcAngles.Normalize(startRaw, endRaw);
+            case (DwgEntityKind.Ellipse, { Length: 12 } g) when EllipseAxes.TryGetMinor(g, out var minor):
+                ellipseMinor = minor;
+                double centerX = g[0], centerY = g[1], mx = g[3], my = g[4];
+                var (eStart, eSpan) = ArcAngles.Normalize(g[7], g[8]);
                 for (int i = 0; i <= 32; i++)
                 {
                     double a = eStart + eSpan * i / 32;
-                    Expand(cx + mx * Math.Cos(a) + nx * Math.Sin(a), cy + my * Math.Cos(a) + ny * Math.Sin(a),
+                    Expand(centerX + mx * Math.Cos(a) + minor.X * Math.Sin(a), centerY + my * Math.Cos(a) + minor.Y * Math.Sin(a),
                         ref minX, ref minY, ref maxX, ref maxY);
                 }
 
@@ -884,8 +894,9 @@ internal static class DwgCadHtmlViewer
       return { minX, minY, maxX, maxY };
     }
     if (e.kind === 'ellipse') {
-      const r = Math.max(Math.hypot(g[3], g[4]), 1);
-      return { minX: g[0] - r, minY: g[1] - r, maxX: g[0] + r, maxY: g[1] + r };
+      const rx = Math.hypot(g[3], e.ellipseMinorX);
+      const ry = Math.hypot(g[4], e.ellipseMinorY);
+      return { minX: g[0] - rx, minY: g[1] - ry, maxX: g[0] + rx, maxY: g[1] + ry };
     }
     if (e.kind === 'solid' || e.kind === 'face3d') {
       return {
@@ -1101,9 +1112,8 @@ internal static class DwgCadHtmlViewer
       }
       ctx.stroke();
     } else if (entity.kind === 'ellipse') {
-      const cx = g[0], cy = g[1], mx = g[3], my = g[4], ratio = g[6];
-      if (!Number.isFinite(ratio) || ratio <= 0) return;
-      const nx = -my * ratio, ny = mx * ratio;
+      const cx = g[0], cy = g[1], mx = g[3], my = g[4];
+      const nx = entity.ellipseMinorX, ny = entity.ellipseMinorY;
       const [start, span] = arcSpan(g[7], g[8]);
       const steps = Math.max(16, Math.min(256, Math.ceil(span / (5 * Math.PI / 180))));
       ctx.beginPath();
@@ -1268,8 +1278,8 @@ internal static class DwgCadHtmlViewer
           d = Math.min(d, distanceToSegment(wx, wy, g[2 + k * 3], g[2 + k * 3 + 1], g[2 + next * 3], g[2 + next * 3 + 1]));
         }
       } else if (e.kind === 'ellipse') {
-        const cx = g[0], cy = g[1], mx = g[3], my = g[4], ratio = g[6];
-        const nx = -my * ratio, ny = mx * ratio;
+        const cx = g[0], cy = g[1], mx = g[3], my = g[4];
+        const nx = e.ellipseMinorX, ny = e.ellipseMinorY;
         const [start, span] = arcSpan(g[7], g[8]);
         let prevX = cx + mx * Math.cos(start) + nx * Math.sin(start);
         let prevY = cy + my * Math.cos(start) + ny * Math.sin(start);

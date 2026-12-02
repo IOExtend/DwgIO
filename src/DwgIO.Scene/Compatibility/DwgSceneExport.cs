@@ -1,11 +1,10 @@
 using System.Security.Cryptography;
 using System.Text;
 using DwgIO.Output;
-using DwgIO.Scene;
 using IOScene;
 using IOScene.Formats;
 
-namespace DwgIO.Export;
+namespace DwgIO.Scene;
 
 /// <summary>
 /// Exports a drawing to the mesh exchange formats written by <see cref="IOScene.Formats"/>: Wavefront OBJ
@@ -117,6 +116,7 @@ public static class DwgSceneExport
         return new DwgSceneOptions
         {
             LengthUnit = options?.LengthUnit ?? "m",
+            UseDrawingUnits = options?.UseDrawingUnits ?? false,
             ModelKey = Path.GetFileName(path),
             ReadProgress = options?.ReadProgress,
         };

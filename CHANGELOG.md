@@ -9,6 +9,7 @@ API between minor releases.
 ### Added
 - `TEXT` (`0x01`) and `MTEXT` (`0x2C`) decoding (`DwgEntityKind.Text`, `DwgEntityKind.MText`, `DwgEntity.Text`, `DwgEntity.PlainText` formatting stripper) and text rendering across `DwgJsonExporter`, `DwgSvgExporter`, `dwgio inspect`/`entities`, and the 2D HTML viewer.
 - `LAYER` (`0x33`) table decoding (`DwgLayerInfo`, `DwgDocument.Layers`, `DwgReaderOptions.ReadLayers`) and entity `LayerHandle` / `LayerName` / `EffectiveColorIndex` / `EffectiveTrueColorRgb` `BYLAYER` colour resolution across `DwgIO`, `DwgIO.Scene`, JSON export, SVG, `dwgio inspect` and the 2D HTML viewer (with interactive layer visibility chips).
+- `--unit auto` reads a supported `$INSUNITS` for scene, OBJ, GLB and HTML exports. These commands default to metres.
 - `AcDb:Header` parsing (`DwgHeaderVariables`, `DwgInsUnits`, `DwgPoint2D`, `DwgPoint3D`, `DwgDocument.HeaderVariables`, `DwgReaderOptions.ReadHeader`) exposing `$INSUNITS`, `$MEASUREMENT`, extents/limits, units formatting, point style (`$PDMODE`/`$PDSIZE`), linetype/text/dim scales, timestamps, `$HANDSEED`, and GUIDs in JSON export, `dwgio inspect`, `DwgSceneOptions.UseDrawingUnits` and the 2D HTML viewer.
 - `AcDb:Classes` parsing (`DwgClassInfo`, `DwgDocument.Classes`, `DwgReaderOptions.ReadClasses`) resolving class names (codes 500+) and `IsEntity` flags in `DwgObjectInfo`, JSON export and `dwgio inspect`.
 - Entity geometry decoding for `LWPOLYLINE` (including bulges and elevation), `ELLIPSE`, `SOLID`/`TRACE`, `3DFACE`, `RAY`, `XLINE` and 24-bit `TrueColorRgb` across `DwgIO`, `DwgIO.Scene`, SVG and the 2D AutoCAD HTML viewer.
@@ -17,14 +18,12 @@ API between minor releases.
 - `DwgDocument`: `SourcePath`, `OpenAsync` (path and stream overloads), `ReleaseSectionBuffers()`, `SaveJson` and `ToJson`.
 - `DwgExitCodes` public constants matching the CLI exit codes.
 - `DwgSceneReader.Read(Stream, ...)` and `DwgSceneOptions.ReadProgress`.
-- AutoCAD-style 2D HTML viewer (`DwgViewerMode.Cad2D`, default for `.html` exports): crisp top-down vector canvas,
+- AutoCAD-style 2D HTML viewer (`--mode 2d`): top-down vector canvas,
   Black / Slate / Light themes (`--bg`), adaptive ACI colour 7, grid, UCS icon, crosshair, coordinate readout,
-  entity search/filter and properties palette; `--mode 3d` retains the IOViewer WebGL 3D export.
+  entity search/filter and properties palette. HTML defaults to the IOViewer WebGL 3D export.
 - `--unit` support on direct `.obj`, `.glb` and `.html` CLI exports, and input/output collision checks across CLI commands.
 
-### Changed (breaking)
-- Unified `DwgIO.Scene` as the pure `IOScene` adapter (matching `RvtIO.Scene` and `NwcIO.Scene`), removing `DwgIO.Scene.Adapter`.
-- Moved `DwgSceneExport`, `DwgSvgExporter`, `DwgSvgOptions` and `DwgViewerExport` into `DwgIO.Cli` (`DwgIO.Export` namespace) so `DwgIO.Scene` has no dependency on `IOViewer` or `IOScene.Formats`.
+### Changed
 - Updated package dependencies to `IOScene` `[0.1.2, 0.2.0-0.0)`, `IOScene.Formats` `0.1.0-preview.2` and `IOViewer` `0.4.2`.
 
 ## [0.5.0] - 2026-11-20
