@@ -233,13 +233,13 @@ internal static class EntityDecoder
         double mx = reader.ReadPackedDouble();
         double my = reader.ReadPackedDouble();
         double mz = reader.ReadPackedDouble();
-        _ = reader.ReadPackedDouble();
-        _ = reader.ReadPackedDouble();
-        _ = reader.ReadPackedDouble(); // 3BD extrusion
+        double nx = reader.ReadPackedDouble();
+        double ny = reader.ReadPackedDouble();
+        double nz = reader.ReadPackedDouble();
         double ratio = reader.ReadPackedDouble();
         double startAngle = reader.ReadPackedDouble();
         double endAngle = reader.ReadPackedDouble();
-        return (DwgEntityKind.Ellipse, [cx, cy, cz, mx, my, mz, ratio, startAngle, endAngle]);
+        return (DwgEntityKind.Ellipse, [cx, cy, cz, mx, my, mz, ratio, startAngle, endAngle, nx, ny, nz]);
     }
 
     private static (DwgEntityKind, double[]) DecodeRayOrXLine(BitReaderMsb reader, DwgEntityKind kind)

@@ -44,7 +44,7 @@ public class DwgSceneReaderTests
     public void SceneAdapterDependsOnlyOnEngineAndIoScene()
     {
         var adapter = typeof(DwgSceneReader).Assembly;
-        Assert.Equal("DwgIO.Scene", adapter.GetName().Name);
+        Assert.Equal("DwgIO.Scene.Adapter", adapter.GetName().Name);
         var references = adapter.GetReferencedAssemblies().Select(a => a.Name).ToArray();
         Assert.Contains("DwgIO", references);
         Assert.Contains("IOScene", references);

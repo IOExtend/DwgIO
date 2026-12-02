@@ -23,7 +23,7 @@ public enum DwgEntityKind
     /// <summary>LWPOLYLINE: 2D lightweight polyline with elevation, closed flag, vertices and bulges.</summary>
     Polyline,
 
-    /// <summary>ELLIPSE: centre, major axis vector, minor-to-major ratio and start/end parameters.</summary>
+    /// <summary>ELLIPSE: centre, major axis, axis ratio, start/end parameters and plane normal.</summary>
     Ellipse,
 
     /// <summary>SOLID / TRACE: planar 4-corner filled quadrilateral (bowtie corner order).</summary>
@@ -65,7 +65,7 @@ public sealed class DwgEntity
     /// <item><description><see cref="DwgEntityKind.Arc"/>: <c>[cx, cy, cz, radius, startRad, endRad]</c></description></item>
     /// <item><description><see cref="DwgEntityKind.Point"/>: <c>[x, y, z]</c></description></item>
     /// <item><description><see cref="DwgEntityKind.Polyline"/>: <c>[isClosed (0|1), elevation, x0, y0, bulge0, ...]</c></description></item>
-    /// <item><description><see cref="DwgEntityKind.Ellipse"/>: <c>[cx, cy, cz, mx, my, mz, ratio, startRad, endRad]</c></description></item>
+    /// <item><description><see cref="DwgEntityKind.Ellipse"/>: <c>[cx, cy, cz, mx, my, mz, ratio, startRad, endRad, nx, ny, nz]</c></description></item>
     /// <item><description><see cref="DwgEntityKind.Solid"/> / <see cref="DwgEntityKind.Face3d"/>: <c>[x1, y1, z1, x2, y2, z2, x3, y3, z3, x4, y4, z4]</c></description></item>
     /// <item><description><see cref="DwgEntityKind.Ray"/> / <see cref="DwgEntityKind.XLine"/>: <c>[x, y, z, dx, dy, dz]</c></description></item>
     /// </list>
@@ -100,7 +100,7 @@ public sealed class DwgEntity
                 string.Create(CultureInfo.InvariantCulture, $"POINT {Handle:X}: ({g[0]:F3},{g[1]:F3},{g[2]:F3})"),
             DwgEntityKind.Polyline when Geometry is { Length: >= 2 } g =>
                 string.Create(CultureInfo.InvariantCulture, $"LWPOLYLINE {Handle:X}: {(g.Length - 2) / 3} vertices{(g[0] != 0 ? " (closed)" : "")}"),
-            DwgEntityKind.Ellipse when Geometry is { Length: 9 } g =>
+            DwgEntityKind.Ellipse when Geometry is { Length: 12 } g =>
                 string.Create(CultureInfo.InvariantCulture, $"ELLIPSE {Handle:X}: c=({g[0]:F3},{g[1]:F3},{g[2]:F3}) major=({g[3]:F3},{g[4]:F3},{g[5]:F3}) ratio={g[6]:F3}"),
             DwgEntityKind.Solid when Geometry is { Length: 12 } g =>
                 string.Create(CultureInfo.InvariantCulture, $"{TypeName} {Handle:X}: ({g[0]:F3},{g[1]:F3},{g[2]:F3}) .. ({g[9]:F3},{g[10]:F3},{g[11]:F3})"),

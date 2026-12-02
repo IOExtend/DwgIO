@@ -73,11 +73,11 @@ public class DwgViewerExportTests : IDisposable
         });
 
     [Fact]
-    public void SaveViewer_DefaultMode_WritesAutoCad2DHtml()
+    public void SaveViewer_Cad2DMode_WritesAutoCad2DHtml()
     {
         string htmlPath = Path.Combine(_directory, "drawing.html");
 
-        var result = DwgViewerExport.SaveViewer(SampleDrawing(), htmlPath);
+        var result = DwgViewerExport.SaveViewer(SampleDrawing(), htmlPath, viewerOptions: new DwgViewerOptions { Mode = DwgViewerMode.Cad2D });
 
         Assert.Equal(3, result.ElementCount);
         string html = File.ReadAllText(htmlPath);
@@ -116,16 +116,13 @@ public class DwgViewerExportTests : IDisposable
     }
 
     [Fact]
-    public void SaveViewer_Scene3DMode_WritesSelfContainedIOViewerHtml()
+    public void SaveViewer_CompatibilityApi_WritesSelfContainedIOViewerHtml()
     {
         string htmlPath = Environment.GetEnvironmentVariable("DWGIO_VIEWER_DEBUG_PATH") is { Length: > 0 } debug
             ? debug
             : Path.Combine(_directory, "drawing-3d.html");
 
-        var result = DwgViewerExport.SaveViewer(
-            SampleDrawing(),
-            htmlPath,
-            viewerOptions: new DwgViewerOptions { Mode = DwgViewerMode.Scene3D });
+        var result = Scene.DwgViewerExport.SaveViewer(SampleDrawing(), htmlPath);
 
         Assert.Equal(3, result.ElementCount);
         Assert.Contains(result.Document.Geometries, geometry => geometry.Topology == IOScene.SceneTopology.Lines);
