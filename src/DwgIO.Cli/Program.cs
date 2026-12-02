@@ -7,6 +7,7 @@ using DwgIO.Json;
 using DwgIO.Model;
 using DwgIO.Output;
 using DwgIO.Scene;
+using DwgViewerExport = DwgIO.Export.DwgViewerExport;
 using IOScene;
 
 namespace DwgIO.Cli;
@@ -105,7 +106,7 @@ internal static class Program
               dwgio <file.dwg> <output> [--unit u] [--mode 2d|3d] [--bg black|slate|light]
                                                        Export metadata, section catalog and entities to JSON,
                                                        or the scene to OBJ (.obj), GLB (.glb) or a standalone
-                                                       interactive HTML viewer (.html; 2D AutoCAD mode by default)
+                                                       interactive HTML viewer (.html; 3D IOViewer by default)
               dwgio extract <file.dwg> <section> <out> Write a named section's decompressed bytes
               dwgio preview <file.dwg> <out>           Write the embedded thumbnail image
               dwgio scene <file.dwg> <out.json> [--unit u]  Export a neutral IOScene scene document
@@ -372,7 +373,7 @@ internal static class Program
         {
             var viewerOptions = new DwgViewerOptions
             {
-                Mode = mode ?? DwgViewerMode.Cad2D,
+                Mode = mode ?? DwgViewerMode.Scene3D,
                 Theme = theme ?? DwgCadTheme.Black,
             };
             var htmlResult = DwgViewerExport.SaveViewer(doc, target, sceneOptions, viewerOptions);

@@ -2,9 +2,8 @@ using System.Globalization;
 using System.Xml;
 using DwgIO.Model;
 using DwgIO.Output;
-using DwgIO.Scene;
 
-namespace DwgIO.Export;
+namespace DwgIO.Scene;
 
 /// <summary>
 /// Draws the model space of a drawing as SVG: LINE, CIRCLE, ARC and POINT entities in the top view, with the

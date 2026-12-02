@@ -64,8 +64,8 @@ For `appInfoHistory`, the export reports the byte size. Section bytes can be emb
 
 ## Scene conversion (`DwgIO.Scene`)
 
-Install `DwgIO.Scene` to turn a drawing into a neutral [IOScene](https://www.nuget.org/packages/IOScene)
-scene document. Like `RvtIO.Scene` and `NwcIO.Scene`, `DwgIO.Scene` depends only on `DwgIO` and `IOScene`.
+Install `DwgIO.Scene.Adapter` to turn a drawing into a neutral [IOScene](https://www.nuget.org/packages/IOScene)
+scene document. The adapter depends on `DwgIO` and `IOScene`. `DwgIO.Scene` includes the adapter and the existing exporter APIs.
 It produces one model per drawing and one element per decoded entity, with its handle as `SourceId`,
 line and point geometry in metres, ACI colours on placements and a report in `DwgSceneResult.Diagnostics`.
 
@@ -87,11 +87,11 @@ IOScene JSON with its original line and point topology.
 
 ## CLI Exporters (`dwgio`)
 
-`DwgIO.Cli` bundles the exchange exporters (`DwgSceneExport` for OBJ/GLB via `IOScene.Formats`, `DwgSvgExporter` for SVG,
-and `DwgViewerExport` for standalone HTML):
+`DwgIO.Scene` provides `DwgSceneExport` for OBJ/GLB, `DwgSvgExporter` for SVG and `DwgViewerExport` for standalone 3D HTML.
+The CLI uses these exporters and adds a 2D HTML viewer:
 
-- `dwgio drawing.dwg drawing.html` defaults to an AutoCAD-style 2D CAD canvas (`--mode 2d`, `--bg black|slate|light`): orthographic top view, crisp vector rendering of LINE, CIRCLE, ARC and POINT, ACI colours (white on dark backgrounds, black on light), pan/zoom, coordinate readout and entity properties inspector.
-- `dwgio drawing.dwg drawing.html --mode 3d` exports the interactive 3D WebGL viewer via [IOViewer](https://github.com/IOExtend/IOViewer).
+- `dwgio drawing.dwg drawing.html` exports the interactive 3D WebGL viewer via [IOViewer](https://github.com/IOExtend/IOViewer). You can also pass `--mode 3d`.
+- `dwgio drawing.dwg drawing.html --mode 2d` exports an AutoCAD-style top view. Use `--bg black|slate|light` to set its background.
 - `dwgio drawing.dwg out.obj --unit mm` and `dwgio drawing.dwg out.glb --unit mm` pass `--unit` to the scene converter.
 
 ## Diagnostics

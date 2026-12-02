@@ -56,8 +56,8 @@ The library is in `src/DwgIO`, the CLI in `src/DwgIO.Cli`, and tests in
 `tests/DwgIO.Tests`.
 
 The engine owns DWG reading, its model and the JSON representation of the decoded drawing.
-`DwgIO.Scene` uses the public API of `DwgIO` and the IOScene contract (matching `RvtIO.Scene` and `NwcIO.Scene`).
-OBJ, GLB, SVG and standalone HTML output live in `DwgIO.Cli` alongside the command line interface.
+`DwgIO.Scene.Adapter` uses the public API of `DwgIO` and the IOScene contract.
+`DwgIO.Scene` keeps the existing scene API and OBJ, GLB, SVG and 3D HTML exporters. The 2D HTML viewer lives in `DwgIO.Cli`.
 Output file replacement and export diagnostics belong to the writers.
 
 CI also builds the engine and scene adapter without the compatibility output code or its dependencies.
@@ -65,6 +65,7 @@ Run the compile check with a separate artifact directory.
 
 ```sh
 dotnet build src/DwgIO/DwgIO.csproj -c Release -p:BuildNativeCoreOnly=true --artifacts-path ./artifacts/native-core-check
+dotnet build src/DwgIO.Scene.Adapter/DwgIO.Scene.Adapter.csproj -c Release -p:BuildNativeCoreOnly=true --artifacts-path ./artifacts/native-core-check
 dotnet build src/DwgIO.Scene/DwgIO.Scene.csproj -c Release -p:BuildNativeCoreOnly=true --artifacts-path ./artifacts/native-core-check
 ```
 
