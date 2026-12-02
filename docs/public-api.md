@@ -86,7 +86,14 @@ IOScene.SceneJson.Save(result.Document, "drawing.scene.json");
 ```
 
 The scene validates against the IOScene contract (`SceneDocument.Validate` reports no error) and round-trips through
-IOScene JSON with its original line and point topology.
+IOScene JSON with its line, point and triangle topology.
+
+Solid `HATCH` fills preserve islands according to the recorded detection style. Floating viewports project and clip
+the fill to the paper viewport. `DwgHatchData.Style` and the drawing JSON `hatch.style` expose that setting.
+[AutoCAD hatch island detection](https://help.autodesk.com/cloudhelp/2023/ENU/AutoCAD-Core/files/GUID-981679AC-7097-4724-A30D-33F1CAFDD81D.htm)
+
+Visible `ATTRIB` labels follow the space of their owning `INSERT`. A dimension without rendered block graphics
+uses a label based on its override text or recorded measurement at its text midpoint.
 
 ## CLI Exporters (`dwgio`)
 

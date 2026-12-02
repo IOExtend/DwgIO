@@ -114,6 +114,10 @@ public static class DwgSvgExporter
                     if (path.Fill)
                     {
                         writer.WriteAttributeString("fill", stroke);
+                        if (path.EvenOdd)
+                        {
+                            writer.WriteAttributeString("fill-rule", "evenodd");
+                        }
                     }
 
                     writer.WriteAttributeString("stroke", stroke);
@@ -201,7 +205,10 @@ public static class DwgSvgExporter
         : SvgShape(ColorIndex, TrueColorRgb);
 
     private sealed record SvgPath(string Data, IReadOnlyList<(double X, double Y)> BoundsPoints, bool Fill, int ColorIndex, uint? TrueColorRgb)
-        : SvgShape(ColorIndex, TrueColorRgb);
+        : SvgShape(ColorIndex, TrueColorRgb)
+    {
+        public bool EvenOdd { get; init; }
+    }
 
     private sealed record SvgText(
         double X, double Y, double Height, double RotationRad, string Text, int Column, int Row, int ColorIndex, uint? TrueColorRgb)
@@ -211,9 +218,21 @@ public static class DwgSvgExporter
     {
         double scale = options.Scale;
         var shapes = new List<SvgShape>();
+        var inserts = new Dictionary<ulong, DwgEntity>();
         foreach (var entity in document.Entities)
         {
-            if (!entity.IsModelSpace)
+            if (entity.Kind == DwgEntityKind.Insert)
+            {
+                inserts.TryAdd(entity.Handle, entity);
+            }
+        }
+
+        foreach (var entity in document.Entities)
+        {
+            var insert = entity.Kind == DwgEntityKind.Attrib && entity.OwnerHandle is ulong owner
+                ? inserts.GetValueOrDefault(owner)
+                : null;
+            if (!(insert?.IsModelSpace ?? entity.IsModelSpace))
             {
                 continue;
             }
@@ -300,10 +319,12 @@ public static class DwgSvgExporter
                     }
 
                     break;
-                case (DwgEntityKind.Text or DwgEntityKind.MText, { Length: >= 5 } g):
+                case (DwgEntityKind.Text or DwgEntityKind.MText or DwgEntityKind.Attrib, { Length: >= 5 } g)
+                    when entity.Kind != DwgEntityKind.Attrib || entity.Attrib?.IsInvisible != true:
                     if (IsUsable(g[0] * scale, g[1] * scale, g[3] * scale, g[4]) && g[3] > 0 && entity.PlainText is { Length: > 0 } plain)
                     {
                         var (column, row) = TextPlacement.Alignment(entity.Kind, g);
+                        bool byBlock = insert is not null && entity.EffectiveColorIndex == 0 && entity.EffectiveTrueColorRgb is null;
                         shapes.Add(new SvgText(
                             g[0] * scale,
                             -g[1] * scale,
@@ -312,8 +333,22 @@ public static class DwgSvgExporter
                             plain,
                             column,
                             row,
-                            entity.EffectiveColorIndex,
-                            entity.EffectiveTrueColorRgb));
+                            byBlock ? insert!.EffectiveColorIndex : entity.EffectiveColorIndex,
+                            byBlock ? insert!.EffectiveTrueColorRgb : entity.EffectiveTrueColorRgb));
+                    }
+
+                    break;
+                case (DwgEntityKind.Polyline3d or DwgEntityKind.Spline or DwgEntityKind.Leader, { Length: >= 7 } g):
+                    if (TryBuildVertexStrip(g, scale, entity, allowClosed: entity.Kind != DwgEntityKind.Leader, out var strip))
+                    {
+                        shapes.Add(strip);
+                    }
+
+                    break;
+                case (DwgEntityKind.Hatch, _) when entity.Hatch is { Loops.Count: > 0 } hatch:
+                    if (TryBuildHatch(hatch, scale, entity, out var hatchPath))
+                    {
+                        shapes.Add(hatchPath);
                     }
 
                     break;
@@ -321,6 +356,69 @@ public static class DwgSvgExporter
         }
 
         return shapes;
+    }
+
+    private static bool TryBuildVertexStrip(double[] g, double scale, DwgEntity entity, bool allowClosed, out SvgPath path)
+    {
+        int count = (g.Length - 1) / 3;
+        if (count < 2 || !IsUsable(g))
+        {
+            path = null!;
+            return false;
+        }
+
+        bool closed = allowClosed && g[0] != 0.0;
+        var sb = new System.Text.StringBuilder();
+        var bounds = new List<(double X, double Y)>(count);
+        for (int i = 0; i < count; i++)
+        {
+            double x = g[1 + i * 3] * scale;
+            double y = -g[1 + i * 3 + 1] * scale;
+            bounds.Add((x, y));
+            sb.Append(FormattableString.Invariant($"{(i == 0 ? 'M' : 'L')} {Num(x)} {Num(y)} "));
+        }
+
+        if (closed) sb.Append('Z');
+        path = new SvgPath(sb.ToString().TrimEnd(), bounds, false, entity.EffectiveColorIndex, entity.EffectiveTrueColorRgb);
+        return true;
+    }
+
+    private static bool TryBuildHatch(DwgHatchData hatch, double scale, DwgEntity entity, out SvgPath path)
+    {
+        var sb = new System.Text.StringBuilder();
+        var bounds = new List<(double X, double Y)>();
+        bool fill = hatch.IsSolidFill && hatch.Loops.Any(loop => HatchBoundaries.Fills(hatch, loop));
+        foreach (var loop in hatch.Loops)
+        {
+            if (loop.Points.Count < 2 || (fill && !HatchBoundaries.Fills(hatch, loop))) continue;
+            for (int i = 0; i < loop.Points.Count; i++)
+            {
+                double x = loop.Points[i].X * scale;
+                double y = -loop.Points[i].Y * scale;
+                if (!IsUsable(x, y))
+                {
+                    path = null!;
+                    return false;
+                }
+
+                bounds.Add((x, y));
+                sb.Append(FormattableString.Invariant($"{(i == 0 ? 'M' : 'L')} {Num(x)} {Num(y)} "));
+            }
+
+            if (loop.IsClosed) sb.Append("Z ");
+        }
+
+        if (bounds.Count < 2)
+        {
+            path = null!;
+            return false;
+        }
+
+        path = new SvgPath(sb.ToString().TrimEnd(), bounds, fill, entity.EffectiveColorIndex, entity.EffectiveTrueColorRgb)
+        {
+            EvenOdd = fill,
+        };
+        return true;
     }
 
     private static bool TryBuildPolyline(double[] g, double scale, DwgEntity entity, out SvgPath path)

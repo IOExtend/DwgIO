@@ -55,6 +55,30 @@ public enum DwgEntityKind
 
     /// <summary>VIEWPORT: Paper Space viewport window into Model Space.</summary>
     Viewport,
+
+    /// <summary>ATTRIB: attribute instance attached to a block insertion.</summary>
+    Attrib,
+
+    /// <summary>ATTDEF: attribute definition template inside a block definition.</summary>
+    AttDef,
+
+    /// <summary>DIMENSION_*: associative dimension with measurement, definition points and <c>*D</c> block.</summary>
+    Dimension,
+
+    /// <summary>LEADER: leader annotation line path.</summary>
+    Leader,
+
+    /// <summary>HATCH: associative boundary loops and pattern/solid fill.</summary>
+    Hatch,
+
+    /// <summary>BLOCK: block definition header marker.</summary>
+    Block,
+
+    /// <summary>ENDBLK: block definition end marker.</summary>
+    EndBlk,
+
+    /// <summary>SEQEND: end-of-subentities sequence marker.</summary>
+    SeqEnd,
 }
 
 /// <summary>
@@ -105,6 +129,15 @@ public sealed class DwgEntity
     /// <summary>Decoded Paper Space viewport portal data when the entity is a <c>VIEWPORT</c>.</summary>
     public DwgViewportData? Viewport { get; init; }
 
+    /// <summary>Decoded attribute metadata when the entity is an <c>ATTRIB</c> or <c>ATTDEF</c>.</summary>
+    public DwgAttribData? Attrib { get; init; }
+
+    /// <summary>Decoded dimension definition points and measurement when the entity is a <c>DIMENSION_*</c>.</summary>
+    public DwgDimensionData? Dimension { get; init; }
+
+    /// <summary>Decoded boundary paths and fill metadata when the entity is a <c>HATCH</c>.</summary>
+    public DwgHatchData? Hatch { get; init; }
+
     /// <summary>DXF 62 colour index from the common preamble: the low 9 bits of the stored colour value,
     /// so 0 is BYBLOCK, 1 to 255 are indexed colours and 256 is BYLAYER.</summary>
     public int ColorIndex { get; init; }
@@ -136,8 +169,14 @@ public sealed class DwgEntity
     /// <summary>Raw text payload for <see cref="DwgEntityKind.Text"/> and <see cref="DwgEntityKind.MText"/> entities.</summary>
     public string? Text { get; init; }
 
-    /// <summary>Human-readable text for <see cref="DwgEntityKind.Text"/> and <see cref="DwgEntityKind.MText"/> with MTEXT inline formatting stripped.</summary>
-    public string? PlainText => Text is null ? null : (Kind == DwgEntityKind.MText ? StripMTextFormatting(Text) : Text);
+    /// <summary>Human-readable text for <see cref="DwgEntityKind.Text"/>, <see cref="DwgEntityKind.MText"/>,
+    /// <see cref="DwgEntityKind.Attrib"/>, <see cref="DwgEntityKind.AttDef"/> and <see cref="DwgEntityKind.Dimension"/>
+    /// with MTEXT formatting and CAD Unicode/special escapes decoded.</summary>
+    public string? PlainText => Text is null ? null : Kind switch
+    {
+        DwgEntityKind.MText or DwgEntityKind.Dimension => StripMTextFormatting(Text),
+        _ => DecodeCadEscapes(Text),
+    };
 
     /// <summary>One-line description: type, handle and decoded geometry.</summary>
     public override string ToString() =>
@@ -161,14 +200,87 @@ public sealed class DwgEntity
                 string.Create(CultureInfo.InvariantCulture, $"3DFACE {Handle:X}: ({g[0]:F3},{g[1]:F3},{g[2]:F3}) .. ({g[9]:F3},{g[10]:F3},{g[11]:F3})"),
             DwgEntityKind.Ray or DwgEntityKind.XLine when Geometry is { Length: 6 } g =>
                 string.Create(CultureInfo.InvariantCulture, $"{TypeName} {Handle:X}: p=({g[0]:F3},{g[1]:F3},{g[2]:F3}) d=({g[3]:F3},{g[4]:F3},{g[5]:F3})"),
-            DwgEntityKind.Text or DwgEntityKind.MText when Geometry is { Length: >= 4 } g =>
+            DwgEntityKind.Text or DwgEntityKind.MText or DwgEntityKind.Attrib or DwgEntityKind.AttDef when Geometry is { Length: >= 4 } g =>
                 string.Create(CultureInfo.InvariantCulture, $"{TypeName} {Handle:X}: ({g[0]:F3},{g[1]:F3},{g[2]:F3}) h={g[3]:F3} \"{PlainText}\""),
+            DwgEntityKind.Dimension when Dimension is { } dim =>
+                string.Create(CultureInfo.InvariantCulture, $"{TypeName} {Handle:X}: m={dim.ActualMeasurement:F3} \"{PlainText}\""),
+            DwgEntityKind.Leader when Geometry is { Length: >= 4 } g =>
+                string.Create(CultureInfo.InvariantCulture, $"LEADER {Handle:X}: {(g.Length - 1) / 3} vertices"),
+            DwgEntityKind.Hatch when Hatch is { } hatch =>
+                string.Create(CultureInfo.InvariantCulture, $"HATCH {Handle:X}: {(hatch.IsSolidFill ? "SOLID" : hatch.PatternName)} ({hatch.Loops.Count} loops)"),
             _ => $"{TypeName} {Handle:X}",
         };
 
+    private static string DecodeCadEscapes(string raw)
+    {
+        if (raw.IndexOf("\\U+", StringComparison.OrdinalIgnoreCase) < 0 && raw.IndexOf("%%", StringComparison.Ordinal) < 0)
+        {
+            return raw;
+        }
+
+        var sb = new System.Text.StringBuilder(raw.Length);
+        for (int i = 0; i < raw.Length; i++)
+        {
+            if (TryReadUnicodeEscape(raw, i, out char ch, out int nextIdx))
+            {
+                sb.Append(ch);
+                i = nextIdx;
+                continue;
+            }
+
+            if (raw[i] == '%' && i + 2 < raw.Length && raw[i + 1] == '%' && TryReadPercentEscape(raw[i + 2], out char? sym))
+            {
+                if (sym is { } s)
+                {
+                    sb.Append(s);
+                }
+
+                i += 2;
+                continue;
+            }
+
+            sb.Append(raw[i]);
+        }
+
+        return sb.ToString();
+    }
+
+    private static bool TryReadUnicodeEscape(string s, int index, out char decoded, out int lastConsumedIndex)
+    {
+        // AutoCAD represents UTF-16 code units as \U+XXXX (hex).
+        if (index + 6 < s.Length
+            && s[index] == '\\'
+            && s[index + 1] is 'U' or 'u'
+            && s[index + 2] == '+'
+            && ushort.TryParse(s.AsSpan(index + 3, 4), NumberStyles.HexNumber, CultureInfo.InvariantCulture, out ushort code))
+        {
+            decoded = (char)code;
+            lastConsumedIndex = index + 6;
+            return true;
+        }
+
+        decoded = default;
+        lastConsumedIndex = index;
+        return false;
+    }
+
+    private static bool TryReadPercentEscape(char code, out char? symbol)
+    {
+        switch (char.ToLowerInvariant(code))
+        {
+            case 'd': symbol = '\u00B0'; return true; // degree °
+            case 'p': symbol = '\u00B1'; return true; // plus-minus ±
+            case 'c': symbol = '\u2300'; return true; // diameter ⌀
+            case '%': symbol = '%'; return true;
+            case 'u':
+            case 'o': symbol = null; return true;     // toggle underline / overline
+            default: symbol = null; return false;
+        }
+    }
+
     private static string StripMTextFormatting(string raw)
     {
-        if (raw.IndexOf('\\') < 0 && raw.IndexOf('{') < 0 && raw.IndexOf('}') < 0)
+        if (raw.IndexOf('\\') < 0 && raw.IndexOf('{') < 0 && raw.IndexOf('}') < 0 && raw.IndexOf("%%", StringComparison.Ordinal) < 0)
         {
             return raw;
         }
@@ -182,9 +294,27 @@ public sealed class DwgEntity
                 continue;
             }
 
+            if (c == '%' && i + 2 < raw.Length && raw[i + 1] == '%' && TryReadPercentEscape(raw[i + 2], out char? sym))
+            {
+                if (sym is { } s)
+                {
+                    sb.Append(s);
+                }
+
+                i += 2;
+                continue;
+            }
+
             if (c != '\\' || i + 1 >= raw.Length)
             {
                 sb.Append(c);
+                continue;
+            }
+
+            if (TryReadUnicodeEscape(raw, i, out char unicode, out int lastIdx))
+            {
+                sb.Append(unicode);
+                i = lastIdx;
                 continue;
             }
 
