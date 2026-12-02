@@ -12,7 +12,7 @@ namespace DwgIO.Internal.Container;
 /// </summary>
 internal static class ObjectStreamWalker
 {
-    private const int MaxRecords = 1 << 21;
+    private const int DefaultMaxRecords = 1 << 21;
 
     /// <summary>
     /// Walks the object records sequentially and returns their inventory. The walk assumes records follow each
@@ -24,16 +24,23 @@ internal static class ObjectStreamWalker
     /// <param name="r2010Plus">R2010 and later carry the handle-stream size in bits.</param>
     /// <param name="mapOffsets">Handle-map offsets into the stream, ascending, or null when the map is absent.</param>
     /// <param name="diagnostic">Receives one message per early stop or gap that was skipped.</param>
+    /// <param name="maxRecords">Maximum number of object records to collect before stopping with a diagnostic.</param>
     public static IReadOnlyList<DwgObjectInfo> Walk(
         byte[] data,
         bool r2010Plus,
         IReadOnlyList<ulong>? mapOffsets = null,
-        Action<string>? diagnostic = null)
+        Action<string>? diagnostic = null,
+        int maxRecords = DefaultMaxRecords)
     {
         var objects = new List<DwgObjectInfo>();
         int pos = StartOffset(data);
-        while (pos + 2 < data.Length && objects.Count < MaxRecords)
+        while (pos + 2 < data.Length)
         {
+            if (objects.Count >= maxRecords)
+            {
+                Report(diagnostic, $"object stream: stopped after reaching MaxObjectCount ({maxRecords})");
+                break;
+            }
             var (end, failure, nextPos) = TryReadRecord(data, pos, r2010Plus, objects);
             if (!end && failure is null)
             {

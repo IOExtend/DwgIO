@@ -7,6 +7,8 @@
     <TargetFrameworks>net8.0;net10.0</TargetFrameworks>
     <AccelerateBuildsInVisualStudio>true</AccelerateBuildsInVisualStudio>
     <Deterministic>true</Deterministic>
+    <DeterministicSourcePaths>true</DeterministicSourcePaths>
+    <PathMap>$(MSBuildThisFileDirectory.Replace(',', ',,').Replace('=', '=='))=/_/</PathMap>
     <EmbedUntrackedSources>true</EmbedUntrackedSources>
     <PublishRepositoryUrl>true</PublishRepositoryUrl>
     <IncludeSymbols>true</IncludeSymbols>
@@ -14,7 +16,7 @@
   </PropertyGroup>
 
   <PropertyGroup>
-    <Version>0.5.0</Version>
+    <Version>0.6.0</Version>
     <Authors>mahach666</Authors>
     <Copyright>Copyright (c) 2026 IOExtend</Copyright>
     <Product>DwgIO</Product>

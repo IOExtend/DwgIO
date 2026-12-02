@@ -2,11 +2,12 @@ using System.Globalization;
 using System.Reflection;
 using System.Text;
 using System.Text.Json;
-using DwgIO;
-using DwgIO.Output;
+using DwgIO.Export;
 using DwgIO.Json;
 using DwgIO.Model;
+using DwgIO.Output;
 using DwgIO.Scene;
+using DwgViewerExport = DwgIO.Export.DwgViewerExport;
 using IOScene;
 
 namespace DwgIO.Cli;
@@ -20,13 +21,6 @@ internal static class Program
     /// <summary>Formats a bare number, invariantly.</summary>
     internal static string Plain(double value) => value.ToString(CultureInfo.InvariantCulture);
 
-    private const int ExitOk = 0;
-    private const int ExitUsage = 1;
-    private const int ExitFileNotFound = 2;
-    private const int ExitUnsupportedVersion = 3;
-    private const int ExitParseError = 4;
-    private const int ExitNoPreview = 5;
-
     private static int Main(string[] args) => Run(args, Console.Out, Console.Error);
 
     /// <summary>Runs one command. Internal for the CLI tests.</summary>
@@ -35,7 +29,7 @@ internal static class Program
         if (args.Length == 0)
         {
             PrintUsage(output);
-            return ExitUsage;
+            return DwgExitCodes.Usage;
         }
 
         try
@@ -54,47 +48,52 @@ internal static class Program
                 _ => Export(args, output, error),
             };
         }
+        catch (UsageException ex)
+        {
+            error.WriteLine($"error: {ex.Message}");
+            return DwgExitCodes.Usage;
+        }
         catch (FileNotFoundException ex)
         {
             error.WriteLine($"error: {ex.Message}");
-            return ExitFileNotFound;
+            return DwgExitCodes.FileNotFound;
         }
         catch (DwgUnsupportedVersionException ex)
         {
             error.WriteLine($"error: {ex.Message}");
-            return ExitUnsupportedVersion;
+            return DwgExitCodes.UnsupportedVersion;
         }
         catch (DwgException ex)
         {
             error.WriteLine($"error: {ex.Message}");
-            return ExitParseError;
+            return DwgExitCodes.ParseError;
         }
         catch (Exception ex)
         {
             error.WriteLine($"unexpected error: {ex.Message}");
-            return ExitParseError;
+            return DwgExitCodes.ParseError;
         }
     }
 
     private static int PrintVersion(TextWriter output)
     {
-        string version = typeof(Program).Assembly.GetCustomAttribute<System.Reflection.AssemblyInformationalVersionAttribute>()
+        string version = typeof(Program).Assembly.GetCustomAttribute<AssemblyInformationalVersionAttribute>()
             ?.InformationalVersion.Split('+')[0] ?? "unknown";
         output.WriteLine(version);
-        return ExitOk;
+        return DwgExitCodes.Ok;
     }
 
     private static int PrintHelp(TextWriter output)
     {
         PrintUsage(output);
-        return ExitOk;
+        return DwgExitCodes.Ok;
     }
 
     private static int UnknownOption(string option, TextWriter output, TextWriter error)
     {
         error.WriteLine($"error: unknown option {option}.");
         PrintUsage(output);
-        return ExitUsage;
+        return DwgExitCodes.Usage;
     }
 
     private static void PrintUsage(TextWriter output)
@@ -104,9 +103,10 @@ internal static class Program
 
             Usage:
               dwgio inspect <file.dwg>                 Print version + section table
-              dwgio <file.dwg> <output>                Export metadata, section catalog and entities to JSON,
+              dwgio <file.dwg> <output> [--unit u] [--mode 2d|3d] [--bg black|slate|light]
+                                                       Export metadata, section catalog and entities to JSON,
                                                        or the scene to OBJ (.obj), GLB (.glb) or a standalone
-                                                       interactive 3D HTML viewer (.html)
+                                                       interactive HTML viewer (.html; 3D IOViewer by default)
               dwgio extract <file.dwg> <section> <out> Write a named section's decompressed bytes
               dwgio preview <file.dwg> <out>           Write the embedded thumbnail image
               dwgio scene <file.dwg> <out.json> [--unit u]  Export a neutral IOScene scene document
@@ -129,7 +129,7 @@ internal static class Program
         if (args.Length != 2)
         {
             PrintUsage(output);
-            return ExitUsage;
+            return DwgExitCodes.Usage;
         }
 
         var doc = DwgDocument.Open(args[1]);
@@ -233,7 +233,7 @@ internal static class Program
         if (doc.Sections.Count == 0)
         {
             output.WriteLine("(section map not read)");
-            return ExitOk;
+            return DwgExitCodes.Ok;
         }
 
         output.WriteLine($"{"Name",-28} {"Size",12} {"Pages",6} {"Compr",6} {"Enc",4} Id");
@@ -243,23 +243,98 @@ internal static class Program
             output.WriteLine($"{name,-28} {Count(s.Size),12} {s.PageCount,6} {s.Compression,6} {s.Encryption,4} {s.SectionId}");
         }
 
-        return ExitOk;
+        return DwgExitCodes.Ok;
     }
 
     private static int Export(string[] args, TextWriter output, TextWriter error)
     {
-        if (args.Length != 2)
+        string? unit = null;
+        DwgViewerMode? mode = null;
+        DwgCadTheme? theme = null;
+        var positional = new List<string>(2);
+
+        for (int i = 0; i < args.Length; i++)
         {
-            PrintUsage(output);
-            return ExitUsage;
+            switch (args[i])
+            {
+                case "--unit":
+                    if (i + 1 >= args.Length)
+                    {
+                        error.WriteLine("error: --unit needs a value (mm, cm, m, ft or in).");
+                        return DwgExitCodes.Usage;
+                    }
+
+                    unit = args[++i];
+                    if (!DwgSceneReader.IsSupportedUnit(unit))
+                    {
+                        error.WriteLine($"error: unknown length unit '{unit}'. Use mm, cm, m, ft or in.");
+                        return DwgExitCodes.Usage;
+                    }
+
+                    break;
+                case "--mode":
+                    if (i + 1 >= args.Length)
+                    {
+                        error.WriteLine("error: --mode needs a value (2d or 3d).");
+                        return DwgExitCodes.Usage;
+                    }
+
+                    mode = args[++i].ToLowerInvariant() switch
+                    {
+                        "2d" => DwgViewerMode.Cad2D,
+                        "3d" => DwgViewerMode.Scene3D,
+                        var bad => throw new UsageException($"unknown viewer mode '{bad}'. Use 2d or 3d."),
+                    };
+                    break;
+                case "--bg":
+                    if (i + 1 >= args.Length)
+                    {
+                        error.WriteLine("error: --bg needs a value (black, slate or light).");
+                        return DwgExitCodes.Usage;
+                    }
+
+                    theme = args[++i].ToLowerInvariant() switch
+                    {
+                        "black" => DwgCadTheme.Black,
+                        "slate" => DwgCadTheme.Slate,
+                        "light" => DwgCadTheme.Light,
+                        var bad => throw new UsageException($"unknown background theme '{bad}'. Use black, slate or light."),
+                    };
+                    break;
+                case string option when option.StartsWith('-') && !(option == "-" && positional.Count == 1):
+                    return UnknownOption(option, output, error);
+                default:
+                    positional.Add(args[i]);
+                    break;
+            }
         }
 
-        var doc = DwgDocument.Open(args[0]);
-        return ExportDocument(doc, args[1], output, error);
+        if (positional.Count != 2)
+        {
+            PrintUsage(output);
+            return DwgExitCodes.Usage;
+        }
+
+        string source = positional[0];
+        string target = positional[1];
+        if (!CheckOutputDistinct(source, target, error))
+        {
+            return DwgExitCodes.Usage;
+        }
+
+        var doc = DwgDocument.Open(source);
+        return ExportDocument(doc, target, output, error, unit, mode, theme);
     }
 
     /// <summary>Exports an opened document to a target path, where <c>-</c> means standard output. Internal for the CLI tests.</summary>
-    internal static int ExportDocument(DwgDocument doc, string target, TextWriter output, TextWriter error)
+    internal static int ExportDocument(
+        DwgDocument doc,
+        string target,
+        TextWriter output,
+        TextWriter error,
+        string? unit = null,
+        DwgViewerMode? mode = null,
+        DwgCadTheme? theme = null)
     {
         if (target == "-")
         {
@@ -267,22 +342,41 @@ internal static class Program
             using var json = new MemoryStream();
             DwgJsonExporter.Write(doc, json, DwgJsonExportOptions.Default);
             output.Write(Encoding.UTF8.GetString(json.ToArray()));
-            return ExitOk;
+            return DwgExitCodes.Ok;
         }
+
+        string? inputPath = doc.SourcePath ?? (File.Exists(doc.Path) ? doc.Path : null);
+        if (inputPath is not null && !CheckOutputDistinct(inputPath, target, error))
+        {
+            return DwgExitCodes.Usage;
+        }
+
+        var sceneOptions = unit is null ? null : new DwgSceneOptions { LengthUnit = unit };
 
         if (Path.GetExtension(target).Equals(".obj", StringComparison.OrdinalIgnoreCase))
         {
-            var objResult = DwgSceneExport.SaveObj(doc, target);
+            string mtlTarget = Path.ChangeExtension(Path.GetFullPath(target), ".mtl");
+            if (inputPath is not null && !CheckOutputDistinct(inputPath, mtlTarget, error))
+            {
+                return DwgExitCodes.Usage;
+            }
+
+            var objResult = DwgSceneExport.SaveObj(doc, target, sceneOptions);
             output.WriteLine($"{doc.Version}  elements={objResult.ElementCount} ({objResult.ElementsWithGeometry} with geometry)  ->  {target}");
         }
         else if (Path.GetExtension(target).Equals(".glb", StringComparison.OrdinalIgnoreCase))
         {
-            var glbResult = DwgSceneExport.SaveGlb(doc, target);
+            var glbResult = DwgSceneExport.SaveGlb(doc, target, sceneOptions);
             output.WriteLine($"{doc.Version}  elements={glbResult.ElementCount} ({glbResult.ElementsWithGeometry} with geometry)  ->  {target}");
         }
         else if (Path.GetExtension(target).Equals(".html", StringComparison.OrdinalIgnoreCase))
         {
-            var htmlResult = DwgViewerExport.SaveViewer(doc, target);
+            var viewerOptions = new DwgViewerOptions
+            {
+                Mode = mode ?? DwgViewerMode.Scene3D,
+                Theme = theme ?? DwgCadTheme.Black,
+            };
+            var htmlResult = DwgViewerExport.SaveViewer(doc, target, sceneOptions, viewerOptions);
             output.WriteLine($"{doc.Version}  elements={htmlResult.ElementCount} ({htmlResult.ElementsWithGeometry} with geometry)  ->  {target}");
         }
         else
@@ -291,7 +385,7 @@ internal static class Program
             output.WriteLine($"{doc.Version}  sections={doc.Sections.Count}  ->  {target}");
         }
 
-        return ExitOk;
+        return DwgExitCodes.Ok;
     }
 
     private static int Extract(string[] args, TextWriter output, TextWriter error)
@@ -299,14 +393,19 @@ internal static class Program
         if (args.Length != 4)
         {
             PrintUsage(output);
-            return ExitUsage;
+            return DwgExitCodes.Usage;
+        }
+
+        if (!CheckOutputDistinct(args[1], args[3], error))
+        {
+            return DwgExitCodes.Usage;
         }
 
         var doc = DwgDocument.Open(args[1]);
         var bytes = doc.ReadSection(args[2]);
-        File.WriteAllBytes(args[3], bytes);
+        AtomicOutput.Write(args[3], stream => stream.Write(bytes));
         output.WriteLine($"{args[2]}: {Count(bytes.Length)} bytes ->  {args[3]}");
-        return ExitOk;
+        return DwgExitCodes.Ok;
     }
 
     private static int Svg(string[] args, TextWriter output, TextWriter error)
@@ -317,13 +416,17 @@ internal static class Program
         {
             if (args[i] == "--scale")
             {
-                if (i + 1 >= args.Length || !double.TryParse(args[i + 1], System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out scale) || !double.IsFinite(scale) || scale <= 0)
+                if (i + 1 >= args.Length || !double.TryParse(args[i + 1], NumberStyles.Float, CultureInfo.InvariantCulture, out scale) || !double.IsFinite(scale) || scale <= 0)
                 {
                     error.WriteLine("error: --scale needs a positive number of pixels per drawing unit.");
-                    return ExitUsage;
+                    return DwgExitCodes.Usage;
                 }
 
                 i++;
+            }
+            else if (args[i].StartsWith('-'))
+            {
+                return UnknownOption(args[i], output, error);
             }
             else
             {
@@ -334,13 +437,18 @@ internal static class Program
         if (positional.Count != 2)
         {
             PrintUsage(output);
-            return ExitUsage;
+            return DwgExitCodes.Usage;
+        }
+
+        if (!CheckOutputDistinct(positional[0], positional[1], error))
+        {
+            return DwgExitCodes.Usage;
         }
 
         var doc = DwgDocument.Open(positional[0]);
         DwgSvgExporter.WriteFile(doc, positional[1], new DwgSvgOptions { Scale = scale });
         output.WriteLine($"{doc.Version}  entities={Count(doc.Entities.Count)}  ->  {positional[1]}");
-        return ExitOk;
+        return DwgExitCodes.Ok;
     }
 
     private static int Scene(string[] args, TextWriter output, TextWriter error)
@@ -354,10 +462,14 @@ internal static class Program
                 if (i + 1 >= args.Length)
                 {
                     error.WriteLine("error: --unit needs a value (mm, cm, m, ft or in).");
-                    return ExitUsage;
+                    return DwgExitCodes.Usage;
                 }
 
                 unit = args[++i];
+            }
+            else if (args[i].StartsWith('-'))
+            {
+                return UnknownOption(args[i], output, error);
             }
             else
             {
@@ -368,7 +480,12 @@ internal static class Program
         if (positional.Count != 2)
         {
             PrintUsage(output);
-            return ExitUsage;
+            return DwgExitCodes.Usage;
+        }
+
+        if (!CheckOutputDistinct(positional[0], positional[1], error))
+        {
+            return DwgExitCodes.Usage;
         }
 
         var options = new DwgSceneOptions();
@@ -377,7 +494,7 @@ internal static class Program
             if (!DwgSceneReader.IsSupportedUnit(unit))
             {
                 error.WriteLine($"error: unknown length unit '{unit}'. Use mm, cm, m, ft or in.");
-                return ExitUsage;
+                return DwgExitCodes.Usage;
             }
 
             options.LengthUnit = unit;
@@ -397,7 +514,7 @@ internal static class Program
             output.WriteLine($"  ... and {Count(result.Diagnostics.Count - 5)} more");
         }
 
-        return ExitOk;
+        return DwgExitCodes.Ok;
     }
 
     private static int Preview(string[] args, TextWriter output, TextWriter error)
@@ -405,7 +522,12 @@ internal static class Program
         if (args.Length != 3)
         {
             PrintUsage(output);
-            return ExitUsage;
+            return DwgExitCodes.Usage;
+        }
+
+        if (!CheckOutputDistinct(args[1], args[2], error))
+        {
+            return DwgExitCodes.Usage;
         }
 
         var doc = DwgDocument.Open(args[1]);
@@ -418,25 +540,31 @@ internal static class Program
         if (doc.PreviewReadError is not null)
         {
             error.WriteLine($"error: {doc.PreviewReadError}");
-            return ExitParseError;
+            return DwgExitCodes.ParseError;
         }
 
         var preview = doc.Preview;
         if (preview is null || !preview.HasImage)
         {
             error.WriteLine("error: this drawing has no thumbnail preview.");
-            return ExitNoPreview;
+            return DwgExitCodes.NoPreview;
         }
 
         var (target, warning) = ResolvePreviewTarget(preview.ImageKind, requested);
+        string? inputPath = doc.SourcePath ?? (File.Exists(doc.Path) ? doc.Path : null);
+        if (inputPath is not null && !CheckOutputDistinct(inputPath, target, error))
+        {
+            return DwgExitCodes.Usage;
+        }
+
         if (warning is not null)
         {
             error.WriteLine(warning);
         }
 
-        File.WriteAllBytes(target, preview.ImageBytes);
+        AtomicOutput.Write(target, stream => stream.Write(preview.ImageBytes));
         output.WriteLine($"Preview: {preview.ImageKind} {Count(preview.ImageBytes.Length)} bytes ->  {target}");
-        return ExitOk;
+        return DwgExitCodes.Ok;
     }
 
     /// <summary>Chooses the output path for a preview: the kind's extension is added when the path has none, and
@@ -478,7 +606,7 @@ internal static class Program
                     if (i + 1 >= args.Length)
                     {
                         error.WriteLine("error: --type needs a comma-separated list of type names (e.g. LINE,CIRCLE).");
-                        return ExitUsage;
+                        return DwgExitCodes.Usage;
                     }
 
                     types = args[++i];
@@ -492,7 +620,7 @@ internal static class Program
                     if (file is not null)
                     {
                         error.WriteLine($"error: unexpected argument '{args[i]}'.");
-                        return ExitUsage;
+                        return DwgExitCodes.Usage;
                     }
 
                     file = args[i];
@@ -515,7 +643,7 @@ internal static class Program
                 if (!DwgObjectTypes.KnownNames.Contains(trimmed))
                 {
                     error.WriteLine($"error: unknown type '{trimmed}'. Known types include LINE, CIRCLE, ARC, POINT, TEXT and MTEXT.");
-                    return ExitUsage;
+                    return DwgExitCodes.Usage;
                 }
 
                 filter.Add(trimmed);
@@ -524,14 +652,14 @@ internal static class Program
             if (filter.Count == 0)
             {
                 error.WriteLine("error: --type needs at least one type name.");
-                return ExitUsage;
+                return DwgExitCodes.Usage;
             }
         }
 
         if (file is null)
         {
             PrintUsage(output);
-            return ExitUsage;
+            return DwgExitCodes.Usage;
         }
 
         var doc = DwgDocument.Open(file);
@@ -559,7 +687,7 @@ internal static class Program
             }
         }
 
-        return ExitOk;
+        return DwgExitCodes.Ok;
     }
 
     private static void WriteEntitiesJson(TextWriter output, IEnumerable<DwgEntity> entities)
@@ -601,4 +729,53 @@ internal static class Program
 
         output.Write(Encoding.UTF8.GetString(json.ToArray()));
     }
+
+    private static bool CheckOutputDistinct(string inputPath, string outputPath, TextWriter error)
+    {
+        if (outputPath == "-")
+        {
+            return true;
+        }
+
+        if (PathsReferToSameFile(inputPath, outputPath))
+        {
+            error.WriteLine($"error: output path '{outputPath}' must differ from the input file '{inputPath}'.");
+            return false;
+        }
+
+        return true;
+    }
+
+    private static bool PathsReferToSameFile(string a, string b)
+    {
+        StringComparison comparison = OperatingSystem.IsWindows() || OperatingSystem.IsMacOS()
+            ? StringComparison.OrdinalIgnoreCase
+            : StringComparison.Ordinal;
+        string fullA = ResolvePath(a);
+        string fullB = ResolvePath(b);
+        return string.Equals(fullA, fullB, comparison);
+    }
+
+    private static string ResolvePath(string path)
+    {
+        string full = Path.GetFullPath(path);
+        try
+        {
+            var info = new FileInfo(full);
+            if (info.LinkTarget is not null && info.ResolveLinkTarget(returnFinalTarget: true) is { } target)
+            {
+                return target.FullName;
+            }
+        }
+        catch (IOException)
+        {
+        }
+        catch (UnauthorizedAccessException)
+        {
+        }
+
+        return full;
+    }
+
+    private sealed class UsageException(string message) : DwgException(message);
 }

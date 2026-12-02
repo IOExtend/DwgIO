@@ -41,14 +41,49 @@ public class DwgSceneReaderTests
         };
 
     [Fact]
-    public void LegacyAssemblyForwardsSceneApiToTheAdapter()
+    public void SceneAdapterDependsOnlyOnEngineAndIoScene()
     {
         var adapter = typeof(DwgSceneReader).Assembly;
-        var legacy = System.Reflection.Assembly.Load("DwgIO.Scene");
-        Assert.Contains(typeof(DwgSceneReader), legacy.GetForwardedTypes());
-        Assert.Contains(typeof(DwgSceneOptions), legacy.GetForwardedTypes());
-        Assert.Contains(typeof(DwgSceneResult), legacy.GetForwardedTypes());
-        Assert.DoesNotContain(adapter.GetReferencedAssemblies(), name => name.Name is "IOScene.Formats" or "IOViewer");
+        Assert.Equal("DwgIO.Scene.Adapter", adapter.GetName().Name);
+        var references = adapter.GetReferencedAssemblies().Select(a => a.Name).ToArray();
+        Assert.Contains("DwgIO", references);
+        Assert.Contains("IOScene", references);
+        Assert.DoesNotContain(references, name => name is "IOScene.Formats" or "IOViewer");
+    }
+
+    [Fact]
+    public void Read_FromStream_ProducesSameSceneAsPath()
+    {
+        string path = TestFiles.PublicDrawing("primitives-ac1032.dwg");
+        var fromPath = DwgSceneReader.Read(path, new DwgSceneOptions { ModelKey = "fixture", LengthUnit = "mm" });
+
+        using var stream = File.OpenRead(path);
+        var fromStream = DwgSceneReader.Read(stream, "fixture.dwg", new DwgSceneOptions { ModelKey = "fixture", LengthUnit = "mm" });
+
+        Assert.True(stream.CanRead);
+        Assert.Equal(fromPath.ElementCount, fromStream.ElementCount);
+        Assert.Equal(fromPath.ElementsWithGeometry, fromStream.ElementsWithGeometry);
+        Assert.Null(fromStream.Document.Models[0].Path);
+        fromPath.Document.Models[0].Path = null;
+        Assert.Equal(SceneJson.Write(fromPath.Document), SceneJson.Write(fromStream.Document));
+    }
+
+    [Fact]
+    public void Read_ForwardsProgressUpdates()
+    {
+        string path = TestFiles.PublicDrawing("primitives-ac1032.dwg");
+        var phases = new List<string>();
+        var progress = new SyncProgress<DwgReadProgress>(p => phases.Add(p.Phase));
+
+        DwgSceneReader.Read(path, new DwgSceneOptions { ReadProgress = progress });
+
+        Assert.Contains("header", phases);
+        Assert.Contains("complete", phases);
+    }
+
+    private sealed class SyncProgress<T>(Action<T> onReport) : IProgress<T>
+    {
+        public void Report(T value) => onReport(value);
     }
 
     [Fact]

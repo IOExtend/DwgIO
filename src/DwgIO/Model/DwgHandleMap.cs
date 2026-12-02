@@ -15,7 +15,7 @@ public sealed record DwgHandleMapEntry(ulong Handle, ulong Offset);
 /// </summary>
 public sealed class DwgHandleMap
 {
-    private const int MaxEntries = 1 << 22;
+    internal const int DefaultMaxEntries = 1 << 22;
 
     private Dictionary<ulong, DwgHandleMapEntry>? _byHandle;
 
@@ -34,7 +34,7 @@ public sealed class DwgHandleMap
 
     /// <summary>Parses the decompressed <c>AcDb:Handles</c> section. Where the parse stops early, or an entry
     /// is dropped, a message goes to <paramref name="diagnostic"/> instead of vanishing.</summary>
-    internal static DwgHandleMap Parse(byte[] data, Action<string>? diagnostic = null)
+    internal static DwgHandleMap Parse(byte[] data, Action<string>? diagnostic = null, int maxEntries = DefaultMaxEntries)
     {
         var entries = new List<DwgHandleMapEntry>();
         int pos = 0;
@@ -85,7 +85,7 @@ public sealed class DwgHandleMap
                     continue;
                 }
 
-                if (entries.Count >= MaxEntries)
+                if (entries.Count >= maxEntries)
                 {
                     throw new DwgException("Handle map exceeds the entry cap; file is malformed.");
                 }

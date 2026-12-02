@@ -13,9 +13,9 @@ DwgIO is a .NET library and command line tool that reads Autodesk AutoCAD drawin
 - Lists the objects of a drawing through its handle map and decodes the geometry of LINE, CIRCLE, ARC and POINT entities.
 - Writes a JSON export of the metadata, the section catalog and the decoded entities.
 - Converts a drawing into a neutral [IOScene](https://www.nuget.org/packages/IOScene) scene document (`DwgIO.Scene.Adapter` package): geometry in metres, ACI entity colours, one element per entity with its handle.
-- Exports the scene to Wavefront OBJ (with an MTL colour library) and binary glTF (GLB).
+- Exports the scene to Wavefront OBJ (with an MTL colour library) and binary glTF (GLB) through the CLI.
 - Draws model space to SVG (`dwgio svg`): LINE, CIRCLE, ARC and POINT in the top view, in their ACI colours.
-- Writes a standalone interactive 3D HTML viewer (`.html`): the WebGL viewer of [IOViewer](https://github.com/IOExtend/IOViewer) embedded with the scene, no server or external scripts.
+- Writes a standalone interactive [IOViewer](https://github.com/IOExtend/IOViewer) HTML file. Use `--mode 2d` for the AutoCAD-style top view.
 
 ## Install
 
@@ -29,11 +29,8 @@ and add the libraries to a .NET project:
 
 ```sh
 dotnet add package DwgIO
-dotnet add package DwgIO.Scene.Adapter
+dotnet add package DwgIO.Scene
 ```
-
-Install `DwgIO.Scene` for the existing scene API with OBJ, GLB, SVG and HTML exporters.
-It includes the adapter.
 
 The libraries target .NET 8 and .NET 10. They use managed code without native dependencies or Windows-only APIs and support Windows, Linux and macOS. Tests run on Windows, Linux and macOS.
 
@@ -69,11 +66,11 @@ Export a neutral IOScene scene document (geometry in metres, ACI colours, one el
 dwgio scene drawing.dwg drawing.scene.json --unit mm
 ```
 
-The plain export command writes OBJ and GLB by output extension, through the same scene:
+The plain export command writes OBJ, GLB and HTML by output extension (with `--unit mm|cm|m|ft|in`):
 
 ```sh
-dwgio drawing.dwg drawing.obj   # Wavefront OBJ + drawing.mtl with the ACI colours
-dwgio drawing.dwg drawing.glb   # binary glTF for viewers and web scenes
+dwgio drawing.dwg drawing.obj --unit mm   # Wavefront OBJ + drawing.mtl with the ACI colours
+dwgio drawing.dwg drawing.glb --unit mm   # binary glTF for viewers and web scenes
 ```
 
 Draw model space to SVG (X to the right, Y up, ACI colours; `--scale` sets pixels per drawing unit):
@@ -82,10 +79,12 @@ Draw model space to SVG (X to the right, Y up, ACI colours; `--scale` sets pixel
 dwgio svg drawing.dwg drawing.svg --scale 2
 ```
 
-Open the drawing in a standalone interactive 3D HTML viewer:
+Open the drawing in the standalone 3D viewer, or choose the AutoCAD-style top view with `--mode 2d`:
 
 ```sh
 dwgio drawing.dwg drawing.html
+dwgio drawing.dwg drawing-slate.html --mode 2d --bg slate
+dwgio drawing.dwg drawing-3d.html --mode 3d
 ```
 
 List the decoded entities, one line each, optionally filtered by type and as JSON:
@@ -147,7 +146,7 @@ foreach (var entity in doc.Entities)
 The JSON export is `DwgJsonExporter` in the `DwgIO.Json` namespace. See [Getting started](docs/getting-started.md) and [Public API](docs/public-api.md) for the supported types.
 
 `DwgSceneReader` converts a drawing into an `IOScene.SceneDocument`, the neutral model shared with RvtIO and NwcIO.
-The converter is available in `DwgIO.Scene.Adapter` and through the existing `DwgIO.Scene` API.
+Install `DwgIO.Scene.Adapter` for conversion or `DwgIO.Scene` for conversion and the existing export APIs.
 
 ```csharp
 using DwgIO.Scene;
@@ -157,8 +156,6 @@ IOScene.SceneJson.Save(scene.Document, "drawing.scene.json");
 ```
 
 Every coordinate is scaled to metres by `LengthUnit` (a DWG stores plain numbers, so the unit is a caller decision and `UnitAssumed` records it), each entity becomes an element with its handle as `SourceId`, and LINE, CIRCLE, ARC and POINT become line and point geometries with their ACI colour.
-
-`DwgSceneExport` writes that scene out in the exchange formats: `SaveObj(document, "drawing.obj", options)` produces an OBJ with an adjacent MTL colour library (with rollback if replacement fails), `SaveGlb(document, "drawing.glb", options)` produces binary glTF. Both return the same `DwgSceneResult` report.
 
 The documentation site with the API reference is at <https://ioextend.github.io/DwgIO/>. [![Ask DeepWiki](https://deepwiki.com/badge.svg)](https://deepwiki.com/IOExtend/DwgIO) offers an automatically generated overview of the repository.
 
@@ -175,10 +172,8 @@ The documentation site with the API reference is at <https://ioextend.github.io/
 | `AcDb:AppInfo`, `AcDb:FileDepList` and `AcDb:Preview` parsing | done |
 | Handle map and object stream inventory | done |
 | Entity decoding: LINE, CIRCLE, ARC and POINT geometry | done (partial) |
-| IOScene scene conversion (`DwgIO.Scene.Adapter`): entities, geometry, ACI colours | done (partial) |
-| OBJ and GLB export through the scene | done (partial) |
-| SVG export of model space (`dwgio svg`) | done (partial) |
-| Standalone HTML viewer export through IOViewer | done (partial) |
+| IOScene scene conversion (`DwgIO.Scene`): entities, geometry, ACI colours | done (partial) |
+| OBJ, GLB, SVG and standalone 2D/3D HTML viewer export (`DwgIO.Cli`) | done (partial) |
 | AutoCAD 2007 container (AC1021) | planned |
 | R13 to R2000 container (AC1012 to AC1015) | planned |
 
