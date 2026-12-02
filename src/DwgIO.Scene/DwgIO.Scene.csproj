@@ -23,7 +23,7 @@
   <ItemGroup Condition="'$(BuildNativeCoreOnly)' != 'true'">
     <PackageReference Include="IOScene.Formats" />
     <PackageReference Include="IOViewer" />
-    <Compile Include="..\Shared\AtomicOutput.cs;..\Shared\ArcAngles.cs;..\Shared\DwgAciPalette.cs;..\Shared\EllipseAxes.cs"
+    <Compile Include="..\Shared\AtomicOutput.cs;..\Shared\ArcAngles.cs;..\Shared\DwgAciPalette.cs;..\Shared\EllipseAxes.cs;..\Shared\TextPlacement.cs"
              Link="Compatibility\%(Filename)%(Extension)" />
   </ItemGroup>
 

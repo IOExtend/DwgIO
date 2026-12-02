@@ -1,4 +1,3 @@
-using System.Text;
 using DwgIO.Internal.Container;
 using DwgIO.Model;
 
@@ -33,41 +32,8 @@ internal static class LayerParser
             _ = reader.ReadBit(); // has AcDs binary data
         }
 
-        Encoding encoding = MetadataByteCursor.GetEncoding(codepage);
-        BitReaderMsb? stringReader = null;
-        int stringEndBit = 0;
-        if (year >= 2007)
-        {
-            long totalPayloadBits = info.BitsLength * 8L;
-            if (handleStreamBits > (ulong)totalPayloadBits || totalPayloadBits - (long)handleStreamBits < 17)
-            {
-                throw new DwgException($"LAYER {info.Handle:X}: invalid R2007+ string/handle stream framing.");
-            }
-
-            int dataEndBit = (int)(totalPayloadBits - (long)handleStreamBits);
-            var tailReader = new BitReaderMsb(stream[info.BitsStart..(info.BitsStart + info.BitsLength)]);
-            tailReader.SeekBit(dataEndBit - 1);
-            bool hasStrings = tailReader.ReadBit();
-            if (hasStrings)
-            {
-                var lenReader = new BitReaderMsb(stream[info.BitsStart..(info.BitsStart + info.BitsLength)]);
-                lenReader.SeekBit(dataEndBit - 17);
-                int stringBits = lenReader.ReadRawByte() | (lenReader.ReadRawByte() << 8);
-                int stringStart = dataEndBit - 17 - stringBits;
-                if (stringStart < reader.PositionBit)
-                {
-                    throw new DwgException($"LAYER {info.Handle:X}: string stream start {stringStart} overlaps data bits.");
-                }
-
-                stringEndBit = dataEndBit - 17;
-                stringReader = new BitReaderMsb(stream[info.BitsStart..(info.BitsStart + info.BitsLength)]);
-                stringReader.SeekBit(stringStart);
-            }
-        }
-
-        string name = stringReader is not null
-            ? (stringReader.PositionBit < stringEndBit ? stringReader.ReadUtf16String("LAYER") : string.Empty)
-            : reader.ReadCodepageString(encoding, "LAYER");
+        var strings = RecordStringStream.Open(info, stream, year, codepage, handleStreamBits, reader.PositionBit, "LAYER");
+        string name = strings.Read(reader, "LAYER", year);
 
         bool hasNoXrefIndex = reader.ReadBit(); // 64-flag
         if (!hasNoXrefIndex)
@@ -121,16 +87,12 @@ internal static class LayerParser
             byte colorFlags = reader.ReadRawByte();
             if ((colorFlags & 1) != 0)
             {
-                _ = stringReader is not null
-                    ? (stringReader.PositionBit < stringEndBit ? stringReader.ReadUtf16String("LAYER") : string.Empty)
-                    : reader.ReadCodepageString(encoding, "LAYER");
+                _ = strings.Read(reader, "LAYER", year);
             }
 
             if ((colorFlags & 2) != 0)
             {
-                _ = stringReader is not null
-                    ? (stringReader.PositionBit < stringEndBit ? stringReader.ReadUtf16String("LAYER") : string.Empty)
-                    : reader.ReadCodepageString(encoding, "LAYER");
+                _ = strings.Read(reader, "LAYER", year);
             }
         }
 

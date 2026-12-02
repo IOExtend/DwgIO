@@ -18,7 +18,7 @@
   </ItemGroup>
 
   <ItemGroup>
-    <None Include="../../test-files/public/primitives-*.dwg"
+    <None Include="../../test-files/public/*.dwg"
           Link="PublicFixtures/%(Filename)%(Extension)"
           CopyToOutputDirectory="PreserveNewest" />
   </ItemGroup>

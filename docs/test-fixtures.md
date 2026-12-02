@@ -8,7 +8,7 @@ repository.
 
 ## Where the drawings are looked for
 
-The required `PublicDrawing_DecodesAuthoredPrimitives` theory reads only the three committed drawings, copied
+The required public fixture tests read the committed drawings, copied
 to a dedicated subfolder of the test output at build time. This works even when `--artifacts-path` places the
 assembly outside the checkout.
 
@@ -30,7 +30,7 @@ planned release does not fail every test.
 Optional fixture checks are reported as **skipped with a reason** when no eligible drawing is available.
 If no drawing is found, the reason names `DWGIO_TEST_FILES`. The attributes `[SkippableFact]` and
 `[SkippableTheory]` (`SkippableFact.cs`) report `SkipException` as a skip, because xunit 2.9 has no runtime skip
-of its own. The public geometry theory requires all three committed drawings and fails if any is missing
+of its own. The public fixture tests fail if a required drawing is missing
 from the test output.
 
 No test uses a fixed absolute path.

@@ -37,6 +37,12 @@ public enum DwgEntityKind
 
     /// <summary>XLINE: infinite construction line (base point + unit direction).</summary>
     XLine,
+
+    /// <summary>TEXT: single-line text annotation (position, height, rotation, width factor, oblique).</summary>
+    Text,
+
+    /// <summary>MTEXT: multiline text annotation (position, height, rotation, reference width, attachment).</summary>
+    MText,
 }
 
 /// <summary>
@@ -68,6 +74,8 @@ public sealed class DwgEntity
     /// <item><description><see cref="DwgEntityKind.Ellipse"/>: <c>[cx, cy, cz, mx, my, mz, ratio, startRad, endRad, nx, ny, nz]</c></description></item>
     /// <item><description><see cref="DwgEntityKind.Solid"/> / <see cref="DwgEntityKind.Face3d"/>: <c>[x1, y1, z1, x2, y2, z2, x3, y3, z3, x4, y4, z4]</c></description></item>
     /// <item><description><see cref="DwgEntityKind.Ray"/> / <see cref="DwgEntityKind.XLine"/>: <c>[x, y, z, dx, dy, dz]</c></description></item>
+    /// <item><description><see cref="DwgEntityKind.Text"/>: <c>[x, y, elevation, height, rotationRad, widthFactor, obliqueRad, horizontalAlignment, verticalAlignment]</c></description></item>
+    /// <item><description><see cref="DwgEntityKind.MText"/>: <c>[x, y, z, height, rotationRad, rectWidth, attachment]</c></description></item>
     /// </list>
     /// Null for non-decoded kinds.
     /// </summary>
@@ -104,6 +112,12 @@ public sealed class DwgEntity
     /// <summary>Effective 24-bit true colour: uses entity true colour, else resolves BYLAYER (256) to <see cref="LayerTrueColorRgb"/>.</summary>
     public uint? EffectiveTrueColorRgb => TrueColorRgb ?? (ColorIndex == 256 ? LayerTrueColorRgb : null);
 
+    /// <summary>Raw text payload for <see cref="DwgEntityKind.Text"/> and <see cref="DwgEntityKind.MText"/> entities.</summary>
+    public string? Text { get; init; }
+
+    /// <summary>Human-readable text for <see cref="DwgEntityKind.Text"/> and <see cref="DwgEntityKind.MText"/> with MTEXT inline formatting stripped.</summary>
+    public string? PlainText => Text is null ? null : (Kind == DwgEntityKind.MText ? StripMTextFormatting(Text) : Text);
+
     /// <summary>One-line description: type, handle and decoded geometry.</summary>
     public override string ToString() =>
         Kind switch
@@ -126,6 +140,92 @@ public sealed class DwgEntity
                 string.Create(CultureInfo.InvariantCulture, $"3DFACE {Handle:X}: ({g[0]:F3},{g[1]:F3},{g[2]:F3}) .. ({g[9]:F3},{g[10]:F3},{g[11]:F3})"),
             DwgEntityKind.Ray or DwgEntityKind.XLine when Geometry is { Length: 6 } g =>
                 string.Create(CultureInfo.InvariantCulture, $"{TypeName} {Handle:X}: p=({g[0]:F3},{g[1]:F3},{g[2]:F3}) d=({g[3]:F3},{g[4]:F3},{g[5]:F3})"),
+            DwgEntityKind.Text or DwgEntityKind.MText when Geometry is { Length: >= 4 } g =>
+                string.Create(CultureInfo.InvariantCulture, $"{TypeName} {Handle:X}: ({g[0]:F3},{g[1]:F3},{g[2]:F3}) h={g[3]:F3} \"{PlainText}\""),
             _ => $"{TypeName} {Handle:X}",
         };
+
+    private static string StripMTextFormatting(string raw)
+    {
+        if (raw.IndexOf('\\') < 0 && raw.IndexOf('{') < 0 && raw.IndexOf('}') < 0)
+        {
+            return raw;
+        }
+
+        var sb = new System.Text.StringBuilder(raw.Length);
+        for (int i = 0; i < raw.Length; i++)
+        {
+            char c = raw[i];
+            if (c is '{' or '}')
+            {
+                continue;
+            }
+
+            if (c != '\\' || i + 1 >= raw.Length)
+            {
+                sb.Append(c);
+                continue;
+            }
+
+            char next = raw[i + 1];
+            switch (next)
+            {
+                case 'P':
+                case 'p':
+                    sb.Append('\n');
+                    i++;
+                    break;
+                case '~':
+                    sb.Append(' ');
+                    i++;
+                    break;
+                case '\\':
+                case '{':
+                case '}':
+                    sb.Append(next);
+                    i++;
+                    break;
+                case 'L':
+                case 'l':
+                case 'O':
+                case 'o':
+                case 'K':
+                case 'k':
+                    i++;
+                    break;
+                case 'S':
+                case 's':
+                {
+                    int semi = raw.IndexOf(';', i + 2);
+                    if (semi > i + 2)
+                    {
+                        sb.Append(raw.AsSpan(i + 2, semi - i - 2).ToString().Replace('^', '/'));
+                        i = semi;
+                    }
+                    else
+                    {
+                        i++;
+                    }
+
+                    break;
+                }
+                default:
+                {
+                    int semi = raw.IndexOf(';', i + 2);
+                    if (semi > i + 1 && semi - i <= 128)
+                    {
+                        i = semi;
+                    }
+                    else
+                    {
+                        i++;
+                    }
+
+                    break;
+                }
+            }
+        }
+
+        return sb.ToString();
+    }
 }

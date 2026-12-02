@@ -1,0 +1,42 @@
+using DwgIO.Model;
+
+namespace DwgIO.Scene;
+
+internal static class TextPlacement
+{
+    // Columns run left to right, rows run top to bottom. Row -1 is the text baseline.
+    public static (int Column, int Row) Alignment(DwgEntityKind kind, double[] geometry)
+    {
+        if (kind == DwgEntityKind.MText && geometry.Length >= 7 && geometry[6] is >= 1 and <= 9)
+        {
+            int attachment = (int)geometry[6] - 1;
+            return (attachment % 3, attachment / 3);
+        }
+
+        if (kind != DwgEntityKind.Text || geometry.Length < 9)
+        {
+            return (0, kind == DwgEntityKind.MText ? 0 : -1);
+        }
+
+        int column = geometry[7] switch { 1 or 4 => 1, 2 => 2, _ => 0 };
+        int row = geometry[8] switch { 1 => 2, 2 => 1, 3 => 0, _ => geometry[7] == 4 ? 1 : -1 };
+        return (column, row);
+    }
+
+    public static (double MinX, double MinY, double MaxX, double MaxY) EstimateBounds(
+        double x, double y, double height, double rotation, string text, int column, int row)
+    {
+        string[] lines = text.Split('\n');
+        double width = height * Math.Max(1, lines.Max(line => line.Length)) * 0.6;
+        double blockHeight = height * (1 + 1.25 * (lines.Length - 1));
+        double left = -width * column / 2;
+        double top = row < 0 ? -height : -blockHeight * row / 2;
+        double cos = Math.Cos(rotation), sin = Math.Sin(rotation);
+        double centerX = left + width / 2, centerY = top + blockHeight / 2;
+        double projectedX = x + centerX * cos + centerY * sin;
+        double projectedY = y - centerX * sin + centerY * cos;
+        double halfWidth = (width * Math.Abs(cos) + blockHeight * Math.Abs(sin)) / 2;
+        double halfHeight = (width * Math.Abs(sin) + blockHeight * Math.Abs(cos)) / 2;
+        return (projectedX - halfWidth, projectedY - halfHeight, projectedX + halfWidth, projectedY + halfHeight);
+    }
+}

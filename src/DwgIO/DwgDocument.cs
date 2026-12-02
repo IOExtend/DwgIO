@@ -727,7 +727,7 @@ public sealed partial class DwgDocument
 
             try
             {
-                if (EntityDecoder.Decode(info, _objectStreamBytes, year, isEntity, layersByHandle) is { } entity)
+                if (EntityDecoder.Decode(info, _objectStreamBytes, year, isEntity, layersByHandle, FileHeader.Codepage) is { } entity)
                 {
                     entities.Add(entity);
                 }

@@ -1,0 +1,410 @@
+using System.Text;
+using System.Text.Json;
+using System.Xml.Linq;
+using DwgIO.Export;
+using DwgIO.Internal.Parsing;
+using DwgIO.Model;
+using DwgIO.Scene;
+using Xunit;
+
+namespace DwgIO.Tests;
+
+public class TextEntitiesTests
+{
+    [Fact]
+    public void DecodeText_R2018AndR2004_ExtractsPositionHeightRotationAndString()
+    {
+        byte[] stream2018 = BuildSyntheticTextStream(
+            r2010Plus: true,
+            handle: 0x50,
+            insX: 12.5,
+            insY: 25.0,
+            elevation: 3.0,
+            rotationRad: Math.PI / 4,
+            height: 2.5,
+            widthFactor: 0.85,
+            obliqueRad: 0.1,
+            textValue: "Level 1 Plan",
+            layerHandle: 0x3C);
+
+        var layer = new DwgLayerInfo { Handle = 0x3C, Name = "Annotations", ColorIndex = 3 };
+        var layers = new Dictionary<ulong, DwgLayerInfo> { [0x3C] = layer };
+        var info = new DwgObjectInfo
+        {
+            StreamOffset = 0,
+            SizeBytes = (uint)stream2018.Length,
+            TypeCode = 0x01,
+            Handle = 0x50,
+            StreamHandle = new DwgHandle(0, 1, 0x50),
+            BitsStart = 0,
+            BitsLength = stream2018.Length,
+        };
+
+        var entity = EntityDecoder.Decode(info, stream2018, year: 2018, layersByHandle: layers);
+        Assert.NotNull(entity);
+        Assert.Equal(DwgEntityKind.Text, entity!.Kind);
+        Assert.Equal("Level 1 Plan", entity.Text);
+        Assert.Equal("Level 1 Plan", entity.PlainText);
+        Assert.Equal("Annotations", entity.LayerName);
+        Assert.NotNull(entity.Geometry);
+        Assert.Equal([12.5, 25.0, 3.0, 2.5, Math.PI / 4, 0.85, 0.1, 0.0, 0.0], entity.Geometry!);
+        Assert.Contains("Level 1 Plan", entity.ToString(), StringComparison.Ordinal);
+
+        // Alignment anchor test in R2004 inline mode (DataFlags omits elevation/oblique/rotation, sets HorizAlign=1 -> uses AlignPt).
+        byte[] stream2004 = BuildSyntheticAlignedR2004TextStream(
+            handle: 0x51,
+            insX: 0,
+            insY: 0,
+            alignX: 40.0,
+            alignY: 50.0,
+            height: 4.0,
+            horizAlign: 1,
+            textValue: "Centered");
+        var info2004 = new DwgObjectInfo
+        {
+            StreamOffset = 0,
+            SizeBytes = (uint)stream2004.Length,
+            TypeCode = 0x01,
+            Handle = 0x51,
+            StreamHandle = new DwgHandle(0, 1, 0x51),
+            BitsStart = 0,
+            BitsLength = stream2004.Length,
+        };
+
+        var aligned = EntityDecoder.Decode(info2004, stream2004, year: 2004);
+        Assert.NotNull(aligned);
+        Assert.Equal(DwgEntityKind.Text, aligned!.Kind);
+        Assert.Equal("Centered", aligned.Text);
+        Assert.Equal(40.0, aligned.Geometry![0]);
+        Assert.Equal(50.0, aligned.Geometry![1]);
+        Assert.Equal(4.0, aligned.Geometry![3]);
+    }
+
+    [Fact]
+    public void PublicDrawing_RightAlignedTextPreservesItsAnchorInSvgAndHtml()
+    {
+        var document = DwgDocument.Open(TestFiles.PublicDrawing("text-aligned-ac1032.dwg"));
+        var text = Assert.Single(document.Entities, entity => entity.Kind == DwgEntityKind.Text);
+        Assert.Equal("Right aligned", text.PlainText);
+        Assert.Equal([20.0, 10.0, 0.0, 2.0, 0.0, 1.0, 0.0, 2.0, 0.0], text.Geometry!);
+
+        using var svg = new MemoryStream();
+        DwgSvgExporter.Write(document, svg);
+        svg.Position = 0;
+        var label = Assert.Single(XDocument.Load(svg).Descendants(XName.Get("text", "http://www.w3.org/2000/svg")));
+        Assert.Equal("20", (string?)label.Attribute("x"));
+        Assert.Equal("-10", (string?)label.Attribute("y"));
+        Assert.Equal("2", (string?)label.Attribute("font-size"));
+        Assert.Equal("end", (string?)label.Attribute("text-anchor"));
+
+        using var html = new MemoryStream();
+        DwgCadHtmlViewer.Export(document, html, new DwgViewerOptions(), "m");
+        string content = Encoding.UTF8.GetString(html.ToArray());
+        Assert.Contains("\"text\":\"Right aligned\",\"textColumn\":2", content, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void DecodeMText_R2018_StripsFormattingAndExportsJsonSvgAndHtml()
+    {
+        const string formatted = @"{\fArial|b0|i0;Room 101\P\C1;Area 42\~m\S1^2;}";
+        byte[] stream = BuildSyntheticMTextStream(
+            handle: 0x60,
+            x: 10.0,
+            y: 20.0,
+            z: 0.0,
+            xAxisX: 0.0,
+            xAxisY: 1.0, // rotated 90 deg CCW
+            rectWidth: 30.0,
+            textHeight: 2.0,
+            attachment: 5,
+            textValue: formatted);
+
+        var info = new DwgObjectInfo
+        {
+            StreamOffset = 0,
+            SizeBytes = (uint)stream.Length,
+            TypeCode = 0x2C,
+            Handle = 0x60,
+            StreamHandle = new DwgHandle(0, 1, 0x60),
+            BitsStart = 0,
+            BitsLength = stream.Length,
+        };
+
+        var mtext = EntityDecoder.Decode(info, stream, year: 2018);
+        Assert.NotNull(mtext);
+        Assert.Equal(DwgEntityKind.MText, mtext!.Kind);
+        Assert.Equal(formatted, mtext.Text);
+        Assert.Equal("Room 101\nArea 42 m1/2", mtext.PlainText);
+        Assert.Equal(10.0, mtext.Geometry![0]);
+        Assert.Equal(20.0, mtext.Geometry![1]);
+        Assert.Equal(2.0, mtext.Geometry![3]);
+        Assert.Equal(Math.PI / 2, mtext.Geometry![4], 9);
+        Assert.Equal(30.0, mtext.Geometry![5]);
+        Assert.Equal(5.0, mtext.Geometry![6]);
+
+        var doc = new DwgDocument(
+            "text.dwg",
+            new DwgFileHeader
+            {
+                Version = new DwgVersionInfo
+                {
+                    Magic = "AC1032",
+                    Release = "R2018",
+                    Family = DwgContainerFamily.R2004Family,
+                    Year = 2018,
+                },
+                MaintenanceVersion = 0,
+                PreviewOffset = 0,
+                Codepage = 30,
+            },
+            [mtext]);
+
+        using var jsonDoc = JsonDocument.Parse(doc.ToJson());
+        var entJson = jsonDoc.RootElement.GetProperty("entities")[0];
+        Assert.Equal(formatted, entJson.GetProperty("text").GetString());
+        Assert.Equal("Room 101\nArea 42 m1/2", entJson.GetProperty("plainText").GetString());
+
+        using var svgStream = new MemoryStream();
+        DwgSvgExporter.Write(doc, svgStream);
+        string svg = Encoding.UTF8.GetString(svgStream.ToArray());
+        Assert.Contains("<text", svg, StringComparison.Ordinal);
+        Assert.Contains("rotate(-90 ", svg, StringComparison.Ordinal);
+        Assert.Contains("Room 101", svg, StringComparison.Ordinal);
+        Assert.Contains("Area 42 m1/2", svg, StringComparison.Ordinal);
+
+        using var htmlStream = new MemoryStream();
+        DwgCadHtmlViewer.Export(doc, htmlStream, new DwgViewerOptions(), "m");
+        string html = Encoding.UTF8.GetString(htmlStream.ToArray());
+        Assert.Contains("\"kind\":\"mtext\"", html, StringComparison.Ordinal);
+        Assert.Contains("Room 101\\nArea 42 m1/2", html, StringComparison.Ordinal);
+    }
+
+    private static byte[] BuildSyntheticTextStream(
+        bool r2010Plus,
+        ulong handle,
+        double insX,
+        double insY,
+        double elevation,
+        double rotationRad,
+        double height,
+        double widthFactor,
+        double obliqueRad,
+        string textValue,
+        ulong layerHandle)
+    {
+        var data = new RecordBitWriter();
+        WriteCommonEntityHeader(data, r2010Plus ? 2018 : 2004, 0x01, handle, isModelSpace: true);
+
+        data.WriteRawByte(0xE2); // DataFlags: elevation, oblique, rotation, widthFactor present; align/gen/horiz/vert omitted (0x02|0x20|0x40|0x80)
+        data.WriteRawDouble(elevation);
+        data.WriteRawDouble(insX);
+        data.WriteRawDouble(insY);
+        data.WriteBit(true); // Extrusion default (0,0,1)
+        data.WriteBit(true); // Thickness 0
+        data.WriteRawDouble(obliqueRad);
+        data.WriteRawDouble(rotationRad);
+        data.WriteRawDouble(height);
+        data.WriteRawDouble(widthFactor);
+
+        if (!r2010Plus)
+        {
+            WriteAscii(data, textValue);
+            return data.ToArray();
+        }
+
+        return FinalizeR2018Record(data, textValue, layerHandle);
+    }
+
+    private static byte[] BuildSyntheticAlignedR2004TextStream(
+        ulong handle,
+        double insX,
+        double insY,
+        double alignX,
+        double alignY,
+        double height,
+        ushort horizAlign,
+        string textValue)
+    {
+        var w = new RecordBitWriter();
+        WriteCommonEntityHeader(w, year: 2004, 0x01, handle, isModelSpace: true);
+
+        // DataFlags: omit elevation (0x01), oblique (0x04), rotation (0x08), widthFactor (0x10), gen (0x20), vert (0x80);
+        // keep AlignmentPt (bit 0x02 = 0) and HorizAlign (bit 0x40 = 0).
+        w.WriteRawByte(0xBD);
+        w.WriteRawDouble(insX);
+        w.WriteRawDouble(insY);
+        w.WriteTwoBits(3); // full double relative to the insertion X
+        w.WriteRawDouble(alignX);
+        w.WriteTwoBits(3); // full double relative to the insertion Y
+        w.WriteRawDouble(alignY);
+        w.WriteBit(true); // Extrusion default
+        w.WriteBit(true); // Thickness 0
+        w.WriteRawDouble(height);
+        WriteAscii(w, textValue);
+        WritePackedShort(w, horizAlign);
+        return w.ToArray();
+    }
+
+    private static byte[] BuildSyntheticMTextStream(
+        ulong handle,
+        double x,
+        double y,
+        double z,
+        double xAxisX,
+        double xAxisY,
+        double rectWidth,
+        double textHeight,
+        ushort attachment,
+        string textValue)
+    {
+        var data = new RecordBitWriter();
+        WriteCommonEntityHeader(data, 2018, 0x2C, handle, isModelSpace: true);
+
+        WritePackedDouble(data, x);
+        WritePackedDouble(data, y);
+        WritePackedDouble(data, z);
+        WritePackedDouble(data, 0); // Extrusion
+        WritePackedDouble(data, 0);
+        WritePackedDouble(data, 1);
+        WritePackedDouble(data, xAxisX);
+        WritePackedDouble(data, xAxisY);
+        WritePackedDouble(data, 0);
+        WritePackedDouble(data, rectWidth);
+        WritePackedDouble(data, 0); // RectHeight (R2007+)
+        WritePackedDouble(data, textHeight);
+        WritePackedShort(data, attachment);
+        WritePackedShort(data, 1); // DrawingDir
+        WritePackedDouble(data, 0); // ExtentsHeight
+        WritePackedDouble(data, 0); // ExtentsWidth
+        WritePackedShort(data, 1); // LinespacingStyle
+        WritePackedDouble(data, 1.0); // LinespacingFactor
+        data.WriteBit(false); // Unknown
+        data.WriteTwoBits(2); // BackgroundFlags = 0
+
+        return FinalizeR2018Record(data, textValue, layerHandle: 0x3C);
+    }
+
+    private static void WriteCommonEntityHeader(RecordBitWriter w, int year, ushort typeCode, ulong handle, bool isModelSpace)
+    {
+        if (year >= 2010)
+        {
+            w.WriteTwoBits(0);
+            w.WriteRawByte((byte)typeCode);
+        }
+        else
+        {
+            WritePackedShort(w, typeCode);
+        }
+
+        w.WriteRawByte(0x01); // handle code 0, cnt 1
+        w.WriteRawByte((byte)handle);
+        w.WriteTwoBits(2); // XDATA end
+        w.WriteBit(false); // no graphics preview
+        w.WriteTwoBits(isModelSpace ? 2u : 1u); // entity mode
+        w.WriteTwoBits(2); // reactor count = 0
+        w.WriteBit(true); // no extension dictionary
+        if (year >= 2013)
+        {
+            w.WriteBit(false); // hasAcDs
+        }
+
+        w.WriteTwoBits(2); // color index = 0 (BYBLOCK)
+        w.WriteTwoBits(1); // linetype scale = 1.0
+        w.WriteTwoBits(0); // linetype flags
+        w.WriteTwoBits(0); // plotstyle flags
+        w.WriteTwoBits(0); // material flags
+        w.WriteRawByte(0); // shadow flags
+        if (year >= 2010)
+        {
+            w.WriteBit(false);
+            w.WriteBit(false);
+            w.WriteBit(false);
+        }
+
+        w.WriteTwoBits(2); // invisibility = 0
+        w.WriteRawByte(0); // lineweight
+    }
+
+    private static byte[] FinalizeR2018Record(RecordBitWriter data, string textValue, ulong layerHandle)
+    {
+        var strWriter = new RecordBitWriter();
+        byte[] utf16 = Encoding.Unicode.GetBytes(textValue);
+        WritePackedShort(strWriter, (ushort)textValue.Length);
+        foreach (byte b in utf16)
+        {
+            strWriter.WriteRawByte(b);
+        }
+
+        int stringBits = strWriter.BitsUsed;
+        foreach (bool bit in GetBits(strWriter.ToArray(), stringBits))
+        {
+            data.WriteBit(bit);
+        }
+
+        data.WriteRawByte((byte)(stringBits & 0xFF));
+        data.WriteRawByte((byte)(stringBits >> 8));
+        data.WriteBit(true); // hasStrings
+
+        int totalBeforeHandles = data.BitsUsed;
+        data.WriteRawByte(0x51); // Layer handle code 5, cnt 1
+        data.WriteRawByte((byte)layerHandle);
+        int handleBits = (data.BitsUsed - totalBeforeHandles) + ((8 - (data.BitsUsed % 8)) % 8);
+
+        byte[] bodyBytes = data.ToArray();
+        byte[] full = new byte[1 + bodyBytes.Length];
+        full[0] = (byte)handleBits;
+        bodyBytes.CopyTo(full, 1);
+        return full;
+    }
+
+    private static void WritePackedShort(RecordBitWriter w, ushort value)
+    {
+        if (value == 0)
+        {
+            w.WriteTwoBits(2);
+        }
+        else if (value <= 255)
+        {
+            w.WriteTwoBits(1);
+            w.WriteRawByte((byte)value);
+        }
+        else
+        {
+            w.WritePackedShortRaw(value);
+        }
+    }
+
+    private static void WritePackedDouble(RecordBitWriter w, double value)
+    {
+        if (value == 0.0)
+        {
+            w.WriteTwoBits(2);
+        }
+        else if (value == 1.0)
+        {
+            w.WriteTwoBits(1);
+        }
+        else
+        {
+            w.WriteTwoBits(0);
+            w.WriteRawDouble(value);
+        }
+    }
+
+    private static void WriteAscii(RecordBitWriter w, string value)
+    {
+        WritePackedShort(w, (ushort)value.Length);
+        foreach (byte b in Encoding.ASCII.GetBytes(value))
+        {
+            w.WriteRawByte(b);
+        }
+    }
+
+    private static IEnumerable<bool> GetBits(byte[] bytes, int bitCount)
+    {
+        for (int i = 0; i < bitCount; i++)
+        {
+            yield return ((bytes[i >> 3] >> (7 - (i & 7))) & 1) != 0;
+        }
+    }
+}

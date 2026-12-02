@@ -320,6 +320,15 @@ public static partial class DwgJsonExporter
                 writer.WriteNumber("effectiveColorIndex", resolvedColor);
             }
 
+            if (entity.Text is { } rawText)
+            {
+                writer.WriteString("text", rawText);
+                if (entity.PlainText is { } plainText && plainText != rawText)
+                {
+                    writer.WriteString("plainText", plainText);
+                }
+            }
+
             writer.WriteEndObject();
         }
 

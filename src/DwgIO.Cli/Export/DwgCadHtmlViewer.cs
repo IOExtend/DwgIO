@@ -115,7 +115,8 @@ internal static class DwgCadHtmlViewer
                     continue;
                 }
 
-                if (!TryExpandBounds(entity, ref minX, ref minY, ref maxX, ref maxY, out var ellipseMinor))
+                string? textValue = entity.PlainText;
+                if (!TryExpandBounds(entity, textValue, ref minX, ref minY, ref maxX, ref maxY, out var ellipseMinor))
                 {
                     continue;
                 }
@@ -149,6 +150,14 @@ internal static class DwgCadHtmlViewer
 
                 w.WriteNumber("lineTypeScale", double.IsFinite(entity.LineTypeScale) ? Math.Round(entity.LineTypeScale, 6) : 1.0);
                 w.WriteBoolean("modelSpace", entity.IsModelSpace);
+                if (textValue is not null)
+                {
+                    w.WriteString("text", textValue);
+                    var (column, row) = TextPlacement.Alignment(entity.Kind, entity.Geometry);
+                    w.WriteNumber("textColumn", column);
+                    w.WriteNumber("textRow", row);
+                }
+
                 if (ellipseMinor is { } minor)
                 {
                     w.WriteNumber("ellipseMinorX", minor.X);
@@ -213,7 +222,7 @@ internal static class DwgCadHtmlViewer
     }
 
     private static bool TryExpandBounds(
-        DwgEntity entity, ref double minX, ref double minY, ref double maxX, ref double maxY,
+        DwgEntity entity, string? text, ref double minX, ref double minY, ref double maxX, ref double maxY,
         out (double X, double Y, double Z)? ellipseMinor)
     {
         ellipseMinor = null;
@@ -273,6 +282,12 @@ internal static class DwgCadHtmlViewer
                 return true;
             case (DwgEntityKind.Ray or DwgEntityKind.XLine, [var rx, var ry, _, _, _, _]):
                 Expand(rx, ry, ref minX, ref minY, ref maxX, ref maxY);
+                return true;
+            case (DwgEntityKind.Text or DwgEntityKind.MText, { Length: >= 5 } g) when g[3] > 0 && text is { Length: > 0 }:
+                var (column, row) = TextPlacement.Alignment(entity.Kind, g);
+                var textBounds = TextPlacement.EstimateBounds(g[0], -g[1], g[3], g[4], text, column, row);
+                Expand(textBounds.MinX, -textBounds.MaxY, ref minX, ref minY, ref maxX, ref maxY);
+                Expand(textBounds.MaxX, -textBounds.MinY, ref minX, ref minY, ref maxX, ref maxY);
                 return true;
             default:
                 return false;
@@ -1147,6 +1162,29 @@ internal static class DwgCadHtmlViewer
       ctx.lineTo(sx2, sy2);
       ctx.stroke();
       ctx.restore();
+    } else if (entity.kind === 'text' || entity.kind === 'mtext') {
+      const content = entity.text || '';
+      if (!content) return;
+      const th = g[3] > 0 ? g[3] : 1;
+      const hPx = th * cam.scale;
+      if (hPx < 0.7 || !Number.isFinite(hPx)) return;
+      const [sx, sy] = worldToScreen(g[0], g[1], w, h);
+      const rot = g[4] || 0;
+      const lines = content.split('\n');
+      ctx.save();
+      ctx.translate(sx, sy);
+      if (Math.abs(rot) > 1e-6) ctx.rotate(-rot);
+      ctx.fillStyle = color;
+      ctx.font = `${hPx}px ui-sans-serif, system-ui, sans-serif`;
+      const col = entity.textColumn, row = entity.textRow;
+      ctx.textAlign = col === 1 ? 'center' : col === 2 ? 'right' : 'left';
+      ctx.textBaseline = row === 0 ? 'top' : row === 1 ? 'middle' : row === 2 ? 'bottom' : 'alphabetic';
+      const lineStep = hPx * 1.25;
+      const firstBaseline = row > 0 ? -(lines.length - 1) * lineStep * row / 2 : 0;
+      for (let li = 0; li < lines.length; li++) {
+        ctx.fillText(lines[li], 0, firstBaseline + li * lineStep);
+      }
+      ctx.restore();
     }
   }
 
@@ -1268,6 +1306,9 @@ internal static class DwgCadHtmlViewer
             d = Math.hypot(wx - g[0], wy - g[1]);
           }
         }
+      } else if (e.kind === 'text' || e.kind === 'mtext') {
+        const th = Math.max(g[3] || 1, 0.1);
+        d = Math.hypot(wx - g[0], wy - g[1]) <= th * 1.5 ? 0 : Math.hypot(wx - g[0], wy - g[1]);
       }
       if (d <= bestDist) {
         bestDist = d;
@@ -1337,6 +1378,11 @@ internal static class DwgCadHtmlViewer
     } else if (e.kind === 'ray' || e.kind === 'xline') {
       rows.push([t('position'), `(${fmt(g[0])}, ${fmt(g[1])}, ${fmt(g[2])})`]);
       rows.push(['Direction', `(${fmt(g[3])}, ${fmt(g[4])}, ${fmt(g[5])})`]);
+    } else if (e.kind === 'text' || e.kind === 'mtext') {
+      rows.push([t('position'), `(${fmt(g[0])}, ${fmt(g[1])}, ${fmt(g[2])})`]);
+      rows.push(['Height', fmt(g[3])]);
+      rows.push(['Rotation', `${fmt((g[4] || 0) * 180 / Math.PI)}°`]);
+      if (e.text) rows.push(['Text', e.text]);
     }
 
     propsGrid.innerHTML = '';
@@ -1413,7 +1459,7 @@ internal static class DwgCadHtmlViewer
       const e = entities[i];
       if (!isEntityVisible(e)) continue;
       if (activeType !== 'ALL' && e.type !== activeType) continue;
-      if (q && !e.type.toLowerCase().includes(q) && !e.handle.toLowerCase().includes(q) && !(e.layer || '').toLowerCase().includes(q)) continue;
+      if (q && !e.type.toLowerCase().includes(q) && !e.handle.toLowerCase().includes(q) && !(e.layer || '').toLowerCase().includes(q) && !(e.text || '').toLowerCase().includes(q)) continue;
       const row = document.createElement('div');
       row.className = 'entity-row' + (i === selectedIndex ? ' selected' : '');
       const swatch = document.createElement('span');
