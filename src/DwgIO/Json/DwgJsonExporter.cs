@@ -329,6 +329,64 @@ public static partial class DwgJsonExporter
                 }
             }
 
+            if (entity.Attrib is { } attrib)
+            {
+                writer.WriteStartObject("attrib");
+                writer.WriteString("tag", attrib.Tag);
+                if (!string.IsNullOrEmpty(attrib.Prompt))
+                {
+                    writer.WriteString("prompt", attrib.Prompt);
+                }
+
+                writer.WriteNumber("flags", attrib.Flags);
+                writer.WriteEndObject();
+            }
+
+            if (entity.Dimension is { } dim)
+            {
+                writer.WriteStartObject("dimension");
+                if (!string.IsNullOrEmpty(dim.UserText))
+                {
+                    writer.WriteString("userText", dim.UserText);
+                }
+
+                writer.WriteNumber("actualMeasurement", double.IsFinite(dim.ActualMeasurement) ? Math.Round(dim.ActualMeasurement, 6) : 0);
+                writer.WriteStartArray("textMidPoint");
+                WriteFiniteNumber(writer, dim.TextMidPoint.X);
+                WriteFiniteNumber(writer, dim.TextMidPoint.Y);
+                writer.WriteEndArray();
+                writer.WriteStartArray("definitionPoint");
+                WriteFiniteNumber(writer, dim.DefinitionPoint.X);
+                WriteFiniteNumber(writer, dim.DefinitionPoint.Y);
+                WriteFiniteNumber(writer, dim.DefinitionPoint.Z);
+                writer.WriteEndArray();
+                writer.WriteNumber("flags", dim.Flags);
+                writer.WriteEndObject();
+            }
+
+            if (entity.Hatch is { } hatch)
+            {
+                writer.WriteStartObject("hatch");
+                writer.WriteString("patternName", hatch.PatternName);
+                writer.WriteBoolean("isSolidFill", hatch.IsSolidFill);
+                writer.WriteBoolean("isAssociative", hatch.IsAssociative);
+                writer.WriteNumber("elevation", double.IsFinite(hatch.Elevation) ? Math.Round(hatch.Elevation, 6) : 0);
+                writer.WriteNumber("loopCount", hatch.Loops.Count);
+                writer.WriteEndObject();
+            }
+
+            static void WriteFiniteNumber(Utf8JsonWriter w, double value)
+            {
+                if (double.IsFinite(value))
+                {
+                    w.WriteNumberValue(Math.Round(value, 6));
+                }
+                else
+                {
+                    w.WriteNullValue();
+                }
+            }
+
             writer.WriteEndObject();
         }
 

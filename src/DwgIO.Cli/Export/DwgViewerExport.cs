@@ -99,9 +99,6 @@ public static class DwgViewerExport
 
     private static bool IsFlat2DScene(SceneDocument scene)
     {
-        if (scene.Geometries.Any(g => g.Topology == SceneTopology.Triangles))
-            return false;
-
         double minZ = double.PositiveInfinity, maxZ = double.NegativeInfinity;
         foreach (var geom in scene.Geometries)
         {

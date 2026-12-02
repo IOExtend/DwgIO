@@ -330,6 +330,14 @@ public static class DwgSceneReader
                         continue;
                     }
 
+                    if (entity.Kind == DwgEntityKind.Dimension && entity.BlockHeaderHandle is ulong dimBlockHandle && index.Blocks.ContainsKey(dimBlockHandle))
+                    {
+                        (int nextAci, uint? nextRgb) = ResolveByBlock(entity, byBlockAci, byBlockRgb);
+                        FlattenBlock(index, dimBlockHandle, transform, scaleToMetres, nextAci, nextRgb,
+                            sheetKey, recordForViewports, depth + 1, visitedBlocks, elementIds);
+                        continue;
+                    }
+
                     EmitEntity(index.Document, entity, transform, scaleToMetres, byBlockAci, byBlockRgb, sheetKey, recordForViewports, elementIds);
                 }
             }
@@ -437,12 +445,25 @@ public static class DwgSceneReader
             bool recordForViewports,
             List<long> elementIds)
         {
-            if (entity.TypeCode is 0x04 or 0x05 or 0x06 or 0x0A or 0x0B or 0x22)
+            if (entity.Kind is DwgEntityKind.Block or DwgEntityKind.EndBlk or DwgEntityKind.SeqEnd or DwgEntityKind.Viewport
+                || entity.TypeCode is 0x04 or 0x05 or 0x06 or 0x0A or 0x0B or 0x22)
             {
                 return;
             }
 
-            if (entity.Kind is DwgEntityKind.Text or DwgEntityKind.MText && entity.Geometry is { Length: >= 5 } tg)
+            if (entity.Kind is DwgEntityKind.Attrib or DwgEntityKind.AttDef)
+            {
+                bool isVisible = entity.Kind == DwgEntityKind.Attrib
+                    ? entity.Attrib?.IsInvisible != true
+                    : entity.Attrib is { IsConstant: true, IsInvisible: false };
+                if (!isVisible)
+                {
+                    return;
+                }
+            }
+
+            if (entity.Kind is DwgEntityKind.Text or DwgEntityKind.MText or DwgEntityKind.Attrib or DwgEntityKind.AttDef
+                && entity.Geometry is { Length: >= 5 } tg)
             {
                 string? plain = entity.PlainText;
                 if (string.IsNullOrWhiteSpace(plain))
@@ -503,9 +524,20 @@ public static class DwgSceneReader
                 DwgEntityKind.Polyline when entity.Geometry is { Length: >= 8 } g =>
                     BuildPolyline(g, transform, scale),
                 DwgEntityKind.Polyline3d when entity.Geometry is { Length: >= 7 } g =>
-                    BuildPolyline3d(g, transform, scale),
+                    BuildVertexStrip(g, transform, scale, allowClosed: true),
                 DwgEntityKind.Spline when entity.Geometry is { Length: >= 7 } g =>
-                    BuildSpline(g, transform, scale),
+                    BuildVertexStrip(g, transform, scale, allowClosed: true),
+                DwgEntityKind.Leader when entity.Geometry is { Length: >= 7 } g =>
+                    BuildVertexStrip(g, transform, scale, allowClosed: false),
+                DwgEntityKind.Hatch when entity.Hatch is { Loops.Count: > 0 } h =>
+                    BuildHatchOutline(h, transform, scale),
+                DwgEntityKind.Dimension when entity.Dimension is { XLine1Point: { } x1, XLine2Point: { } x2 } =>
+                    (SceneTopology.Lines,
+                     [
+                         transform.Apply(new Vector3d(x1.X, x1.Y, x1.Z)) * scale,
+                         transform.Apply(new Vector3d(x2.X, x2.Y, x2.Z)) * scale,
+                     ],
+                     Array.Empty<int>()),
                 DwgEntityKind.Ellipse when entity.Geometry is { Length: 12 } g =>
                     BuildEllipse(g, transform, scale),
                 DwgEntityKind.Solid when entity.Geometry is { Length: 12 } g =>
@@ -562,6 +594,28 @@ public static class DwgSceneReader
                     var a = idx.Count > 0 ? verts[idx[k]] : verts[k];
                     var b = idx.Count > 0 ? verts[idx[k + 1]] : verts[k + 1];
                     _modelSegments.Add((a, b, instanceColor, entity.LayerName, entity));
+                }
+            }
+
+            if (entity.Kind == DwgEntityKind.Hatch && entity.Hatch is { IsSolidFill: true, Loops.Count: > 0 } solidHatch)
+            {
+                if (BuildHatchSolidFill(solidHatch, transform, scale) is { } fill && fill.vertices.All(IsFinite))
+                {
+                    _geometryId++;
+                    var fillGeom = new SceneGeometry
+                    {
+                        Id = _geometryId,
+                        Topology = fill.topology,
+                        Vertices = fill.vertices,
+                        Indices = fill.indices,
+                    };
+                    Scene.Geometries.Add(fillGeom);
+                    Scene.Instances.Add(new SceneInstance
+                    {
+                        ElementId = element.Id,
+                        GeometryId = fillGeom.Id,
+                        Color = instanceColor,
+                    });
                 }
             }
         }
@@ -851,7 +905,7 @@ public static class DwgSceneReader
             return Math.Clamp((int)Math.Round(g[6]), 1, 9);
         }
 
-        if (entity.Kind == DwgEntityKind.Text && g.Length >= 9)
+        if (entity.Kind is DwgEntityKind.Text or DwgEntityKind.Attrib or DwgEntityKind.AttDef && g.Length >= 9)
         {
             int h = (int)Math.Round(g[7]); // 0=L,1=C,2=R
             int v = (int)Math.Round(g[8]); // 0=Base,1=B,2=M,3=T
@@ -972,12 +1026,13 @@ public static class DwgSceneReader
         return vertices.Count >= 2 ? (SceneTopology.Lines, vertices.ToArray(), indices) : null;
     }
 
-    private static (SceneTopology, Vector3d[], IReadOnlyList<int>)? BuildPolyline3d(double[] g, Affine3d t, double scale)
+    private static (SceneTopology, Vector3d[], IReadOnlyList<int>)? BuildVertexStrip(
+        double[] g, Affine3d t, double scale, bool allowClosed)
     {
         int count = (g.Length - 1) / 3;
         if (count < 2) return null;
 
-        bool closed = g[0] != 0.0;
+        bool closed = allowClosed && g[0] != 0.0;
         var vertices = new Vector3d[count];
         for (int i = 0; i < count; i++)
         {
@@ -987,19 +1042,170 @@ public static class DwgSceneReader
         return (SceneTopology.Lines, vertices, SharedIndices(count, closed));
     }
 
-    private static (SceneTopology, Vector3d[], IReadOnlyList<int>)? BuildSpline(double[] g, Affine3d t, double scale)
+    private static Vector3d LiftHatchPoint(DwgPoint2D pt, double elevation, Vector3d ax, Vector3d ay, Vector3d az, Affine3d t, double scale)
     {
-        int count = (g.Length - 1) / 3;
-        if (count < 2) return null;
+        var wcs = ax * pt.X + ay * pt.Y + az * elevation;
+        return t.Apply(wcs) * scale;
+    }
 
-        bool closed = g[0] != 0.0;
-        var vertices = new Vector3d[count];
-        for (int i = 0; i < count; i++)
+    private static (SceneTopology, Vector3d[], IReadOnlyList<int>)? BuildHatchOutline(DwgHatchData hatch, Affine3d t, double scale)
+    {
+        var (ax, ay, az) = ArbitraryAxisBasis(new Vector3d(hatch.Extrusion.X, hatch.Extrusion.Y, hatch.Extrusion.Z), 0);
+        var vertices = new List<Vector3d>();
+        var indices = new List<int>();
+        foreach (var loop in hatch.Loops)
         {
-            vertices[i] = t.Apply(new Vector3d(g[1 + i * 3], g[1 + i * 3 + 1], g[1 + i * 3 + 2])) * scale;
+            if (loop.Points.Count < 2) continue;
+
+            int first = vertices.Count;
+            foreach (var p in loop.Points)
+            {
+                vertices.Add(LiftHatchPoint(p, hatch.Elevation, ax, ay, az, t, scale));
+            }
+
+            int segs = loop.IsClosed ? loop.Points.Count : loop.Points.Count - 1;
+            for (int i = 0; i < segs; i++)
+            {
+                indices.Add(first + i);
+                indices.Add(first + ((i + 1) % loop.Points.Count));
+            }
         }
 
-        return (SceneTopology.Lines, vertices, SharedIndices(count, closed));
+        return indices.Count >= 2 ? (SceneTopology.Lines, vertices.ToArray(), indices) : null;
+    }
+
+    private static (SceneTopology topology, Vector3d[] vertices, IReadOnlyList<int> indices)? BuildHatchSolidFill(
+        DwgHatchData hatch, Affine3d t, double scale)
+    {
+        // Triangulate simple outer/default boundary loops cleanly via 2D ear-clipping.
+        var (ax, ay, az) = ArbitraryAxisBasis(new Vector3d(hatch.Extrusion.X, hatch.Extrusion.Y, hatch.Extrusion.Z), 0);
+        var vertices = new List<Vector3d>();
+        var indices = new List<int>();
+
+        var worldNormal = t.ApplyVector(az);
+        double normalLen = worldNormal.Length;
+        var offset = (normalLen > 1e-12 ? worldNormal / normalLen : Vector3d.UnitZ) * 0.0005;
+
+        foreach (var loop in hatch.Loops)
+        {
+            if (loop.Points.Count < 3) continue;
+            var poly = CleanPolygon2D(loop.Points);
+            if (poly.Count < 3) continue;
+
+            var tris = EarClip2D(poly);
+            if (tris.Count < 3) continue;
+
+            int baseIdx = vertices.Count;
+            foreach (var p in poly)
+            {
+                // Offset solid fill slightly behind coplanar CAD linework/furniture to prevent WebGL depth-fighting.
+                vertices.Add(LiftHatchPoint(p, hatch.Elevation, ax, ay, az, t, scale) - offset);
+            }
+
+            foreach (int ti in tris)
+            {
+                indices.Add(baseIdx + ti);
+            }
+        }
+
+        return indices.Count >= 3 ? (SceneTopology.Triangles, vertices.ToArray(), indices) : null;
+    }
+
+    private static List<DwgPoint2D> CleanPolygon2D(IReadOnlyList<DwgPoint2D> pts)
+    {
+        var result = new List<DwgPoint2D>(pts.Count);
+        foreach (var p in pts)
+        {
+            if (result.Count == 0 || Math.Abs(result[^1].X - p.X) > 1e-9 || Math.Abs(result[^1].Y - p.Y) > 1e-9)
+            {
+                result.Add(p);
+            }
+        }
+
+        if (result.Count > 1 && Math.Abs(result[^1].X - result[0].X) <= 1e-9 && Math.Abs(result[^1].Y - result[0].Y) <= 1e-9)
+        {
+            result.RemoveAt(result.Count - 1);
+        }
+
+        return result;
+    }
+
+    private static List<int> EarClip2D(List<DwgPoint2D> poly)
+    {
+        int n = poly.Count;
+        var indices = new List<int>((n - 2) * 3);
+        if (n < 3) return indices;
+
+        double area2 = 0;
+        for (int i = 0; i < n; i++)
+        {
+            var a = poly[i];
+            var b = poly[(i + 1) % n];
+            area2 += a.X * b.Y - b.X * a.Y;
+        }
+
+        if (Math.Abs(area2) <= 1e-12) return indices;
+
+        var rem = new List<int>(n);
+        if (area2 > 0)
+        {
+            for (int i = 0; i < n; i++) rem.Add(i);
+        }
+        else
+        {
+            for (int i = n - 1; i >= 0; i--) rem.Add(i);
+        }
+
+        int guard = rem.Count * rem.Count + 4;
+        while (rem.Count > 2 && guard-- > 0)
+        {
+            bool clipped = false;
+            for (int i = 0; i < rem.Count; i++)
+            {
+                int prev = rem[(i - 1 + rem.Count) % rem.Count];
+                int curr = rem[i];
+                int next = rem[(i + 1) % rem.Count];
+                var a = poly[prev];
+                var b = poly[curr];
+                var c = poly[next];
+
+                double cross = (b.X - a.X) * (c.Y - a.Y) - (b.Y - a.Y) * (c.X - a.X);
+                if (cross <= 1e-12) continue;
+
+                bool containsOther = false;
+                for (int j = 0; j < rem.Count; j++)
+                {
+                    int vi = rem[j];
+                    if (vi == prev || vi == curr || vi == next) continue;
+                    if (PointInTriangle(poly[vi], a, b, c))
+                    {
+                        containsOther = true;
+                        break;
+                    }
+                }
+
+                if (containsOther) continue;
+
+                indices.Add(prev);
+                indices.Add(curr);
+                indices.Add(next);
+                rem.RemoveAt(i);
+                clipped = true;
+                break;
+            }
+
+            if (!clipped) break;
+        }
+
+        return indices;
+    }
+
+    private static bool PointInTriangle(DwgPoint2D p, DwgPoint2D a, DwgPoint2D b, DwgPoint2D c)
+    {
+        double c1 = (b.X - a.X) * (p.Y - a.Y) - (b.Y - a.Y) * (p.X - a.X);
+        double c2 = (c.X - b.X) * (p.Y - b.Y) - (c.Y - b.Y) * (p.X - b.X);
+        double c3 = (a.X - c.X) * (p.Y - c.Y) - (a.Y - c.Y) * (p.X - c.X);
+        return c1 >= -1e-12 && c2 >= -1e-12 && c3 >= -1e-12;
     }
 
     private static void AppendBulgeSegments(
