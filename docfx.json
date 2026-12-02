@@ -3,6 +3,7 @@
     {
       "src": [
         { "src": "src/DwgIO", "files": ["DwgIO.csproj"] },
+        { "src": "src/DwgIO.Scene.Adapter", "files": ["DwgIO.Scene.Adapter.csproj"] },
         { "src": "src/DwgIO.Scene", "files": ["DwgIO.Scene.csproj"] }
       ],
       "dest": "docs/api",
