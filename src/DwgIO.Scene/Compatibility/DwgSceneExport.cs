@@ -1,11 +1,10 @@
 using System.Security.Cryptography;
 using System.Text;
 using DwgIO.Output;
-using DwgIO.Scene;
 using IOScene;
 using IOScene.Formats;
 
-namespace DwgIO.Export;
+namespace DwgIO.Scene;
 
 /// <summary>
 /// Exports a drawing to the mesh exchange formats written by <see cref="IOScene.Formats"/>: Wavefront OBJ

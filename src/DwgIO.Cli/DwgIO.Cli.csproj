@@ -16,7 +16,6 @@
   </ItemGroup>
 
   <ItemGroup>
-    <PackageReference Include="IOScene.Formats" />
     <PackageReference Include="IOViewer" />
     <Compile Include="..\Shared\AtomicOutput.cs;..\Shared\ArcAngles.cs;..\Shared\DwgAciPalette.cs"
              Link="Shared\%(Filename)%(Extension)" />

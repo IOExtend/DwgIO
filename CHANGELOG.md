@@ -14,14 +14,12 @@ API between minor releases.
 - `DwgDocument`: `SourcePath`, `OpenAsync` (path and stream overloads), `ReleaseSectionBuffers()`, `SaveJson` and `ToJson`.
 - `DwgExitCodes` public constants matching the CLI exit codes.
 - `DwgSceneReader.Read(Stream, ...)` and `DwgSceneOptions.ReadProgress`.
-- AutoCAD-style 2D HTML viewer (`DwgViewerMode.Cad2D`, default for `.html` exports): crisp top-down vector canvas,
+- AutoCAD-style 2D HTML viewer (`--mode 2d`): top-down vector canvas,
   Black / Slate / Light themes (`--bg`), adaptive ACI colour 7, grid, UCS icon, crosshair, coordinate readout,
-  entity search/filter and properties palette; `--mode 3d` retains the IOViewer WebGL 3D export.
+  entity search/filter and properties palette. HTML defaults to the IOViewer WebGL 3D export.
 - `--unit` support on direct `.obj`, `.glb` and `.html` CLI exports, and input/output collision checks across CLI commands.
 
-### Changed (breaking)
-- Unified `DwgIO.Scene` as the pure `IOScene` adapter (matching `RvtIO.Scene` and `NwcIO.Scene`), removing `DwgIO.Scene.Adapter`.
-- Moved `DwgSceneExport`, `DwgSvgExporter`, `DwgSvgOptions` and `DwgViewerExport` into `DwgIO.Cli` (`DwgIO.Export` namespace) so `DwgIO.Scene` has no dependency on `IOViewer` or `IOScene.Formats`.
+### Changed
 - Updated package dependencies to `IOScene` `[0.1.2, 0.2.0-0.0)`, `IOScene.Formats` `0.1.0-preview.2` and `IOViewer` `0.4.2`.
 
 ## [0.5.0] - 2026-11-20

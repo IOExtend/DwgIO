@@ -159,7 +159,7 @@ public class CoreStandardTests : IDisposable
     }
 
     [Fact]
-    public void Cli_HtmlMode2dDefaultAnd3dOption()
+    public void Cli_HtmlDefaultsTo3dAndAccepts2d()
     {
         string fixture = TestFiles.PublicDrawing("primitives-ac1032.dwg");
         string html2d = Path.Combine(_directory, "cad.html");
@@ -167,14 +167,14 @@ public class CoreStandardTests : IDisposable
 
         using var o1 = new StringWriter();
         using var e1 = new StringWriter();
-        Assert.Equal(DwgExitCodes.Ok, Program.Run([fixture, html2d, "--bg", "slate"], o1, e1));
+        Assert.Equal(DwgExitCodes.Ok, Program.Run([fixture, html2d, "--mode", "2d", "--bg", "slate"], o1, e1));
         string cadContent = File.ReadAllText(html2d);
         Assert.Contains("id=\"dwgio-cad-data\"", cadContent, StringComparison.Ordinal);
         Assert.Contains("data-theme=\"slate\"", cadContent, StringComparison.Ordinal);
 
         using var o2 = new StringWriter();
         using var e2 = new StringWriter();
-        Assert.Equal(DwgExitCodes.Ok, Program.Run([fixture, html3d, "--mode", "3d"], o2, e2));
+        Assert.Equal(DwgExitCodes.Ok, Program.Run([fixture, html3d], o2, e2));
         Assert.Contains("id=\"ioviewer-meta\"", File.ReadAllText(html3d), StringComparison.Ordinal);
 
         using var o3 = new StringWriter();
