@@ -116,6 +116,7 @@ public static class DwgSceneExport
         return new DwgSceneOptions
         {
             LengthUnit = options?.LengthUnit ?? "m",
+            UseDrawingUnits = options?.UseDrawingUnits ?? false,
             ModelKey = Path.GetFileName(path),
             ReadProgress = options?.ReadProgress,
         };

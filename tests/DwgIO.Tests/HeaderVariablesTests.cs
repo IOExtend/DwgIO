@@ -135,6 +135,29 @@ public class HeaderVariablesTests
     }
 
     [Fact]
+    public void Cli_ObjUsesMetresByDefaultAndHeaderUnitsOnRequest()
+    {
+        var seed = DwgDocument.Open(TestFiles.PublicDrawing("primitives-ac1032.dwg"));
+        var document = new DwgDocument(
+            "synthetic.dwg", seed.FileHeader, seed.Entities,
+            headerVariables: new DwgHeaderVariables { InsUnits = DwgInsUnits.Millimeters });
+        string directory = Directory.CreateTempSubdirectory("dwgio-units-").FullName;
+        try
+        {
+            string defaultPath = Path.Combine(directory, "default.obj");
+            string autoPath = Path.Combine(directory, "auto.obj");
+            Assert.Equal(DwgExitCodes.Ok, Program.ExportDocument(document, defaultPath, TextWriter.Null, TextWriter.Null));
+            Assert.Equal(DwgExitCodes.Ok, Program.ExportDocument(document, autoPath, TextWriter.Null, TextWriter.Null, unit: "auto"));
+            Assert.Contains("v 1 2 3", File.ReadLines(defaultPath));
+            Assert.Contains("v 0.001 0.002 0.003", File.ReadLines(autoPath));
+        }
+        finally
+        {
+            Directory.Delete(directory, recursive: true);
+        }
+    }
+
+    [Fact]
     public void SyntheticR2004Header_DecodesInlineStringsAndVariables()
     {
         byte[] section = BuildSyntheticR2004Header(
