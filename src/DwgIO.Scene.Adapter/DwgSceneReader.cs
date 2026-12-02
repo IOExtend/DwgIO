@@ -21,6 +21,7 @@ public static class DwgSceneReader
     private const double ArcRadiansPerSegment = 5.0 * Math.PI / 180.0;
     private const int MinArcSegments = 8;
     private const int MaxInsertDepth = 16;
+    private const double HatchFillOffset = 0.0005;
 
     /// <summary>Reads the drawing at <paramref name="path"/> with <see cref="DwgDocument.Open(string, DwgReaderOptions?)"/> and converts it.</summary>
     public static DwgSceneResult Read(string path, DwgSceneOptions? options = null)
@@ -129,8 +130,9 @@ public static class DwgSceneReader
         private readonly double _rootScale;
         private readonly Dictionary<string, DwgDocument> _xrefCache = new(StringComparer.OrdinalIgnoreCase);
         private readonly HashSet<string> _activeXrefPaths = new(StringComparer.OrdinalIgnoreCase);
-        private readonly List<(Vector3d A, Vector3d B, RgbaColor? Color, string? Layer, DwgEntity Source)> _modelSegments = [];
-        private readonly List<(DwgSceneAnnotation Ann, Vector3d WorldPos, double WorldHeight)> _modelAnnotations = [];
+        private readonly List<(Vector3d A, Vector3d B, RgbaColor? Color, string? Layer)> _modelSegments = [];
+        private readonly List<(SceneGeometry Geometry, RgbaColor? Color, string? Layer)> _modelHatchFills = [];
+        private readonly List<DwgSceneAnnotation> _modelAnnotations = [];
 
         public SceneDocument Scene { get; }
         public List<SceneDiagnostic> Diagnostics { get; } = [];
@@ -332,13 +334,20 @@ public static class DwgSceneReader
 
                     if (entity.Kind == DwgEntityKind.Dimension && entity.BlockHeaderHandle is ulong dimBlockHandle && index.Blocks.ContainsKey(dimBlockHandle))
                     {
+                        int geometryBefore = ElementsWithGeometry;
+                        int annotationsBefore = Annotations.Count;
                         (int nextAci, uint? nextRgb) = ResolveByBlock(entity, byBlockAci, byBlockRgb);
                         FlattenBlock(index, dimBlockHandle, transform, scaleToMetres, nextAci, nextRgb,
                             sheetKey, recordForViewports, depth + 1, visitedBlocks, elementIds);
-                        continue;
+                        if (ElementsWithGeometry != geometryBefore || Annotations.Count != annotationsBefore)
+                        {
+                            continue;
+                        }
                     }
 
-                    EmitEntity(index.Document, entity, transform, scaleToMetres, byBlockAci, byBlockRgb, sheetKey, recordForViewports, elementIds);
+                    var owner = FindOwningInsert(entity, index.EntitiesByHandle);
+                    var (aci, rgb) = owner is null ? (byBlockAci, byBlockRgb) : ResolveByBlock(owner, byBlockAci, byBlockRgb);
+                    EmitEntity(index.Document, entity, transform, scaleToMetres, aci, rgb, sheetKey, recordForViewports, elementIds);
                 }
             }
             finally
@@ -490,11 +499,7 @@ public static class DwgSceneReader
                 elementIds.Add(el.Id);
 
                 var ann = new DwgSceneAnnotation(plain, pos, textHeight, rot, width, att, col, el.Id, sheetKey);
-                Annotations.Add(ann);
-                if (recordForViewports)
-                {
-                    _modelAnnotations.Add((ann, pos, textHeight));
-                }
+                AddAnnotation(ann, recordForViewports);
 
                 return;
             }
@@ -509,6 +514,15 @@ public static class DwgSceneReader
             {
                 _nonFiniteCount++;
                 return;
+            }
+
+            var instanceColor = ColourOf(entity, byBlockAci, byBlockRgb);
+            var dimensionLabel = entity.Dimension is { } dimension
+                ? DimensionLabel(ownerDoc, entity, dimension, element.Id, sheetKey, transform, scale, instanceColor)
+                : null;
+            if (dimensionLabel is not null)
+            {
+                AddAnnotation(dimensionLabel, recordForViewports);
             }
 
             (SceneTopology topology, Vector3d[] vertices, IReadOnlyList<int> indices)? built = entity.Kind switch
@@ -549,7 +563,7 @@ public static class DwgSceneReader
 
             if (built is null)
             {
-                if (entity.Kind == DwgEntityKind.Unknown || entity.Geometry is null)
+                if (dimensionLabel is null && (entity.Kind == DwgEntityKind.Unknown || entity.Geometry is null))
                 {
                     if (!isStructured || entity.Kind != DwgEntityKind.Insert)
                     {
@@ -576,7 +590,6 @@ public static class DwgSceneReader
                 Indices = built.Value.indices,
             };
             Scene.Geometries.Add(geometry);
-            var instanceColor = ColourOf(entity, byBlockAci, byBlockRgb);
             Scene.Instances.Add(new SceneInstance
             {
                 ElementId = element.Id,
@@ -593,7 +606,7 @@ public static class DwgSceneReader
                 {
                     var a = idx.Count > 0 ? verts[idx[k]] : verts[k];
                     var b = idx.Count > 0 ? verts[idx[k + 1]] : verts[k + 1];
-                    _modelSegments.Add((a, b, instanceColor, entity.LayerName, entity));
+                    _modelSegments.Add((a, b, instanceColor, entity.LayerName));
                 }
             }
 
@@ -616,6 +629,10 @@ public static class DwgSceneReader
                         GeometryId = fillGeom.Id,
                         Color = instanceColor,
                     });
+                    if (recordForViewports)
+                    {
+                        _modelHatchFills.Add((fillGeom, instanceColor, entity.LayerName));
+                    }
                 }
             }
         }
@@ -644,8 +661,19 @@ public static class DwgSceneReader
                 return new Vector3d(px, py, centerPaper.Z);
             }
 
-            // Batch clipped viewport linework per (layer, color) to keep sheets lean and responsive.
-            var batches = new Dictionary<(string Layer, RgbaColor? Color), List<Vector3d>>();
+            var batches = new Dictionary<(string Layer, RgbaColor? Color, SceneTopology Topology), List<Vector3d>>();
+            List<Vector3d> GetBatch(string? layer, RgbaColor? color, SceneTopology topology)
+            {
+                var key = (layer ?? "0", color, topology);
+                if (!batches.TryGetValue(key, out var list))
+                {
+                    list = [];
+                    batches[key] = list;
+                }
+
+                return list;
+            }
+
             foreach (var seg in _modelSegments)
             {
                 var p0 = Project(seg.A);
@@ -655,19 +683,39 @@ public static class DwgSceneReader
                     continue;
                 }
 
-                string layer = seg.Layer ?? "0";
-                var key = (layer, seg.Color);
-                if (!batches.TryGetValue(key, out var list))
-                {
-                    list = [];
-                    batches[key] = list;
-                }
-
+                var list = GetBatch(seg.Layer, seg.Color, SceneTopology.Lines);
                 list.Add(p0);
                 list.Add(p1);
             }
 
-            foreach (var ((layer, color), verts) in batches)
+            Span<Vector3d> polygon = stackalloc Vector3d[7];
+            var fillOffset = Vector3d.UnitZ * HatchFillOffset;
+            foreach (var (fill, color, layer) in _modelHatchFills)
+            {
+                List<Vector3d>? list = null;
+                for (int i = 0; i < fill.Indices.Count; i += 3)
+                {
+                    polygon[0] = Project(fill.Vertices[fill.Indices[i]]) - fillOffset;
+                    polygon[1] = Project(fill.Vertices[fill.Indices[i + 1]]) - fillOffset;
+                    polygon[2] = Project(fill.Vertices[fill.Indices[i + 2]]) - fillOffset;
+                    int count = ClipTriangleToViewport(polygon, minX, minY, maxX, maxY);
+                    for (int j = 1; j + 1 < count; j++)
+                    {
+                        var a = polygon[0];
+                        var b = polygon[j];
+                        var c = polygon[j + 1];
+                        double area = (b.X - a.X) * (c.Y - a.Y) - (b.Y - a.Y) * (c.X - a.X);
+                        if (area == 0 || !double.IsFinite(area)) continue;
+
+                        list ??= GetBatch(layer, color, SceneTopology.Triangles);
+                        list.Add(a);
+                        list.Add(area > 0 ? b : c);
+                        list.Add(area > 0 ? c : b);
+                    }
+                }
+            }
+
+            foreach (var ((layer, color, topology), verts) in batches)
             {
                 if (verts.Count < 2)
                 {
@@ -692,22 +740,23 @@ public static class DwgSceneReader
                 var geom = new SceneGeometry
                 {
                     Id = _geometryId,
-                    Topology = SceneTopology.Lines,
+                    Topology = topology,
                     Vertices = verts.ToArray(),
+                    Indices = topology == SceneTopology.Triangles ? Enumerable.Range(0, verts.Count).ToArray() : [],
                 };
                 Scene.Geometries.Add(geom);
                 Scene.Instances.Add(new SceneInstance { ElementId = el.Id, GeometryId = geom.Id, Color = color });
             }
 
-            foreach (var (ann, worldPos, worldHeight) in _modelAnnotations)
+            foreach (var ann in _modelAnnotations)
             {
-                var p = Project(worldPos);
+                var p = Project(ann.Position);
                 if (p.X < minX || p.X > maxX || p.Y < minY || p.Y > maxY)
                 {
                     continue;
                 }
 
-                double h = worldHeight * vpScale;
+                double h = ann.Height * vpScale;
                 if (h <= 0 || !double.IsFinite(h))
                 {
                     continue;
@@ -722,6 +771,15 @@ public static class DwgSceneReader
                     ElementId = null,
                     SheetKey = sheetKey,
                 });
+            }
+        }
+
+        private void AddAnnotation(DwgSceneAnnotation annotation, bool recordForViewports)
+        {
+            Annotations.Add(annotation);
+            if (recordForViewports)
+            {
+                _modelAnnotations.Add(annotation);
             }
         }
 
@@ -768,6 +826,7 @@ public static class DwgSceneReader
         DwgDocument Document,
         ulong? ModelBlockHandle,
         Dictionary<ulong, DwgBlockInfo> Blocks,
+        Dictionary<ulong, DwgEntity> EntitiesByHandle,
         Dictionary<ulong, List<DwgEntity>> EntitiesByBlock,
         List<(DwgLayoutInfo Layout, ulong BlockHandle, List<DwgViewportData> Viewports)> PaperLayouts);
 
@@ -797,6 +856,11 @@ public static class DwgSceneReader
         }
 
         var entityByHandle = new Dictionary<ulong, DwgEntity>(doc.Entities.Count);
+        foreach (var entity in doc.Entities)
+        {
+            entityByHandle.TryAdd(entity.Handle, entity);
+        }
+
         var byBlock = new Dictionary<ulong, List<DwgEntity>>();
         void AddToBlock(ulong blkHandle, DwgEntity e)
         {
@@ -811,20 +875,21 @@ public static class DwgSceneReader
 
         foreach (var e in doc.Entities)
         {
-            entityByHandle.TryAdd(e.Handle, e);
-            if (e.IsModelSpace && modelHandle is ulong mh)
+            // ATTRIB coordinates are already in the insertion's containing space.
+            var placement = FindOwningInsert(e, entityByHandle) ?? e;
+            if (placement.IsModelSpace && modelHandle is ulong mh)
             {
                 AddToBlock(mh, e);
             }
-            else if (e.OwnerHandle is ulong oh && blocks.ContainsKey(oh))
+            else if (placement.OwnerHandle is ulong oh && blocks.ContainsKey(oh))
             {
                 AddToBlock(oh, e);
             }
-            else if (entityOwnerFromBlock.TryGetValue(e.Handle, out ulong bh))
+            else if (entityOwnerFromBlock.TryGetValue(placement.Handle, out ulong bh))
             {
                 AddToBlock(bh, e);
             }
-            else if (!e.IsModelSpace && defaultPaperHandle is ulong ph)
+            else if (!placement.IsModelSpace && defaultPaperHandle is ulong ph)
             {
                 AddToBlock(ph, e);
             }
@@ -856,7 +921,50 @@ public static class DwgSceneReader
             }
         }
 
-        return new DocIndex(doc, modelHandle, blocks, byBlock, paperLayouts);
+        return new DocIndex(doc, modelHandle, blocks, entityByHandle, byBlock, paperLayouts);
+    }
+
+    private static DwgEntity? FindOwningInsert(DwgEntity entity, Dictionary<ulong, DwgEntity> entities) =>
+        entity.Kind == DwgEntityKind.Attrib && entity.OwnerHandle is ulong handle
+            && entities.TryGetValue(handle, out var owner) && owner.Kind == DwgEntityKind.Insert
+                ? owner : null;
+
+    private static DwgSceneAnnotation? DimensionLabel(DwgDocument doc, DwgEntity entity, DwgDimensionData dim,
+        long elementId, string? sheetKey, Affine3d transform, double scale, RgbaColor? color)
+    {
+        string text = entity.PlainText ?? dim.UserText;
+        if (text.Length > 0 && string.IsNullOrWhiteSpace(text))
+        {
+            return null;
+        }
+
+        if (text.Length == 0 || text.Contains("<>", StringComparison.Ordinal))
+        {
+            if (!double.IsFinite(dim.ActualMeasurement))
+            {
+                return null;
+            }
+
+            bool angular = entity.TypeCode is 0x17 or 0x18;
+            double value = angular ? double.RadiansToDegrees(dim.ActualMeasurement) : dim.ActualMeasurement;
+            string measurement = value.ToString("G", CultureInfo.InvariantCulture) + (angular ? "°" : "");
+            text = text.Length == 0 ? measurement : text.Replace("<>", measurement, StringComparison.Ordinal);
+        }
+
+        var (x, y, z) = ArbitraryAxisBasis(new Vector3d(dim.Extrusion.X, dim.Extrusion.Y, dim.Extrusion.Z), 0);
+        var pos = transform.Apply(x * dim.TextMidPoint.X + y * dim.TextMidPoint.Y + z * dim.Elevation) * scale;
+        double textHeight = doc.HeaderVariables?.TextSize ?? 0;
+        if (!double.IsFinite(textHeight) || textHeight <= 0)
+        {
+            textHeight = 2.5;
+        }
+
+        textHeight *= scale * transform.UniformScaleXY;
+        var baseline = transform.ApplyVector(x);
+        double rotation = Math.Atan2(baseline.Y, baseline.X);
+        return IsFinite(pos) && double.IsFinite(textHeight) && textHeight > 0 && double.IsFinite(rotation)
+            ? new DwgSceneAnnotation(text, pos, textHeight, rotation, 0, 5, color, elementId, sheetKey)
+            : null;
     }
 
     private static (int Aci, uint? Rgb) ResolveByBlock(DwgEntity insert, int parentAci, uint? parentRgb)
@@ -956,6 +1064,51 @@ public static class DwgSceneReader
         a = na;
         b = nb;
         return true;
+    }
+
+    private static int ClipTriangleToViewport(Span<Vector3d> polygon, double minX, double minY, double maxX, double maxY)
+    {
+        // A triangle clipped by a rectangle has at most seven vertices.
+        Span<Vector3d> scratch = stackalloc Vector3d[7];
+        int count = ClipPolygonEdge(polygon[..3], scratch, xAxis: true, minX, keepGreater: true);
+        count = ClipPolygonEdge(scratch[..count], polygon, xAxis: true, maxX, keepGreater: false);
+        count = ClipPolygonEdge(polygon[..count], scratch, xAxis: false, minY, keepGreater: true);
+        return ClipPolygonEdge(scratch[..count], polygon, xAxis: false, maxY, keepGreater: false);
+    }
+
+    private static int ClipPolygonEdge(ReadOnlySpan<Vector3d> input, Span<Vector3d> output,
+        bool xAxis, double limit, bool keepGreater)
+    {
+        if (input.IsEmpty) return 0;
+
+        double Distance(Vector3d point)
+        {
+            double value = xAxis ? point.X : point.Y;
+            return keepGreater ? value - limit : limit - value;
+        }
+
+        int count = 0;
+        var previous = input[^1];
+        double previousDistance = Distance(previous);
+        foreach (var current in input)
+        {
+            double distance = Distance(current);
+            if ((previousDistance < 0 && distance > 0) || (previousDistance > 0 && distance < 0))
+            {
+                double fraction = previousDistance / (previousDistance - distance);
+                output[count++] = previous + (current - previous) * fraction;
+            }
+
+            if (distance >= 0)
+            {
+                output[count++] = current;
+            }
+
+            previous = current;
+            previousDistance = distance;
+        }
+
+        return count;
     }
 
     private static (Vector3d X, Vector3d Y, Vector3d Z) ArbitraryAxisBasis(Vector3d normal, double twistRad)
@@ -1077,135 +1230,14 @@ public static class DwgSceneReader
     private static (SceneTopology topology, Vector3d[] vertices, IReadOnlyList<int> indices)? BuildHatchSolidFill(
         DwgHatchData hatch, Affine3d t, double scale)
     {
-        // Triangulate simple outer/default boundary loops cleanly via 2D ear-clipping.
-        var (ax, ay, az) = ArbitraryAxisBasis(new Vector3d(hatch.Extrusion.X, hatch.Extrusion.Y, hatch.Extrusion.Z), 0);
-        var vertices = new List<Vector3d>();
-        var indices = new List<int>();
+        if (HatchFill.Triangulate(hatch) is not { } fill) return null;
 
+        var (ax, ay, az) = ArbitraryAxisBasis(new Vector3d(hatch.Extrusion.X, hatch.Extrusion.Y, hatch.Extrusion.Z), 0);
         var worldNormal = t.ApplyVector(az);
         double normalLen = worldNormal.Length;
-        var offset = (normalLen > 1e-12 ? worldNormal / normalLen : Vector3d.UnitZ) * 0.0005;
-
-        foreach (var loop in hatch.Loops)
-        {
-            if (loop.Points.Count < 3) continue;
-            var poly = CleanPolygon2D(loop.Points);
-            if (poly.Count < 3) continue;
-
-            var tris = EarClip2D(poly);
-            if (tris.Count < 3) continue;
-
-            int baseIdx = vertices.Count;
-            foreach (var p in poly)
-            {
-                // Offset solid fill slightly behind coplanar CAD linework/furniture to prevent WebGL depth-fighting.
-                vertices.Add(LiftHatchPoint(p, hatch.Elevation, ax, ay, az, t, scale) - offset);
-            }
-
-            foreach (int ti in tris)
-            {
-                indices.Add(baseIdx + ti);
-            }
-        }
-
-        return indices.Count >= 3 ? (SceneTopology.Triangles, vertices.ToArray(), indices) : null;
-    }
-
-    private static List<DwgPoint2D> CleanPolygon2D(IReadOnlyList<DwgPoint2D> pts)
-    {
-        var result = new List<DwgPoint2D>(pts.Count);
-        foreach (var p in pts)
-        {
-            if (result.Count == 0 || Math.Abs(result[^1].X - p.X) > 1e-9 || Math.Abs(result[^1].Y - p.Y) > 1e-9)
-            {
-                result.Add(p);
-            }
-        }
-
-        if (result.Count > 1 && Math.Abs(result[^1].X - result[0].X) <= 1e-9 && Math.Abs(result[^1].Y - result[0].Y) <= 1e-9)
-        {
-            result.RemoveAt(result.Count - 1);
-        }
-
-        return result;
-    }
-
-    private static List<int> EarClip2D(List<DwgPoint2D> poly)
-    {
-        int n = poly.Count;
-        var indices = new List<int>((n - 2) * 3);
-        if (n < 3) return indices;
-
-        double area2 = 0;
-        for (int i = 0; i < n; i++)
-        {
-            var a = poly[i];
-            var b = poly[(i + 1) % n];
-            area2 += a.X * b.Y - b.X * a.Y;
-        }
-
-        if (Math.Abs(area2) <= 1e-12) return indices;
-
-        var rem = new List<int>(n);
-        if (area2 > 0)
-        {
-            for (int i = 0; i < n; i++) rem.Add(i);
-        }
-        else
-        {
-            for (int i = n - 1; i >= 0; i--) rem.Add(i);
-        }
-
-        int guard = rem.Count * rem.Count + 4;
-        while (rem.Count > 2 && guard-- > 0)
-        {
-            bool clipped = false;
-            for (int i = 0; i < rem.Count; i++)
-            {
-                int prev = rem[(i - 1 + rem.Count) % rem.Count];
-                int curr = rem[i];
-                int next = rem[(i + 1) % rem.Count];
-                var a = poly[prev];
-                var b = poly[curr];
-                var c = poly[next];
-
-                double cross = (b.X - a.X) * (c.Y - a.Y) - (b.Y - a.Y) * (c.X - a.X);
-                if (cross <= 1e-12) continue;
-
-                bool containsOther = false;
-                for (int j = 0; j < rem.Count; j++)
-                {
-                    int vi = rem[j];
-                    if (vi == prev || vi == curr || vi == next) continue;
-                    if (PointInTriangle(poly[vi], a, b, c))
-                    {
-                        containsOther = true;
-                        break;
-                    }
-                }
-
-                if (containsOther) continue;
-
-                indices.Add(prev);
-                indices.Add(curr);
-                indices.Add(next);
-                rem.RemoveAt(i);
-                clipped = true;
-                break;
-            }
-
-            if (!clipped) break;
-        }
-
-        return indices;
-    }
-
-    private static bool PointInTriangle(DwgPoint2D p, DwgPoint2D a, DwgPoint2D b, DwgPoint2D c)
-    {
-        double c1 = (b.X - a.X) * (p.Y - a.Y) - (b.Y - a.Y) * (p.X - a.X);
-        double c2 = (c.X - b.X) * (p.Y - b.Y) - (c.Y - b.Y) * (p.X - b.X);
-        double c3 = (a.X - c.X) * (p.Y - c.Y) - (a.Y - c.Y) * (p.X - c.X);
-        return c1 >= -1e-12 && c2 >= -1e-12 && c3 >= -1e-12;
+        var offset = (normalLen > 1e-12 ? worldNormal / normalLen : Vector3d.UnitZ) * HatchFillOffset;
+        var vertices = fill.Vertices.Select(p => LiftHatchPoint(p, hatch.Elevation, ax, ay, az, t, scale) - offset).ToArray();
+        return (SceneTopology.Triangles, vertices, fill.Indices);
     }
 
     private static void AppendBulgeSegments(

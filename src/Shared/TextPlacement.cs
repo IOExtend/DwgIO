@@ -13,7 +13,7 @@ internal static class TextPlacement
             return (attachment % 3, attachment / 3);
         }
 
-        if (kind != DwgEntityKind.Text || geometry.Length < 9)
+        if (kind is not (DwgEntityKind.Text or DwgEntityKind.Attrib or DwgEntityKind.AttDef) || geometry.Length < 9)
         {
             return (0, kind == DwgEntityKind.MText ? 0 : -1);
         }

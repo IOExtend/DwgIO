@@ -114,6 +114,10 @@ public static class DwgSvgExporter
                     if (path.Fill)
                     {
                         writer.WriteAttributeString("fill", stroke);
+                        if (path.EvenOdd)
+                        {
+                            writer.WriteAttributeString("fill-rule", "evenodd");
+                        }
                     }
 
                     writer.WriteAttributeString("stroke", stroke);
@@ -201,7 +205,10 @@ public static class DwgSvgExporter
         : SvgShape(ColorIndex, TrueColorRgb);
 
     private sealed record SvgPath(string Data, IReadOnlyList<(double X, double Y)> BoundsPoints, bool Fill, int ColorIndex, uint? TrueColorRgb)
-        : SvgShape(ColorIndex, TrueColorRgb);
+        : SvgShape(ColorIndex, TrueColorRgb)
+    {
+        public bool EvenOdd { get; init; }
+    }
 
     private sealed record SvgText(
         double X, double Y, double Height, double RotationRad, string Text, int Column, int Row, int ColorIndex, uint? TrueColorRgb)
@@ -211,9 +218,21 @@ public static class DwgSvgExporter
     {
         double scale = options.Scale;
         var shapes = new List<SvgShape>();
+        var inserts = new Dictionary<ulong, DwgEntity>();
         foreach (var entity in document.Entities)
         {
-            if (!entity.IsModelSpace)
+            if (entity.Kind == DwgEntityKind.Insert)
+            {
+                inserts.TryAdd(entity.Handle, entity);
+            }
+        }
+
+        foreach (var entity in document.Entities)
+        {
+            var insert = entity.Kind == DwgEntityKind.Attrib && entity.OwnerHandle is ulong owner
+                ? inserts.GetValueOrDefault(owner)
+                : null;
+            if (!(insert?.IsModelSpace ?? entity.IsModelSpace))
             {
                 continue;
             }
@@ -305,6 +324,7 @@ public static class DwgSvgExporter
                     if (IsUsable(g[0] * scale, g[1] * scale, g[3] * scale, g[4]) && g[3] > 0 && entity.PlainText is { Length: > 0 } plain)
                     {
                         var (column, row) = TextPlacement.Alignment(entity.Kind, g);
+                        bool byBlock = insert is not null && entity.EffectiveColorIndex == 0 && entity.EffectiveTrueColorRgb is null;
                         shapes.Add(new SvgText(
                             g[0] * scale,
                             -g[1] * scale,
@@ -313,8 +333,8 @@ public static class DwgSvgExporter
                             plain,
                             column,
                             row,
-                            entity.EffectiveColorIndex,
-                            entity.EffectiveTrueColorRgb));
+                            byBlock ? insert!.EffectiveColorIndex : entity.EffectiveColorIndex,
+                            byBlock ? insert!.EffectiveTrueColorRgb : entity.EffectiveTrueColorRgb));
                     }
 
                     break;
@@ -367,9 +387,10 @@ public static class DwgSvgExporter
     {
         var sb = new System.Text.StringBuilder();
         var bounds = new List<(double X, double Y)>();
+        bool fill = hatch.IsSolidFill && hatch.Loops.Any(loop => HatchBoundaries.Fills(hatch, loop));
         foreach (var loop in hatch.Loops)
         {
-            if (loop.Points.Count < 2) continue;
+            if (loop.Points.Count < 2 || (fill && !HatchBoundaries.Fills(hatch, loop))) continue;
             for (int i = 0; i < loop.Points.Count; i++)
             {
                 double x = loop.Points[i].X * scale;
@@ -393,7 +414,10 @@ public static class DwgSvgExporter
             return false;
         }
 
-        path = new SvgPath(sb.ToString().TrimEnd(), bounds, hatch.IsSolidFill, entity.EffectiveColorIndex, entity.EffectiveTrueColorRgb);
+        path = new SvgPath(sb.ToString().TrimEnd(), bounds, fill, entity.EffectiveColorIndex, entity.EffectiveTrueColorRgb)
+        {
+            EvenOdd = fill,
+        };
         return true;
     }
 

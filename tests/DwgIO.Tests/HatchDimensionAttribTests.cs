@@ -51,7 +51,7 @@ public class HatchDimensionAttribTests
     }
 
     [Fact]
-    public void Hatch_SolidAndPattern_EmitOutlineAndEarClippedFill_AndStayFlatInAutoMode()
+    public void Hatch_Solid_EmitsOutlineAndFill_AndStaysFlatInAutoMode()
     {
         var solidHatch = new DwgEntity
         {
@@ -89,7 +89,7 @@ public class HatchDimensionAttribTests
 
         Assert.Contains(scene.Document.Geometries, g => g.Topology == SceneTopology.Lines);
         var fill = Assert.Single(scene.Document.Geometries, g => g.Topology == SceneTopology.Triangles);
-        Assert.Equal(9, fill.Indices.Count); // concave 5-vertex polygon -> 3 triangles
+        Assert.Equal(9, TriangleArea(fill), precision: 9);
         Assert.All(fill.Vertices, v => Assert.InRange(v.Z, -0.001, 0.0));
 
         using var htmlStream = new MemoryStream();
@@ -102,10 +102,80 @@ public class HatchDimensionAttribTests
         svg.Position = 0;
         var svgPath = Assert.Single(XDocument.Load(svg).Descendants(XName.Get("path", "http://www.w3.org/2000/svg")));
         Assert.NotNull(svgPath.Attribute("fill"));
+        Assert.Equal("evenodd", (string?)svgPath.Attribute("fill-rule"));
 
         string json = ToJson(doc);
         Assert.Contains("\"patternName\":\"SOLID\"", json, StringComparison.Ordinal);
         Assert.Contains("\"isSolidFill\":true", json, StringComparison.Ordinal);
+    }
+
+    [Theory]
+    [InlineData(0, 88, 24)]
+    [InlineData(1, 84, 20)]
+    [InlineData(2, 100, 36)]
+    public void Hatch_FillRespectsIslandsAndClipsToPaperViewport(int style, double modelArea, double paperArea)
+    {
+        const ulong model = 0x1F;
+        const ulong paper = 0x20;
+        DwgHatchLoop Square(double min, double max, uint flags) => new()
+        {
+            Flags = flags,
+            Points = [new(min, min), new(max, min), new(max, max), new(min, max)],
+        };
+        var doc = new DwgDocument("hatch-sheet.dwg", Header2018,
+        [
+            new DwgEntity
+            {
+                Handle = 0x101,
+                TypeCode = 0x4E,
+                TypeName = "HATCH",
+                Kind = DwgEntityKind.Hatch,
+                IsModelSpace = true,
+                Hatch = new DwgHatchData
+                {
+                    IsSolidFill = true,
+                    Style = style,
+                    Loops = [Square(0, 10, 1), Square(3, 7, 16), Square(4, 6, 0)],
+                },
+            },
+            new DwgEntity
+            {
+                Handle = 0x102,
+                TypeCode = 0x22,
+                TypeName = "VIEWPORT",
+                Kind = DwgEntityKind.Viewport,
+                IsModelSpace = false,
+                OwnerHandle = paper,
+                Viewport = new DwgViewportData
+                {
+                    Center = new(100, 200, 0),
+                    Width = 6,
+                    Height = 6,
+                    ViewHeight = 6,
+                    ViewTarget = new(5, 5, 0),
+                    ViewDirection = new(0, 0, 1),
+                },
+            },
+        ], blocks:
+        [
+            new DwgBlockInfo { Handle = model, Name = "*Model_Space" },
+            new DwgBlockInfo { Handle = paper, Name = "*Paper_Space" },
+        ], layouts:
+        [
+            new DwgLayoutInfo { Handle = 0x201, Name = "Plot", BlockHeaderHandle = paper, ViewportHandles = [0x102] },
+        ]);
+
+        var scene = DwgSceneReader.Read(doc, new DwgSceneOptions { ModelKey = "hatch-sheet" });
+        var modelFill = FillForSheet(scene, isModelSpace: true);
+        var paperFill = FillForSheet(scene, isModelSpace: false);
+
+        Assert.Equal(modelArea, TriangleArea(modelFill), precision: 9);
+        Assert.Equal(paperArea, TriangleArea(paperFill), precision: 9);
+        Assert.All(paperFill.Vertices, point =>
+        {
+            Assert.InRange(point.X, 97, 103);
+            Assert.InRange(point.Y, 197, 203);
+        });
     }
 
     [Fact]
@@ -176,14 +246,52 @@ public class HatchDimensionAttribTests
         string json = ToJson(doc);
         Assert.Contains("\"actualMeasurement\":3000", json, StringComparison.Ordinal);
 
-        // Without *D block, dimension falls back cleanly to its XLine1..XLine2 line segment.
+        // Without *D the decoded midpoint and measurement still produce a label.
         var fallbackDoc = new DwgDocument("dim-fallback.dwg", Header2018, [entities[0]]);
         var fallbackScene = DwgSceneReader.Read(fallbackDoc, new DwgSceneOptions { LengthUnit = "m", ModelKey = "dim-fallback.dwg" });
         Assert.Single(fallbackScene.Document.Geometries, g => g.Topology == SceneTopology.Lines);
+        var fallbackLabel = Assert.Single(fallbackScene.Annotations);
+        Assert.Equal("3000", fallbackLabel.Text);
+        Assert.Equal(new Vector3d(5, 2, 0), fallbackLabel.Position);
+        Assert.Equal(Assert.Single(fallbackScene.Document.Instances).ElementId, fallbackLabel.ElementId);
+
+        var missingGraphicsDoc = new DwgDocument("dim-empty-block.dwg", Header2018, [entities[0]], blocks: blocks);
+        var missingGraphics = DwgSceneReader.Read(missingGraphicsDoc, new DwgSceneOptions { ModelKey = "dim-empty-block" });
+        Assert.Equal("3000", Assert.Single(missingGraphics.Annotations).Text);
+    }
+
+    [Theory]
+    [InlineData("Ten metres", "Ten metres")]
+    [InlineData("<> m", "10 m")]
+    [InlineData(" ", null)]
+    public void DimensionWithoutBlock_UsesOverrideMeasurementOrSuppression(string userText, string? expected)
+    {
+        var doc = new DwgDocument("dimension.dwg", Header2018,
+        [
+            new DwgEntity
+            {
+                Handle = 0x14,
+                TypeCode = 0x16,
+                TypeName = "DIMENSION_ALIGNED",
+                Kind = DwgEntityKind.Dimension,
+                Text = userText,
+                Dimension = new DwgDimensionData { UserText = userText, ActualMeasurement = 10 },
+            },
+        ]);
+
+        var scene = DwgSceneReader.Read(doc, new DwgSceneOptions { ModelKey = "dimension" });
+        if (expected is null)
+        {
+            Assert.Empty(scene.Annotations);
+        }
+        else
+        {
+            Assert.Equal(expected, Assert.Single(scene.Annotations).Text);
+        }
     }
 
     [Fact]
-    public void AttribAttDefLeaderAndBlockMarkers_SceneJsonAndSvgIntegration()
+    public void AttribFollowsOwningInsert_AndInvisibleAttribIsOmitted_InSceneAndSvg()
     {
         var entities = new DwgEntity[]
         {
@@ -192,11 +300,20 @@ public class HatchDimensionAttribTests
             new() { Handle = 0x32, TypeCode = 0x06, TypeName = "SEQEND", Kind = DwgEntityKind.SeqEnd },
             new()
             {
+                Handle = 0x36, TypeCode = 0x07, TypeName = "INSERT", Kind = DwgEntityKind.Insert,
+                BlockHeaderHandle = 0x50, ColorIndex = 1,
+                Geometry = [30, 40, 0, 1, 1, 1, 0, 0, 0, 1, 1, 1, 0, 0],
+            },
+            new()
+            {
                 Handle = 0x33,
                 TypeCode = 0x02,
                 TypeName = "ATTRIB",
                 Kind = DwgEntityKind.Attrib,
-                Geometry = [1, 2, 0, 0.5, 0, 1, 0, 0, 0],
+                IsModelSpace = false,
+                OwnerHandle = 0x36,
+                ColorIndex = 0,
+                Geometry = [31, 42, 0, 0.5, 0, 1, 0, 2, 0],
                 Text = "VISIBLE_VAL",
                 Attrib = new DwgAttribData { Tag = "SHEET", Flags = 0 },
             },
@@ -206,6 +323,8 @@ public class HatchDimensionAttribTests
                 TypeCode = 0x02,
                 TypeName = "ATTRIB",
                 Kind = DwgEntityKind.Attrib,
+                IsModelSpace = false,
+                OwnerHandle = 0x36,
                 Geometry = [1, 3, 0, 0.5, 0, 1, 0, 0, 0],
                 Text = "HIDDEN_VAL",
                 Attrib = new DwgAttribData { Tag = "INTERNAL", Flags = 1 },
@@ -218,14 +337,30 @@ public class HatchDimensionAttribTests
                 Kind = DwgEntityKind.Leader,
                 Geometry = [0, 0, 0, 0, 3, 2, 0, 5, 2, 0],
             },
+            new()
+            {
+                Handle = 0x37, TypeCode = 0x13, TypeName = "LINE", Kind = DwgEntityKind.Line,
+                IsModelSpace = false, OwnerHandle = 0x20, Geometry = [0, 0, 0, 1, 1, 0],
+            },
         };
 
-        var doc = new DwgDocument("attribs.dwg", Header2018, entities);
+        var doc = new DwgDocument("attribs.dwg", Header2018, entities, blocks:
+        [
+            new DwgBlockInfo { Handle = 0x1F, Name = "*Model_Space" },
+            new DwgBlockInfo { Handle = 0x20, Name = "*Paper_Space" },
+            new DwgBlockInfo { Handle = 0x50, Name = "Tag" },
+        ], layouts:
+        [
+            new DwgLayoutInfo { Handle = 0x201, Name = "Plot", BlockHeaderHandle = 0x20 },
+        ]);
         var scene = DwgSceneReader.Read(doc, new DwgSceneOptions { LengthUnit = "m", ModelKey = "attribs.dwg" });
 
         Assert.Equal(0, scene.EntitiesWithoutGeometry);
         var ann = Assert.Single(scene.Annotations);
         Assert.Equal("VISIBLE_VAL", ann.Text);
+        Assert.Equal("model", ann.SheetKey);
+        Assert.Equal(new Vector3d(31, 42, 0), ann.Position);
+        Assert.Equal(new RgbaColor(255, 0, 0), ann.Color);
         Assert.Single(scene.Document.Geometries, g => g.Topology == SceneTopology.Lines && g.Vertices.Count == 3);
 
         string json = ToJson(doc);
@@ -237,6 +372,8 @@ public class HatchDimensionAttribTests
         var svgDoc = XDocument.Load(svg);
         var svgText = Assert.Single(svgDoc.Descendants(XName.Get("text", "http://www.w3.org/2000/svg")));
         Assert.Equal("VISIBLE_VAL", svgText.Value);
+        Assert.Equal("end", (string?)svgText.Attribute("text-anchor"));
+        Assert.Equal("#FF0000", (string?)svgText.Attribute("fill"), ignoreCase: true);
         Assert.Single(svgDoc.Descendants(XName.Get("path", "http://www.w3.org/2000/svg")));
     }
 
@@ -311,6 +448,27 @@ public class HatchDimensionAttribTests
         full[0] = (byte)handleBits;
         bodyBytes.CopyTo(full, 1);
         return full;
+    }
+
+    private static SceneGeometry FillForSheet(DwgSceneResult scene, bool isModelSpace)
+    {
+        var ids = Assert.Single(scene.Sheets, s => s.IsModelSpace == isModelSpace).ElementIds.ToHashSet();
+        var geometryIds = scene.Document.Instances.Where(i => ids.Contains(i.ElementId)).Select(i => i.GeometryId).ToHashSet();
+        return Assert.Single(scene.Document.Geometries, g => geometryIds.Contains(g.Id) && g.Topology == SceneTopology.Triangles);
+    }
+
+    private static double TriangleArea(SceneGeometry fill)
+    {
+        double area = 0;
+        for (int i = 0; i < fill.Indices.Count; i += 3)
+        {
+            var a = fill.Vertices[fill.Indices[i]];
+            var b = fill.Vertices[fill.Indices[i + 1]];
+            var c = fill.Vertices[fill.Indices[i + 2]];
+            area += Math.Abs((b.X - a.X) * (c.Y - a.Y) - (b.Y - a.Y) * (c.X - a.X)) / 2;
+        }
+
+        return area;
     }
 
     private static string ToJson(DwgDocument doc)

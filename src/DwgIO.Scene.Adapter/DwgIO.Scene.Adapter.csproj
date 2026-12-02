@@ -15,7 +15,7 @@
   <ItemGroup>
     <ProjectReference Include="..\DwgIO\DwgIO.csproj" />
     <PackageReference Include="IOScene" />
-    <Compile Include="..\Shared\ArcAngles.cs;..\Shared\DwgAciPalette.cs;..\Shared\EllipseAxes.cs" Link="%(Filename)%(Extension)" />
+    <Compile Include="..\Shared\ArcAngles.cs;..\Shared\DwgAciPalette.cs;..\Shared\EllipseAxes.cs;..\Shared\HatchBoundaries.cs" Link="%(Filename)%(Extension)" />
   </ItemGroup>
 
   <!-- The shared pack metadata expects icon.png beside the project; the adapter ships the engine's icon. -->

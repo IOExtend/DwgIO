@@ -29,6 +29,9 @@ public sealed class DwgHatchData
     /// <summary>True when associated with boundary entities.</summary>
     public bool IsAssociative { get; init; }
 
+    /// <summary>Island detection style: 0 for normal, 1 for outer, or 2 to ignore islands.</summary>
+    public int Style { get; init; }
+
     /// <summary>OCS elevation in drawing units.</summary>
     public double Elevation { get; init; }
 

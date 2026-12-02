@@ -1279,7 +1279,7 @@ internal static class EntityDecoder
             }
         }
 
-        _ = reader.ReadPackedShort(); // style
+        int style = (int)reader.ReadPackedShort();
         _ = reader.ReadPackedShort(); // pattern_type
         double angle = 0;
         double scaleSpacing = 1.0;
@@ -1294,6 +1294,7 @@ internal static class EntityDecoder
             PatternName = string.IsNullOrEmpty(patternName) && isSolidFill ? "SOLID" : patternName,
             IsSolidFill = isSolidFill,
             IsAssociative = isAssociative,
+            Style = style,
             Elevation = elevation,
             Extrusion = extrusion,
             AngleRadians = angle,
@@ -1320,11 +1321,7 @@ internal static class EntityDecoder
         double end,
         bool ccw)
     {
-        double a0 = ccw ? start : (Math.Tau - start);
-        double a1 = ccw ? end : (Math.Tau - end);
-        double span = ccw ? (a1 - a0) : (a0 - a1);
-        while (span <= 0) span += Math.Tau;
-        while (span > Math.Tau + 1e-9) span -= Math.Tau;
+        var (a0, span) = NormalizeHatchArc(ccw ? start : -start, ccw ? end : -end, ccw);
         int steps = Math.Clamp((int)Math.Ceiling(span / (Math.PI / 18)), 4, 128);
         for (int i = 0; i <= steps; i++)
         {
@@ -1345,16 +1342,27 @@ internal static class EntityDecoder
         bool ccw)
     {
         double nx = -my * ratio, ny = mx * ratio;
-        double span = ccw ? (end - start) : (start - end);
-        while (span <= 0) span += Math.Tau;
-        while (span > Math.Tau + 1e-9) span -= Math.Tau;
+        var (a0, span) = NormalizeHatchArc(start, end, ccw);
         int steps = Math.Clamp((int)Math.Ceiling(span / (Math.PI / 18)), 6, 128);
         for (int i = 0; i <= steps; i++)
         {
-            double t = ccw ? start + span * i / steps : start - span * i / steps;
+            double t = a0 + (ccw ? span : -span) * i / steps;
             double c = Math.Cos(t), s = Math.Sin(t);
             AddEdgePoint(pts, new DwgPoint2D(cx + mx * c + nx * s, cy + my * c + ny * s));
         }
+    }
+
+    private static (double Start, double Span) NormalizeHatchArc(double start, double end, bool ccw)
+    {
+        if (!double.IsFinite(start) || !double.IsFinite(end))
+        {
+            throw new DwgException("HATCH arc angles must be finite.");
+        }
+
+        start %= Math.Tau;
+        end %= Math.Tau;
+        double span = (ccw ? end - start : start - end) % Math.Tau;
+        return (start, span <= 0 ? span + Math.Tau : span);
     }
 
     private static void AppendHatchBulge(
