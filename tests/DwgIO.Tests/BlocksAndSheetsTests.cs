@@ -242,10 +242,39 @@ public class BlocksAndSheetsTests
     [InlineData(".glb")]
     public void DirectExchangeExport_WritesModelLineWithoutProjectedViewportCopy(string extension)
     {
+        AssertDirectExchangeWritesModelLine(DrawingWithViewport(), extension);
+    }
+
+    [Theory]
+    [InlineData(".obj")]
+    [InlineData(".glb")]
+    public void DirectExchangeExport_ExcludesPaperLineWithoutBlockAndLayoutTables(string extension)
+    {
+        var document = new DwgDocument("spaces.dwg", TestHeader,
+        [
+            new DwgEntity
+            {
+                Handle = 0x101, TypeCode = 0x13, TypeName = "LINE", Kind = DwgEntityKind.Line,
+                IsModelSpace = true, Geometry = [-20.0, 0.0, 0.0, 20.0, 0.0, 0.0],
+            },
+            new DwgEntity
+            {
+                Handle = 0x102, TypeCode = 0x13, TypeName = "LINE", Kind = DwgEntityKind.Line,
+                IsModelSpace = false, Geometry = [100.0, 0.0, 0.0, 110.0, 0.0, 0.0],
+            },
+        ]);
+
+        var fullScene = DwgSceneReader.Read(document, new DwgSceneOptions { ModelKey = "spaces.dwg" });
+        Assert.Equal(2, fullScene.Document.Instances.Count);
+        AssertDirectExchangeWritesModelLine(document, extension);
+    }
+
+    private static void AssertDirectExchangeWritesModelLine(DwgDocument document, string extension)
+    {
         using var directory = new TemporaryDirectory();
         string path = Path.Combine(directory.Path, "model" + extension);
 
-        Assert.Equal(DwgExitCodes.Ok, Program.ExportDocument(DrawingWithViewport(), path, TextWriter.Null, TextWriter.Null));
+        Assert.Equal(DwgExitCodes.Ok, Program.ExportDocument(document, path, TextWriter.Null, TextWriter.Null));
 
         if (extension == ".obj")
         {

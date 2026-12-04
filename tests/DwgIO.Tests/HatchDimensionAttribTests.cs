@@ -375,6 +375,15 @@ public class HatchDimensionAttribTests
         Assert.Equal("end", (string?)svgText.Attribute("text-anchor"));
         Assert.Equal("#FF0000", (string?)svgText.Attribute("fill"), ignoreCase: true);
         Assert.Single(svgDoc.Descendants(XName.Get("path", "http://www.w3.org/2000/svg")));
+
+        var documentWithoutTables = new DwgDocument("attribs.dwg", Header2018, entities);
+        var modelOnly = DwgSceneReader.Read(documentWithoutTables, new DwgSceneOptions
+        {
+            ModelKey = "attribs.dwg",
+            IncludePaperSpace = false,
+        });
+        Assert.Equal("VISIBLE_VAL", Assert.Single(modelOnly.Annotations).Text);
+        Assert.Single(modelOnly.Document.Geometries, geometry => geometry.Topology == SceneTopology.Lines);
     }
 
     [Fact]

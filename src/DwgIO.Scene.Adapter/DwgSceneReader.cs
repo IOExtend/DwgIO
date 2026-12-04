@@ -176,8 +176,14 @@ public static class DwgSceneReader
             if (_rootDoc.Blocks.Count == 0 && _rootDoc.Layouts.Count == 0)
             {
                 var ids = new List<long>();
+                var entitiesByHandle = _options.IncludePaperSpace ? null : IndexEntities(_rootDoc);
                 foreach (var entity in _rootDoc.Entities)
                 {
+                    if (entitiesByHandle is not null && !(FindOwningInsert(entity, entitiesByHandle) ?? entity).IsModelSpace)
+                    {
+                        continue;
+                    }
+
                     EmitEntity(_rootDoc, entity, Affine3d.Identity, _rootScale, 256, null, sheetKey: null, recordForViewports: false, ids);
                 }
             }
@@ -855,12 +861,7 @@ public static class DwgSceneReader
             }
         }
 
-        var entityByHandle = new Dictionary<ulong, DwgEntity>(doc.Entities.Count);
-        foreach (var entity in doc.Entities)
-        {
-            entityByHandle.TryAdd(entity.Handle, entity);
-        }
-
+        var entityByHandle = IndexEntities(doc);
         var byBlock = new Dictionary<ulong, List<DwgEntity>>();
         void AddToBlock(ulong blkHandle, DwgEntity e)
         {
@@ -922,6 +923,17 @@ public static class DwgSceneReader
         }
 
         return new DocIndex(doc, modelHandle, blocks, entityByHandle, byBlock, paperLayouts);
+    }
+
+    private static Dictionary<ulong, DwgEntity> IndexEntities(DwgDocument document)
+    {
+        var entitiesByHandle = new Dictionary<ulong, DwgEntity>(document.Entities.Count);
+        foreach (var entity in document.Entities)
+        {
+            entitiesByHandle.TryAdd(entity.Handle, entity);
+        }
+
+        return entitiesByHandle;
     }
 
     private static DwgEntity? FindOwningInsert(DwgEntity entity, Dictionary<ulong, DwgEntity> entities) =>
