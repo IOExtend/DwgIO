@@ -1,8 +1,10 @@
 using System.Text;
+using DwgIO.Cli;
 using DwgIO.Export;
 using DwgIO.Model;
 using DwgIO.Scene;
 using IOScene;
+using IOScene.Formats;
 using Xunit;
 
 namespace DwgIO.Tests;
@@ -87,8 +89,7 @@ public class BlocksAndSheetsTests
         Assert.Equal(new RgbaColor(255, 0, 0), inst.Color);
     }
 
-    [Fact]
-    public void PaperSpaceLayoutAndViewport_ProjectAndClipModelSpaceGeometryIntoSheet()
+    private static DwgDocument DrawingWithViewport()
     {
         const ulong modelHandle = 0x1F;
         const ulong paperHandle = 0x20;
@@ -186,7 +187,13 @@ public class BlocksAndSheetsTests
             },
         };
 
-        var doc = new DwgDocument("sheets.dwg", TestHeader, entities, blocks: blocks, layouts: layouts);
+        return new DwgDocument("sheets.dwg", TestHeader, entities, blocks: blocks, layouts: layouts);
+    }
+
+    [Fact]
+    public void PaperSpaceLayoutAndViewport_ProjectAndClipModelSpaceGeometryIntoSheet()
+    {
+        var doc = DrawingWithViewport();
         var result = DwgSceneReader.Read(doc, new DwgSceneOptions
         {
             LengthUnit = "m",
@@ -228,6 +235,42 @@ public class BlocksAndSheetsTests
         string autoHtml = Encoding.UTF8.GetString(autoStream.ToArray());
         Assert.Contains("\"initialSheet\":\"sheet:201\"", autoHtml, StringComparison.Ordinal);
         Assert.Contains("\"initial2DMode\":true", autoHtml, StringComparison.Ordinal);
+    }
+
+    [Theory]
+    [InlineData(".obj")]
+    [InlineData(".glb")]
+    public void DirectExchangeExport_WritesModelLineWithoutProjectedViewportCopy(string extension)
+    {
+        using var directory = new TemporaryDirectory();
+        string path = Path.Combine(directory.Path, "model" + extension);
+
+        Assert.Equal(DwgExitCodes.Ok, Program.ExportDocument(DrawingWithViewport(), path, TextWriter.Null, TextWriter.Null));
+
+        if (extension == ".obj")
+        {
+            string[] lines = File.ReadAllLines(path);
+            Assert.Single(lines, line => line.StartsWith("l ", StringComparison.Ordinal));
+            Assert.Collection(lines.Where(line => line.StartsWith("v ", StringComparison.Ordinal)).Order(StringComparer.Ordinal),
+                vertex => Assert.Equal("v -20 0 0", vertex),
+                vertex => Assert.Equal("v 20 0 0", vertex));
+        }
+        else
+        {
+            var scene = GlbSceneReader.Load(path);
+            var instance = Assert.Single(scene.Instances);
+            var geometry = Assert.Single(scene.Geometries, g => g.Id == instance.GeometryId);
+            Assert.Equal(SceneTopology.Lines, geometry.Topology);
+            var vertices = geometry.Vertices.Select((instance.Transform ?? Transform3d.Identity).Apply).OrderBy(v => v.X).ToArray();
+            Assert.Equal(new[] { new Vector3d(-20, 0, 0), new Vector3d(20, 0, 0) }, vertices);
+        }
+    }
+
+    private sealed class TemporaryDirectory : IDisposable
+    {
+        public string Path { get; } = Directory.CreateTempSubdirectory("dwgio-sheet-").FullName;
+
+        public void Dispose() => Directory.Delete(Path, recursive: true);
     }
 
     [Theory]
