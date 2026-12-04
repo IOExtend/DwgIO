@@ -68,7 +68,8 @@ The default and the fallback for missing or unsupported drawing units are both m
 dwgio scene drawing.dwg drawing.scene.json --unit mm
 ```
 
-The plain export command writes OBJ, GLB and HTML by output extension and accepts the same `--unit` values:
+The plain export command writes OBJ, GLB and HTML by output extension and accepts the same `--unit` values.
+OBJ and GLB contain model space only; use HTML to view paper-space sheets and their viewports:
 
 ```sh
 dwgio drawing.dwg drawing.obj --unit mm   # Wavefront OBJ + drawing.mtl with the ACI colours
