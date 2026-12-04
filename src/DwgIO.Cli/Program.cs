@@ -384,11 +384,13 @@ internal static class Program
                 return DwgExitCodes.Usage;
             }
 
+            sceneOptions.IncludePaperSpace = false;
             var objResult = DwgSceneExport.SaveObj(doc, target, sceneOptions);
             output.WriteLine($"{doc.Version}  elements={objResult.ElementCount} ({objResult.ElementsWithGeometry} with geometry)  ->  {target}");
         }
         else if (Path.GetExtension(target).Equals(".glb", StringComparison.OrdinalIgnoreCase))
         {
+            sceneOptions.IncludePaperSpace = false;
             var glbResult = DwgSceneExport.SaveGlb(doc, target, sceneOptions);
             output.WriteLine($"{doc.Version}  elements={glbResult.ElementCount} ({glbResult.ElementsWithGeometry} with geometry)  ->  {target}");
         }
