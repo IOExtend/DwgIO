@@ -50,6 +50,31 @@ public class HatchDimensionAttribTests
         Assert.Equal("Ось 45° ±0.5 ⌀100 10%", attrib.PlainText);
     }
 
+    [Theory]
+    [InlineData(@"{\pxi-2,l2;Ось\PРазмер}", "Ось\nРазмер")]
+    [InlineData(@"\pxqc,t1,r5,c8;A\P\pi*,l*,r*,q*,t;B", "A\nB")]
+    [InlineData(@"\U+041E\U+0441\U+044C\PРазмер", "Ось\nРазмер")]
+    [InlineData(@"\\pxi-2,l2;Ось", @"\pxi-2,l2;Ось")]
+    [InlineData(@"before\pafter\Pline; end", "before\\pafter\nline; end")]
+    public void PlainText_DistinguishesParagraphPropertiesFromParagraphBreaks(string raw, string expected)
+    {
+        var mtext = new DwgEntity
+        {
+            Handle = 0x10,
+            TypeCode = 0x2C,
+            TypeName = "MTEXT",
+            Kind = DwgEntityKind.MText,
+            Text = raw,
+            Geometry = [0, 0, 0, 1, 0, 5, 1],
+        };
+        Assert.Equal(raw, mtext.Text);
+        Assert.Equal(expected, mtext.PlainText);
+
+        var doc = new DwgDocument("paragraph.dwg", Header2018, [mtext]);
+        var scene = DwgSceneReader.Read(doc, new DwgSceneOptions { ModelKey = "paragraph" });
+        Assert.Equal(expected, Assert.Single(scene.Annotations).Text);
+    }
+
     [Fact]
     public void Hatch_Solid_EmitsOutlineAndFill_AndStaysFlatInAutoMode()
     {
