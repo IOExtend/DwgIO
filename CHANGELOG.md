@@ -6,7 +6,12 @@ API between minor releases.
 
 ## [Unreleased]
 
+## [0.6.0] - 2026-12-06
+
 ### Added
+- Model-space block references, paper-space sheets and clipped floating viewport geometry in scene and HTML exports (#78).
+- Solid hatch fills, dimension labels and visible block attributes in scene exports (#79).
+- Public fixture drawings for AutoCAD 2010, 2013 and 2018 (#67).
 - `TEXT` (`0x01`) and `MTEXT` (`0x2C`) decoding (`DwgEntityKind.Text`, `DwgEntityKind.MText`, `DwgEntity.Text`, `DwgEntity.PlainText` formatting stripper) and text rendering across `DwgJsonExporter`, `DwgSvgExporter`, `dwgio inspect`/`entities`, and the 2D HTML viewer.
 - `LAYER` (`0x33`) table decoding (`DwgLayerInfo`, `DwgDocument.Layers`, `DwgReaderOptions.ReadLayers`) and entity `LayerHandle` / `LayerName` / `EffectiveColorIndex` / `EffectiveTrueColorRgb` `BYLAYER` colour resolution across `DwgIO`, `DwgIO.Scene`, JSON export, SVG, `dwgio inspect` and the 2D HTML viewer (with interactive layer visibility chips).
 - `--unit auto` reads a supported `$INSUNITS` for scene, OBJ, GLB and HTML exports. These commands default to metres.
@@ -18,13 +23,16 @@ API between minor releases.
 - `DwgDocument`: `SourcePath`, `OpenAsync` (path and stream overloads), `ReleaseSectionBuffers()`, `SaveJson` and `ToJson`.
 - `DwgExitCodes` public constants matching the CLI exit codes.
 - `DwgSceneReader.Read(Stream, ...)` and `DwgSceneOptions.ReadProgress`.
-- AutoCAD-style 2D HTML viewer (`--mode 2d`): top-down vector canvas,
-  Black / Slate / Light themes (`--bg`), adaptive ACI colour 7, grid, UCS icon, crosshair, coordinate readout,
-  entity search/filter and properties palette. HTML defaults to the IOViewer WebGL 3D export.
+- Standalone IOViewer HTML with a top-down 2D mode (`--mode 2d`), Black / Slate / Light themes (`--bg`),
+  and automatic 2D mode for paper sheets or flat drawings (`--mode auto`). HTML defaults to the 3D view.
 - `--unit` support on direct `.obj`, `.glb` and `.html` CLI exports, and input/output collision checks across CLI commands.
 
 ### Changed
-- Updated package dependencies to `IOScene` `[0.1.2, 0.2.0-0.0)`, `IOScene.Formats` `0.1.0-preview.2` and `IOViewer` `0.4.2`.
+- Updated package dependencies to `IOScene` `[0.1.2, 0.2.0-0.0)`, `IOScene.Formats` `0.1.0-preview.2` and `IOViewer` `0.4.4`.
+
+### Fixed
+- Direct CLI exports to OBJ and GLB include only model space, including drawings without block and layout tables (#81, #82).
+- MTEXT plain text and scene annotations remove recognized paragraph properties and preserve semicolons and text following malformed commands (#83, #84).
 
 ## [0.5.0] - 2026-11-20
 
