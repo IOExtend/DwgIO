@@ -322,10 +322,27 @@ public sealed class DwgEntity
             switch (next)
             {
                 case 'P':
-                case 'p':
                     sb.Append('\n');
                     i++;
                     break;
+                case 'p':
+                {
+                    // Paragraph properties (indentation, alignment, tabs) end at ';'.
+                    // A missing terminator must not consume the next formatting command or group.
+                    var arguments = raw.AsSpan(i + 2);
+                    int end = arguments.IndexOfAny(";\\{}\r\n".AsSpan());
+                    if (end >= 0 && arguments[end] == ';')
+                    {
+                        i += end + 2;
+                    }
+                    else
+                    {
+                        sb.Append("\\p");
+                        i++;
+                    }
+
+                    break;
+                }
                 case '~':
                     sb.Append(' ');
                     i++;
