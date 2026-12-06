@@ -56,6 +56,10 @@ public class HatchDimensionAttribTests
     [InlineData(@"\U+041E\U+0441\U+044C\PРазмер", "Ось\nРазмер")]
     [InlineData(@"\\pxi-2,l2;Ось", @"\pxi-2,l2;Ось")]
     [InlineData(@"before\pafter\Pline; end", "before\\pafter\nline; end")]
+    [InlineData(@"Диаметр\p45 мм; допуск 0.5", @"Диаметр\p45 мм; допуск 0.5")]
+    [InlineData(@"До\pxi-2,l2 подпись; после", @"До\pxi-2,l2 подпись; после")]
+    [InlineData(@"\pxi-3,l4t4;1. Первый\P2. Второй", "1. Первый\n2. Второй")]
+    [InlineData(@"\pxb0.5,a1,se2,tD3,4,qr;A\P\ptz;B", "A\nB")]
     public void PlainText_DistinguishesParagraphPropertiesFromParagraphBreaks(string raw, string expected)
     {
         var mtext = new DwgEntity

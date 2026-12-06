@@ -1,4 +1,5 @@
 using System.Globalization;
+using System.Text.RegularExpressions;
 
 namespace DwgIO.Model;
 
@@ -278,6 +279,19 @@ public sealed class DwgEntity
         }
     }
 
+    private const string ParagraphNumber = @"[+-]?(?:[0-9]+(?:\.[0-9]*)?|\.[0-9]+)(?:[eE][+-]?[0-9]+)?";
+    private const string ParagraphTabStop = "[crD]?" + ParagraphNumber;
+    private const string ParagraphProperty =
+        @"(?:[abilr|](?:\*|" + ParagraphNumber + ")" +
+        "|q[lrcdj*]" +
+        @"|s(?:\*|[eam]" + ParagraphNumber + ")" +
+        "|t(?:[z*]|" + ParagraphTabStop + "(?:," + ParagraphTabStop + ")*)?)";
+
+    // Some writers place the scaling flag between properties or omit the comma between adjacent properties.
+    private static readonly Regex MTextParagraphProperties = new(
+        @"\Ax*" + ParagraphProperty + "(?:,?x*" + ParagraphProperty + @")*x*\z",
+        RegexOptions.NonBacktracking);
+
     private static string StripMTextFormatting(string raw)
     {
         if (raw.IndexOf('\\') < 0 && raw.IndexOf('{') < 0 && raw.IndexOf('}') < 0 && raw.IndexOf("%%", StringComparison.Ordinal) < 0)
@@ -331,7 +345,7 @@ public sealed class DwgEntity
                     // A missing terminator must not consume the next formatting command or group.
                     var arguments = raw.AsSpan(i + 2);
                     int end = arguments.IndexOfAny(";\\{}\r\n".AsSpan());
-                    if (end >= 0 && arguments[end] == ';')
+                    if (end > 0 && arguments[end] == ';' && MTextParagraphProperties.IsMatch(arguments[..end]))
                     {
                         i += end + 2;
                     }
