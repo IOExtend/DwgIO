@@ -32,6 +32,36 @@ public class CliOutputTests
         Assert.Equal("1,234,567", Program.Count(1_234_567));
     }
 
+    [Theory]
+    [InlineData("en-US")]
+    [InlineData("ru-RU")]
+    [InlineData("th-TH")]
+    public void Inspect_PrintsGregorianUtcDates_InEveryCulture(string cultureName)
+    {
+        var previous = CultureInfo.CurrentCulture;
+        try
+        {
+            CultureInfo.CurrentCulture = new CultureInfo(cultureName);
+            string path = TestFiles.PublicDrawing("primitives-ac1032.dwg");
+            var document = DwgDocument.Open(path);
+            Assert.NotNull(document.SummaryInfo?.ModifiedUtc);
+            Assert.NotNull(document.AuxHeader?.CreatedUtc);
+            Assert.NotNull(document.AuxHeader?.ModifiedUtc);
+
+            using var output = new StringWriter();
+            using var error = new StringWriter();
+            Assert.Equal(0, Program.Run(["inspect", path], output, error));
+            Assert.Equal(string.Empty, error.ToString());
+            string text = output.ToString();
+            Assert.Contains("modified=2026-11-21 03:23 UTC", text, StringComparison.Ordinal);
+            Assert.Contains("created=2026-11-21 03:23 UTC  updated=2026-11-21 03:23 UTC", text, StringComparison.Ordinal);
+        }
+        finally
+        {
+            CultureInfo.CurrentCulture = previous;
+        }
+    }
+
     [Fact]
     public void Inspect_PrintsDiagnosticsWithoutDecodedEntities()
     {

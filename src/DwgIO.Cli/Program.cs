@@ -144,7 +144,7 @@ internal static class Program
         if (doc.SummaryInfo is { } summary)
         {
             var title = string.IsNullOrWhiteSpace(summary.Title) ? "(no title)" : summary.Title;
-            output.WriteLine($"Summary: \"{title}\"  author={summary.Author}  savedBy={summary.LastSavedBy}  modified={summary.ModifiedUtc:yyyy-MM-dd HH:mm} UTC  revision={summary.RevisionNumber}");
+            output.WriteLine(FormattableString.Invariant($"Summary: \"{title}\"  author={summary.Author}  savedBy={summary.LastSavedBy}  modified={summary.ModifiedUtc:yyyy-MM-dd HH:mm} UTC  revision={summary.RevisionNumber}"));
             foreach (var property in summary.Properties)
             {
                 output.WriteLine($"  custom: {property.Key} = {property.Value}");
@@ -172,7 +172,7 @@ internal static class Program
 
         if (doc.AuxHeader is { } auxHeader)
         {
-            output.WriteLine($"Aux header: saves={Count(auxHeader.Numsaves)}  created={auxHeader.CreatedUtc:yyyy-MM-dd HH:mm} UTC  updated={auxHeader.ModifiedUtc:yyyy-MM-dd HH:mm} UTC  handseed={auxHeader.Handseed:X}");
+            output.WriteLine(FormattableString.Invariant($"Aux header: saves={Count(auxHeader.Numsaves)}  created={auxHeader.CreatedUtc:yyyy-MM-dd HH:mm} UTC  updated={auxHeader.ModifiedUtc:yyyy-MM-dd HH:mm} UTC  handseed={auxHeader.Handseed:X}"));
         }
 
         if (doc.Template is { } template)
