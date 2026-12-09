@@ -305,6 +305,11 @@ public static partial class DwgJsonExporter
                 writer.WriteString("trueColorRgb", $"#{trueColor:X6}");
             }
 
+            if (entity.ColorBookHandle is { } bookColorHandle)
+            {
+                writer.WriteString("colorBookHandle", bookColorHandle.ToString("X", System.Globalization.CultureInfo.InvariantCulture));
+            }
+
             if (entity.LayerName is { } layerName)
             {
                 writer.WriteString("layer", layerName);
