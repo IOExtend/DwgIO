@@ -9,23 +9,27 @@ namespace DwgIO.Internal.Container;
 /// tag-prefixed packed integers and doubles, variable-length integers and handles.
 /// </summary>
 /// <param name="bytes">Buffer to read; reading starts at bit 0 of byte 0.</param>
-internal sealed class BitReaderMsb(byte[] bytes)
+/// <param name="endBit">Exclusive bit offset, or null to read the whole buffer.</param>
+internal sealed class BitReaderMsb(byte[] bytes, int? endBit = null)
 {
+    private readonly long _bitLength = endBit is < 0 || endBit > bytes.Length * 8L
+        ? throw new ArgumentOutOfRangeException(nameof(endBit))
+        : endBit ?? bytes.Length * 8L;
     private int _bytePos;
     private int _bitPos; // 0..7, MSB-first
 
-    /// <summary>Bits left between the cursor and the end of the buffer.</summary>
-    public int RemainingBits => (bytes.Length - _bytePos) * 8 - _bitPos;
+    /// <summary>Bits left between the cursor and the end of the readable range.</summary>
+    public int RemainingBits => (int)(_bitLength - _bytePos * 8L - _bitPos);
 
     /// <summary>Current zero-based bit position from the start of the buffer.</summary>
     public int PositionBit => _bytePos * 8 + _bitPos;
 
-    /// <summary>Moves the bit cursor to an absolute bit offset within the buffer.</summary>
+    /// <summary>Moves the bit cursor to an absolute bit offset within the readable range.</summary>
     public void SeekBit(int bitOffset)
     {
-        if (bitOffset < 0 || bitOffset > bytes.Length * 8L)
+        if (bitOffset < 0 || bitOffset > _bitLength)
         {
-            throw new DwgException($"Bit offset {bitOffset} is outside the {bytes.Length * 8L}-bit buffer.");
+            throw new DwgException($"Bit offset {bitOffset} is outside the {_bitLength}-bit readable range.");
         }
 
         _bytePos = bitOffset / 8;
@@ -214,7 +218,7 @@ internal sealed class BitReaderMsb(byte[] bytes)
     public void SkipBytes(int count)
     {
         long total = _bytePos * 8L + _bitPos + count * 8L;
-        if (total > bytes.Length * 8L)
+        if (total > _bitLength)
         {
             throw new DwgException("Bit stream exhausted while skipping bytes.");
         }

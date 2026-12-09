@@ -96,7 +96,7 @@ internal static class ClassesParser
                 throw new DwgException($"AcDb:Classes string stream start {stringStart} overlaps the header.");
             }
 
-            stringReader = new BitReaderMsb(data);
+            stringReader = new BitReaderMsb(data, endBit: lengthEnd);
             stringReader.SeekBit((int)stringStart);
         }
 

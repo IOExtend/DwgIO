@@ -13,6 +13,8 @@ namespace DwgIO.Tests;
 
 public class ClassesAndEntitiesTests : IDisposable
 {
+    private const string ClassFixtureAppName = "ObjectDBX interoperability classes";
+
     private readonly string _directory = Path.Combine(Path.GetTempPath(), "dwgio-cls-" + Guid.NewGuid().ToString("N"));
 
     public ClassesAndEntitiesTests()
@@ -72,7 +74,29 @@ public class ClassesAndEntitiesTests : IDisposable
     [InlineData(45)]
     public void ClassesParser_ReadsShortAndExtendedStringStreams(int count)
     {
-        const string appName = "ObjectDBX interoperability classes";
+        var classes = ClassesParser.Parse(BuildSeparateClassStrings(count), 2018, 30);
+        Assert.Equal(count, classes.Count);
+        for (int i = 0; i < count; i++)
+        {
+            Assert.Equal(500 + i, classes[i].ClassNumber);
+            Assert.Equal(ClassFixtureAppName, classes[i].AppName);
+            Assert.Equal($"AcDbInteroperabilityClass{i:D2}", classes[i].CppClassName);
+            Assert.Equal($"INTEROPERABILITY_CLASS_{i:D2}", classes[i].DxfName);
+        }
+    }
+
+    [Theory]
+    [InlineData(6)]
+    [InlineData(45)]
+    public void ClassesParser_RejectsTruncatedNameBeforeStringStreamFooter(int count)
+    {
+        var section = BuildSeparateClassStrings(count, truncateLastName: true);
+        var error = Assert.Throws<DwgException>(() => ClassesParser.Parse(section, 2018, 30));
+        Assert.Contains("AcDb:Classes UTF-16 string", error.Message, StringComparison.Ordinal);
+    }
+
+    private static byte[] BuildSeparateClassStrings(int count, bool truncateLastName = false)
+    {
         var data = new RecordBitWriter();
         data.WriteZeros(4); // total data bits, filled below
         data.WritePackedShortRaw((ushort)(499 + count));
@@ -92,9 +116,14 @@ public class ClassesAndEntitiesTests : IDisposable
         }
 
         int stringStart = data.BitsUsed;
-        void WriteString(string value)
+        void WriteString(string value, bool truncate = false)
         {
             data.WritePackedShortRaw((ushort)value.Length);
+            if (truncate)
+            {
+                value = value[..^1];
+            }
+
             foreach (byte b in Encoding.Unicode.GetBytes(value))
             {
                 data.WriteRawByte(b);
@@ -103,9 +132,9 @@ public class ClassesAndEntitiesTests : IDisposable
 
         for (int i = 0; i < count; i++)
         {
-            WriteString(appName);
+            WriteString(ClassFixtureAppName);
             WriteString($"AcDbInteroperabilityClass{i:D2}");
-            WriteString($"INTEROPERABILITY_CLASS_{i:D2}");
+            WriteString($"INTEROPERABILITY_CLASS_{i:D2}", truncateLastName && i == count - 1);
         }
 
         int stringBits = data.BitsUsed - stringStart;
@@ -129,15 +158,7 @@ public class ClassesAndEntitiesTests : IDisposable
         System.Buffers.Binary.BinaryPrimitives.WriteInt32LittleEndian(section.AsSpan(16), payload.Length);
         payload.CopyTo(section, 24);
 
-        var classes = ClassesParser.Parse(section, 2018, 30);
-        Assert.Equal(count, classes.Count);
-        for (int i = 0; i < count; i++)
-        {
-            Assert.Equal(500 + i, classes[i].ClassNumber);
-            Assert.Equal(appName, classes[i].AppName);
-            Assert.Equal($"AcDbInteroperabilityClass{i:D2}", classes[i].CppClassName);
-            Assert.Equal($"INTEROPERABILITY_CLASS_{i:D2}", classes[i].DxfName);
-        }
+        return section;
     }
 
     [Fact]
