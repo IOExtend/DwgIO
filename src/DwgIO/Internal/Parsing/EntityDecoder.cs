@@ -64,14 +64,16 @@ internal static class EntityDecoder
 
         uint colorValue = reader.ReadPackedShort();
         int colorIndex = (int)(colorValue & 0x1FF);
-        uint colorFlags = colorValue >> 8;
+        // ODA 2.11: ENC flags are independent of the nine-bit ACI. A book colour uses
+        // a handle instead of inline RGB, even though the complex-colour bit is also set.
+        bool hasBookColor = (colorValue & 0x4000) != 0;
         uint? trueColorRgb = null;
-        if ((colorFlags & 0x40) == 0 && (colorFlags & 0x80) != 0)
+        if (!hasBookColor && (colorValue & 0x8000) != 0)
         {
             trueColorRgb = reader.ReadPackedInt() & 0x00FFFFFF;
         }
 
-        if ((colorFlags & 0x20) != 0)
+        if ((colorValue & 0x2000) != 0)
         {
             reader.ReadPackedInt(); // transparency
         }
@@ -80,16 +82,7 @@ internal static class EntityDecoder
         RecordStringStream GetStrings() =>
             strings ??= RecordStringStream.Open(info, stream, year, codepage, handleStreamBits, reader.PositionBit, info.TypeName);
 
-        if ((colorFlags & 0x41) == 0x41)
-        {
-            _ = GetStrings().Read(reader, info.TypeName, year);
-        }
-
-        if ((colorFlags & 0x42) == 0x42)
-        {
-            _ = GetStrings().Read(reader, info.TypeName, year);
-        }
-
+        // ENC has no inline colour-name strings; those belong to CMC.
         double lineTypeScale = reader.ReadPackedDouble();
         uint ltypeFlags = reader.ReadTwoBits(); // linetype flags
         uint plotFlags = reader.ReadTwoBits(); // plot-style flags (R2000+)
@@ -145,7 +138,7 @@ internal static class EntityDecoder
             _ => null,
         };
 
-        (ulong? ownerHandle, ulong? layerHandle, ulong? blockHeaderHandle) = TryReadEntityHandles(
+        (ulong? ownerHandle, ulong? layerHandle, ulong? blockHeaderHandle, ulong? bookColorHandle) = TryReadEntityHandles(
             reader,
             info,
             year,
@@ -153,6 +146,7 @@ internal static class EntityDecoder
             entityMode,
             reactorCount,
             noXdic,
+            hasBookColor,
             ltypeFlags,
             plotFlags,
             materialFlags,
@@ -175,6 +169,7 @@ internal static class EntityDecoder
             Text = body?.text,
             ColorIndex = colorIndex,
             TrueColorRgb = trueColorRgb,
+            ColorBookHandle = bookColorHandle,
             LineTypeScale = lineTypeScale,
             IsModelSpace = isModelSpace,
             OwnerHandle = ownerHandle,
@@ -193,7 +188,7 @@ internal static class EntityDecoder
     private static (DwgEntityKind kind, double[]? geometry, string? text) WithNoText((DwgEntityKind kind, double[] geometry) item) =>
         (item.kind, item.geometry, null);
 
-    private static (ulong? OwnerHandle, ulong? LayerHandle, ulong? BlockHeaderHandle) TryReadEntityHandles(
+    private static (ulong? OwnerHandle, ulong? LayerHandle, ulong? BlockHeaderHandle, ulong? ColorBookHandle) TryReadEntityHandles(
         BitReaderMsb reader,
         DwgObjectInfo info,
         int year,
@@ -201,6 +196,7 @@ internal static class EntityDecoder
         uint entityMode,
         uint reactorCount,
         bool noXdic,
+        bool hasBookColor,
         uint ltypeFlags,
         uint plotFlags,
         uint materialFlags,
@@ -213,32 +209,33 @@ internal static class EntityDecoder
         {
             if (handleStreamBits == 0 || handleStreamBits > (ulong)info.BitsLength * 8)
             {
-                return (null, null, null);
+                return (null, null, null, null);
             }
 
             int handleStartBit = info.BitsLength * 8 - (int)handleStreamBits;
             if (handleStartBit < 0 || handleStartBit >= info.BitsLength * 8)
             {
-                return (null, null, null);
+                return (null, null, null, null);
             }
 
             reader.SeekBit(handleStartBit);
         }
         else if (year >= 2007 || !bodyDecoded)
         {
-            return (null, null, null);
+            return (null, null, null, null);
         }
 
         ulong? ownerHandle = null;
         ulong? layerHandle = null;
         ulong? blockHeaderHandle = null;
+        ulong? bookColorHandle = null;
         try
         {
             if (entityMode == 0)
             {
                 if (reader.RemainingBits < 8)
                 {
-                    return (ownerHandle, layerHandle, blockHeaderHandle);
+                    return (ownerHandle, layerHandle, blockHeaderHandle, bookColorHandle);
                 }
 
                 ulong resolvedOwner = reader.ReadHandle().ResolveTarget(info.Handle);
@@ -249,7 +246,7 @@ internal static class EntityDecoder
             {
                 if (reader.RemainingBits < 8)
                 {
-                    return (ownerHandle, layerHandle, blockHeaderHandle);
+                    return (ownerHandle, layerHandle, blockHeaderHandle, bookColorHandle);
                 }
 
                 _ = reader.ReadHandle();
@@ -259,15 +256,27 @@ internal static class EntityDecoder
             {
                 if (reader.RemainingBits < 8)
                 {
-                    return (ownerHandle, layerHandle, blockHeaderHandle);
+                    return (ownerHandle, layerHandle, blockHeaderHandle, bookColorHandle);
                 }
 
                 _ = reader.ReadHandle(); // XdicObj
             }
 
+            // ODA 20.4.2: the optional colour-book pointer precedes LAYER.
+            if (year >= 2004 && hasBookColor)
+            {
+                if (reader.RemainingBits < 8)
+                {
+                    return (ownerHandle, layerHandle, blockHeaderHandle, bookColorHandle);
+                }
+
+                ulong resolvedBookColor = reader.ReadHandle().ResolveTarget(info.Handle);
+                bookColorHandle = resolvedBookColor == 0 ? null : resolvedBookColor;
+            }
+
             if (reader.RemainingBits < 8)
             {
-                return (ownerHandle, layerHandle, blockHeaderHandle);
+                return (ownerHandle, layerHandle, blockHeaderHandle, bookColorHandle);
             }
 
             ulong resolvedLayer = reader.ReadHandle().ResolveTarget(info.Handle);
@@ -322,11 +331,11 @@ internal static class EntityDecoder
                 }
             }
 
-            return (ownerHandle, layerHandle, blockHeaderHandle);
+            return (ownerHandle, layerHandle, blockHeaderHandle, bookColorHandle);
         }
         catch (DwgException)
         {
-            return (ownerHandle, layerHandle, blockHeaderHandle);
+            return (ownerHandle, layerHandle, blockHeaderHandle, bookColorHandle);
         }
     }
 
