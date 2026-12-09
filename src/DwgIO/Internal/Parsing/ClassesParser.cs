@@ -74,15 +74,30 @@ internal static class ClassesParser
 
             var lenReader = new BitReaderMsb(data);
             lenReader.SeekBit((int)totalSizeInBits - 17);
-            int stringBits = lenReader.ReadRawByte() | (lenReader.ReadRawByte() << 8);
-            int stringStart = (int)totalSizeInBits - 17 - stringBits;
+            int lengthEnd = (int)totalSizeInBits - 17;
+            long stringBits = lenReader.ReadRawByte() | (lenReader.ReadRawByte() << 8);
+            if ((stringBits & 0x8000) != 0)
+            {
+                // String streams of at least 32768 bits use a second length word.
+                lengthEnd -= 16;
+                if (lengthEnd < 32)
+                {
+                    throw new DwgException("AcDb:Classes extended string stream header is truncated.");
+                }
+
+                lenReader.SeekBit(lengthEnd);
+                long high = lenReader.ReadRawByte() | (lenReader.ReadRawByte() << 8);
+                stringBits = (stringBits & 0x7FFF) | (high << 15);
+            }
+
+            long stringStart = lengthEnd - stringBits;
             if (stringStart < 32)
             {
                 throw new DwgException($"AcDb:Classes string stream start {stringStart} overlaps the header.");
             }
 
-            stringReader = new BitReaderMsb(data);
-            stringReader.SeekBit(stringStart);
+            stringReader = new BitReaderMsb(data, endBit: lengthEnd);
+            stringReader.SeekBit((int)stringStart);
         }
 
         var reader = new BitReaderMsb(data);

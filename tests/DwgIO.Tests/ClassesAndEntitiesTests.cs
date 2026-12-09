@@ -13,6 +13,8 @@ namespace DwgIO.Tests;
 
 public class ClassesAndEntitiesTests : IDisposable
 {
+    private const string ClassFixtureAppName = "ObjectDBX interoperability classes";
+
     private readonly string _directory = Path.Combine(Path.GetTempPath(), "dwgio-cls-" + Guid.NewGuid().ToString("N"));
 
     public ClassesAndEntitiesTests()
@@ -65,6 +67,98 @@ public class ClassesAndEntitiesTests : IDisposable
     {
         Assert.Throws<DwgException>(() => ClassesParser.Parse(new byte[10], 2018, 30));
         Assert.Throws<DwgException>(() => ClassesParser.Parse(new byte[32], 2018, 30));
+    }
+
+    [Theory]
+    [InlineData(6)]
+    [InlineData(45)]
+    public void ClassesParser_ReadsShortAndExtendedStringStreams(int count)
+    {
+        var classes = ClassesParser.Parse(BuildSeparateClassStrings(count), 2018, 30);
+        Assert.Equal(count, classes.Count);
+        for (int i = 0; i < count; i++)
+        {
+            Assert.Equal(500 + i, classes[i].ClassNumber);
+            Assert.Equal(ClassFixtureAppName, classes[i].AppName);
+            Assert.Equal($"AcDbInteroperabilityClass{i:D2}", classes[i].CppClassName);
+            Assert.Equal($"INTEROPERABILITY_CLASS_{i:D2}", classes[i].DxfName);
+        }
+    }
+
+    [Theory]
+    [InlineData(6)]
+    [InlineData(45)]
+    public void ClassesParser_RejectsTruncatedNameBeforeStringStreamFooter(int count)
+    {
+        var section = BuildSeparateClassStrings(count, truncateLastName: true);
+        var error = Assert.Throws<DwgException>(() => ClassesParser.Parse(section, 2018, 30));
+        Assert.Contains("AcDb:Classes UTF-16 string", error.Message, StringComparison.Ordinal);
+    }
+
+    private static byte[] BuildSeparateClassStrings(int count, bool truncateLastName = false)
+    {
+        var data = new RecordBitWriter();
+        data.WriteZeros(4); // total data bits, filled below
+        data.WritePackedShortRaw((ushort)(499 + count));
+        data.WriteRawByte(0);
+        data.WriteRawByte(0);
+        data.WriteBit(true);
+        for (int i = 0; i < count; i++)
+        {
+            data.WritePackedShortRaw((ushort)(500 + i));
+            data.WritePackedShortRaw(0);
+            data.WriteBit(false);
+            data.WritePackedShortRaw(0x1F3);
+            for (int field = 0; field < 5; field++)
+            {
+                data.WriteTwoBits(2); // packed integer zero
+            }
+        }
+
+        int stringStart = data.BitsUsed;
+        void WriteString(string value, bool truncate = false)
+        {
+            data.WritePackedShortRaw((ushort)value.Length);
+            if (truncate)
+            {
+                value = value[..^1];
+            }
+
+            foreach (byte b in Encoding.Unicode.GetBytes(value))
+            {
+                data.WriteRawByte(b);
+            }
+        }
+
+        for (int i = 0; i < count; i++)
+        {
+            WriteString(ClassFixtureAppName);
+            WriteString($"AcDbInteroperabilityClass{i:D2}");
+            WriteString($"INTEROPERABILITY_CLASS_{i:D2}", truncateLastName && i == count - 1);
+        }
+
+        int stringBits = data.BitsUsed - stringStart;
+        Assert.Equal(count == 45, stringBits >= 0x8000);
+        if (stringBits >= 0x8000)
+        {
+            int high = stringBits >> 15;
+            data.WriteRawByte((byte)high);
+            data.WriteRawByte((byte)(high >> 8));
+        }
+
+        int low = (stringBits & 0x7FFF) | (stringBits >= 0x8000 ? 0x8000 : 0);
+        data.WriteRawByte((byte)low);
+        data.WriteRawByte((byte)(low >> 8));
+        data.WriteBit(true);
+
+        byte[] payload = data.ToArray();
+        System.Buffers.Binary.BinaryPrimitives.WriteInt32LittleEndian(payload, data.BitsUsed);
+        byte[] section = new byte[24 + payload.Length];
+        Convert.FromHexString("8DA1C4B8C4A9F8C5C0DCF45FE7CFB68A").CopyTo(section, 0);
+        System.Buffers.Binary.BinaryPrimitives.WriteInt32LittleEndian(section.AsSpan(16), payload.Length);
+        payload.CopyTo(section, 24);
+
+        return section;
     }
 
     [Fact]
