@@ -898,31 +898,6 @@ internal static class EntityDecoder
     private static DwgPoint3D ReadPackedPoint3d(BitReaderMsb reader) =>
         new(reader.ReadPackedDouble(), reader.ReadPackedDouble(), reader.ReadPackedDouble());
 
-    private static void SkipCmColor(BitReaderMsb reader, RecordStringStream strings, int year, string owner)
-    {
-        uint colorValue = reader.ReadPackedShort();
-        uint colorFlags = colorValue >> 8;
-        if ((colorFlags & 0x40) == 0 && (colorFlags & 0x80) != 0)
-        {
-            _ = reader.ReadPackedInt();
-        }
-
-        if ((colorFlags & 0x20) != 0)
-        {
-            _ = reader.ReadPackedInt();
-        }
-
-        if ((colorFlags & 0x41) == 0x41)
-        {
-            _ = strings.Read(reader, owner, year);
-        }
-
-        if ((colorFlags & 0x42) == 0x42)
-        {
-            _ = strings.Read(reader, owner, year);
-        }
-    }
-
     private static (DwgEntityKind, double[], string) DecodeAttribOrAttDef(
         BitReaderMsb reader,
         RecordStringStream strings,
@@ -1121,7 +1096,12 @@ internal static class EntityDecoder
             for (uint c = 0; c < numColors && c <= 1000; c++)
             {
                 _ = reader.ReadPackedDouble();
-                SkipCmColor(reader, strings, year, "HATCH.gradientColor");
+                // ODA 20.4.75: the gradient stop uses a CMC-style colour,
+                // not the common entity ENC flags. RGB and the colour byte
+                // are present even when the index is zero.
+                _ = reader.ReadPackedShort();
+                _ = reader.ReadPackedInt();
+                _ = reader.ReadRawByte();
             }
 
             _ = strings.Read(reader, "HATCH.gradientName", year);
