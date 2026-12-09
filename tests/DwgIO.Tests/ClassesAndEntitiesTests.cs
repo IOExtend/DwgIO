@@ -273,9 +273,9 @@ public class ClassesAndEntitiesTests : IDisposable
             {
                 // ODA 20.4.75: each stop is BD position, BS index, BL RGB, RC color byte.
                 WritePackedDouble(w, 0);
-                w.WritePackedShortRaw(0);
+                w.WritePackedShortRaw(5);
                 WritePackedInt(w, 0xC20000FF);
-                w.WriteRawByte(0);
+                w.WriteRawByte(1);
                 WritePackedDouble(w, 1);
                 w.WritePackedShortRaw(0);
                 WritePackedInt(w, 0xC2FFFF00);
@@ -336,7 +336,7 @@ public class ClassesAndEntitiesTests : IDisposable
             Assert.Equal(0.25, settings.Shift);
             Assert.True(settings.IsSingleColor);
             Assert.Equal(0.5, settings.Tint);
-            Assert.Equal(new DwgHatchGradientStop[] { new(0, 0, 0xC20000FF, 0), new(1, 0, 0xC2FFFF00, 0) }, settings.Stops);
+            Assert.Equal(new DwgHatchGradientStop[] { new(0, 5, 0xC20000FF, 1), new(1, 0, 0xC2FFFF00, 0) }, settings.Stops);
         }
         else
         {
