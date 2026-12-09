@@ -1,6 +1,7 @@
 using System.Globalization;
 using System.Text.Json;
 using DwgIO.Cli;
+using IOScene;
 using IOScene.Formats;
 using Xunit;
 
@@ -156,16 +157,17 @@ public class CoreStandardTests : IDisposable
         Assert.Equal(DwgExitCodes.Ok, exitGlb);
 
         var loaded = GlbSceneReader.Load(glbPath);
-        // The authored fixture contains a line from (1, 2, 3) to (4, 6, 8),
-        // an arc, a circle and a point. Verify the actual vertices, not just an upper bound.
+        // The fixture contains a line from (1, 2, 3) to (4, 6, 8), an arc, a circle and a point.
         Assert.Equal(4, loaded.Geometries.Count);
+        Assert.Equal(4, loaded.Instances.Count);
         var line = Assert.Single(loaded.Geometries, g =>
-            g.Topology == IOScene.SceneTopology.Lines && g.Vertices.Count == 2);
-        AssertVertex(line.Vertices[0].X, line.Vertices[0].Y, line.Vertices[0].Z, 1, 2, 3);
-        AssertVertex(line.Vertices[1].X, line.Vertices[1].Y, line.Vertices[1].Z, 4, 6, 8);
-        var point = Assert.Single(loaded.Geometries, g => g.Topology == IOScene.SceneTopology.Points);
-        var vertex = Assert.Single(point.Vertices);
-        AssertVertex(vertex.X, vertex.Y, vertex.Z, -5, -6, 9);
+            g.Topology == SceneTopology.Lines && g.Vertices.Count == 2);
+        var lineInstance = Assert.Single(loaded.Instances, instance => instance.GeometryId == line.Id);
+        AssertWorldVertex(lineInstance, line.Vertices[0], 1, 2, 3);
+        AssertWorldVertex(lineInstance, line.Vertices[1], 4, 6, 8);
+        var point = Assert.Single(loaded.Geometries, g => g.Topology == SceneTopology.Points);
+        var pointInstance = Assert.Single(loaded.Instances, instance => instance.GeometryId == point.Id);
+        AssertWorldVertex(pointInstance, Assert.Single(point.Vertices), -5, -6, 9);
 
         using var out2 = new StringWriter();
         using var err2 = new StringWriter();
@@ -182,11 +184,12 @@ public class CoreStandardTests : IDisposable
 
         string[] Args(string path) => unit is null ? [fixture, path] : [fixture, path, "--unit", unit];
 
-        void AssertVertex(double x, double y, double z, double expectedX, double expectedY, double expectedZ)
+        void AssertWorldVertex(SceneInstance instance, Vector3d vertex, double expectedX, double expectedY, double expectedZ)
         {
-            Assert.InRange(Math.Abs(x - expectedX * scale), 0, 1e-6);
-            Assert.InRange(Math.Abs(y - expectedY * scale), 0, 1e-6);
-            Assert.InRange(Math.Abs(z - expectedZ * scale), 0, 1e-6);
+            var world = instance.Transform?.Apply(vertex) ?? vertex;
+            Assert.InRange(Math.Abs(world.X - expectedX * scale), 0, 1e-6);
+            Assert.InRange(Math.Abs(world.Y - expectedY * scale), 0, 1e-6);
+            Assert.InRange(Math.Abs(world.Z - expectedZ * scale), 0, 1e-6);
         }
 
         bool Matches(double[] v, double x, double y, double z) => v.Length == 3
