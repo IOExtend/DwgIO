@@ -149,6 +149,9 @@ public sealed class DwgEntity
     /// <summary>Optional 24-bit true colour (<c>0x00RRGGBB</c>) from the common preamble when stored.</summary>
     public uint? TrueColorRgb { get; init; }
 
+    /// <summary>Handle of the referenced colour-book DBCOLOR object when present. Its RGB value is not decoded here.</summary>
+    public ulong? ColorBookHandle { get; init; }
+
     /// <summary>DXF 48 linetype scale from the common preamble.</summary>
     public double LineTypeScale { get; init; }
 
