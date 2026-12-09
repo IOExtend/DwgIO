@@ -62,6 +62,61 @@ public class CliOutputTests
         }
     }
 
+    [Theory]
+    [InlineData("ru-RU")]
+    [InlineData("tr-TR")]
+    [InlineData("th-TH")]
+    [InlineData("sv-SE")]
+    public void Cli_Inspect_Entities_And_Extract_Match_English_Output(string cultureName)
+    {
+        string fixture = TestFiles.PublicDrawing("primitives-ac1032.dwg");
+        var document = DwgDocument.Open(fixture);
+        string directory = Path.Combine(Path.GetTempPath(), "dwgio-culture-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(directory);
+        string sectionName = document.Sections.OrderByDescending(section => section.Size).First().Name;
+        byte[] expectedSection = document.ReadSection(sectionName);
+        Assert.True(expectedSection.Length > 1000);
+        string target = Path.Combine(directory, "section.dat");
+        var previous = CultureInfo.CurrentCulture;
+        try
+        {
+            string Invoke(string culture, params string[] args)
+            {
+                CultureInfo.CurrentCulture = CultureInfo.GetCultureInfo(culture);
+                // A caller can pass a writer that also uses the non-English culture.
+                using var stdout = new StringWriter(CultureInfo.CurrentCulture);
+                using var stderr = new StringWriter(CultureInfo.CurrentCulture);
+                Assert.Equal(0, Program.Run(args, stdout, stderr));
+                Assert.Empty(stderr.ToString());
+                return stdout.ToString();
+            }
+
+            string inspect = Invoke("en-US", "inspect", fixture);
+            Assert.Contains($"({new FileInfo(fixture).Length.ToString("N0", CultureInfo.InvariantCulture)} bytes)", inspect);
+            Assert.Equal(inspect, Invoke(cultureName, "inspect", fixture));
+
+            string entities = Invoke("en-US", "entities", fixture);
+            Assert.NotEmpty(entities);
+            Assert.Contains(".000", entities);
+            Assert.Equal(entities, Invoke(cultureName, "entities", fixture));
+            Assert.Equal(Invoke("en-US", "entities", fixture, "--json"),
+                Invoke(cultureName, "entities", fixture, "--json"));
+
+            string extract = Invoke("en-US", "extract", fixture, sectionName, target);
+            Assert.Contains($"{expectedSection.Length.ToString("N0", CultureInfo.InvariantCulture)} bytes", extract);
+            Assert.Equal(expectedSection, File.ReadAllBytes(target));
+
+            File.Delete(target);
+            Assert.Equal(extract, Invoke(cultureName, "extract", fixture, sectionName, target));
+            Assert.Equal(expectedSection, File.ReadAllBytes(target));
+        }
+        finally
+        {
+            CultureInfo.CurrentCulture = previous;
+            Directory.Delete(directory, recursive: true);
+        }
+    }
+
     [Fact]
     public void Inspect_PrintsDiagnosticsWithoutDecodedEntities()
     {
