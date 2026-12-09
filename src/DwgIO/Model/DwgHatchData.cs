@@ -23,8 +23,11 @@ public sealed class DwgHatchData
     /// <summary>Pattern name (e.g. <c>SOLID</c>, <c>ANSI31</c>).</summary>
     public string PatternName { get; init; } = string.Empty;
 
-    /// <summary>True when filled with a solid colour rather than a hatch line pattern.</summary>
+    /// <summary>The stored solid-fill flag, which may also be set on a gradient.</summary>
     public bool IsSolidFill { get; init; }
+
+    /// <summary>True when the hatch uses a gradient fill.</summary>
+    public bool IsGradient { get; init; }
 
     /// <summary>True when associated with boundary entities.</summary>
     public bool IsAssociative { get; init; }

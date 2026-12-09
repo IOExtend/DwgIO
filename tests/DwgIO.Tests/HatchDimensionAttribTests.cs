@@ -1,4 +1,5 @@
 using System.Text;
+using System.Text.Json;
 using System.Xml.Linq;
 using DwgIO.Export;
 using DwgIO.Internal.Parsing;
@@ -79,10 +80,12 @@ public class HatchDimensionAttribTests
         Assert.Equal(expected, Assert.Single(scene.Annotations).Text);
     }
 
-    [Fact]
-    public void Hatch_Solid_EmitsOutlineAndFill_AndStaysFlatInAutoMode()
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void Hatch_EmitsOutlineAndFillsOnlyNonGradientSolids(bool gradient)
     {
-        var solidHatch = new DwgEntity
+        var hatch = new DwgEntity
         {
             Handle = 0x20,
             TypeCode = 0x4E,
@@ -93,6 +96,7 @@ public class HatchDimensionAttribTests
             {
                 PatternName = "SOLID",
                 IsSolidFill = true,
+                IsGradient = gradient,
                 Elevation = 0,
                 Loops =
                 [
@@ -113,13 +117,22 @@ public class HatchDimensionAttribTests
             },
         };
 
-        var doc = new DwgDocument("hatch.dwg", Header2018, [solidHatch]);
+        var doc = new DwgDocument("hatch.dwg", Header2018, [hatch]);
         var scene = DwgSceneReader.Read(doc, new DwgSceneOptions { LengthUnit = "m", ModelKey = "hatch.dwg" });
 
-        Assert.Contains(scene.Document.Geometries, g => g.Topology == SceneTopology.Lines);
-        var fill = Assert.Single(scene.Document.Geometries, g => g.Topology == SceneTopology.Triangles);
-        Assert.Equal(9, TriangleArea(fill), precision: 9);
-        Assert.All(fill.Vertices, v => Assert.InRange(v.Z, -0.001, 0.0));
+        Assert.StartsWith(gradient ? "HATCH 20: GRADIENT" : "HATCH 20: SOLID", hatch.ToString(), StringComparison.Ordinal);
+        Assert.Single(scene.Document.Geometries, g => g.Topology == SceneTopology.Lines);
+        var fills = scene.Document.Geometries.Where(g => g.Topology == SceneTopology.Triangles);
+        if (gradient)
+        {
+            Assert.Empty(fills);
+        }
+        else
+        {
+            var fill = Assert.Single(fills);
+            Assert.Equal(9, TriangleArea(fill), precision: 9);
+            Assert.All(fill.Vertices, v => Assert.InRange(v.Z, -0.001, 0.0));
+        }
 
         using var htmlStream = new MemoryStream();
         Export.DwgViewerExport.ExportToStream(doc, htmlStream, new DwgViewerOptions { Mode = DwgViewerMode.Auto }, "m");
@@ -130,12 +143,19 @@ public class HatchDimensionAttribTests
         DwgSvgExporter.Write(doc, svg);
         svg.Position = 0;
         var svgPath = Assert.Single(XDocument.Load(svg).Descendants(XName.Get("path", "http://www.w3.org/2000/svg")));
-        Assert.NotNull(svgPath.Attribute("fill"));
-        Assert.Equal("evenodd", (string?)svgPath.Attribute("fill-rule"));
+        Assert.Equal("#00FF00", (string?)svgPath.Attribute("stroke"));
+        Assert.Equal(gradient ? null : "#00FF00", (string?)svgPath.Attribute("fill"));
+        Assert.Equal(gradient ? null : "evenodd", (string?)svgPath.Attribute("fill-rule"));
 
-        string json = ToJson(doc);
-        Assert.Contains("\"patternName\":\"SOLID\"", json, StringComparison.Ordinal);
-        Assert.Contains("\"isSolidFill\":true", json, StringComparison.Ordinal);
+        using var json = JsonDocument.Parse(ToJson(doc));
+        var hatchJson = json.RootElement.GetProperty("entities")[0].GetProperty("hatch");
+        Assert.Equal("SOLID", hatchJson.GetProperty("patternName").GetString());
+        Assert.True(hatchJson.GetProperty("isSolidFill").GetBoolean());
+        Assert.Equal(gradient, hatchJson.TryGetProperty("isGradient", out var marker));
+        if (gradient)
+        {
+            Assert.True(marker.GetBoolean());
+        }
     }
 
     [Theory]

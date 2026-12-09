@@ -327,6 +327,7 @@ public class ClassesAndEntitiesTests : IDisposable
         var hatch = Assert.IsType<DwgHatchData>(entity.Hatch);
         Assert.Equal("SOLID", hatch.PatternName);
         Assert.True(hatch.IsSolidFill);
+        Assert.Equal(gradient, hatch.IsGradient);
         Assert.Equal(3, hatch.Elevation);
         Assert.Equal(new DwgPoint3D(0, 0, 1), hatch.Extrusion);
         Assert.Equal(1, hatch.Style);

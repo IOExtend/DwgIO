@@ -418,7 +418,7 @@ public static class DwgSvgExporter
 
         var sb = new System.Text.StringBuilder();
         var bounds = new List<(double X, double Y)>();
-        bool fill = hatch.IsSolidFill && hatch.Loops.Any(loop => HatchBoundaries.Fills(hatch, loop));
+        bool fill = hatch.IsSolidFill && !hatch.IsGradient && hatch.Loops.Any(loop => HatchBoundaries.Fills(hatch, loop));
         foreach (var loop in hatch.Loops)
         {
             if (loop.Points.Count < 2 || (fill && !HatchBoundaries.Fills(hatch, loop))) continue;

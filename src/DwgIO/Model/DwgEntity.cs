@@ -214,7 +214,7 @@ public sealed class DwgEntity
             DwgEntityKind.Leader when Geometry is { Length: >= 4 } g =>
                 string.Create(CultureInfo.InvariantCulture, $"LEADER {Handle:X}: {(g.Length - 1) / 3} vertices"),
             DwgEntityKind.Hatch when Hatch is { } hatch =>
-                string.Create(CultureInfo.InvariantCulture, $"HATCH {Handle:X}: {(hatch.IsSolidFill ? "SOLID" : hatch.PatternName)} ({hatch.Loops.Count} loops)"),
+                string.Create(CultureInfo.InvariantCulture, $"HATCH {Handle:X}: {(hatch.IsGradient ? "GRADIENT" : hatch.IsSolidFill ? "SOLID" : hatch.PatternName)} ({hatch.Loops.Count} loops)"),
             _ => $"{TypeName} {Handle:X}",
         };
 

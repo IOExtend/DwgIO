@@ -1079,16 +1079,17 @@ internal static class EntityDecoder
         int year,
         out DwgHatchData hatch)
     {
+        bool isGradient = false;
         if (year >= 2004)
         {
-            uint isGradient = reader.ReadPackedInt();
+            isGradient = reader.ReadPackedInt() != 0;
             _ = reader.ReadPackedInt(); // reserved
             _ = reader.ReadPackedDouble(); // gradient_angle
             _ = reader.ReadPackedDouble(); // gradient_shift
             _ = reader.ReadPackedInt(); // single_color_gradient
             _ = reader.ReadPackedDouble(); // gradient_tint
             uint numColors = reader.ReadPackedInt();
-            if (isGradient != 0 && numColors > 1000)
+            if (isGradient && numColors > 1000)
             {
                 throw new DwgException($"HATCH gradient color count ({numColors}) exceeds safety cap.");
             }
@@ -1282,6 +1283,7 @@ internal static class EntityDecoder
         {
             PatternName = string.IsNullOrEmpty(patternName) && isSolidFill ? "SOLID" : patternName,
             IsSolidFill = isSolidFill,
+            IsGradient = isGradient,
             IsAssociative = isAssociative,
             Style = style,
             Elevation = elevation,

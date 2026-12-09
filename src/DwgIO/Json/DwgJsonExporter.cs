@@ -374,6 +374,11 @@ public static partial class DwgJsonExporter
                 writer.WriteStartObject("hatch");
                 writer.WriteString("patternName", hatch.PatternName);
                 writer.WriteBoolean("isSolidFill", hatch.IsSolidFill);
+                if (hatch.IsGradient)
+                {
+                    writer.WriteBoolean("isGradient", true);
+                }
+
                 writer.WriteBoolean("isAssociative", hatch.IsAssociative);
                 writer.WriteNumber("style", hatch.Style);
                 writer.WriteNumber("elevation", double.IsFinite(hatch.Elevation) ? Math.Round(hatch.Elevation, 6) : 0);
