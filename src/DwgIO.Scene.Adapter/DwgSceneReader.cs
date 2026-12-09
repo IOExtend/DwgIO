@@ -654,7 +654,7 @@ public static class DwgSceneReader
             double vpScale = vp.Height / vp.ViewHeight;
 
             var dir = new Vector3d(vp.ViewDirection.X, vp.ViewDirection.Y, vp.ViewDirection.Z);
-            var (vx, vy, _) = ArbitraryAxisBasis(dir, vp.TwistAngleRadians);
+            var (vx, vy, _) = OcsAxes.Basis(dir, vp.TwistAngleRadians);
             var targetM = new Vector3d(vp.ViewTarget.X * paperScale, vp.ViewTarget.Y * paperScale, vp.ViewTarget.Z * paperScale);
             double vcX = vp.ViewCenter.X * paperScale;
             double vcY = vp.ViewCenter.Y * paperScale;
@@ -963,7 +963,7 @@ public static class DwgSceneReader
             text = text.Length == 0 ? measurement : text.Replace("<>", measurement, StringComparison.Ordinal);
         }
 
-        var (x, y, z) = ArbitraryAxisBasis(new Vector3d(dim.Extrusion.X, dim.Extrusion.Y, dim.Extrusion.Z), 0);
+        var (x, y, z) = OcsAxes.Basis(new Vector3d(dim.Extrusion.X, dim.Extrusion.Y, dim.Extrusion.Z), 0);
         var pos = transform.Apply(x * dim.TextMidPoint.X + y * dim.TextMidPoint.Y + z * dim.Elevation) * scale;
         double textHeight = doc.HeaderVariables?.TextSize ?? 0;
         if (!double.IsFinite(textHeight) || textHeight <= 0)
@@ -1123,23 +1123,6 @@ public static class DwgSceneReader
         return count;
     }
 
-    private static (Vector3d X, Vector3d Y, Vector3d Z) ArbitraryAxisBasis(Vector3d normal, double twistRad)
-    {
-        double len = normal.Length;
-        Vector3d n = len > 1e-12 ? normal / len : Vector3d.UnitZ;
-        Vector3d ax = Math.Abs(n.X) < 1.0 / 64.0 && Math.Abs(n.Y) < 1.0 / 64.0
-            ? Vector3d.Cross(Vector3d.UnitY, n).Normalized()
-            : Vector3d.Cross(Vector3d.UnitZ, n).Normalized();
-        Vector3d ay = Vector3d.Cross(n, ax).Normalized();
-        if (Math.Abs(twistRad) > 1e-12)
-        {
-            double c = Math.Cos(twistRad), s = Math.Sin(twistRad);
-            return (ax * c + ay * s, -ax * s + ay * c, n);
-        }
-
-        return (ax, ay, n);
-    }
-
     private static Vector3d[] TransformVertices(Vector3d[] local, Affine3d transform, double scale)
     {
         var result = new Vector3d[local.Length];
@@ -1215,7 +1198,7 @@ public static class DwgSceneReader
 
     private static (SceneTopology, Vector3d[], IReadOnlyList<int>)? BuildHatchOutline(DwgHatchData hatch, Affine3d t, double scale)
     {
-        var (ax, ay, az) = ArbitraryAxisBasis(new Vector3d(hatch.Extrusion.X, hatch.Extrusion.Y, hatch.Extrusion.Z), 0);
+        var (ax, ay, az) = OcsAxes.Basis(new Vector3d(hatch.Extrusion.X, hatch.Extrusion.Y, hatch.Extrusion.Z), 0);
         var vertices = new List<Vector3d>();
         var indices = new List<int>();
         foreach (var loop in hatch.Loops)
@@ -1244,7 +1227,7 @@ public static class DwgSceneReader
     {
         if (HatchFill.Triangulate(hatch) is not { } fill) return null;
 
-        var (ax, ay, az) = ArbitraryAxisBasis(new Vector3d(hatch.Extrusion.X, hatch.Extrusion.Y, hatch.Extrusion.Z), 0);
+        var (ax, ay, az) = OcsAxes.Basis(new Vector3d(hatch.Extrusion.X, hatch.Extrusion.Y, hatch.Extrusion.Z), 0);
         var worldNormal = t.ApplyVector(az);
         double normalLen = worldNormal.Length;
         var offset = (normalLen > 1e-12 ? worldNormal / normalLen : Vector3d.UnitZ) * HatchFillOffset;
@@ -1391,7 +1374,7 @@ public static class DwgSceneReader
             double ix = ig[0], iy = ig[1], iz = ig[2];
             double sx = ig[3], sy = ig[4], sz = ig[5];
             double rot = ig[6];
-            var (ocsX, ocsY, ocsZ) = ArbitraryAxisBasis(new Vector3d(ig[7], ig[8], ig[9]), 0);
+            var (ocsX, ocsY, ocsZ) = OcsAxes.Basis(new Vector3d(ig[7], ig[8], ig[9]), 0);
 
             double c = Math.Cos(rot), s = Math.Sin(rot);
             // Local point p -> p - base -> scale -> rotate(rot) -> gridOffset -> OCS->WCS -> + insPt
