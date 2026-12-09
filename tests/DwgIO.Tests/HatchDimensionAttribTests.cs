@@ -97,6 +97,12 @@ public class HatchDimensionAttribTests
                 PatternName = "SOLID",
                 IsSolidFill = true,
                 IsGradient = gradient,
+                Gradient = gradient ? new DwgHatchGradient
+                {
+                    Name = "LINEAR", AngleRadians = 0.75, Shift = 0.25,
+                    IsSingleColor = true, Tint = 0.5,
+                    Stops = [new(0, 3, 0xC200FF00, 0), new(1, 5, 0xC20000FF, 1)],
+                } : null,
                 Elevation = 0,
                 Loops =
                 [
@@ -155,6 +161,26 @@ public class HatchDimensionAttribTests
         if (gradient)
         {
             Assert.True(marker.GetBoolean());
+            var settings = hatchJson.GetProperty("gradient");
+            Assert.Equal("LINEAR", settings.GetProperty("name").GetString());
+            Assert.Equal(0.75, settings.GetProperty("angleRadians").GetDouble());
+            Assert.Equal(0.25, settings.GetProperty("shift").GetDouble());
+            Assert.True(settings.GetProperty("isSingleColor").GetBoolean());
+            Assert.Equal(0.5, settings.GetProperty("tint").GetDouble());
+            var stops = settings.GetProperty("stops");
+            Assert.Equal(2, stops.GetArrayLength());
+            Assert.Equal(0, stops[0].GetProperty("position").GetDouble());
+            Assert.Equal(3, stops[0].GetProperty("colorIndex").GetInt32());
+            Assert.Equal(0xC200FF00u, stops[0].GetProperty("packedColor").GetUInt32());
+            Assert.Equal(0x00FF00u, stops[0].GetProperty("rgb").GetUInt32());
+            Assert.Equal(1, stops[1].GetProperty("position").GetDouble());
+            Assert.Equal(5, stops[1].GetProperty("colorIndex").GetInt32());
+            Assert.Equal(0x0000FFu, stops[1].GetProperty("rgb").GetUInt32());
+            Assert.Equal(1, stops[1].GetProperty("colorByte").GetInt32());
+        }
+        else
+        {
+            Assert.False(hatchJson.TryGetProperty("gradient", out _));
         }
     }
 
