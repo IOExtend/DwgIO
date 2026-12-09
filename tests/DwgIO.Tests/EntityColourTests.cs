@@ -36,6 +36,36 @@ public class EntityColourTests
         Assert.Equal(5, entity.ColorIndex);
     }
 
+    [Theory]
+    [InlineData(0xC02A, false)]
+    [InlineData(0xE02A, true)]
+    public void ColourBookReference_DoesNotShiftLayerHandle(ushort colour, bool transparency)
+    {
+        var layers = new Dictionary<ulong, DwgLayerInfo>
+        {
+            [0x22] = new() { Handle = 0x22, Name = "Walls", ColorIndex = 3 },
+        };
+        var entity = DecodeLine(writer => writer.WritePackedShortRaw(colour), transparency, withBookReference: true, layers);
+        Assert.Equal(42, entity.ColorIndex);
+        Assert.Null(entity.TrueColorRgb);
+        Assert.Equal(0x20UL, entity.OwnerHandle);
+        Assert.Equal(0x21UL, entity.ColorBookHandle);
+        Assert.Equal(0x22UL, entity.LayerHandle);
+        Assert.Equal("Walls", entity.LayerName);
+        Assert.Equal(3, entity.LayerColorIndex);
+        Assert.Equal(new double[] { 1, 2, 0, 1, 2, 0 }, entity.Geometry);
+    }
+
+    [Fact]
+    public void IndexedColour_ReadsLayerWithoutColourBookHandle()
+    {
+        var entity = DecodeLine(writer => writer.WritePackedShortRaw(42), expectTransparency: false, withHandles: true);
+        Assert.Equal(42, entity.ColorIndex);
+        Assert.Null(entity.ColorBookHandle);
+        Assert.Equal(0x20UL, entity.OwnerHandle);
+        Assert.Equal(0x22UL, entity.LayerHandle);
+    }
+
     [Fact]
     public void JsonExport_TellsByBlockAndByLayerApart()
     {
@@ -57,6 +87,7 @@ public class EntityColourTests
             [
                 new DwgEntity { Handle = 0x2A, TypeCode = 0x13, TypeName = "LINE", Kind = DwgEntityKind.Line, Geometry = [0, 0, 0, 1, 0, 0], ColorIndex = 0 },
                 new DwgEntity { Handle = 0x2B, TypeCode = 0x13, TypeName = "LINE", Kind = DwgEntityKind.Line, Geometry = [0, 0, 0, 2, 0, 0], ColorIndex = 256 },
+                new DwgEntity { Handle = 0x2C, TypeCode = 0x13, TypeName = "LINE", Kind = DwgEntityKind.Line, Geometry = [0, 0, 0, 3, 0, 0], ColorIndex = 42, ColorBookHandle = 0x21, LayerHandle = 0x22 },
             ]);
 
         using var stream = new MemoryStream();
@@ -66,9 +97,14 @@ public class EntityColourTests
         var entities = json.RootElement.GetProperty("entities");
         Assert.Equal(0, entities[0].GetProperty("colorIndex").GetInt32());
         Assert.Equal(256, entities[1].GetProperty("colorIndex").GetInt32());
+        Assert.False(entities[0].TryGetProperty("colorBookHandle", out _));
+        Assert.Equal("21", entities[2].GetProperty("colorBookHandle").GetString());
+        Assert.Equal("22", entities[2].GetProperty("layerHandle").GetString());
+        Assert.False(entities[2].TryGetProperty("trueColorRgb", out _));
     }
 
-    private static DwgEntity DecodeLine(Action<RecordBitWriter> writeColour, bool expectTransparency)
+    private static DwgEntity DecodeLine(Action<RecordBitWriter> writeColour, bool expectTransparency,
+        bool withBookReference = false, IReadOnlyDictionary<ulong, DwgLayerInfo>? layers = null, bool withHandles = false)
     {
         var writer = new RecordBitWriter();
         writer.WriteRawByte(0x00);              // R2010+ record-size VarUInt placeholder
@@ -79,7 +115,7 @@ public class EntityColourTests
         writer.WriteBit(false);                 // no graphics preview
         writer.WriteTwoBits(0);                 // entity mode
         writer.WriteTwoBits(2);                 // reactors: packed int tag 10 → 0
-        writer.WriteBit(false);                 // no extension dictionary
+        writer.WriteBit(withBookReference || withHandles); // no extension dictionary for the complete handle stream
         writer.WriteBit(false);                 // no AcDs data (R2013+)
         writeColour(writer);
         if (expectTransparency)
@@ -106,6 +142,21 @@ public class EntityColourTests
         writer.WriteBit(true);                  // thickness → 0.0
         writer.WriteBit(true);                  // extrusion → default
 
+        int handleBits = 0;
+        if (withBookReference || withHandles)
+        {
+            writer.WriteBit(false); // R2010+ record string-stream marker (no strings)
+            int start = writer.BitsUsed;
+            writer.WriteRawByte(0x41); writer.WriteRawByte(0x20); // owner pointer
+            if (withBookReference)
+            {
+                writer.WriteRawByte(0x51); writer.WriteRawByte(0x21); // color book pointer
+            }
+            writer.WriteRawByte(0x51); writer.WriteRawByte(0x22); // layer pointer
+            handleBits = writer.BitsUsed - start + (8 - writer.BitsUsed % 8) % 8;
+        }
+        byte[] payload = writer.ToArray();
+        payload[0] = (byte)handleBits;
         var info = new DwgObjectInfo
         {
             StreamOffset = 0,
@@ -117,7 +168,7 @@ public class EntityColourTests
             BitsLength = (writer.BitsUsed + 7) / 8,
         };
 
-        var entity = EntityDecoder.Decode(info, writer.ToArray(), 2018);
+        var entity = EntityDecoder.Decode(info, payload, 2018, layersByHandle: layers);
         Assert.NotNull(entity);
         Assert.Equal(DwgEntityKind.Line, entity.Kind);
         return entity;
