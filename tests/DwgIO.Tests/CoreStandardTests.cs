@@ -1,5 +1,7 @@
+using System.Globalization;
 using System.Text.Json;
 using DwgIO.Cli;
+using IOScene;
 using IOScene.Formats;
 using Xunit;
 
@@ -136,8 +138,14 @@ public class CoreStandardTests : IDisposable
         Assert.Equal(5, DwgExitCodes.NoPreview);
     }
 
-    [Fact]
-    public void Cli_DirectGlbAndObjRespectUnitOption()
+    [Theory]
+    [InlineData(null, 1.0)]
+    [InlineData("m", 1.0)]
+    [InlineData("mm", 0.001)]
+    [InlineData("cm", 0.01)]
+    [InlineData("ft", 0.3048)]
+    [InlineData("in", 0.0254)]
+    public void Cli_DirectGlbAndObjRespectUnitOption(string? unit, double scale)
     {
         string fixture = TestFiles.PublicDrawing("primitives-ac1027.dwg");
         string glbPath = Path.Combine(_directory, "scaled.glb");
@@ -145,17 +153,49 @@ public class CoreStandardTests : IDisposable
 
         using var out1 = new StringWriter();
         using var err1 = new StringWriter();
-        int exitGlb = Program.Run([fixture, glbPath, "--unit", "mm"], out1, err1);
+        int exitGlb = Program.Run(Args(glbPath), out1, err1);
         Assert.Equal(DwgExitCodes.Ok, exitGlb);
 
         var loaded = GlbSceneReader.Load(glbPath);
-        Assert.All(loaded.Geometries.SelectMany(g => g.Vertices), v => Assert.True(Math.Abs(v.X) < 0.1 && Math.Abs(v.Y) < 0.1));
+        // The fixture contains a line from (1, 2, 3) to (4, 6, 8), an arc, a circle and a point.
+        Assert.Equal(4, loaded.Geometries.Count);
+        Assert.Equal(4, loaded.Instances.Count);
+        var line = Assert.Single(loaded.Geometries, g =>
+            g.Topology == SceneTopology.Lines && g.Vertices.Count == 2);
+        var lineInstance = Assert.Single(loaded.Instances, instance => instance.GeometryId == line.Id);
+        AssertWorldVertex(lineInstance, line.Vertices[0], 1, 2, 3);
+        AssertWorldVertex(lineInstance, line.Vertices[1], 4, 6, 8);
+        var point = Assert.Single(loaded.Geometries, g => g.Topology == SceneTopology.Points);
+        var pointInstance = Assert.Single(loaded.Instances, instance => instance.GeometryId == point.Id);
+        AssertWorldVertex(pointInstance, Assert.Single(point.Vertices), -5, -6, 9);
 
         using var out2 = new StringWriter();
         using var err2 = new StringWriter();
-        int exitObj = Program.Run([fixture, objPath, "--unit", "mm"], out2, err2);
+        int exitObj = Program.Run(Args(objPath), out2, err2);
         Assert.Equal(DwgExitCodes.Ok, exitObj);
-        Assert.Contains("v 0.001 0.002 0.003", File.ReadAllText(objPath), StringComparison.Ordinal);
+        var objVertices = File.ReadLines(objPath)
+            .Where(row => row.StartsWith("v ", StringComparison.Ordinal))
+            .Select(row => row.Split(' ', StringSplitOptions.RemoveEmptyEntries).Skip(1)
+                .Select(number => double.Parse(number, CultureInfo.InvariantCulture)).ToArray())
+            .ToArray();
+        Assert.Contains(objVertices, v => Matches(v, 1, 2, 3));
+        Assert.Contains(objVertices, v => Matches(v, 4, 6, 8));
+        Assert.Contains(objVertices, v => Matches(v, -5, -6, 9));
+
+        string[] Args(string path) => unit is null ? [fixture, path] : [fixture, path, "--unit", unit];
+
+        void AssertWorldVertex(SceneInstance instance, Vector3d vertex, double expectedX, double expectedY, double expectedZ)
+        {
+            var world = instance.Transform?.Apply(vertex) ?? vertex;
+            Assert.InRange(Math.Abs(world.X - expectedX * scale), 0, 1e-6);
+            Assert.InRange(Math.Abs(world.Y - expectedY * scale), 0, 1e-6);
+            Assert.InRange(Math.Abs(world.Z - expectedZ * scale), 0, 1e-6);
+        }
+
+        bool Matches(double[] v, double x, double y, double z) => v.Length == 3
+            && Math.Abs(v[0] - x * scale) <= 1e-6
+            && Math.Abs(v[1] - y * scale) <= 1e-6
+            && Math.Abs(v[2] - z * scale) <= 1e-6;
     }
 
     [Fact]
