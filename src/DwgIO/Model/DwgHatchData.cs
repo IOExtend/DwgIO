@@ -15,6 +15,34 @@ public sealed class DwgHatchLoop
     public IReadOnlyList<DwgPoint2D> Points { get; init; } = [];
 }
 
+/// <summary>A stored gradient colour stop, in the order recorded in the drawing.</summary>
+/// <param name="Position">Gradient stop position.</param>
+/// <param name="ColorIndex">Stored AutoCAD colour index.</param>
+/// <param name="PackedColor">Stored CMC colour value, including its high-byte colour method.</param>
+/// <param name="ColorByte">Additional raw colour byte.</param>
+public sealed record DwgHatchGradientStop(double Position, ushort ColorIndex, uint PackedColor, byte ColorByte)
+{
+    /// <summary>The low 24 bits of the packed colour value (RGB for true-colour stops).</summary>
+    public uint Rgb => PackedColor & 0xFFFFFF;
+}
+
+/// <summary>Stored gradient fill settings, separate from line-pattern settings.</summary>
+public sealed class DwgHatchGradient
+{
+    /// <summary>Stored gradient name.</summary>
+    public string Name { get; init; } = string.Empty;
+    /// <summary>Gradient angle in radians.</summary>
+    public double AngleRadians { get; init; }
+    /// <summary>Stored gradient shift.</summary>
+    public double Shift { get; init; }
+    /// <summary>True for a single-colour gradient.</summary>
+    public bool IsSingleColor { get; init; }
+    /// <summary>Stored tint for single-colour gradients.</summary>
+    public double Tint { get; init; }
+    /// <summary>Colour stops in drawing order.</summary>
+    public IReadOnlyList<DwgHatchGradientStop> Stops { get; init; } = [];
+}
+
 /// <summary>
 /// Decoded boundary paths, pattern metadata and fill plane of a <c>HATCH</c> entity (<c>0x4E</c>).
 /// </summary>
@@ -28,6 +56,9 @@ public sealed class DwgHatchData
 
     /// <summary>True when the hatch uses a gradient fill.</summary>
     public bool IsGradient { get; init; }
+
+    /// <summary>Stored gradient settings, or null for a non-gradient hatch.</summary>
+    public DwgHatchGradient? Gradient { get; init; }
 
     /// <summary>True when associated with boundary entities.</summary>
     public bool IsAssociative { get; init; }

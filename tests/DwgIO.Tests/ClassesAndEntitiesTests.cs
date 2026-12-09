@@ -264,21 +264,21 @@ public class ClassesAndEntitiesTests : IDisposable
         {
             WritePackedInt(w, gradient ? 1u : 0u);
             WritePackedInt(w, 0); // reserved
-            WritePackedDouble(w, 0); // angle
-            WritePackedDouble(w, 0); // shift
-            WritePackedInt(w, 0); // two-color gradient
-            WritePackedDouble(w, 0); // tint
+            WritePackedDouble(w, 0.75); // angle
+            WritePackedDouble(w, 0.25); // shift
+            WritePackedInt(w, 1); // single-color gradient
+            WritePackedDouble(w, 0.5); // tint
             WritePackedInt(w, gradient ? 2u : 0u);
             if (gradient)
             {
                 // ODA 20.4.75: each stop is BD position, BS index, BL RGB, RC color byte.
                 WritePackedDouble(w, 0);
-                w.WritePackedShortRaw(0);
-                WritePackedInt(w, 0x000000FF);
-                w.WriteRawByte(0);
+                w.WritePackedShortRaw(5);
+                WritePackedInt(w, 0xC20000FF);
+                w.WriteRawByte(1);
                 WritePackedDouble(w, 1);
                 w.WritePackedShortRaw(0);
-                WritePackedInt(w, 0x00FFFF00);
+                WritePackedInt(w, 0xC2FFFF00);
                 w.WriteRawByte(0);
             }
 
@@ -328,6 +328,20 @@ public class ClassesAndEntitiesTests : IDisposable
         Assert.Equal("SOLID", hatch.PatternName);
         Assert.True(hatch.IsSolidFill);
         Assert.Equal(gradient, hatch.IsGradient);
+        if (gradient)
+        {
+            var settings = Assert.IsType<DwgHatchGradient>(hatch.Gradient);
+            Assert.Equal("LINEAR", settings.Name);
+            Assert.Equal(0.75, settings.AngleRadians);
+            Assert.Equal(0.25, settings.Shift);
+            Assert.True(settings.IsSingleColor);
+            Assert.Equal(0.5, settings.Tint);
+            Assert.Equal(new DwgHatchGradientStop[] { new(0, 5, 0xC20000FF, 1), new(1, 0, 0xC2FFFF00, 0) }, settings.Stops);
+        }
+        else
+        {
+            Assert.Null(hatch.Gradient);
+        }
         Assert.Equal(3, hatch.Elevation);
         Assert.Equal(new DwgPoint3D(0, 0, 1), hatch.Extrusion);
         Assert.Equal(1, hatch.Style);

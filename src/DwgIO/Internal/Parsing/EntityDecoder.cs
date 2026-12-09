@@ -1080,32 +1080,47 @@ internal static class EntityDecoder
         out DwgHatchData hatch)
     {
         bool isGradient = false;
+        DwgHatchGradient? gradient = null;
         if (year >= 2004)
         {
             isGradient = reader.ReadPackedInt() != 0;
             _ = reader.ReadPackedInt(); // reserved
-            _ = reader.ReadPackedDouble(); // gradient_angle
-            _ = reader.ReadPackedDouble(); // gradient_shift
-            _ = reader.ReadPackedInt(); // single_color_gradient
-            _ = reader.ReadPackedDouble(); // gradient_tint
+            double gradientAngle = reader.ReadPackedDouble();
+            double gradientShift = reader.ReadPackedDouble();
+            bool singleColor = reader.ReadPackedInt() != 0;
+            double tint = reader.ReadPackedDouble();
             uint numColors = reader.ReadPackedInt();
             if (isGradient && numColors > 1000)
             {
                 throw new DwgException($"HATCH gradient color count ({numColors}) exceeds safety cap.");
             }
 
+            List<DwgHatchGradientStop>? stops = isGradient ? [] : null;
             for (uint c = 0; c < numColors && c <= 1000; c++)
             {
-                _ = reader.ReadPackedDouble();
+                double position = reader.ReadPackedDouble();
                 // ODA 20.4.75: the gradient stop uses a CMC-style colour,
                 // not the common entity ENC flags. RGB and the colour byte
                 // are present even when the index is zero.
-                _ = reader.ReadPackedShort();
-                _ = reader.ReadPackedInt();
-                _ = reader.ReadRawByte();
+                ushort index = (ushort)reader.ReadPackedShort();
+                uint rgb = reader.ReadPackedInt();
+                byte colorByte = reader.ReadRawByte();
+                stops?.Add(new(position, index, rgb, colorByte));
             }
 
-            _ = strings.Read(reader, "HATCH.gradientName", year);
+            string gradientName = strings.Read(reader, "HATCH.gradientName", year);
+            if (isGradient)
+            {
+                gradient = new DwgHatchGradient
+                {
+                    Name = gradientName,
+                    AngleRadians = gradientAngle,
+                    Shift = gradientShift,
+                    IsSingleColor = singleColor,
+                    Tint = tint,
+                    Stops = stops!,
+                };
+            }
         }
 
         double elevation = reader.ReadPackedDouble();
@@ -1284,6 +1299,7 @@ internal static class EntityDecoder
             PatternName = string.IsNullOrEmpty(patternName) && isSolidFill ? "SOLID" : patternName,
             IsSolidFill = isSolidFill,
             IsGradient = isGradient,
+            Gradient = gradient,
             IsAssociative = isAssociative,
             Style = style,
             Elevation = elevation,
