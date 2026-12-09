@@ -2,6 +2,7 @@ using System.Globalization;
 using System.Xml;
 using DwgIO.Model;
 using DwgIO.Output;
+using Vector3d = IOScene.Vector3d;
 
 namespace DwgIO.Scene;
 
@@ -388,13 +389,16 @@ public static class DwgSvgExporter
         var sb = new System.Text.StringBuilder();
         var bounds = new List<(double X, double Y)>();
         bool fill = hatch.IsSolidFill && hatch.Loops.Any(loop => HatchBoundaries.Fills(hatch, loop));
+        var (ax, ay, az) = OcsAxes.Basis(new Vector3d(hatch.Extrusion.X, hatch.Extrusion.Y, hatch.Extrusion.Z), 0);
         foreach (var loop in hatch.Loops)
         {
             if (loop.Points.Count < 2 || (fill && !HatchBoundaries.Fills(hatch, loop))) continue;
             for (int i = 0; i < loop.Points.Count; i++)
             {
-                double x = loop.Points[i].X * scale;
-                double y = -loop.Points[i].Y * scale;
+                // HATCH vertices are in OCS; lift to WCS before projecting to the SVG top view.
+                var point = ax * loop.Points[i].X + ay * loop.Points[i].Y + az * hatch.Elevation;
+                double x = point.X * scale;
+                double y = -point.Y * scale;
                 if (!IsUsable(x, y))
                 {
                     path = null!;
