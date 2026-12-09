@@ -1,3 +1,4 @@
+using System.Globalization;
 using DwgIO.Cli;
 using DwgIO.Model;
 using Xunit;
@@ -85,6 +86,40 @@ public class CliPreviewTests : IDisposable
         Assert.Equal(0, exit);
         Assert.True(File.Exists(Path.Combine(_directory, "thumb.png")));
         Assert.Null(Program.ResolvePreviewTarget(DwgPreviewImageKind.Png, requested).Warning);
+    }
+
+    [Theory]
+    [InlineData("ru-RU")]
+    [InlineData("tr-TR")]
+    [InlineData("th-TH")]
+    [InlineData("sv-SE")]
+    public void PreviewDocument_ReportsInvariantByteCount(string cultureName)
+    {
+        var bytes = new byte[12_345];
+        var preview = new DwgPreview { OverallSize = (uint)bytes.Length, ImageKind = DwgPreviewImageKind.Png, ImageBytes = bytes };
+        string target = Path.Combine(_directory, "thumb.png");
+        CultureInfo previous = CultureInfo.CurrentCulture;
+        try
+        {
+            string Invoke(string culture)
+            {
+                CultureInfo.CurrentCulture = CultureInfo.GetCultureInfo(culture);
+                using var output = new StringWriter(CultureInfo.CurrentCulture);
+                using var error = new StringWriter(CultureInfo.CurrentCulture);
+                Assert.Equal(0, Program.PreviewDocument(CreateDocument(preview), target, output, error));
+                Assert.Empty(error.ToString());
+                Assert.Equal(bytes, File.ReadAllBytes(target));
+                return output.ToString();
+            }
+
+            string english = Invoke("en-US");
+            Assert.Contains("12,345 bytes", english);
+            Assert.Equal(english, Invoke(cultureName));
+        }
+        finally
+        {
+            CultureInfo.CurrentCulture = previous;
+        }
     }
 
     [Fact]
