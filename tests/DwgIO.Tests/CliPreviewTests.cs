@@ -114,6 +114,8 @@ public class CliPreviewTests : IDisposable
 
             string english = Invoke("en-US");
             Assert.Contains("12,345 bytes", english);
+
+            File.Delete(target);
             Assert.Equal(english, Invoke(cultureName));
         }
         finally

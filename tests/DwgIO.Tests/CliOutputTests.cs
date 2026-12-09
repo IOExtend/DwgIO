@@ -105,6 +105,8 @@ public class CliOutputTests
             string extract = Invoke("en-US", "extract", fixture, sectionName, target);
             Assert.Contains($"{expectedSection.Length.ToString("N0", CultureInfo.InvariantCulture)} bytes", extract);
             Assert.Equal(expectedSection, File.ReadAllBytes(target));
+
+            File.Delete(target);
             Assert.Equal(extract, Invoke(cultureName, "extract", fixture, sectionName, target));
             Assert.Equal(expectedSection, File.ReadAllBytes(target));
         }
