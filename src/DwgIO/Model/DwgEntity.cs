@@ -118,6 +118,9 @@ public sealed class DwgEntity
     /// </summary>
     public double[]? Geometry { get; init; }
 
+    /// <summary>The stored LWPOLYLINE extrusion normal. Null indicates the default normal (0, 0, 1).</summary>
+    public DwgPoint3D? PolylineExtrusion { get; init; }
+
     /// <summary>Whether the entity belongs directly to model space.</summary>
     public bool IsModelSpace { get; init; } = true;
 

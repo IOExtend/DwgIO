@@ -471,7 +471,11 @@ internal static class Program
         }
 
         var doc = DwgDocument.Open(positional[0]);
-        DwgSvgExporter.WriteFile(doc, positional[1], new DwgSvgOptions { Scale = scale });
+        DwgSvgExporter.WriteFile(doc, positional[1], new DwgSvgOptions
+        {
+            Scale = scale,
+            ReportDiagnostic = message => error.WriteLine($"warning: {message}"),
+        });
         output.WriteLine($"{doc.Version}  entities={Count(doc.Entities.Count)}  ->  {positional[1]}");
         return DwgExitCodes.Ok;
     }

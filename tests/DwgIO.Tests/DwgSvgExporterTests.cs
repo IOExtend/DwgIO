@@ -113,6 +113,46 @@ public class DwgSvgExporterTests
         Assert.Single(System.Xml.Linq.XDocument.Parse(svg).Descendants(XName("circle")));
     }
 
+    [Theory]
+    [InlineData(0, 1, 5, "M 1 -2 L 4 -2 L 4 -3 L 1 -3 Z", 1, 4, 2, "-7 -11 19 17")]
+    [InlineData(0, -1, 5, "M -1 -2 L -4 -2 L -4 -3 L -1 -3 Z", -1, -4, 2, "-12 -11 19 17")]
+    [InlineData(0.6, 0.8, 5, "M -1 -1.4 L -4 -1.4 L -4 -0.6 L -1 -0.6 Z", -1, -4, 1.4, "-12 -9.4 19 16.8")]
+    public void Write_ProjectsHatchOcsIntoWorldTopView(
+        double normalY, double normalZ, double elevation, string expectedPath,
+        double lineX1, double lineX2, double lineY, string expectedViewBox)
+    {
+        var hatch = new DwgEntity
+        {
+            Handle = 1, TypeCode = 0x4E, TypeName = "HATCH", Kind = DwgEntityKind.Hatch,
+            ColorIndex = 3,
+            Hatch = new DwgHatchData
+            {
+                PatternName = "SOLID",
+                IsSolidFill = true,
+                Elevation = elevation,
+                Extrusion = new(0, normalY, normalZ),
+                Loops = [new DwgHatchLoop
+                {
+                    Flags = 2,
+                    Points = [new(1, 2), new(4, 2), new(4, 3), new(1, 3)],
+                }],
+            },
+        };
+
+        // WCS line coincides with the first projected hatch edge.
+        var line = Entity(2, DwgEntityKind.Line, "LINE", [lineX1, lineY, 0, lineX2, lineY, 0]);
+        var svg = System.Xml.Linq.XDocument.Parse(WriteToString(CreateDocument(hatch, line)));
+        var path = Assert.Single(svg.Descendants(XName("path")));
+        Assert.Equal(expectedPath, (string?)path.Attribute("d"));
+        Assert.Equal("evenodd", (string?)path.Attribute("fill-rule"));
+        Assert.Equal(expectedViewBox, (string?)svg.Root!.Attribute("viewBox"));
+        var control = Assert.Single(svg.Descendants(XName("line")));
+        Assert.Equal(lineX1, Parse((string)control.Attribute("x1")!));
+        Assert.Equal(lineX2, Parse((string)control.Attribute("x2")!));
+        Assert.Equal(-lineY, Parse((string)control.Attribute("y1")!));
+        Assert.Equal(-lineY, Parse((string)control.Attribute("y2")!));
+    }
+
     [Fact]
     public void Write_IgnoresGeometryOutsideModelSpace()
     {
@@ -123,6 +163,37 @@ public class DwgSvgExporterTests
         };
 
         Assert.DoesNotContain("<line", WriteToString(CreateDocument(paperLine)), StringComparison.Ordinal);
+    }
+
+    [Theory]
+    [InlineData(double.NaN, 0, 1)]
+    [InlineData(5, double.NaN, 1)]
+    [InlineData(5, double.PositiveInfinity, 1)]
+    [InlineData(5, 0, 0)]
+    public void Write_ReportsSkippedHatchWithInvalidPlane(double elevation, double normalY, double normalZ)
+    {
+        var hatch = new DwgEntity
+        {
+            Handle = 0x2A,
+            TypeCode = 0x4E,
+            TypeName = "HATCH",
+            Kind = DwgEntityKind.Hatch,
+            Hatch = new DwgHatchData
+            {
+                IsSolidFill = true,
+                Elevation = elevation,
+                Extrusion = new(0, normalY, normalZ),
+                Loops = [new DwgHatchLoop { Flags = 2, Points = [new(1, 2), new(4, 2), new(4, 3)] }],
+            },
+        };
+        var diagnostics = new List<string>();
+        var line = Entity(2, DwgEntityKind.Line, "LINE", [0, 0, 0, 1, 1, 0]);
+        var svg = System.Xml.Linq.XDocument.Parse(WriteToString(
+            CreateDocument(hatch, line), new DwgSvgOptions { ReportDiagnostic = diagnostics.Add }));
+
+        Assert.Empty(svg.Descendants(XName("path")));
+        Assert.Single(svg.Descendants(XName("line")));
+        Assert.Equal("svg: entity 2A (HATCH) skipped: invalid plane", Assert.Single(diagnostics));
     }
 
     [Theory]

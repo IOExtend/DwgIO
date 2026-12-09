@@ -112,6 +112,7 @@ internal static class EntityDecoder
         DwgAttribData? attribData = null;
         DwgDimensionData? dimensionData = null;
         DwgHatchData? hatchData = null;
+        DwgPoint3D? polylineExtrusion = null;
         (DwgEntityKind kind, double[]? geometry, string? text)? body = info.TypeCode switch
         {
             0x01 => DecodeText(reader, GetStrings(), year),
@@ -139,7 +140,7 @@ internal static class EntityDecoder
             0x28 or 0x29 => WithNoText(DecodeRayOrXLine(reader, info.TypeCode == 0x28 ? DwgEntityKind.Ray : DwgEntityKind.XLine)),
             0x2C => DecodeMText(reader, GetStrings(), year),
             0x2D => WithNoText(DecodeLeader(reader)),
-            0x4D => WithNoText(DecodeLwPolyline(reader, year)),
+            0x4D => WithNoText(DecodeLwPolyline(reader, year, out polylineExtrusion)),
             0x4E => DecodeHatch(reader, GetStrings(), year, out hatchData),
             _ => null,
         };
@@ -170,6 +171,7 @@ internal static class EntityDecoder
             TypeName = info.TypeName,
             Kind = body?.kind ?? DwgEntityKind.Unknown,
             Geometry = body?.geometry,
+            PolylineExtrusion = polylineExtrusion,
             Text = body?.text,
             ColorIndex = colorIndex,
             TrueColorRgb = trueColorRgb,
@@ -569,7 +571,7 @@ internal static class EntityDecoder
         return (DwgEntityKind.Face3d, [x1, y1, z1, x2, y2, z2, x3, y3, z3, x4, y4, z4]);
     }
 
-    private static (DwgEntityKind, double[]) DecodeLwPolyline(BitReaderMsb reader, int year)
+    private static (DwgEntityKind, double[]) DecodeLwPolyline(BitReaderMsb reader, int year, out DwgPoint3D? extrusion)
     {
         uint flags = reader.ReadPackedShort();
         if ((flags & 0x04) != 0)
@@ -583,12 +585,7 @@ internal static class EntityDecoder
             reader.ReadPackedDouble(); // thickness
         }
 
-        if ((flags & 0x01) != 0)
-        {
-            reader.ReadPackedDouble();
-            reader.ReadPackedDouble();
-            reader.ReadPackedDouble(); // extrusion
-        }
+        extrusion = (flags & 0x01) != 0 ? ReadPackedPoint3d(reader) : null;
 
         uint pointCount = reader.ReadPackedInt();
         uint bulgeCount = (flags & 0x10) != 0 ? reader.ReadPackedInt() : 0;
@@ -1260,9 +1257,12 @@ internal static class EntityDecoder
                     var a = raw[i];
                     var b = raw[(i + 1) % (int)numVerts];
                     AddEdgePoint(pts, new DwgPoint2D(a.X, a.Y));
-                    if (Math.Abs(a.Bulge) >= 1e-9)
+                    if (Math.Abs(a.Bulge) >= BulgeArc.MinimumSampledBulge)
                     {
-                        AppendHatchBulge(pts, a.X, a.Y, b.X, b.Y, a.Bulge);
+                        foreach (var point in BulgeArc.SampleInterior(new(a.X, a.Y), new(b.X, b.Y), a.Bulge))
+                        {
+                            AddEdgePoint(pts, point);
+                        }
                     }
                 }
 
@@ -1363,31 +1363,5 @@ internal static class EntityDecoder
         end %= Math.Tau;
         double span = (ccw ? end - start : start - end) % Math.Tau;
         return (start, span <= 0 ? span + Math.Tau : span);
-    }
-
-    private static void AppendHatchBulge(
-        List<DwgPoint2D> pts,
-        double x1,
-        double y1,
-        double x2,
-        double y2,
-        double bulge)
-    {
-        double dx = x2 - x1, dy = y2 - y1;
-        double chord = double.Hypot(dx, dy);
-        if (chord <= 1e-12) return;
-
-        double theta = 4.0 * Math.Atan(bulge);
-        double radius = chord * (1.0 + bulge * bulge) / (4.0 * Math.Abs(bulge));
-        double h = chord * (1.0 - bulge * bulge) / (4.0 * bulge);
-        double cx = (x1 + x2) * 0.5 - h * (dy / chord);
-        double cy = (y1 + y2) * 0.5 + h * (dx / chord);
-        double a0 = Math.Atan2(y1 - cy, x1 - cx);
-        int steps = Math.Clamp((int)Math.Ceiling(Math.Abs(theta) / (Math.PI / 18)), 2, 64);
-        for (int s = 1; s < steps; s++)
-        {
-            double a = a0 + theta * s / steps;
-            AddEdgePoint(pts, new DwgPoint2D(cx + radius * Math.Cos(a), cy + radius * Math.Sin(a)));
-        }
     }
 }
