@@ -616,7 +616,8 @@ public static class DwgSceneReader
                 }
             }
 
-            if (entity.Kind == DwgEntityKind.Hatch && entity.Hatch is { IsSolidFill: true, Loops.Count: > 0 } solidHatch)
+            if (entity.Kind == DwgEntityKind.Hatch
+                && entity.Hatch is { IsSolidFill: true, IsGradient: false, Loops.Count: > 0 } solidHatch)
             {
                 if (BuildHatchSolidFill(solidHatch, transform, scale) is { } fill && fill.vertices.All(IsFinite))
                 {

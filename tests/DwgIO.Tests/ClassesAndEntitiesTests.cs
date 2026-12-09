@@ -256,6 +256,87 @@ public class ClassesAndEntitiesTests : IDisposable
     }
 
     [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void EntityDecoder_GradientColorStopsDoNotShiftHatchBoundary(bool gradient)
+    {
+        byte[] stream = BuildStream(0x4E, w =>
+        {
+            WritePackedInt(w, gradient ? 1u : 0u);
+            WritePackedInt(w, 0); // reserved
+            WritePackedDouble(w, 0); // angle
+            WritePackedDouble(w, 0); // shift
+            WritePackedInt(w, 0); // two-color gradient
+            WritePackedDouble(w, 0); // tint
+            WritePackedInt(w, gradient ? 2u : 0u);
+            if (gradient)
+            {
+                // ODA 20.4.75: each stop is BD position, BS index, BL RGB, RC color byte.
+                WritePackedDouble(w, 0);
+                w.WritePackedShortRaw(0);
+                WritePackedInt(w, 0x000000FF);
+                w.WriteRawByte(0);
+                WritePackedDouble(w, 1);
+                w.WritePackedShortRaw(0);
+                WritePackedInt(w, 0x00FFFF00);
+                w.WriteRawByte(0);
+            }
+
+            WritePackedDouble(w, 3); // elevation
+            WritePackedDouble(w, 0);
+            WritePackedDouble(w, 0);
+            WritePackedDouble(w, 1); // extrusion
+            w.WriteBit(true); // solid fill
+            w.WriteBit(false); // associative
+            WritePackedInt(w, 1); // one boundary
+            WritePackedInt(w, 2); // polyline path
+            w.WriteBit(false); // no bulges
+            w.WriteBit(true); // closed
+            WritePackedInt(w, 4);
+            foreach (var (x, y) in new[] { (1d, 2d), (5d, 2d), (5d, 4d), (1d, 4d) })
+            {
+                w.WriteRawDouble(x);
+                w.WriteRawDouble(y);
+            }
+            WritePackedInt(w, 0); // no boundary handles
+            w.WritePackedShortRaw(1); // style
+            w.WritePackedShortRaw(1); // pattern type
+
+            // Add the two UTF-16 strings in the R2010+ string stream, followed by
+            // its bit length and a final has-strings bit. Pad before the stream.
+            string[] names = [gradient ? "LINEAR" : "", "SOLID"];
+            int stringBits = names.Sum(name => 18 + name.Length * 16);
+            while ((w.BitsUsed + stringBits + 17) % 8 != 0)
+                w.WriteBit(false);
+            foreach (string name in names)
+            {
+                w.WritePackedShortRaw((ushort)name.Length);
+                foreach (char c in name)
+                {
+                    w.WriteRawByte((byte)c);
+                    w.WriteRawByte((byte)(c >> 8));
+                }
+            }
+            w.WriteRawByte((byte)stringBits);
+            w.WriteRawByte((byte)(stringBits >> 8));
+            w.WriteBit(true);
+        });
+
+        var info = Assert.Single(ObjectStreamWalker.Walk(stream, r2010Plus: true));
+        var entity = Assert.IsType<DwgEntity>(EntityDecoder.Decode(info, stream, 2018));
+        var hatch = Assert.IsType<DwgHatchData>(entity.Hatch);
+        Assert.Equal("SOLID", hatch.PatternName);
+        Assert.True(hatch.IsSolidFill);
+        Assert.Equal(gradient, hatch.IsGradient);
+        Assert.Equal(3, hatch.Elevation);
+        Assert.Equal(new DwgPoint3D(0, 0, 1), hatch.Extrusion);
+        Assert.Equal(1, hatch.Style);
+        var loop = Assert.Single(hatch.Loops);
+        Assert.True(loop.IsClosed);
+        Assert.Equal(new DwgPoint2D[] { new(1, 2), new(5, 2), new(5, 4), new(1, 4) }, loop.Points);
+    }
+
+    [Theory]
     [InlineData(0.0, -1.0, 0.0, "M -1 -2 L -4 -2 L -4 -3 L -1 -3 Z")]
     [InlineData(0.6, 0.8, 1.0, null)]
     public void Svg_ProjectsHatchAndItsDecodedLwPolylineBoundaryTogether(
