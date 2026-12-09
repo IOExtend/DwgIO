@@ -166,6 +166,37 @@ public class DwgSvgExporterTests
     }
 
     [Theory]
+    [InlineData(double.NaN, 0, 1)]
+    [InlineData(5, double.NaN, 1)]
+    [InlineData(5, double.PositiveInfinity, 1)]
+    [InlineData(5, 0, 0)]
+    public void Write_ReportsSkippedHatchWithInvalidPlane(double elevation, double normalY, double normalZ)
+    {
+        var hatch = new DwgEntity
+        {
+            Handle = 0x2A,
+            TypeCode = 0x4E,
+            TypeName = "HATCH",
+            Kind = DwgEntityKind.Hatch,
+            Hatch = new DwgHatchData
+            {
+                IsSolidFill = true,
+                Elevation = elevation,
+                Extrusion = new(0, normalY, normalZ),
+                Loops = [new DwgHatchLoop { Flags = 2, Points = [new(1, 2), new(4, 2), new(4, 3)] }],
+            },
+        };
+        var diagnostics = new List<string>();
+        var line = Entity(2, DwgEntityKind.Line, "LINE", [0, 0, 0, 1, 1, 0]);
+        var svg = System.Xml.Linq.XDocument.Parse(WriteToString(
+            CreateDocument(hatch, line), new DwgSvgOptions { ReportDiagnostic = diagnostics.Add }));
+
+        Assert.Empty(svg.Descendants(XName("path")));
+        Assert.Single(svg.Descendants(XName("line")));
+        Assert.Equal("svg: entity 2A (HATCH) skipped: invalid plane", Assert.Single(diagnostics));
+    }
+
+    [Theory]
     [InlineData(double.NaN)]
     [InlineData(double.PositiveInfinity)]
     public void Write_RejectsNonFiniteScale(double scale)

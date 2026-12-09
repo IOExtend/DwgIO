@@ -215,6 +215,28 @@ public static class DwgSvgExporter
         double X, double Y, double Height, double RotationRad, string Text, int Column, int Row, int ColorIndex, uint? TrueColorRgb)
         : SvgShape(ColorIndex, TrueColorRgb);
 
+    private readonly record struct OcsProjection(Vector3d X, Vector3d Y, Vector3d Offset, double Scale)
+    {
+        public static OcsProjection? Create(DwgPoint3D normal, double elevation, double scale)
+        {
+            var vector = new Vector3d(normal.X, normal.Y, normal.Z);
+            double length = vector.Length;
+            if (!double.IsFinite(elevation) || !double.IsFinite(length) || length <= 1e-12)
+            {
+                return null;
+            }
+
+            var (x, y, z) = OcsAxes.Basis(vector, 0);
+            return new OcsProjection(x, y, z * elevation, scale);
+        }
+
+        public (double X, double Y) Project(DwgPoint2D point)
+        {
+            var world = X * point.X + Y * point.Y + Offset;
+            return (world.X * Scale, -world.Y * Scale);
+        }
+    }
+
     private static List<SvgShape> Collect(DwgDocument document, DwgSvgOptions options)
     {
         double scale = options.Scale;
@@ -347,7 +369,7 @@ public static class DwgSvgExporter
 
                     break;
                 case (DwgEntityKind.Hatch, _) when entity.Hatch is { Loops.Count: > 0 } hatch:
-                    if (TryBuildHatch(hatch, scale, entity, out var hatchPath))
+                    if (TryBuildHatch(hatch, scale, entity, options.ReportDiagnostic, out var hatchPath))
                     {
                         shapes.Add(hatchPath);
                     }
@@ -384,24 +406,28 @@ public static class DwgSvgExporter
         return true;
     }
 
-    private static bool TryBuildHatch(DwgHatchData hatch, double scale, DwgEntity entity, out SvgPath path)
+    private static bool TryBuildHatch(
+        DwgHatchData hatch, double scale, DwgEntity entity, Action<string>? reportDiagnostic, out SvgPath path)
     {
+        path = null!;
+        if (OcsProjection.Create(hatch.Extrusion, hatch.Elevation, scale) is not { } projection)
+        {
+            Skip(reportDiagnostic, entity, "invalid plane");
+            return false;
+        }
+
         var sb = new System.Text.StringBuilder();
         var bounds = new List<(double X, double Y)>();
         bool fill = hatch.IsSolidFill && hatch.Loops.Any(loop => HatchBoundaries.Fills(hatch, loop));
-        var (ax, ay, az) = OcsAxes.Basis(new Vector3d(hatch.Extrusion.X, hatch.Extrusion.Y, hatch.Extrusion.Z), 0);
         foreach (var loop in hatch.Loops)
         {
             if (loop.Points.Count < 2 || (fill && !HatchBoundaries.Fills(hatch, loop))) continue;
             for (int i = 0; i < loop.Points.Count; i++)
             {
-                // HATCH vertices are in OCS; lift to WCS before projecting to the SVG top view.
-                var point = ax * loop.Points[i].X + ay * loop.Points[i].Y + az * hatch.Elevation;
-                double x = point.X * scale;
-                double y = -point.Y * scale;
+                var (x, y) = projection.Project(loop.Points[i]);
                 if (!IsUsable(x, y))
                 {
-                    path = null!;
+                    Skip(reportDiagnostic, entity, "non-finite coordinates");
                     return false;
                 }
 
@@ -414,7 +440,7 @@ public static class DwgSvgExporter
 
         if (bounds.Count < 2)
         {
-            path = null!;
+            Skip(reportDiagnostic, entity, "insufficient vertices");
             return false;
         }
 
@@ -432,6 +458,11 @@ public static class DwgSvgExporter
         {
             path = null!;
             return false;
+        }
+
+        if (entity.PolylineExtrusion is { } normal && normal != new DwgPoint3D(0, 0, 1))
+        {
+            return TryBuildProjectedPolyline(g, count, scale, normal, entity, out path);
         }
 
         bool closed = g[0] != 0.0;
@@ -474,6 +505,45 @@ public static class DwgSvgExporter
         }
 
         path = new SvgPath(sb.ToString(), bounds, Fill: false, entity.EffectiveColorIndex, entity.EffectiveTrueColorRgb);
+        return true;
+    }
+
+    private static bool TryBuildProjectedPolyline(
+        double[] g, int count, double scale, DwgPoint3D normal, DwgEntity entity, out SvgPath path)
+    {
+        path = null!;
+        if (OcsProjection.Create(normal, g[1], scale) is not { } projection) return false;
+
+        bool closed = g[0] != 0.0;
+        var points = new List<(double X, double Y)>(count);
+        for (int i = 0; i < count; i++)
+        {
+            int offset = 2 + i * 3;
+            var start = new DwgPoint2D(g[offset], g[offset + 1]);
+            points.Add(projection.Project(start));
+            double bulge = g[offset + 2];
+            if (Math.Abs(bulge) >= BulgeArc.MinimumSampledBulge && (closed || i + 1 < count))
+            {
+                int next = 2 + ((i + 1) % count) * 3;
+                var end = new DwgPoint2D(g[next], g[next + 1]);
+                // Use the same OCS samples as a HATCH polyline loop before projecting the arc.
+                foreach (var point in BulgeArc.SampleInterior(start, end, bulge))
+                {
+                    points.Add(projection.Project(point));
+                }
+            }
+        }
+
+        var sb = new System.Text.StringBuilder();
+        for (int i = 0; i < points.Count; i++)
+        {
+            var (x, y) = points[i];
+            if (!double.IsFinite(x) || !double.IsFinite(y)) return false;
+            sb.Append(FormattableString.Invariant($"{(i == 0 ? 'M' : 'L')} {Num(x)} {Num(y)} "));
+        }
+
+        if (closed) sb.Append('Z');
+        path = new SvgPath(sb.ToString().TrimEnd(), points, Fill: false, entity.EffectiveColorIndex, entity.EffectiveTrueColorRgb);
         return true;
     }
 

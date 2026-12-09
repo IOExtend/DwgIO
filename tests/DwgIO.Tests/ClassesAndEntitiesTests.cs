@@ -161,6 +161,92 @@ public class ClassesAndEntitiesTests : IDisposable
         Assert.Equal([2.0, 3.0, 0.0, 1.0, 0.0, 0.0], ray.Geometry!);
     }
 
+    [Theory]
+    [InlineData(0.0, -1.0, 0.0, "M -1 -2 L -4 -2 L -4 -3 L -1 -3 Z")]
+    [InlineData(0.6, 0.8, 1.0, null)]
+    public void Svg_ProjectsHatchAndItsDecodedLwPolylineBoundaryTogether(
+        double normalY, double normalZ, double bulge, string? expectedPath)
+    {
+        var stream = BuildStream(0x4D, w =>
+        {
+            w.WritePackedShortRaw(0x219); // closed, bulges, elevation, extrusion
+            WritePackedDouble(w, 5);
+            WritePackedDouble(w, 0);
+            WritePackedDouble(w, normalY);
+            WritePackedDouble(w, normalZ);
+            WritePackedInt(w, 4);
+            WritePackedInt(w, 1);
+            w.WriteRawDouble(1);
+            w.WriteRawDouble(2);
+            WriteNewDouble(w, 4);
+            WriteNewDouble(w, 2);
+            WriteNewDouble(w, 4);
+            WriteNewDouble(w, 3);
+            WriteNewDouble(w, 1);
+            WriteNewDouble(w, 3);
+            WritePackedDouble(w, bulge);
+        });
+        var info = Assert.Single(ObjectStreamWalker.Walk(stream, r2010Plus: true));
+        var boundary = Assert.IsType<DwgEntity>(EntityDecoder.Decode(info, stream, 2018));
+        var points = new List<DwgPoint2D> { new(1, 2) };
+        if (bulge != 0)
+        {
+            // Semicircle below the chord, sampled at the same 10-degree interval as a DWG hatch.
+            for (int step = 1; step < 18; step++)
+            {
+                double angle = Math.PI * step / 18;
+                points.Add(new(2.5 - 1.5 * Math.Cos(angle), 2 - 1.5 * Math.Sin(angle)));
+            }
+        }
+
+        points.AddRange([new(4, 2), new(4, 3), new(1, 3)]);
+        var hatch = new DwgEntity
+        {
+            Handle = 2,
+            TypeCode = 0x4E,
+            TypeName = "HATCH",
+            Kind = DwgEntityKind.Hatch,
+            Hatch = new DwgHatchData
+            {
+                IsSolidFill = true,
+                IsAssociative = true,
+                Elevation = 5,
+                Extrusion = new(0, normalY, normalZ),
+                Loops = [new DwgHatchLoop { Flags = 2, Points = points }],
+            },
+        };
+        var doc = new DwgDocument("synthetic.dwg", new DwgFileHeader
+        {
+            Version = new DwgVersionInfo
+            {
+                Magic = "AC1032",
+                Release = "R2018",
+                Family = DwgContainerFamily.R2004Family,
+                Year = 2018,
+            },
+            MaintenanceVersion = 0,
+            PreviewOffset = 0,
+            Codepage = 30,
+        }, [hatch, boundary]);
+
+        using var svg = new MemoryStream();
+        DwgSvgExporter.Write(doc, svg);
+        svg.Position = 0;
+        var paths = System.Xml.Linq.XDocument.Load(svg).Descendants("{http://www.w3.org/2000/svg}path").ToArray();
+        Assert.Equal(2, paths.Length);
+        string hatchPath = (string)paths[0].Attribute("d")!;
+        string boundaryPath = (string)paths[1].Attribute("d")!;
+        Assert.Equal(hatchPath, boundaryPath);
+        if (expectedPath is not null)
+        {
+            Assert.Equal(expectedPath, hatchPath);
+        }
+        else
+        {
+            Assert.Contains("L -2.5 -2.6", hatchPath, StringComparison.Ordinal);
+        }
+    }
+
     [Fact]
     public void SceneSvgAndViewer_RenderPolylineEllipseSolidAndTrueColor()
     {

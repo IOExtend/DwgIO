@@ -19,6 +19,7 @@
   </ItemGroup>
 
   <ItemGroup>
+    <Compile Include="..\Shared\BulgeArc.cs" Link="Internal\Geometry\BulgeArc.cs" />
     <InternalsVisibleTo Include="DwgIO.Tests" />
   </ItemGroup>
 

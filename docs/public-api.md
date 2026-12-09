@@ -100,6 +100,11 @@ uses a label based on its override text or recorded measurement at its text midp
 ## CLI Exporters (`dwgio`)
 
 `DwgIO.Scene` provides `DwgSceneExport` for OBJ/GLB, `DwgSvgExporter` for SVG and `DwgViewerExport` for standalone 3D HTML.
+
+For LWPOLYLINE, `DwgEntity.PolylineExtrusion` exposes the stored extrusion normal when present. Its
+`Geometry` array retains the OCS vertices, bulges and elevation. The SVG exporter projects
+LWPOLYLINE and HATCH into the world top view and reports skipped hatches through
+`DwgSvgOptions.ReportDiagnostic` when supplied.
 The CLI uses these exporters and adds a 2D HTML viewer:
 
 - `dwgio drawing.dwg drawing.html` exports the interactive 3D WebGL viewer via [IOViewer](https://github.com/IOExtend/IOViewer). You can also pass `--mode 3d`.
