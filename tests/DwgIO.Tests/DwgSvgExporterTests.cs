@@ -57,6 +57,30 @@ public class DwgSvgExporterTests
     }
 
     [Fact]
+    public void Write_SkipsOverflowingSolidProjectionAndKeepsOtherGeometry()
+    {
+        var solid = new DwgEntity
+        {
+            Handle = 1,
+            TypeCode = 0x1F,
+            TypeName = "SOLID",
+            Kind = DwgEntityKind.Solid,
+            Geometry = [0, 0, 4, 1, 0, 4, 0, 1, 4, 1, 1, 4],
+            SolidExtrusion = new DwgPoint3D(0, 0.6, 0.8),
+        };
+        var line = Entity(2, DwgEntityKind.Line, "LINE", [0, 0, 0, 0.25, 0.25, 0]);
+        var warnings = new List<string>();
+        // The SOLID elevation shifts its projected Y beyond the finite range at this scale.
+        string svg = WriteToString(CreateDocument(solid, line),
+            new DwgSvgOptions { Scale = 1e308, ReportDiagnostic = warnings.Add });
+
+        var root = System.Xml.Linq.XDocument.Parse(svg);
+        Assert.Single(root.Descendants(XName("line")));
+        Assert.Empty(root.Descendants(XName("path")));
+        Assert.Contains("SOLID) skipped: non-finite coordinates", Assert.Single(warnings), StringComparison.Ordinal);
+    }
+
+    [Fact]
     public void Write_ViewBoxContainsEveryEntity()
     {
         var document = CreateDocument(

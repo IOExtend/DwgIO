@@ -532,6 +532,52 @@ public class ClassesAndEntitiesTests : IDisposable
         Assert.Equal(normalZ, normal.GetProperty("z").GetDouble());
     }
 
+    [Theory]
+    [InlineData(0x1F, 0.6, 0.8)]
+    [InlineData(0x20, 0.0, -1.0)]
+    public void PlanarSolid_ProjectsStoredCornersIntoSceneAndSvg(ushort type, double normalY, double normalZ)
+    {
+        byte[] stream = BuildStream(type, w =>
+        {
+            w.WriteBit(true);
+            WritePackedDouble(w, 3);
+            foreach (double value in new double[] { 0, 0, 4, 0, 0, 2, 4, 2 })
+                w.WriteRawDouble(value);
+            w.WriteBit(false);
+            WritePackedDouble(w, 0);
+            WritePackedDouble(w, normalY);
+            WritePackedDouble(w, normalZ);
+        });
+        var entity = Assert.IsType<DwgEntity>(EntityDecoder.Decode(
+            Assert.Single(ObjectStreamWalker.Walk(stream, true)), stream, 2018));
+        Assert.Equal(new DwgPoint3D(0, normalY, normalZ), entity.SolidExtrusion);
+        Assert.Equal(new double[] { 0, 0, 3, 4, 0, 3, 0, 2, 3, 4, 2, 3 }, entity.Geometry!);
+        var doc = new DwgDocument("solid-ocs.dwg", new DwgFileHeader
+        {
+            Version = new DwgVersionInfo { Magic = "AC1032", Release = "R2018", Family = DwgContainerFamily.R2004Family, Year = 2018 },
+            MaintenanceVersion = 0, PreviewOffset = 0, Codepage = 30,
+        }, [entity]);
+        var geometry = Assert.Single(DwgSceneReader.Read(doc, new DwgSceneOptions { ModelKey = "solid-ocs" }).Document.Geometries);
+        Assert.Equal(SceneTopology.Triangles, geometry.Topology);
+        Vector3d Lift(double x, double y) => new(-x, -normalZ * y + normalY * 3, normalY * y + normalZ * 3);
+        foreach (var expected in new[] { Lift(0, 0), Lift(4, 0), Lift(0, 2), Lift(4, 2) })
+            Assert.Contains(geometry.Vertices, actual => (actual - expected).Length < 1e-9);
+        using var svg = new MemoryStream();
+        DwgSvgExporter.Write(doc, svg);
+        svg.Position = 0;
+        var path = Assert.Single(System.Xml.Linq.XDocument.Load(svg).Descendants("{http://www.w3.org/2000/svg}path"));
+        Assert.Equal(type == 0x1F ? "M 0 -1.8 L -4 -1.8 L -4 -0.2 L 0 -0.2 Z" : "M 0 0 L -4 0 L -4 -2 L 0 -2 Z",
+            (string?)path.Attribute("d"));
+        using var jsonStream = new MemoryStream();
+        DwgIO.Json.DwgJsonExporter.Write(doc, jsonStream, DwgIO.Json.DwgJsonExportOptions.Default);
+        jsonStream.Position = 0;
+        using var json = JsonDocument.Parse(jsonStream);
+        var normal = json.RootElement.GetProperty("entities")[0].GetProperty("solidExtrusion");
+        Assert.Equal(0, normal.GetProperty("x").GetDouble());
+        Assert.Equal(normalY, normal.GetProperty("y").GetDouble());
+        Assert.Equal(normalZ, normal.GetProperty("z").GetDouble());
+    }
+
     [Fact]
     public void SceneSvgAndViewer_RenderPolylineEllipseSolidAndTrueColor()
     {

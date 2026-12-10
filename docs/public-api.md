@@ -122,6 +122,10 @@ For ARC and CIRCLE, `DwgEntity.CircularExtrusion` exposes the stored non-default
 in object coordinates. The scene and SVG exporters apply the normal when placing the curve and report
 invalid normals that prevent geometry from being exported.
 
+For SOLID and TRACE, `DwgEntity.SolidExtrusion` exposes the stored non-default normal. The geometry
+payload keeps the corners in object coordinates, and JSON includes `solidExtrusion` when the normal is finite.
+The scene and SVG exporters transform the corners and report skipped geometry.
+
 The CLI uses these exporters and adds a 2D HTML viewer:
 
 - `dwgio drawing.dwg drawing.html` exports the interactive 3D WebGL viewer via [IOViewer](https://github.com/IOExtend/IOViewer). You can also pass `--mode 3d`.

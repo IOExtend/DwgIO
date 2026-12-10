@@ -267,6 +267,29 @@ public class DwgSceneReaderTests
         Assert.Contains("invalid circular geometry", Assert.Single(warnings), StringComparison.Ordinal);
     }
 
+    [Theory]
+    [InlineData(0x1F, "SOLID", 0.0)]
+    [InlineData(0x20, "TRACE", double.NaN)]
+    public void PlanarSolid_WithInvalidExtrusion_SkipsGeometryAndReports(ushort typeCode, string typeName, double normalX)
+    {
+        var document = CreateDocument(new DwgEntity
+        {
+            Handle = 1,
+            TypeCode = typeCode,
+            TypeName = typeName,
+            Kind = DwgEntityKind.Solid,
+            Geometry = [0, 0, 4, 1, 0, 4, 0, 1, 4, 1, 1, 4],
+            SolidExtrusion = new DwgPoint3D(normalX, 0, 0),
+        });
+        var result = DwgSceneReader.Read(document, new DwgSceneOptions { ModelKey = "synthetic" });
+
+        Assert.Empty(result.Document.Geometries);
+        Assert.Empty(result.Document.Instances);
+        Assert.Equal(1, result.ElementCount);
+        var diagnostic = Assert.Single(result.Diagnostics, d => d.Code == "invalid-solid-extrusion");
+        Assert.Equal(SceneSeverity.Warning, diagnostic.Severity);
+    }
+
     [Fact]
     public void Read_NonFiniteGeometry_DropsGeometryAndReports()
     {
