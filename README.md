@@ -10,12 +10,12 @@ DwgIO is a .NET library and command line tool that reads Autodesk AutoCAD drawin
 - Opens the container of AutoCAD 2004 and later drawings (AC1018, AC1024, AC1027, AC1032): file header, page map, section map and compressed data pages, with optional checksum verification.
 - Reads named sections (`AcDb:Header`, `AcDb:AcDbObjects`, ...) as decompressed bytes.
 - Parses drawing metadata: summary information with custom properties and dates, application information, file dependencies and the embedded thumbnail preview.
-- Lists the objects of a drawing through its handle map and decodes the geometry of LINE, CIRCLE, ARC and POINT entities.
+- Lists drawing objects through the handle map, resolves class-defined type names and decodes supported entity geometry, text, block references and hatch metadata.
 - Writes a JSON export of the metadata, the section catalog and the decoded entities.
-- Converts a drawing into a neutral [IOScene](https://www.nuget.org/packages/IOScene) scene document (`DwgIO.Scene.Adapter` package): geometry in metres, ACI entity colours, one element per entity with its handle.
+- Converts a drawing into a neutral [IOScene](https://www.nuget.org/packages/IOScene) scene document (`DwgIO.Scene.Adapter` package): geometry in metres, ACI and supported true colours, entity handles as source IDs.
 - Exports the scene to Wavefront OBJ (with an MTL colour library) and binary glTF (GLB) through the CLI.
-- Draws model space to SVG (`dwgio svg`): LINE, CIRCLE, ARC and POINT in the top view, in their ACI colours.
-- Writes a standalone interactive [IOViewer](https://github.com/IOExtend/IOViewer) HTML file. Use `--mode 2d` for the AutoCAD-style top view.
+- Draws supported model-space geometry and text to SVG (`dwgio svg`) in the top view.
+- Writes a standalone interactive [IOViewer](https://github.com/IOExtend/IOViewer) HTML file. Use `--mode 2d` for the AutoCAD-style top view, including named paper-space sheets and clipped viewports.
 
 ## Install
 
@@ -60,7 +60,7 @@ Save the embedded thumbnail preview. Without an extension, `.png`, `.wmf` or `.b
 dwgio preview drawing.dwg thumbnail
 ```
 
-Export a neutral IOScene scene document (geometry in metres, ACI colours, one element per decoded entity). Use
+Export a neutral IOScene scene document (geometry in metres, supported entity colours and source handles). Use
 `--unit mm|cm|m|ft|in` to set the drawing unit. With `--unit auto`, a supported `$INSUNITS` provides the unit.
 The default and the fallback for missing or unsupported drawing units are both metres.
 
@@ -72,11 +72,11 @@ The plain export command writes OBJ, GLB and HTML by output extension and accept
 OBJ and GLB contain model space only; use HTML to view paper-space sheets and their viewports:
 
 ```sh
-dwgio drawing.dwg drawing.obj --unit mm   # Wavefront OBJ + drawing.mtl with the ACI colours
+dwgio drawing.dwg drawing.obj --unit mm   # Wavefront OBJ + drawing.mtl with materials
 dwgio drawing.dwg drawing.glb --unit mm   # binary glTF for viewers and web scenes
 ```
 
-Draw model space to SVG (X to the right, Y up, ACI colours; `--scale` sets pixels per drawing unit):
+Draw model space to SVG (X to the right, Y up, supported entity colours; `--scale` sets pixels per drawing unit):
 
 ```sh
 dwgio svg drawing.dwg drawing.svg --scale 2
@@ -158,7 +158,7 @@ var scene = DwgSceneReader.Read("drawing.dwg", new DwgSceneOptions { LengthUnit 
 IOScene.SceneJson.Save(scene.Document, "drawing.scene.json");
 ```
 
-Every coordinate is scaled to metres by `LengthUnit` (a DWG stores plain numbers, so the unit is a caller decision and `UnitAssumed` records it), each entity becomes an element with its handle as `SourceId`, and LINE, CIRCLE, ARC and POINT become line and point geometries with their ACI colour.
+Every coordinate is scaled to metres by `LengthUnit` (a DWG stores plain numbers, so the unit is a caller decision and `UnitAssumed` records it), entity handles are preserved as source IDs. Depending on the entity, the scene contains line, point or triangle geometry and text annotations. Block placements and supported layer/true-colour resolution are included.
 
 The documentation site with the API reference is at <https://ioextend.github.io/DwgIO/>. [![Ask DeepWiki](https://deepwiki.com/badge.svg)](https://deepwiki.com/IOExtend/DwgIO) offers an automatically generated overview of the repository.
 
@@ -174,8 +174,8 @@ The documentation site with the API reference is at <https://ioextend.github.io/
 | Reading named sections (`AcDb:Header`, `AcDb:AcDbObjects`, ...) | done |
 | `AcDb:AppInfo`, `AcDb:FileDepList` and `AcDb:Preview` parsing | done |
 | Handle map and object stream inventory | done |
-| Entity decoding: LINE, CIRCLE, ARC and POINT geometry | done (partial) |
-| IOScene scene conversion (`DwgIO.Scene`): entities, geometry, ACI colours | done (partial) |
+| Entity decoding: primitives, polylines, splines, text, blocks, hatches and supported dimensions/leaders | partial; see below |
+| IOScene scene conversion (`DwgIO.Scene`): geometry, annotations, blocks, colours and layouts | partial |
 | OBJ, GLB, SVG and standalone 2D/3D HTML viewer export (`DwgIO.Cli`) | done (partial) |
 | AutoCAD 2007 container (AC1021) | planned |
 | R13 to R2000 container (AC1012 to AC1015) | planned |
@@ -187,7 +187,7 @@ The documentation site with the API reference is at <https://ioextend.github.io/
 | AC1012 | R13 | flat section locators | planned |
 | AC1014 | R14 | flat section locators | planned |
 | AC1015 | R2000 | flat section locators | planned |
-| AC1018 | R2004 | paged, compressed sections | verified locally on real drawings |
+| AC1018 | R2004 | paged, compressed sections | partial; container opens real drawings, entity parity incomplete |
 | AC1021 | R2007 | Reed-Solomon coded pages | planned |
 | AC1024 | R2010 | paged, compressed sections | done |
 | AC1027 | R2013 | paged, compressed sections | done |
@@ -195,9 +195,9 @@ The documentation site with the API reference is at <https://ioextend.github.io/
 
 ## Limitations
 
-- Version 0.4.0 is a preview. The API can change before 1.0.
+- The library is pre-1.0. The API can change before 1.0.
 - Drawings saved as R13 to R2000 or R2007 are refused (`DwgUnsupportedVersionException`, exit code 3).
-- Entity geometry is decoded for LINE, CIRCLE, ARC and POINT only. Other entities are listed as objects without geometry, and entity bodies that could not be decoded are recorded in `DwgDocument.Diagnostics`.
+- Entity support is partial. LINE, CIRCLE, ARC, POINT, LWPOLYLINE, 2D/3D POLYLINE, ELLIPSE, SPLINE, SOLID/TRACE, 3DFACE, RAY/XLINE, TEXT/MTEXT, ATTRIB/ATTDEF, INSERT/MINSERT, HATCH, DIMENSION and LEADER have decoders, but not every variant or export is supported. RAY/XLINE are decoded but not drawn as unbounded scene geometry. Gradient HATCH exports outlines, not gradient fills; full pattern rendering is not implemented. Unsupported or undecodable bodies are not guaranteed to have geometry; inspect `DwgDocument.Diagnostics`.
 - There is no support for writing or modifying DWG files.
 
 ## Build from source and tests
@@ -211,7 +211,7 @@ dotnet build DwgIO.slnx -c Release
 dotnet test
 ```
 
-CI uses committed public drawings for R2010, R2013 and R2018. Set `DWGIO_TEST_FILES` or use a
+CI uses committed public drawings for R2010, R2013 and R2018. R2004 is not covered by a committed public fixture yet. Set `DWGIO_TEST_FILES` or use a
 `test_files` folder to include private drawings in local tests. See [test fixtures](docs/test-fixtures.md).
 
 ## Contributing

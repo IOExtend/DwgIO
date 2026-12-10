@@ -71,8 +71,11 @@ For `appInfoHistory`, the export reports the byte size. Section bytes can be emb
 
 Install `DwgIO.Scene.Adapter` to turn a drawing into a neutral [IOScene](https://www.nuget.org/packages/IOScene)
 scene document. The adapter depends on `DwgIO` and `IOScene`. `DwgIO.Scene` includes the adapter and the existing exporter APIs.
-It produces one model per drawing and one element per decoded entity, with its handle as `SourceId`,
-line and point geometry in metres, ACI colours on placements and a report in `DwgSceneResult.Diagnostics`.
+The converter produces one model for the drawing. Elements emitted from DWG entities carry the source entity handle
+in `SourceId`. By default, block references expand into elements for their contents. Repeated placements of a block
+can produce several elements with the same `SourceId`.
+The scene includes line, point and triangle geometry and text annotations in metres, supported entity colours on
+placements and a report in `DwgSceneResult.Diagnostics`.
 
 | Type | Use |
 |---|---|
