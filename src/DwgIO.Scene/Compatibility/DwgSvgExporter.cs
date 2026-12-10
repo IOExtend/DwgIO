@@ -656,6 +656,12 @@ public static class DwgSvgExporter
         var (x1, y1) = Project(3);
         var (x2, y2) = Project(bowtie ? 9 : 6);
         var (x3, y3) = Project(bowtie ? 6 : 9);
+        if (projection is not null && !IsUsable(x0, y0, x1, y1, x2, y2, x3, y3))
+        {
+            path = null!;
+            return false;
+        }
+
         string data = FormattableString.Invariant($"M {Num(x0)} {Num(y0)} L {Num(x1)} {Num(y1)} L {Num(x2)} {Num(y2)} L {Num(x3)} {Num(y3)} Z");
         path = new SvgPath(data, [(x0, y0), (x1, y1), (x2, y2), (x3, y3)], Fill: entity.Kind == DwgEntityKind.Solid, entity.EffectiveColorIndex, entity.EffectiveTrueColorRgb);
         return true;
