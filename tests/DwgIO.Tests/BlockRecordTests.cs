@@ -7,9 +7,11 @@ namespace DwgIO.Tests;
 public class BlockRecordTests
 {
     [Theory]
-    [InlineData(false)]
-    [InlineData(true)]
-    public void R2004Block_ReadsOnlyOwnedEntityHandles(bool hasExtensionDictionary)
+    [InlineData(false, false)]
+    [InlineData(true, false)]
+    [InlineData(false, true)]
+    [InlineData(true, true)]
+    public void R2004Block_ReadsXrefIndexAndOwnedEntityHandles(bool hasExtensionDictionary, bool flag64)
     {
         const byte blockHandle = 0x40;
         const byte layoutHandle = 0x22;
@@ -24,8 +26,8 @@ public class BlockRecordTests
         writer.WritePackedShortRaw(2);
         writer.WriteRawByte((byte)'*');
         writer.WriteRawByte((byte)'U');
-        writer.WriteBit(true); // 64-flag, with the index still present in R2004
-        writer.WritePackedShortRaw(2); // xref index + 1
+        writer.WriteBit(flag64);
+        writer.WritePackedShortRaw(2); // R2004 stores xref index + 1 for either flag value.
         writer.WriteBit(true); // xref dependent
         writer.WriteBit(true); // anonymous
         writer.WriteBit(true); // has attributes
