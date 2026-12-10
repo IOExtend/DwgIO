@@ -454,6 +454,75 @@ public class ClassesAndEntitiesTests : IDisposable
         }
     }
 
+    [Theory]
+    [InlineData(0x11, 0.6, 0.8)]
+    [InlineData(0x12, 0.0, -1.0)]
+    public void CircularEntity_ProjectsOcsIntoSceneAndSvg(ushort type, double normalY, double normalZ)
+    {
+        var stream = BuildStream(type, w =>
+        {
+            WritePackedDouble(w, 2);
+            WritePackedDouble(w, 3);
+            WritePackedDouble(w, 5);
+            WritePackedDouble(w, 4);
+            w.WriteBit(true); // zero thickness
+            w.WriteBit(false); // explicitly stored extrusion
+            WritePackedDouble(w, 0);
+            WritePackedDouble(w, normalY);
+            WritePackedDouble(w, normalZ);
+            if (type == 0x11)
+            {
+                WritePackedDouble(w, 0);
+                WritePackedDouble(w, Math.PI / 2);
+            }
+        });
+        var entity = Assert.IsType<DwgEntity>(EntityDecoder.Decode(
+            Assert.Single(ObjectStreamWalker.Walk(stream, r2010Plus: true)), stream, 2018));
+        Assert.Equal(type == 0x11 ? DwgEntityKind.Arc : DwgEntityKind.Circle, entity.Kind);
+        Assert.Equal(new DwgPoint3D(0, normalY, normalZ), entity.CircularExtrusion);
+        var doc = new DwgDocument("circular-ocs.dwg", new DwgFileHeader
+        {
+            Version = new DwgVersionInfo { Magic = "AC1032", Release = "R2018", Family = DwgContainerFamily.R2004Family, Year = 2018 },
+            MaintenanceVersion = 0, PreviewOffset = 0, Codepage = 30,
+        }, [entity]);
+        var scene = DwgSceneReader.Read(doc, new DwgSceneOptions { ModelKey = "circular-ocs" }).Document;
+        var geometry = Assert.Single(scene.Geometries);
+        Assert.Equal(SceneTopology.Lines, geometry.Topology);
+        // For these normals OCS X = -world X and OCS Y = (0,-normalZ,normalY).
+        Vector3d Lift(double x, double y) => new(-x, -normalZ * y + normalY * 5, normalY * y + normalZ * 5);
+        var first = Lift(6, 3);
+        Assert.True((first - geometry.Vertices[0]).Length < 1e-9);
+        Assert.All(geometry.Vertices, point =>
+        {
+            Assert.Equal(5.0, point.Y * normalY + point.Z * normalZ, 9);
+            Assert.Equal(4.0, (point - Lift(2, 3)).Length, 9);
+        });
+        if (type == 0x11)
+            Assert.True((Lift(2, 7) - geometry.Vertices[^1]).Length < 1e-9);
+        else
+            Assert.Contains(geometry.Vertices, point => (point - Lift(-2, 3)).Length < 1e-9);
+
+        using var svg = new MemoryStream();
+        DwgSvgExporter.Write(doc, svg);
+        svg.Position = 0;
+        var path = Assert.Single(System.Xml.Linq.XDocument.Load(svg).Descendants("{http://www.w3.org/2000/svg}path"));
+        string data = (string)path.Attribute("d")!;
+        Assert.StartsWith(type == 0x11 ? "M -6 -0.6" : "M -6 -3", data, StringComparison.Ordinal);
+        if (type == 0x11)
+            Assert.EndsWith("L -2 2.6", data, StringComparison.Ordinal);
+        else
+            Assert.EndsWith(" Z", data, StringComparison.Ordinal);
+
+        using var jsonStream = new MemoryStream();
+        DwgIO.Json.DwgJsonExporter.Write(doc, jsonStream, DwgIO.Json.DwgJsonExportOptions.Default);
+        jsonStream.Position = 0;
+        using var json = JsonDocument.Parse(jsonStream);
+        var normal = json.RootElement.GetProperty("entities")[0].GetProperty("circularExtrusion");
+        Assert.Equal(0.0, normal.GetProperty("x").GetDouble());
+        Assert.Equal(normalY, normal.GetProperty("y").GetDouble());
+        Assert.Equal(normalZ, normal.GetProperty("z").GetDouble());
+    }
+
     [Fact]
     public void SceneSvgAndViewer_RenderPolylineEllipseSolidAndTrueColor()
     {
