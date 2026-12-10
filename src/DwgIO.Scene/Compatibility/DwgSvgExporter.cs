@@ -638,10 +638,24 @@ public static class DwgSvgExporter
         }
 
         bool bowtie = entity.Kind == DwgEntityKind.Solid;
-        (double x0, double y0) = (g[0] * scale, -g[1] * scale);
-        (double x1, double y1) = (g[3] * scale, -g[4] * scale);
-        (double x2, double y2) = bowtie ? (g[9] * scale, -g[10] * scale) : (g[6] * scale, -g[7] * scale);
-        (double x3, double y3) = bowtie ? (g[6] * scale, -g[7] * scale) : (g[9] * scale, -g[10] * scale);
+        OcsProjection? projection = null;
+        if (bowtie && entity.SolidExtrusion is { } normal && normal != new DwgPoint3D(0, 0, 1))
+        {
+            projection = OcsProjection.Create(normal, g[2], scale);
+            if (projection is null)
+            {
+                path = null!;
+                return false;
+            }
+        }
+
+        (double X, double Y) Project(int i) => projection is { } p
+            ? p.Project(new DwgPoint2D(g[i], g[i + 1]))
+            : (g[i] * scale, -g[i + 1] * scale);
+        var (x0, y0) = Project(0);
+        var (x1, y1) = Project(3);
+        var (x2, y2) = Project(bowtie ? 9 : 6);
+        var (x3, y3) = Project(bowtie ? 6 : 9);
         string data = FormattableString.Invariant($"M {Num(x0)} {Num(y0)} L {Num(x1)} {Num(y1)} L {Num(x2)} {Num(y2)} L {Num(x3)} {Num(y3)} Z");
         path = new SvgPath(data, [(x0, y0), (x1, y1), (x2, y2), (x3, y3)], Fill: entity.Kind == DwgEntityKind.Solid, entity.EffectiveColorIndex, entity.EffectiveTrueColorRgb);
         return true;
