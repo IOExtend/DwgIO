@@ -121,6 +121,10 @@ public sealed class DwgEntity
     /// <summary>The stored LWPOLYLINE extrusion normal. Null indicates the default normal (0, 0, 1).</summary>
     public DwgPoint3D? PolylineExtrusion { get; init; }
 
+    /// <summary>ARC/CIRCLE extrusion normal. A non-default value puts the center and angles in that object's coordinate system;
+    /// null indicates the default normal (0, 0, 1). The geometry array retains its stored coordinates.</summary>
+    public DwgPoint3D? CircularExtrusion { get; init; }
+
     /// <summary>Whether the entity belongs directly to model space.</summary>
     public bool IsModelSpace { get; init; } = true;
 
