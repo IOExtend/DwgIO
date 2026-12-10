@@ -145,6 +145,7 @@ public static class DwgSceneReader
         private int _geometryId;
         private int _nonFiniteCount;
         private int _invalidCircularExtrusionCount;
+        private int _invalidSolidExtrusionCount;
 
         public ConversionContext(DwgDocument doc, string key, string? path, DwgSceneOptions options, string effectiveUnit, double metresPerUnit)
         {
@@ -210,6 +211,11 @@ public static class DwgSceneReader
             {
                 Diagnostics.Add(new SceneDiagnostic(SceneSeverity.Warning, "invalid-circular-extrusion",
                     $"{_invalidCircularExtrusionCount} ARC or CIRCLE entities had invalid extrusion normals and are placed without geometry."));
+            }
+            if (_invalidSolidExtrusionCount > 0)
+            {
+                Diagnostics.Add(new SceneDiagnostic(SceneSeverity.Warning, "invalid-solid-extrusion",
+                    $"{_invalidSolidExtrusionCount} SOLID or TRACE entities had invalid extrusion normals and are placed without geometry."));
             }
         }
 
@@ -537,6 +543,14 @@ public static class DwgSceneReader
                 return;
             }
 
+            if (entity.Kind == DwgEntityKind.Solid
+                && entity.SolidExtrusion is { } solidNormal
+                && !OcsAxes.IsValidNormal(new Vector3d(solidNormal.X, solidNormal.Y, solidNormal.Z)))
+            {
+                _invalidSolidExtrusionCount++;
+                return;
+            }
+
             var instanceColor = ColourOf(entity, byBlockAci, byBlockRgb);
             var dimensionLabel = entity.Dimension is { } dimension
                 ? DimensionLabel(ownerDoc, entity, dimension, element.Id, sheetKey, transform, scale, instanceColor)
@@ -576,7 +590,7 @@ public static class DwgSceneReader
                 DwgEntityKind.Ellipse when entity.Geometry is { Length: 12 } g =>
                     BuildEllipse(g, transform, scale),
                 DwgEntityKind.Solid when entity.Geometry is { Length: 12 } g =>
-                    BuildQuad(g, transform, scale, bowtieOrder: true),
+                    BuildQuad(g, WithOcs(transform, entity.SolidExtrusion), scale, bowtieOrder: true),
                 DwgEntityKind.Face3d when entity.Geometry is { Length: 12 } g =>
                     BuildQuad(g, transform, scale, bowtieOrder: false),
                 _ => null,
