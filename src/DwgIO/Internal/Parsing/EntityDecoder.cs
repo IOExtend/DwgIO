@@ -107,6 +107,7 @@ internal static class EntityDecoder
         DwgHatchData? hatchData = null;
         DwgPoint3D? polylineExtrusion = null;
         DwgPoint3D? circularExtrusion = null;
+        DwgPoint3D? solidExtrusion = null;
         (DwgEntityKind kind, double[]? geometry, string? text)? body = info.TypeCode switch
         {
             0x01 => DecodeText(reader, GetStrings(), year),
@@ -127,7 +128,7 @@ internal static class EntityDecoder
             >= 0x14 and <= 0x1A => DecodeDimension(reader, GetStrings(), info.TypeCode, year, out dimensionData),
             0x1B => WithNoText(DecodePoint(reader)),
             0x1C => WithNoText(DecodeFace3d(reader)),
-            0x1F or 0x20 => WithNoText(DecodeSolidOrTrace(reader)),
+            0x1F or 0x20 => WithNoText(DecodeSolidOrTrace(reader, out solidExtrusion)),
             0x22 => DecodeViewport(reader, year, out viewportData),
             0x23 => WithNoText(DecodeEllipse(reader)),
             0x24 => WithNoText(DecodeSpline(reader, year)),
@@ -168,6 +169,7 @@ internal static class EntityDecoder
             Geometry = body?.geometry,
             PolylineExtrusion = polylineExtrusion,
             CircularExtrusion = circularExtrusion,
+            SolidExtrusion = solidExtrusion,
             Text = body?.text,
             ColorIndex = colorIndex,
             TrueColorRgb = trueColorRgb,
@@ -546,7 +548,7 @@ internal static class EntityDecoder
         return (kind, [x, y, z, dx, dy, dz]);
     }
 
-    private static (DwgEntityKind, double[]) DecodeSolidOrTrace(BitReaderMsb reader)
+    private static (DwgEntityKind, double[]) DecodeSolidOrTrace(BitReaderMsb reader, out DwgPoint3D? extrusion)
     {
         ReadThickness(reader);
         double elevation = reader.ReadPackedDouble();
@@ -558,7 +560,9 @@ internal static class EntityDecoder
         double y3 = reader.ReadRawDouble();
         double x4 = reader.ReadRawDouble();
         double y4 = reader.ReadRawDouble();
-        ReadExtrusion(reader);
+        var normal = ReadExtrusion(reader);
+        extrusion = normal[0] == 0 && normal[1] == 0 && normal[2] == 1
+            ? null : new DwgPoint3D(normal[0], normal[1], normal[2]);
         return (DwgEntityKind.Solid, [x1, y1, elevation, x2, y2, elevation, x3, y3, elevation, x4, y4, elevation]);
     }
 
