@@ -211,7 +211,7 @@ dotnet build DwgIO.slnx -c Release
 dotnet test
 ```
 
-CI uses committed public drawings for R2010, R2013 and R2018. R2004 is not covered by a committed public fixture yet. Set `DWGIO_TEST_FILES` or use a
+CI uses committed public drawings for R2004, R2010, R2013 and R2018. Set `DWGIO_TEST_FILES` or use a
 `test_files` folder to include private drawings in local tests. See [test fixtures](docs/test-fixtures.md).
 
 ## Contributing

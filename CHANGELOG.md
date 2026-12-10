@@ -10,7 +10,7 @@ API between minor releases.
 - R2004 (AC1018) object records: read the 32-bit object size that R2000–R2007 store after the type code (ODA 20.1), so object handles, entity fields and the trailing handle stream (owner, layer, block) are found. Entities now read material and shadow flags only from R2007 on. Before, every R2004 object after the type was shifted by 32 bits and entities decoded as garbage or not at all.
 
 ### Added
-- `test-files/r2004/primitives-ac1018.dwg`, an original R2004 drawing written by ACadSharp 3.8.35, checked by the public primitives test.
+- `test-files/public/primitives-ac1018.dwg`, an original R2004 drawing written by ACadSharp 3.8.35, checked by the public primitives test.
 
 ## [0.6.0] - 2026-12-06
 

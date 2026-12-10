@@ -99,9 +99,13 @@ internal static class BlockRecordParser
             // Return whatever handles were read cleanly.
         }
 
-        // Handle stream layout for BLOCK_RECORD:
-        // [0] BLOCK_CONTROL (owner), [1..reactorCount] reactors, [optional xdic], [owned entities...], BLOCK, ENDBLK, [inserts...], [LAYOUT].
         int skip = 1 + (int)Math.Min(reactorCount, (uint)allHandles.Count) + (noXdic ? 0 : 1);
+        if (year == 2004)
+        {
+            // AC1018 stores a NULL pointer and the BLOCK begin handle before the owned entity handles.
+            skip += 2;
+        }
+
         for (int i = 0; i < (int)ownedCount && skip + i < allHandles.Count; i++)
         {
             ulong h = allHandles[skip + i];

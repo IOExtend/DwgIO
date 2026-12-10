@@ -1,9 +1,10 @@
 # Redistributable test drawings (#33)
 
-These small DWG drawings exercise R2010, R2013 and R2018 in CI on Windows, Linux and macOS.
+These small DWG drawings exercise R2004, R2010, R2013 and R2018 in CI on Windows, Linux and macOS.
 
 | Drawing | DWG release | SHA-256 of the committed file |
 | --- | --- | --- |
+| `primitives-ac1018.dwg` | AC1018 (2004) | `76d5225a611dedc4058e0a1387747b8eaefb8e4ecfe7e09985604bfbe1506efd` |
 | `primitives-ac1024.dwg` | AC1024 (2010) | `e28711b8b875d7d8203e0eef784304e39c95d12e44d28b236fa0765c700c372c` |
 | `primitives-ac1027.dwg` | AC1027 (2013) | `1f04c46e0af453898f941b3242843bf07576a55f9066ec52db5830b331dc28c3` |
 | `primitives-ac1032.dwg` | AC1032 (2018) | `73443dc0d95e9081aeb16ddb9c7f223ccb96541368c1f08ef4c5318aba3bd112` |
@@ -18,9 +19,9 @@ centred at (-3, 7, 2) with radius 5 from π/6 to π/2 radians, one circle centre
 with radius 4, and one point at (-5, -6, 9). These values are authored inputs, not values
 captured from DwgIO. The xUnit theory checks the decoded values and version for every file.
 
-**Remaining coverage:** AC1018 (R2004) still needs a compatible public fixture. An ACadSharp 3.8.35
-R2004 candidate reopened in that writer's reader, but DwgIO did not decode the four authored entities
-and failed its AppInfo and handle-map fixture checks. It is not committed.
+**R2004 metadata:** ACadSharp 3.8.35 writes a malformed `AcDb:AppInfo` string length in this fixture.
+The AppInfo smoke test checks the expected diagnostic for the committed bytes. The geometry, layer and
+container checks also run on this drawing.
 
 ### Regenerating equivalent drawings
 
@@ -40,7 +41,7 @@ using ACadSharp.Entities;
 using ACadSharp.IO;
 using CSMath;
 
-foreach (var version in new[] { ACadVersion.AC1024, ACadVersion.AC1027, ACadVersion.AC1032 })
+foreach (var version in new[] { ACadVersion.AC1018, ACadVersion.AC1024, ACadVersion.AC1027, ACadVersion.AC1032 })
 {
     var drawing = new CadDocument(version);
     drawing.Entities.Add(new Line(new XYZ(1, 2, 3), new XYZ(4, 6, 8)));
