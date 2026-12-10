@@ -36,10 +36,7 @@ internal static class EntityDecoder
         }
 
         var reader = new BitReaderMsb(stream[info.BitsStart..(info.BitsStart + info.BitsLength)]);
-        ulong handleStreamBits = year >= 2010 ? reader.ReadVarUInt() : 0UL;
-
-        reader.ReadObjectType(year >= 2010);
-        reader.ReadHandle();
+        ulong handleStreamBits = ObjectRecordPreamble.ReadUpToHandle(reader, year, info.BitsLength * 8);
 
         SkipExtendedData(reader);
         if (reader.ReadBit())
@@ -86,8 +83,13 @@ internal static class EntityDecoder
         double lineTypeScale = reader.ReadPackedDouble();
         uint ltypeFlags = reader.ReadTwoBits(); // linetype flags
         uint plotFlags = reader.ReadTwoBits(); // plot-style flags (R2000+)
-        uint materialFlags = reader.ReadTwoBits(); // material flag (R2007+)
-        reader.ReadRawByte(); // shadow flags (R2007+)
+        uint materialFlags = 0;
+        if (year >= 2007)
+        {
+            materialFlags = reader.ReadTwoBits(); // material flags (R2007+)
+            reader.ReadRawByte(); // shadow flags (R2007+)
+        }
+
         bool hasFullVisualStyle = false;
         bool hasFaceVisualStyle = false;
         bool hasEdgeVisualStyle = false;
@@ -209,7 +211,7 @@ internal static class EntityDecoder
         bool hasEdgeVisualStyle,
         bool bodyDecoded)
     {
-        if (year >= 2010)
+        if (ObjectRecordPreamble.HasHandleStreamPosition(year))
         {
             if (handleStreamBits == 0 || handleStreamBits > (ulong)info.BitsLength * 8)
             {
@@ -224,7 +226,7 @@ internal static class EntityDecoder
 
             reader.SeekBit(handleStartBit);
         }
-        else if (year >= 2007 || !bodyDecoded)
+        else if (!bodyDecoded)
         {
             return (null, null, null, null);
         }

@@ -18,10 +18,7 @@ internal static class BlockRecordParser
         IReadOnlySet<ulong>? knownLayoutHandles = null)
     {
         var reader = new BitReaderMsb(stream[info.BitsStart..(info.BitsStart + info.BitsLength)]);
-        ulong handleStreamBits = year >= 2010 ? reader.ReadVarUInt() : 0UL;
-
-        _ = reader.ReadObjectType(year >= 2010);
-        _ = reader.ReadHandle();
+        ulong handleStreamBits = ObjectRecordPreamble.ReadUpToHandle(reader, year, info.BitsLength * 8);
 
         EntityDecoder.SkipExtendedData(reader);
         uint reactorCount = reader.ReadPackedInt();
@@ -79,7 +76,7 @@ internal static class BlockRecordParser
         IReadOnlySet<ulong>? knownLayoutHandles)
     {
         var owned = new List<ulong>();
-        if (year >= 2010)
+        if (ObjectRecordPreamble.HasHandleStreamPosition(year))
         {
             if (handleStreamBits == 0 || handleStreamBits > (ulong)info.BitsLength * 8)
             {
@@ -87,10 +84,6 @@ internal static class BlockRecordParser
             }
 
             reader.SeekBit(info.BitsLength * 8 - (int)handleStreamBits);
-        }
-        else if (year >= 2007)
-        {
-            return (owned, null);
         }
 
         var allHandles = new List<ulong>();

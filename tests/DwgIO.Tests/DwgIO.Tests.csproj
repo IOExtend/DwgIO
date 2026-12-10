@@ -21,6 +21,9 @@
     <None Include="../../test-files/public/*.dwg"
           Link="PublicFixtures/%(Filename)%(Extension)"
           CopyToOutputDirectory="PreserveNewest" />
+    <None Include="../../test-files/r2004/*.dwg"
+          Link="PublicFixtures/%(Filename)%(Extension)"
+          CopyToOutputDirectory="PreserveNewest" />
   </ItemGroup>
 
   <ItemGroup>

@@ -645,7 +645,8 @@ public sealed partial class DwgDocument
                 mapOffsets,
                 AddDiagnostic,
                 maxObjectCount,
-                classesByCode);
+                classesByCode,
+                hasObjectSize: FileHeader.Version.Year is >= 2000 and < 2010);
             if (HandleMap is { Count: > 0 } map)
             {
                 int missing = CountUnreachedObjects(objects, map);

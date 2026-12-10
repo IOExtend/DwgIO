@@ -26,13 +26,15 @@ internal static class ObjectStreamWalker
     /// <param name="diagnostic">Receives one message per early stop or gap that was skipped.</param>
     /// <param name="maxRecords">Maximum number of object records to collect before stopping with a diagnostic.</param>
     /// <param name="classesByCode">Optional class table keyed by class number (500+) to resolve class names.</param>
+    /// <param name="hasObjectSize">R2000–R2007 records store a 32-bit object size between the type and the handle.</param>
     public static IReadOnlyList<DwgObjectInfo> Walk(
         byte[] data,
         bool r2010Plus,
         IReadOnlyList<ulong>? mapOffsets = null,
         Action<string>? diagnostic = null,
         int maxRecords = DefaultMaxRecords,
-        IReadOnlyDictionary<ushort, DwgClassInfo>? classesByCode = null)
+        IReadOnlyDictionary<ushort, DwgClassInfo>? classesByCode = null,
+        bool hasObjectSize = false)
     {
         var objects = new List<DwgObjectInfo>();
         int pos = StartOffset(data);
@@ -44,7 +46,7 @@ internal static class ObjectStreamWalker
                 break;
             }
 
-            var (end, failure, nextPos) = TryReadRecord(data, pos, r2010Plus, objects, classesByCode);
+            var (end, failure, nextPos) = TryReadRecord(data, pos, r2010Plus, hasObjectSize, objects, classesByCode);
             if (!end && failure is null)
             {
                 pos = nextPos;
@@ -84,6 +86,7 @@ internal static class ObjectStreamWalker
         byte[] data,
         int pos,
         bool r2010Plus,
+        bool hasObjectSize,
         List<DwgObjectInfo> objects,
         IReadOnlyDictionary<ushort, DwgClassInfo>? classesByCode)
     {
@@ -125,6 +128,11 @@ internal static class ObjectStreamWalker
             }
 
             ushort typeCode = reader.ReadObjectType(r2010Plus);
+            if (hasObjectSize)
+            {
+                reader.ReadRawUInt32(); // R2000–R2007 object size in bits (ODA 20.1)
+            }
+
             var handle = reader.ReadHandle();
             string? className = typeCode >= 500 && classesByCode is not null && classesByCode.TryGetValue(typeCode, out var cls)
                 ? cls.DisplayName

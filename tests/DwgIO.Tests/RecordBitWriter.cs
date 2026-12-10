@@ -30,6 +30,28 @@ internal sealed class RecordBitWriter
         }
     }
 
+    /// <summary>Raw little-endian 32-bit value (RL).</summary>
+    public void WriteRawUInt32(uint value)
+    {
+        for (int i = 0; i < 4; i++)
+        {
+            WriteRawByte((byte)(value >> (8 * i)));
+        }
+    }
+
+    /// <summary>Overwrites a raw little-endian 32-bit value written earlier at <paramref name="bitOffset"/>.</summary>
+    public void PatchRawUInt32(int bitOffset, uint value)
+    {
+        for (int i = 0; i < 32; i++)
+        {
+            int bit = bitOffset + i;
+            int byteBit = i % 8;
+            bool set = ((value >> (8 * (i / 8) + 7 - byteBit)) & 1) != 0;
+            byte mask = (byte)(0x80 >> (bit % 8));
+            _bytes[bit / 8] = set ? (byte)(_bytes[bit / 8] | mask) : (byte)(_bytes[bit / 8] & ~mask);
+        }
+    }
+
     public void WriteHandle(byte code, byte count)
     {
         WriteBits(code, 4);

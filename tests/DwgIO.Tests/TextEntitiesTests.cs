@@ -211,7 +211,7 @@ public class TextEntitiesTests
         if (!r2010Plus)
         {
             WriteAscii(data, textValue);
-            return data.ToArray();
+            return FinalizePreR2010Record(data);
         }
 
         return FinalizeR2018Record(data, textValue, layerHandle);
@@ -244,7 +244,18 @@ public class TextEntitiesTests
         w.WriteRawDouble(height);
         WriteAscii(w, textValue);
         WritePackedShort(w, horizAlign);
-        return w.ToArray();
+        return FinalizePreR2010Record(w);
+    }
+
+    /// <summary>
+    /// R2000–R2007: stores the data size in bits (ODA 20.1 "Obj size") after the packed type code and appends an
+    /// empty handle stream. The type code of a TEXT record (0x01) is a 10-bit packed short.
+    /// </summary>
+    private static byte[] FinalizePreR2010Record(RecordBitWriter data)
+    {
+        const int objectSizeBit = 10;
+        data.PatchRawUInt32(objectSizeBit, (uint)data.BitsUsed);
+        return data.ToArray();
     }
 
     private static byte[] BuildSyntheticMTextStream(
@@ -296,6 +307,10 @@ public class TextEntitiesTests
         else
         {
             WritePackedShort(w, typeCode);
+            if (year >= 2000)
+            {
+                w.WriteRawUInt32(0); // Obj size (RL), patched by FinalizePreR2010Record
+            }
         }
 
         w.WriteRawByte(0x01); // handle code 0, cnt 1
@@ -314,8 +329,12 @@ public class TextEntitiesTests
         w.WriteTwoBits(1); // linetype scale = 1.0
         w.WriteTwoBits(0); // linetype flags
         w.WriteTwoBits(0); // plotstyle flags
-        w.WriteTwoBits(0); // material flags
-        w.WriteRawByte(0); // shadow flags
+        if (year >= 2007)
+        {
+            w.WriteTwoBits(0); // material flags
+            w.WriteRawByte(0); // shadow flags
+        }
+
         if (year >= 2010)
         {
             w.WriteBit(false);

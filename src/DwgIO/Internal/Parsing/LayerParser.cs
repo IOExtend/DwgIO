@@ -19,10 +19,7 @@ internal static class LayerParser
     public static DwgLayerInfo Parse(DwgObjectInfo info, byte[] stream, int year, ushort codepage)
     {
         var reader = new BitReaderMsb(stream[info.BitsStart..(info.BitsStart + info.BitsLength)]);
-        ulong handleStreamBits = year >= 2010 ? reader.ReadVarUInt() : 0UL;
-
-        _ = reader.ReadObjectType(year >= 2010);
-        _ = reader.ReadHandle();
+        ulong handleStreamBits = ObjectRecordPreamble.ReadUpToHandle(reader, year, info.BitsLength * 8);
 
         EntityDecoder.SkipExtendedData(reader);
         _ = reader.ReadPackedInt(); // reactor count

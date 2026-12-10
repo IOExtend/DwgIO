@@ -54,6 +54,7 @@ public class DwgFixtureTests
     private static string Diagnostics(DwgDocument doc) => string.Join(" | ", doc.Diagnostics);
 
     [Theory]
+    [InlineData("AC1018", "primitives-ac1018.dwg")]
     [InlineData("AC1024", "primitives-ac1024.dwg")]
     [InlineData("AC1027", "primitives-ac1027.dwg")]
     [InlineData("AC1032", "primitives-ac1032.dwg")]
@@ -67,6 +68,13 @@ public class DwgFixtureTests
         AssertGeometry(doc, DwgEntityKind.Arc, [-3, 7, 2, 5, Math.PI / 6, Math.PI / 2]);
         AssertGeometry(doc, DwgEntityKind.Circle, [7, -2, 1, 4]);
         AssertGeometry(doc, DwgEntityKind.Point, [-5, -6, 9]);
+
+        // The layer pointer sits in the trailing handle stream, so it resolves only when the reader finds where
+        // that stream starts (R2000–R2007: the object size after the type code; R2010+: the leading size).
+        var layer0 = Assert.Single(doc.Layers, layer => layer.Name == "0");
+        Assert.All(
+            doc.Entities.Where(entity => entity.Geometry is not null),
+            entity => Assert.Equal(layer0.Handle, entity.LayerHandle));
     }
 
     private static void AssertGeometry(DwgDocument document, DwgEntityKind kind, double[] expected)
