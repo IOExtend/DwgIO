@@ -37,4 +37,25 @@ internal static class ObjectRecordPreamble
 
     /// <summary>Whether the records of this release carry a handle-stream position (R2000 and later).</summary>
     public static bool HasHandleStreamPosition(int year) => year >= 2000;
+
+    /// <summary>
+    /// Reads the xref fields that follow the entry name of a symbol table record (LAYER, BLOCK_RECORD, ...):
+    /// the 64-flag, the xref index and the xref-dependent flag.
+    /// </summary>
+    /// <remarks>
+    /// ODA 20.4 lists "64-flag B, xrefindex+1 BS, Xdep B" for every table record. Drawings before R2007
+    /// follow that layout and always store the index. In R2010 and later drawings the index is stored only
+    /// when the 64-flag is clear, which is how the reader has decoded those releases so far.
+    /// </remarks>
+    /// <returns>The xref-dependent flag.</returns>
+    public static bool ReadTableEntryXrefFields(BitReaderMsb reader, int year)
+    {
+        bool flag64 = reader.ReadBit();
+        if (year < 2007 || !flag64)
+        {
+            _ = reader.ReadPackedShort(); // xrefindex + 1
+        }
+
+        return reader.ReadBit(); // xref dependent
+    }
 }

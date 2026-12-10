@@ -31,13 +31,7 @@ internal static class BlockRecordParser
         var strings = RecordStringStream.Open(info, stream, year, codepage, handleStreamBits, reader.PositionBit, "BLOCK_RECORD");
         string name = strings.Read(reader, "BLOCK_RECORD", year);
 
-        bool hasNoXrefIndex = reader.ReadBit(); // 64-flag
-        if (year == 2004 || !hasNoXrefIndex)
-        {
-            _ = reader.ReadPackedShort(); // AC1018 stores the index for either 64-flag value.
-        }
-
-        _ = reader.ReadBit(); // xref dependent
+        _ = ObjectRecordPreamble.ReadTableEntryXrefFields(reader, year);
         bool isAnonymous = reader.ReadBit();
         bool hasAttributes = reader.ReadBit();
         bool isXref = reader.ReadBit();

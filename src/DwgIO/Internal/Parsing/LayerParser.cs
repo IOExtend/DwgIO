@@ -32,13 +32,7 @@ internal static class LayerParser
         var strings = RecordStringStream.Open(info, stream, year, codepage, handleStreamBits, reader.PositionBit, "LAYER");
         string name = strings.Read(reader, "LAYER", year);
 
-        bool hasNoXrefIndex = reader.ReadBit(); // 64-flag
-        if (!hasNoXrefIndex)
-        {
-            _ = reader.ReadPackedShort(); // xrefindex - 1
-        }
-
-        _ = reader.ReadBit(); // xref dependent
+        _ = ObjectRecordPreamble.ReadTableEntryXrefFields(reader, year);
         ushort flags = (ushort)reader.ReadPackedShort();
         bool isFrozen = (flags & 0x0001) != 0;
         bool isOff = (flags & 0x0002) != 0;
