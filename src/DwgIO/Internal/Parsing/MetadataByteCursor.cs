@@ -9,46 +9,14 @@ namespace DwgIO.Internal.Parsing;
 /// </summary>
 internal sealed class MetadataByteCursor(byte[] bytes, int codepage)
 {
-    private static Encoding? _codePages;
-
     private int _pos;
 
     public int Position => _pos;
 
     public int Remaining => bytes.Length - _pos;
 
-    internal static Encoding GetEncoding(int codepage)
-    {
-        // AutoCAD's own codepage enumeration → Windows codepage numbers.
-        var windowsCodepage = codepage switch
-        {
-            28 => 1250,
-            29 => 1251,
-            32 => 1253,
-            33 => 1254,
-            36 => 1257,
-            38 => 932,
-            39 => 936,
-            40 => 949,
-            41 => 950,
-            _ => 1252, // 30 and unknown values: Western
-        };
-
-        try
-        {
-            return Encoding.GetEncoding(windowsCodepage);
-        }
-        catch (Exception ex) when (ex is ArgumentException or NotSupportedException)
-        {
-            if (_codePages is null)
-            {
-                Encoding.RegisterProvider(CodePagesEncodingProvider.Instance);
-            }
-
-            _codePages = Encoding.GetEncoding(windowsCodepage);
-            return _codePages;
-        }
-    }
+    /// <summary>Encoding for 8-bit strings written with a DWG codepage value (see <see cref="DwgCodepage"/>).</summary>
+    internal static Encoding GetEncoding(int codepage) => DwgCodepage.GetEncoding(codepage);
 
     public void Skip(int count)
     {
