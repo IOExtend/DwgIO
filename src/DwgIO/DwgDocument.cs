@@ -920,6 +920,7 @@ public sealed partial class DwgDocument
         TypeName = source.TypeName,
         Kind = source.Kind,
         Geometry = geometry,
+        PolylineExtrusion = source.PolylineExtrusion,
         Text = source.Text,
         IsModelSpace = source.IsModelSpace,
         OwnerHandle = source.OwnerHandle,
