@@ -144,6 +144,7 @@ public static class DwgSceneReader
         public int ElementsWithGeometry { get; private set; }
         private int _geometryId;
         private int _nonFiniteCount;
+        private int _invalidCircularExtrusionCount;
 
         public ConversionContext(DwgDocument doc, string key, string? path, DwgSceneOptions options, string effectiveUnit, double metresPerUnit)
         {
@@ -203,6 +204,12 @@ public static class DwgSceneReader
             {
                 Diagnostics.Add(new SceneDiagnostic(SceneSeverity.Warning, "non-finite-geometry",
                     $"{_nonFiniteCount} entities had non-finite coordinates and are placed without geometry."));
+            }
+
+            if (_invalidCircularExtrusionCount > 0)
+            {
+                Diagnostics.Add(new SceneDiagnostic(SceneSeverity.Warning, "invalid-circular-extrusion",
+                    $"{_invalidCircularExtrusionCount} ARC or CIRCLE entities had invalid extrusion normals and are placed without geometry."));
             }
         }
 
@@ -519,6 +526,14 @@ public static class DwgSceneReader
             if (entity.Geometry is { } coords && !coords.All(double.IsFinite))
             {
                 _nonFiniteCount++;
+                return;
+            }
+
+            if (entity.Kind is DwgEntityKind.Arc or DwgEntityKind.Circle
+                && entity.CircularExtrusion is { } normal
+                && !OcsAxes.IsValidNormal(new Vector3d(normal.X, normal.Y, normal.Z)))
+            {
+                _invalidCircularExtrusionCount++;
                 return;
             }
 

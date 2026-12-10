@@ -505,13 +505,22 @@ public class ClassesAndEntitiesTests : IDisposable
         using var svg = new MemoryStream();
         DwgSvgExporter.Write(doc, svg);
         svg.Position = 0;
-        var path = Assert.Single(System.Xml.Linq.XDocument.Load(svg).Descendants("{http://www.w3.org/2000/svg}path"));
-        string data = (string)path.Attribute("d")!;
-        Assert.StartsWith(type == 0x11 ? "M -6 -0.6" : "M -6 -3", data, StringComparison.Ordinal);
+        var svgDocument = System.Xml.Linq.XDocument.Load(svg);
         if (type == 0x11)
+        {
+            var path = Assert.Single(svgDocument.Descendants("{http://www.w3.org/2000/svg}path"));
+            string data = (string)path.Attribute("d")!;
+            Assert.StartsWith("M -6 -0.6", data, StringComparison.Ordinal);
             Assert.EndsWith("L -2 2.6", data, StringComparison.Ordinal);
+        }
         else
-            Assert.EndsWith(" Z", data, StringComparison.Ordinal);
+        {
+            var circle = Assert.Single(svgDocument.Descendants("{http://www.w3.org/2000/svg}circle"));
+            Assert.Equal("-2", (string?)circle.Attribute("cx"));
+            Assert.Equal("-3", (string?)circle.Attribute("cy"));
+            Assert.Equal("4", (string?)circle.Attribute("r"));
+            Assert.Empty(svgDocument.Descendants("{http://www.w3.org/2000/svg}path"));
+        }
 
         using var jsonStream = new MemoryStream();
         DwgIO.Json.DwgJsonExporter.Write(doc, jsonStream, DwgIO.Json.DwgJsonExportOptions.Default);
