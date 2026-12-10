@@ -8,6 +8,7 @@ API between minor releases.
 
 ### Fixed
 - R2004 (AC1018) object records: read the 32-bit object size that R2000–R2007 store after the type code (ODA 20.1), so object handles, entity fields and the trailing handle stream (owner, layer, block) are found. Entities now read material and shadow flags only from R2007 on. Before, every R2004 object after the type was shifted by 32 bits and entities decoded as garbage or not at all.
+- R2004 (AC1018) LAYER and BLOCK_RECORD records: always read the xref index that table records before R2007 store after the 64-flag (ODA 20.4). It was skipped whenever the 64-flag was set, which shifted the flags, colour and handles of most layers: an AutoCAD 2025 drawing saved as R2004 gave 7 of 21 layers, all with wrong values, and entities without layer names. R2010 and later drawings decode as before.
 
 ### Added
 - `test-files/public/primitives-ac1018.dwg`, an original R2004 drawing written by ACadSharp 3.8.35, checked by the public primitives test.

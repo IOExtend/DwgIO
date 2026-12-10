@@ -130,6 +130,43 @@ public class LayersTests
         Assert.Equal((short)-3, layer2004.LineWeight);
     }
 
+    [Theory]
+    [InlineData(true, (ushort)0, false)]
+    [InlineData(true, (ushort)2, true)]
+    [InlineData(false, (ushort)1, false)]
+    public void SyntheticR2004Layer_ReadsXrefIndexWhateverThe64Flag(bool flag64, ushort xrefIndexPlusOne, bool xrefDependent)
+    {
+        // ODA 20.4: before R2007 every table record stores "64-flag B, xrefindex+1 BS, Xdep B". The index used to be
+        // skipped when the 64-flag was set, which shifted every following field of most R2004 layers.
+        byte[] stream = BuildSyntheticR2004LayerStream(
+            handle: 0x41,
+            name: "Doors @ 1",
+            flags: 0x0001 | 0x0008 | (9 << 5), // frozen + locked + lw=35
+            colorMethod: 0xC3000050, // ACI 80
+            flag64: flag64,
+            xrefIndexPlusOne: xrefIndexPlusOne,
+            xrefDependent: xrefDependent);
+
+        var info = new DwgObjectInfo
+        {
+            StreamOffset = 0,
+            SizeBytes = (uint)stream.Length,
+            TypeCode = LayerParser.LayerTypeCode,
+            Handle = 0x41,
+            StreamHandle = new DwgHandle(0, 1, 0x41),
+            BitsStart = 0,
+            BitsLength = stream.Length,
+        };
+
+        var layer = LayerParser.Parse(info, stream, year: 2004, codepage: 30);
+        Assert.Equal("Doors @ 1", layer.Name);
+        Assert.Equal(80, layer.ColorIndex);
+        Assert.True(layer.IsFrozen);
+        Assert.True(layer.IsLocked);
+        Assert.True(layer.IsOn);
+        Assert.Equal((short)35, layer.LineWeight);
+    }
+
     [Fact]
     public void Consumers_ResolveByLayerColorsAndLayersInJsonSceneSvgCliAndHtmlViewer()
     {
@@ -283,7 +320,14 @@ public class LayersTests
         return full;
     }
 
-    private static byte[] BuildSyntheticR2004LayerStream(ulong handle, string name, ushort flags, uint colorMethod)
+    private static byte[] BuildSyntheticR2004LayerStream(
+        ulong handle,
+        string name,
+        ushort flags,
+        uint colorMethod,
+        bool flag64 = true,
+        ushort xrefIndexPlusOne = 0,
+        bool xrefDependent = false)
     {
         var w = new RecordBitWriter();
         w.WriteTwoBits(1); // packed short, one byte follows
@@ -304,8 +348,17 @@ public class LayersTests
             w.WriteRawByte(b);
         }
 
-        w.WriteBit(true);  // 64-flag
-        w.WriteBit(false); // xref dependent
+        w.WriteBit(flag64); // 64-flag
+        if (xrefIndexPlusOne == 0)
+        {
+            w.WriteTwoBits(2); // xrefindex+1 = 0 (ODA 20.4: stored before R2007 whatever the 64-flag)
+        }
+        else
+        {
+            w.WritePackedShortRaw(xrefIndexPlusOne);
+        }
+
+        w.WriteBit(xrefDependent); // xref dependent
         w.WritePackedShortRaw(flags);
         w.WriteTwoBits(2); // CMC index = 0
         w.WriteTwoBits(0);
