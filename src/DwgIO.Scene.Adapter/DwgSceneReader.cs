@@ -542,7 +542,7 @@ public static class DwgSceneReader
                 DwgEntityKind.Point when entity.Geometry is { Length: 3 } g =>
                     (SceneTopology.Points, TransformVertices(PointVertices(g), transform, scale), Array.Empty<int>()),
                 DwgEntityKind.Polyline when entity.Geometry is { Length: >= 8 } g =>
-                    BuildPolyline(g, transform, scale),
+                    BuildPolyline(g, entity.PolylineExtrusion, transform, scale),
                 DwgEntityKind.Polyline3d when entity.Geometry is { Length: >= 7 } g =>
                     BuildVertexStrip(g, transform, scale, allowClosed: true),
                 DwgEntityKind.Spline when entity.Geometry is { Length: >= 7 } g =>
@@ -1141,8 +1141,16 @@ public static class DwgSceneReader
         return (SceneTopology.Lines, vertices, SharedIndices(vertices.Length, closed: false));
     }
 
-    private static (SceneTopology, Vector3d[], IReadOnlyList<int>)? BuildPolyline(double[] g, Affine3d t, double scale)
+    private static (SceneTopology, Vector3d[], IReadOnlyList<int>)? BuildPolyline(double[] g, DwgPoint3D? extrusion, Affine3d t, double scale)
     {
+        // LWPOLYLINE coordinates, bulges and elevation are in OCS. Lift the complete
+        // curve into the parent coordinate system before applying an INSERT transform.
+        if (extrusion is { } normal && normal != new DwgPoint3D(0, 0, 1))
+        {
+            var (ax, ay, az) = OcsAxes.Basis(new Vector3d(normal.X, normal.Y, normal.Z), 0);
+            t = Affine3d.Multiply(t, new Affine3d(ax, ay, az, Vector3d.Zero));
+        }
+
         int count = (g.Length - 2) / 3;
         if (count < 2) return null;
 

@@ -418,6 +418,24 @@ public class ClassesAndEntitiesTests : IDisposable
             Codepage = 30,
         }, [hatch, boundary]);
 
+        // The same decoded boundary must also coincide with the hatch in the 3D scene.
+        var scene = DwgSceneReader.Read(doc, new DwgSceneOptions { ModelKey = "ocs" }).Document;
+        var boundaryElement = Assert.Single(scene.Elements, element => element.Category == "LWPOLYLINE");
+        var instance = Assert.Single(scene.Instances, instance => instance.ElementId == boundaryElement.Id);
+        var geometry = Assert.Single(scene.Geometries, geometry => geometry.Id == instance.GeometryId);
+        Assert.Equal(SceneTopology.Lines, geometry.Topology);
+        // For these normals OCS X = -world X and OCS Y = (0, -normalZ, normalY).
+        // Derive the expected axes directly rather than calling the production OCS helper.
+        double axisY = -normalZ;
+        double axisZ = normalY;
+        Vector3d Lift(double x, double y) => new(-x, axisY * y + normalY * 5, axisZ * y + normalZ * 5);
+        foreach (var corner in new[] { Lift(1, 2), Lift(4, 2), Lift(4, 3), Lift(1, 3) })
+            Assert.Contains(geometry.Vertices, vertex => (vertex - corner).Length < 1e-9);
+        Assert.All(geometry.Vertices, vertex =>
+            Assert.Equal(5.0, vertex.Y * normalY + vertex.Z * normalZ, 9));
+        if (bulge != 0)
+            Assert.Contains(geometry.Vertices, vertex => (vertex - Lift(2.5, 0.5)).Length < 1e-9);
+
         using var svg = new MemoryStream();
         DwgSvgExporter.Write(doc, svg);
         svg.Position = 0;

@@ -89,6 +89,60 @@ public class BlocksAndSheetsTests
         Assert.Equal(new RgbaColor(255, 0, 0), inst.Color);
     }
 
+    [Fact]
+    public void Insert_TransformsTiltedLwPolylineAfterApplyingItsOcs()
+    {
+        const ulong modelHandle = 0x1F;
+        const ulong blockHandle = 0x50;
+        var blocks = new DwgBlockInfo[]
+        {
+            new() { Handle = modelHandle, Name = "*Model_Space", OwnedEntityHandles = [0x101] },
+            new() { Handle = blockHandle, Name = "Boundary", OwnedEntityHandles = [0x102] },
+        };
+        var entities = new DwgEntity[]
+        {
+            new()
+            {
+                Handle = 0x102,
+                TypeCode = 0x4D,
+                TypeName = "LWPOLYLINE",
+                Kind = DwgEntityKind.Polyline,
+                IsModelSpace = false,
+                OwnerHandle = blockHandle,
+                PolylineExtrusion = new DwgPoint3D(0, 0.6, 0.8),
+                Geometry = [0, 5, 1, 2, 1, 4, 2, 0, 4, 3, 0],
+            },
+            new()
+            {
+                Handle = 0x101,
+                TypeCode = 0x07,
+                TypeName = "INSERT",
+                Kind = DwgEntityKind.Insert,
+                IsModelSpace = true,
+                OwnerHandle = modelHandle,
+                BlockHeaderHandle = blockHandle,
+                Geometry = [10, 5, 0, 2, 3, 4, Math.PI / 2, 0, 0, 1, 1, 1, 0, 0],
+            },
+        };
+        var doc = new DwgDocument("blocks.dwg", TestHeader, entities, blocks: blocks);
+        var scene = DwgSceneReader.Read(doc, new DwgSceneOptions { ModelKey = "blocks.dwg" }).Document;
+        var geometry = Assert.Single(scene.Geometries);
+        Assert.Equal(SceneTopology.Lines, geometry.Topology);
+
+        // Lift from OCS with (-x, 3 - 0.8*y, 4 + 0.6*y), scale, rotate 90 degrees, then translate.
+        Vector3d[] expected =
+        [
+            new(5.8, 3, 20.8),
+            new(2.2, 0, 17.2), // midpoint of the semicircle
+            new(5.8, -3, 20.8),
+            new(8.2, -3, 23.2),
+        ];
+        foreach (var point in expected)
+        {
+            Assert.Contains(geometry.Vertices, vertex => (vertex - point).Length < 1e-9);
+        }
+    }
+
     private static DwgDocument DrawingWithViewport()
     {
         const ulong modelHandle = 0x1F;
