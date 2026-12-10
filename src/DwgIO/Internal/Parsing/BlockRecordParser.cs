@@ -32,9 +32,9 @@ internal static class BlockRecordParser
         string name = strings.Read(reader, "BLOCK_RECORD", year);
 
         bool hasNoXrefIndex = reader.ReadBit(); // 64-flag
-        if (!hasNoXrefIndex)
+        if (year == 2004 || !hasNoXrefIndex)
         {
-            _ = reader.ReadPackedShort();
+            _ = reader.ReadPackedShort(); // AC1018 stores the index for either 64-flag value.
         }
 
         _ = reader.ReadBit(); // xref dependent

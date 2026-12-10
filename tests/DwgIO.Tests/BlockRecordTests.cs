@@ -24,7 +24,7 @@ public class BlockRecordTests
         writer.WritePackedShortRaw(2);
         writer.WriteRawByte((byte)'*');
         writer.WriteRawByte((byte)'U');
-        writer.WriteBit(false); // 64-flag
+        writer.WriteBit(true); // 64-flag, with the index still present in R2004
         writer.WritePackedShortRaw(2); // xref index + 1
         writer.WriteBit(true); // xref dependent
         writer.WriteBit(true); // anonymous
