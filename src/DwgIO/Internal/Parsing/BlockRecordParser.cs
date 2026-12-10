@@ -18,10 +18,7 @@ internal static class BlockRecordParser
         IReadOnlySet<ulong>? knownLayoutHandles = null)
     {
         var reader = new BitReaderMsb(stream[info.BitsStart..(info.BitsStart + info.BitsLength)]);
-        ulong handleStreamBits = year >= 2010 ? reader.ReadVarUInt() : 0UL;
-
-        _ = reader.ReadObjectType(year >= 2010);
-        _ = reader.ReadHandle();
+        ulong handleStreamBits = ObjectRecordPreamble.ReadUpToHandle(reader, year, info.BitsLength * 8);
 
         EntityDecoder.SkipExtendedData(reader);
         uint reactorCount = reader.ReadPackedInt();
@@ -35,9 +32,9 @@ internal static class BlockRecordParser
         string name = strings.Read(reader, "BLOCK_RECORD", year);
 
         bool hasNoXrefIndex = reader.ReadBit(); // 64-flag
-        if (!hasNoXrefIndex)
+        if (year == 2004 || !hasNoXrefIndex)
         {
-            _ = reader.ReadPackedShort();
+            _ = reader.ReadPackedShort(); // AC1018 stores the index for either 64-flag value.
         }
 
         _ = reader.ReadBit(); // xref dependent
@@ -79,7 +76,7 @@ internal static class BlockRecordParser
         IReadOnlySet<ulong>? knownLayoutHandles)
     {
         var owned = new List<ulong>();
-        if (year >= 2010)
+        if (ObjectRecordPreamble.HasHandleStreamPosition(year))
         {
             if (handleStreamBits == 0 || handleStreamBits > (ulong)info.BitsLength * 8)
             {
@@ -87,10 +84,6 @@ internal static class BlockRecordParser
             }
 
             reader.SeekBit(info.BitsLength * 8 - (int)handleStreamBits);
-        }
-        else if (year >= 2007)
-        {
-            return (owned, null);
         }
 
         var allHandles = new List<ulong>();
@@ -106,9 +99,13 @@ internal static class BlockRecordParser
             // Return whatever handles were read cleanly.
         }
 
-        // Handle stream layout for BLOCK_RECORD:
-        // [0] BLOCK_CONTROL (owner), [1..reactorCount] reactors, [optional xdic], [owned entities...], BLOCK, ENDBLK, [inserts...], [LAYOUT].
         int skip = 1 + (int)Math.Min(reactorCount, (uint)allHandles.Count) + (noXdic ? 0 : 1);
+        if (year == 2004)
+        {
+            // AC1018 stores a NULL pointer and the BLOCK begin handle before the owned entity handles.
+            skip += 2;
+        }
+
         for (int i = 0; i < (int)ownedCount && skip + i < allHandles.Count; i++)
         {
             ulong h = allHandles[skip + i];

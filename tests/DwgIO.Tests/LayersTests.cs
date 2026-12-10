@@ -286,8 +286,10 @@ public class LayersTests
     private static byte[] BuildSyntheticR2004LayerStream(ulong handle, string name, ushort flags, uint colorMethod)
     {
         var w = new RecordBitWriter();
-        w.WriteTwoBits(1); // type < 0x1F0 -> wait: R2004 uses packed short
-        w.WriteRawByte(0x33);
+        w.WriteTwoBits(1); // packed short, one byte follows
+        w.WriteRawByte(0x33); // LAYER
+        int objectSizeBit = w.BitsUsed;
+        w.WriteRawUInt32(0); // Obj size (RL), patched below
         w.WriteRawByte(0x01);
         w.WriteRawByte((byte)handle);
         w.WriteTwoBits(2); // XDATA end
@@ -309,6 +311,7 @@ public class LayersTests
         w.WriteTwoBits(0);
         WriteRawUInt32(w, colorMethod);
         w.WriteRawByte(0);
+        w.PatchRawUInt32(objectSizeBit, (uint)w.BitsUsed);
         return w.ToArray();
     }
 

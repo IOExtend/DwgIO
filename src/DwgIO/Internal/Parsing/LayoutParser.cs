@@ -19,10 +19,7 @@ internal static class LayoutParser
         IReadOnlySet<ulong> viewportHandles)
     {
         var reader = new BitReaderMsb(stream[info.BitsStart..(info.BitsStart + info.BitsLength)]);
-        ulong handleStreamBits = year >= 2010 ? reader.ReadVarUInt() : 0UL;
-
-        _ = reader.ReadObjectType(year >= 2010);
-        _ = reader.ReadHandle();
+        ulong handleStreamBits = ObjectRecordPreamble.ReadUpToHandle(reader, year, info.BitsLength * 8);
 
         EntityDecoder.SkipExtendedData(reader);
         _ = reader.ReadPackedInt(); // reactor count
@@ -49,7 +46,7 @@ internal static class LayoutParser
         ulong? overallViewportHandle = null;
         var floatingViewports = new List<ulong>();
 
-        if (year >= 2010 && handleStreamBits > 0 && handleStreamBits <= (ulong)info.BitsLength * 8)
+        if (ObjectRecordPreamble.HasHandleStreamPosition(year) && handleStreamBits > 0 && handleStreamBits <= (ulong)info.BitsLength * 8)
         {
             reader.SeekBit(info.BitsLength * 8 - (int)handleStreamBits);
             while (reader.RemainingBits >= 8)
