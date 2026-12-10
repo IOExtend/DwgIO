@@ -234,6 +234,39 @@ public class DwgSceneReaderTests
         Assert.Contains(result.Diagnostics, diagnostic => diagnostic.Code == "non-finite-geometry");
     }
 
+    [Theory]
+    [InlineData(DwgEntityKind.Arc, double.NaN)]
+    [InlineData(DwgEntityKind.Circle, 0.0)]
+    public void CircularEntity_WithInvalidExtrusion_SkipsGeometryAndReports(DwgEntityKind kind, double normalX)
+    {
+        bool isArc = kind == DwgEntityKind.Arc;
+        var document = CreateDocument(new DwgEntity
+        {
+            Handle = 1,
+            TypeCode = isArc ? (ushort)0x11 : (ushort)0x12,
+            TypeName = isArc ? "ARC" : "CIRCLE",
+            Kind = kind,
+            Geometry = isArc ? [2, 3, 5, 4, 0, Math.PI / 2] : [2, 3, 5, 4],
+            CircularExtrusion = new DwgPoint3D(normalX, 0, 0),
+        });
+        var result = DwgSceneReader.Read(document, new DwgSceneOptions { ModelKey = "synthetic" });
+
+        Assert.Empty(result.Document.Geometries);
+        Assert.Empty(result.Document.Instances);
+        Assert.Equal(1, result.ElementCount);
+        var diagnostic = Assert.Single(result.Diagnostics, d => d.Code == "invalid-circular-extrusion");
+        Assert.Equal(SceneSeverity.Warning, diagnostic.Severity);
+
+        using var svg = new MemoryStream();
+        var warnings = new List<string>();
+        DwgSvgExporter.Write(document, svg, new DwgSvgOptions { ReportDiagnostic = warnings.Add });
+        svg.Position = 0;
+        var svgDocument = System.Xml.Linq.XDocument.Load(svg);
+        Assert.Empty(svgDocument.Descendants("{http://www.w3.org/2000/svg}circle"));
+        Assert.Empty(svgDocument.Descendants("{http://www.w3.org/2000/svg}path"));
+        Assert.Contains("invalid circular geometry", Assert.Single(warnings), StringComparison.Ordinal);
+    }
+
     [Fact]
     public void Read_NonFiniteGeometry_DropsGeometryAndReports()
     {

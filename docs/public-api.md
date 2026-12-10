@@ -116,6 +116,12 @@ For LWPOLYLINE, `DwgEntity.PolylineExtrusion` exposes the stored extrusion norma
 `Geometry` array retains the OCS vertices, bulges and elevation. The SVG exporter projects
 LWPOLYLINE and HATCH into the world top view and reports skipped hatches through
 `DwgSvgOptions.ReportDiagnostic` when supplied.
+
+For ARC and CIRCLE, `DwgEntity.CircularExtrusion` exposes the stored non-default normal. JSON includes
+`circularExtrusion` when that normal is finite. The geometry payload keeps the centre and arc angles
+in object coordinates. The scene and SVG exporters apply the normal when placing the curve and report
+invalid normals that prevent geometry from being exported.
+
 The CLI uses these exporters and adds a 2D HTML viewer:
 
 - `dwgio drawing.dwg drawing.html` exports the interactive 3D WebGL viewer via [IOViewer](https://github.com/IOExtend/IOViewer). You can also pass `--mode 3d`.

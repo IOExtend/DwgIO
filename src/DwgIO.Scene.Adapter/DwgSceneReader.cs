@@ -144,6 +144,7 @@ public static class DwgSceneReader
         public int ElementsWithGeometry { get; private set; }
         private int _geometryId;
         private int _nonFiniteCount;
+        private int _invalidCircularExtrusionCount;
 
         public ConversionContext(DwgDocument doc, string key, string? path, DwgSceneOptions options, string effectiveUnit, double metresPerUnit)
         {
@@ -203,6 +204,12 @@ public static class DwgSceneReader
             {
                 Diagnostics.Add(new SceneDiagnostic(SceneSeverity.Warning, "non-finite-geometry",
                     $"{_nonFiniteCount} entities had non-finite coordinates and are placed without geometry."));
+            }
+
+            if (_invalidCircularExtrusionCount > 0)
+            {
+                Diagnostics.Add(new SceneDiagnostic(SceneSeverity.Warning, "invalid-circular-extrusion",
+                    $"{_invalidCircularExtrusionCount} ARC or CIRCLE entities had invalid extrusion normals and are placed without geometry."));
             }
         }
 
@@ -522,6 +529,14 @@ public static class DwgSceneReader
                 return;
             }
 
+            if (entity.Kind is DwgEntityKind.Arc or DwgEntityKind.Circle
+                && entity.CircularExtrusion is { } normal
+                && !OcsAxes.IsValidNormal(new Vector3d(normal.X, normal.Y, normal.Z)))
+            {
+                _invalidCircularExtrusionCount++;
+                return;
+            }
+
             var instanceColor = ColourOf(entity, byBlockAci, byBlockRgb);
             var dimensionLabel = entity.Dimension is { } dimension
                 ? DimensionLabel(ownerDoc, entity, dimension, element.Id, sheetKey, transform, scale, instanceColor)
@@ -536,9 +551,9 @@ public static class DwgSceneReader
                 DwgEntityKind.Line when entity.Geometry is { Length: 6 } g =>
                     (SceneTopology.Lines, TransformVertices(LineVertices(g), transform, scale), Array.Empty<int>()),
                 DwgEntityKind.Circle when entity.Geometry is { Length: 4 } g =>
-                    (SceneTopology.Lines, TransformVertices(CircleVertices(g), transform, scale), SharedIndices(CircleSegments, closed: true)),
+                    (SceneTopology.Lines, TransformVertices(CircleVertices(g), WithOcs(transform, entity.CircularExtrusion), scale), SharedIndices(CircleSegments, closed: true)),
                 DwgEntityKind.Arc when entity.Geometry is { Length: 6 } g =>
-                    BuildArc(g, transform, scale),
+                    BuildArc(g, WithOcs(transform, entity.CircularExtrusion), scale),
                 DwgEntityKind.Point when entity.Geometry is { Length: 3 } g =>
                     (SceneTopology.Points, TransformVertices(PointVertices(g), transform, scale), Array.Empty<int>()),
                 DwgEntityKind.Polyline when entity.Geometry is { Length: >= 8 } g =>
@@ -1135,6 +1150,15 @@ public static class DwgSceneReader
         return result;
     }
 
+    private static Affine3d WithOcs(Affine3d parent, DwgPoint3D? extrusion)
+    {
+        if (extrusion is not { } normal || normal == new DwgPoint3D(0, 0, 1))
+            return parent;
+
+        var (ax, ay, az) = OcsAxes.Basis(new Vector3d(normal.X, normal.Y, normal.Z), 0);
+        return Affine3d.Multiply(parent, new Affine3d(ax, ay, az, Vector3d.Zero));
+    }
+
     private static (SceneTopology, Vector3d[], IReadOnlyList<int>) BuildArc(double[] g, Affine3d t, double scale)
     {
         var vertices = TransformVertices(ArcVertices(g), t, scale);
@@ -1145,11 +1169,7 @@ public static class DwgSceneReader
     {
         // LWPOLYLINE coordinates, bulges and elevation are in OCS. Lift the complete
         // curve into the parent coordinate system before applying an INSERT transform.
-        if (extrusion is { } normal && normal != new DwgPoint3D(0, 0, 1))
-        {
-            var (ax, ay, az) = OcsAxes.Basis(new Vector3d(normal.X, normal.Y, normal.Z), 0);
-            t = Affine3d.Multiply(t, new Affine3d(ax, ay, az, Vector3d.Zero));
-        }
+        t = WithOcs(t, extrusion);
 
         int count = (g.Length - 2) / 3;
         if (count < 2) return null;

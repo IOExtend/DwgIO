@@ -220,8 +220,7 @@ public static class DwgSvgExporter
         public static OcsProjection? Create(DwgPoint3D normal, double elevation, double scale)
         {
             var vector = new Vector3d(normal.X, normal.Y, normal.Z);
-            double length = vector.Length;
-            if (!double.IsFinite(elevation) || !double.IsFinite(length) || length <= 1e-12)
+            if (!double.IsFinite(elevation) || !OcsAxes.IsValidNormal(vector))
             {
                 return null;
             }
@@ -271,6 +270,14 @@ public static class DwgSvgExporter
                     {
                         Skip(options.ReportDiagnostic, entity, "non-finite coordinates");
                     }
+
+                    break;
+                case (DwgEntityKind.Circle or DwgEntityKind.Arc, { } g)
+                    when entity.CircularExtrusion is { } normal && normal != new DwgPoint3D(0, 0, 1):
+                    if (TryBuildProjectedCircular(g, scale, normal, entity, out var projected))
+                        shapes.Add(projected);
+                    else
+                        Skip(options.ReportDiagnostic, entity, "invalid circular geometry");
 
                     break;
                 case (DwgEntityKind.Circle, [var cx, var cy, _, var r]):
@@ -544,6 +551,45 @@ public static class DwgSvgExporter
 
         if (closed) sb.Append('Z');
         path = new SvgPath(sb.ToString().TrimEnd(), points, Fill: false, entity.EffectiveColorIndex, entity.EffectiveTrueColorRgb);
+        return true;
+    }
+
+    private static bool TryBuildProjectedCircular(double[] g, double scale, DwgPoint3D normal, DwgEntity entity, out SvgShape shape)
+    {
+        shape = null!;
+        if (g.Length != (entity.Kind == DwgEntityKind.Arc ? 6 : 4) || !IsUsable(g) || g[3] <= 0)
+            return false;
+
+        if (OcsProjection.Create(normal, g[2], scale) is not { } projection)
+            return false;
+
+        if (g.Length == 4 && normal is { X: 0, Y: 0 })
+        {
+            var (cx, cy) = projection.Project(new DwgPoint2D(g[0], g[1]));
+            double radius = g[3] * scale;
+            if (!IsUsable(Math.Abs(cx) + radius, Math.Abs(cy) + radius))
+                return false;
+
+            shape = new SvgCircle(cx, cy, radius, entity.EffectiveColorIndex, entity.EffectiveTrueColorRgb);
+            return true;
+        }
+
+        var (start, span) = g.Length == 6 ? ArcAngles.Normalize(g[4], g[5]) : (0.0, Math.Tau);
+        bool closed = span >= Math.Tau - 1e-9;
+        int steps = Math.Clamp((int)Math.Ceiling(span / (5.0 * Math.PI / 180.0)), 16, 256);
+        var points = new List<(double X, double Y)>(steps + 1);
+        var sb = new System.Text.StringBuilder();
+        for (int i = 0; i <= steps; i++)
+        {
+            double angle = start + span * i / steps;
+            var point = projection.Project(new DwgPoint2D(g[0] + g[3] * Math.Cos(angle), g[1] + g[3] * Math.Sin(angle)));
+            if (!IsUsable(point.X, point.Y)) return false;
+            points.Add(point);
+            sb.Append(FormattableString.Invariant($"{(i == 0 ? 'M' : 'L')} {Num(point.X)} {Num(point.Y)} "));
+        }
+
+        if (closed) sb.Append('Z');
+        shape = new SvgPath(sb.ToString().TrimEnd(), points, Fill: false, entity.EffectiveColorIndex, entity.EffectiveTrueColorRgb);
         return true;
     }
 
