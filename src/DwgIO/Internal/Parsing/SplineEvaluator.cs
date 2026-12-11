@@ -41,19 +41,38 @@ internal static class SplineEvaluator
             return result;
         }
 
+        const int maxSteps = 1024;
+        const int maxPoints = maxSteps + 1;
         int spans = 0;
+        int multiplicity = 1;
+        var corners = new List<double>();
         for (int i = degree; i < n; i++)
         {
             if (knots[i + 1] > knots[i])
             {
                 spans++;
+                // A knot repeated degree times can form a corner. A uniform sample grid
+                // alone can miss that point and draw a diagonal across the corner.
+                if (multiplicity == degree && knots[i] > uMin && knots[i] < uMax && corners.Count < maxSteps)
+                {
+                    corners.Add(knots[i]);
+                }
             }
+
+            multiplicity = knots[i + 1] == knots[i] ? multiplicity + 1 : 1;
         }
 
-        int steps = Math.Clamp(Math.Max(spans, 1) * samplesPerSpan, 16, 1024);
-        for (int s = 0; s <= steps; s++)
+        int steps = Math.Clamp(Math.Max(spans, 1) * samplesPerSpan, 16, maxSteps);
+        var parameters = SampleParameters(uMin, uMax, steps, corners);
+        if (steps + corners.Count > maxSteps)
         {
-            double u = s == steps ? uMax : uMin + (uMax - uMin) * s / steps;
+            // Keep the uniform grid if the distinct corner samples cannot fit alongside it.
+            var combined = parameters.Take(maxPoints + 1).ToArray();
+            parameters = combined.Length <= maxPoints ? combined : SampleParameters(uMin, uMax, steps, []);
+        }
+
+        foreach (double u in parameters)
+        {
             int span = FindSpan(n - 1, degree, u, knots);
             var basis = BasisFunctions(span, u, degree, knots);
 
@@ -86,6 +105,26 @@ internal static class SplineEvaluator
         }
 
         return result;
+    }
+
+    private static IEnumerable<double> SampleParameters(double min, double max, int steps, List<double> corners)
+    {
+        int corner = 0;
+        for (int step = 0; step <= steps; step++)
+        {
+            double sample = step == steps ? max : min + (max - min) * step / steps;
+            while (corner < corners.Count && corners[corner] < sample)
+            {
+                yield return corners[corner++];
+            }
+
+            if (corner < corners.Count && corners[corner] == sample)
+            {
+                corner++;
+            }
+
+            yield return sample;
+        }
     }
 
     private static int FindSpan(int lastControl, int degree, double u, IReadOnlyList<double> knots)

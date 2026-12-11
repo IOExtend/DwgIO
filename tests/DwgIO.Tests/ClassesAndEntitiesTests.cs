@@ -255,6 +255,58 @@ public class ClassesAndEntitiesTests : IDisposable
         Assert.Equal([2.0, 3.0, 0.0, 1.0, 0.0, 0.0], ray.Geometry!);
     }
 
+    [Fact]
+    public void Spline_WithDenseRepeatedKnots_RetainsSamplesInsideSpans()
+    {
+        // Each quadratic span has endpoints at Y = 0 and its midpoint at Y = 1.
+        const int spanCount = 1024;
+        var knots = new List<double> { 0, 0, 0 };
+        var controls = new List<(double X, double Y, double Z, double W)> { (0, 0, 0, 1) };
+        for (int i = 0; i < spanCount; i++)
+        {
+            controls.Add((i + 0.5, 2, 0, 1));
+            controls.Add((i + 1, 0, 0, 1));
+            if (i < spanCount - 1)
+            {
+                double knot = (i + 0.5) / spanCount;
+                knots.Add(knot);
+                knots.Add(knot);
+            }
+        }
+
+        knots.AddRange([1, 1, 1]);
+
+        var points = SplineEvaluator.Evaluate(2, knots, controls, closed: false);
+
+        Assert.Equal(1025, points.Count);
+        Assert.Equal((0d, 0d, 0d), points[0]);
+        Assert.Equal((1024d, 0d, 0d), points[^1]);
+        Assert.Contains((1.5, 1d, 0d), points);
+    }
+
+    [Fact]
+    public void Spline_WithAnInteriorCorner_ReachesTheCornerWithoutACut()
+    {
+        var document = DwgDocument.Open(TestFiles.PublicDrawing("spline-corner-ac1032.dwg"));
+        var spline = Assert.Single(document.Entities, e => e.Kind == DwgEntityKind.Spline);
+        var coordinates = Assert.IsType<double[]>(spline.Geometry);
+        Assert.Equal(0, coordinates[0]);
+        var points = coordinates.Skip(1).Chunk(3).Select(p => new Vector3d(p[0], p[1], p[2])).ToArray();
+        Assert.Equal(new Vector3d(0, 0, 0), points[0]);
+        Assert.Equal(new Vector3d(2, 2, 0), points[^1]);
+        Assert.Contains(new Vector3d(2, 0, 0), points);
+        foreach (var point in points)
+            Assert.True(Math.Abs(point.Y) < 1e-12 || Math.Abs(point.X - 2) < 1e-12);
+
+        var scene = DwgSceneReader.Read(document,
+            new DwgSceneOptions { ModelKey = "spline-corner", LengthUnit = "m" }).Document;
+        var element = Assert.Single(scene.Elements, e => e.SourceId == spline.Handle.ToString("X", System.Globalization.CultureInfo.InvariantCulture));
+        var instance = Assert.Single(scene.Instances, i => i.ElementId == element.Id);
+        var geometry = Assert.Single(scene.Geometries, g => g.Id == instance.GeometryId);
+        Assert.Equal(SceneTopology.Lines, geometry.Topology);
+        Assert.Equal(points, geometry.Vertices);
+    }
+
     [Theory]
     [InlineData(0)]
     [InlineData(1)]
