@@ -1345,6 +1345,13 @@ public static class DwgSceneReader
         var p0 = t.Apply(new Vector3d(g[0], g[1], g[2])) * scale;
         var p1 = t.Apply(new Vector3d(g[3], g[4], g[5])) * scale;
         var p2 = t.Apply(new Vector3d(g[6], g[7], g[8])) * scale;
+        // SOLID and 3DFACE encode a triangle by repeating its third corner.
+        // Preserve the stored entity but do not emit a duplicate vertex or a zero-area second triangle.
+        if (g[6] == g[9] && g[7] == g[10] && g[8] == g[11])
+        {
+            return (SceneTopology.Triangles, [p0, p1, p2], [0, 1, 2]);
+        }
+
         var p3 = t.Apply(new Vector3d(g[9], g[10], g[11])) * scale;
         Vector3d[] vertices = bowtieOrder ? [p0, p1, p3, p2] : [p0, p1, p2, p3];
         int[] indices = [0, 1, 2, 0, 2, 3];

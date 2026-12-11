@@ -113,6 +113,42 @@ foreach (var normal in new[] { new XYZ(0, .6, .8), new XYZ(0, 0, -1), new XYZ(0,
 DwgWriter.Write("legacy-polyline-ocs-ac1032.dwg", drawing);
 ```
 
+### Triangular SOLID and 3DFACE
+
+`triangular-faces-ac1032.dwg` is an original MIT-licensed drawing created with ACadSharp 3.8.35.
+SHA-256: `d8191f30a9bd7dd174b4099650706c5c62b708146f0e11a062ab4870f1a8093b`.
+It contains an inclined triangular SOLID, a triangular 3DFACE in a vertical plane, and corresponding
+four-corner entities as controls. The third and fourth corners of each triangle coincide, as specified
+for [SOLID](https://help.autodesk.com/cloudhelp/2024/ENU/AutoCAD-DXF/files/GUID-E0C5F04E-D0C5-48F5-AC09-32733E8848F2.htm)
+and [3DFACE](https://help.autodesk.com/cloudhelp/2024/ENU/AutoCAD-DXF/files/GUID-747865D5-51F0-45F2-BEFE-9572DBC5B151.htm).
+To regenerate using the same console project:
+
+```csharp
+var drawing = new CadDocument(ACadVersion.AC1032);
+drawing.Entities.Add(new Solid
+{
+    FirstCorner = new XYZ(1, 2, 5), SecondCorner = new XYZ(4, 2, 5),
+    ThirdCorner = new XYZ(1, 6, 5), FourthCorner = new XYZ(1, 6, 5),
+    Normal = new XYZ(0, .6, .8),
+});
+drawing.Entities.Add(new Face3D
+{
+    FirstCorner = new XYZ(10, 0, 2), SecondCorner = new XYZ(13, 0, 2),
+    ThirdCorner = new XYZ(10, 0, 6), FourthCorner = new XYZ(10, 0, 6),
+});
+drawing.Entities.Add(new Solid
+{
+    FirstCorner = new XYZ(20, 0, 0), SecondCorner = new XYZ(23, 0, 0),
+    ThirdCorner = new XYZ(20, 4, 0), FourthCorner = new XYZ(23, 4, 0),
+});
+drawing.Entities.Add(new Face3D
+{
+    FirstCorner = new XYZ(30, 0, 2), SecondCorner = new XYZ(33, 0, 2),
+    ThirdCorner = new XYZ(33, 4, 2), FourthCorner = new XYZ(30, 4, 2),
+});
+DwgWriter.Write("triangular-faces-ac1032.dwg", drawing);
+```
+
 ## How a drawing qualifies
 
 Before committing a file, record here, next to the file name:

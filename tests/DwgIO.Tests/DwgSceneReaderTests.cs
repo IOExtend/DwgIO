@@ -123,6 +123,48 @@ public class DwgSceneReaderTests
         Assert.Equal(new Vector3d(7.0, 8.0, 9.0), Assert.Single(pointGeometry.Vertices));
     }
 
+    [Theory]
+    [InlineData(0)]
+    [InlineData(1)]
+    [InlineData(2)]
+    [InlineData(3)]
+    public void Read_TriangularSolidAndFace_EmitExpectedTopology(int index)
+    {
+        var document = DwgDocument.Open(TestFiles.PublicDrawing("triangular-faces-ac1032.dwg"));
+        var faces = document.Entities.Where(e => e.Kind is DwgEntityKind.Solid or DwgEntityKind.Face3d)
+            .OrderBy(e => e.Handle).ToArray();
+        Assert.Equal(4, faces.Length);
+        Assert.Equal(DwgEntityKind.Solid, faces[0].Kind);
+        Assert.Equal(DwgEntityKind.Face3d, faces[1].Kind);
+        Assert.Equal(DwgEntityKind.Solid, faces[2].Kind);
+        Assert.Equal(DwgEntityKind.Face3d, faces[3].Kind);
+
+        // The triangular records repeat the third corner in the fourth slot.
+        foreach (var face in faces.Take(2))
+        {
+            var corners = Assert.IsType<double[]>(face.Geometry);
+            Assert.Equal(corners[6..9], corners[9..12]);
+        }
+
+        var scene = DwgSceneReader.Read(document, new DwgSceneOptions { ModelKey = "triangular-faces", LengthUnit = "m" }).Document;
+        Vector3d[][] expected =
+        [
+            [new(-1, 1.4, 5.2), new(-4, 1.4, 5.2), new(-1, -1.8, 7.6)],
+            [new(10, 0, 2), new(13, 0, 2), new(10, 0, 6)],
+            [new(20, 0, 0), new(23, 0, 0), new(23, 4, 0), new(20, 4, 0)],
+            [new(30, 0, 2), new(33, 0, 2), new(33, 4, 2), new(30, 4, 2)],
+        ];
+        var element = Assert.Single(scene.Elements, e => e.SourceId == faces[index].Handle.ToString("X", System.Globalization.CultureInfo.InvariantCulture));
+        var instance = Assert.Single(scene.Instances, j => j.ElementId == element.Id);
+        var geometry = Assert.Single(scene.Geometries, g => g.Id == instance.GeometryId);
+        Assert.Equal(SceneTopology.Triangles, geometry.Topology);
+        Assert.Equal(expected[index].Length, geometry.Vertices.Count);
+        for (int j = 0; j < expected[index].Length; j++)
+            Assert.True((expected[index][j] - geometry.Vertices[j]).Length < 1e-9);
+        int[] expectedIndices = index < 2 ? [0, 1, 2] : [0, 1, 2, 0, 2, 3];
+        Assert.Equal(expectedIndices, geometry.Indices);
+    }
+
     [Fact]
     public void Read_TessellatesCircleAndArc()
     {
