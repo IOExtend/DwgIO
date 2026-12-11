@@ -135,6 +135,31 @@ public class HeaderLayoutTests
         Assert.Equal(0x1FUL, parsed.Handles.ModelSpaceBlockRecord);
     }
 
+    [Theory]
+    [InlineData(2200)]
+    [InlineData(4400)]
+    public void SyntheticHeader_ReadsExtendedStringStream(int pathLength)
+    {
+        var sample = Sample with { HyperlinkBase = "https://example.invalid/" + new string('a', pathLength) };
+
+        var parsed = HeaderParser.Parse(BuildHeader(2018, sample), 2018, codepage: 30);
+
+        Assert.Equal("acad", parsed.MenuName);
+        Assert.Equal(sample.HyperlinkBase, parsed.HyperlinkBase);
+        Assert.Equal("{AAAAAAAA-BBBB-CCCC-DDDD-EEEEEEEEEEEE}", parsed.VersionGuid);
+        Assert.Equal(0x1FUL, parsed.Handles.ModelSpaceBlockRecord);
+    }
+
+    [Fact]
+    public void SyntheticHeader_RejectsTruncatedStringAtEndOfStream()
+    {
+        var sample = Sample with { TruncatedProjectName = true };
+
+        var error = Assert.Throws<DwgException>(() => HeaderParser.Parse(BuildHeader(2018, sample), 2018, codepage: 30));
+
+        Assert.Contains("UTF-16 string", error.Message, StringComparison.Ordinal);
+    }
+
     [Fact]
     public void SyntheticHeader_R2010WithoutStringsReadsEmptyStrings()
     {
@@ -213,8 +238,10 @@ public class HeaderLayoutTests
         public DwgPoint3D PExtMax { get; init; } = new(10.25, 7.125, 0);
         public DwgPoint2D PLimMin { get; init; } = new(-0.25, -0.5);
         public DwgPoint2D PLimMax { get; init; } = new(11.5, 8.5);
+        public string HyperlinkBase { get; init; } = "https://example.invalid/base/";
         public short CePsnType { get; init; }
         public bool WriteStrings { get; init; } = true;
+        public bool TruncatedProjectName { get; init; }
     }
 
     private static byte[] BuildHeader(int year, HeaderSample sample)
@@ -323,7 +350,7 @@ public class HeaderLayoutTests
         w.H(0x1, 0x2, 0x3, 0x5, 0x6, 0x7, 0x8, 0x9, 0xA); // table controls
         w.H(0xD, 0x17, 0xC); // ACAD_GROUP, ACAD_MLINESTYLE, named objects
         w.Bs(1, 70); // TSTACKALIGN, TSTACKSIZE
-        w.Tv("https://example.invalid/base/", ""); // HYPERLINKBASE, STYLESHEET
+        w.Tv(sample.HyperlinkBase, ""); // HYPERLINKBASE, STYLESHEET
         w.H(0x1A, 0x19, 0xE); // layouts, plot settings, plot styles
         w.H(0x72, 0x73); // materials, colors (R2004+)
         if (separate)
@@ -348,7 +375,15 @@ public class HeaderLayoutTests
         w.Rc(0x7F, 0, 1, 2, 2, 0); // SORTENTS .. HALOGAP
         w.Bs(257, 257); // OBSCUREDCOLOR, INTERSECTIONCOLOR
         w.Rc(0, 1); // OBSCUREDLTYPE, INTERSECTIONDISPLAY
-        w.Tv(""); // PROJECTNAME
+        if (sample.TruncatedProjectName)
+        {
+            w.TruncatedString(); // PROJECTNAME declares a character without storing it
+        }
+        else
+        {
+            w.Tv(""); // PROJECTNAME
+        }
+
         w.H(0x1B, 0x1F, 0x14, 0x13, 0x16); // *PAPER_SPACE, *MODEL_SPACE, BYLAYER, BYBLOCK, CONTINUOUS
         if (separate)
         {
@@ -454,6 +489,8 @@ public class HeaderLayoutTests
             }
         }
 
+        public void TruncatedString() => WriteBs(_strings, 1);
+
         public void Tv(params string[] values)
         {
             foreach (string value in values)
@@ -526,15 +563,23 @@ public class HeaderLayoutTests
                 return _data.ToArray();
             }
 
-            // R2007+: RL size in bits, data, string stream, its 16-bit size, the "has strings" flag, then handles.
+            // R2007+: RL size in bits, data, string stream, its size word(s), the "has strings" flag, then handles.
             var payload = new RecordBitWriter();
             payload.WriteRawUInt32(0);
             CopyBits(_data, payload);
             if (_anyString)
             {
                 int stringBits = _strings.BitsUsed;
-                Assert.True(stringBits < 0x8000, "test strings must stay below the extended-size form");
                 CopyBits(_strings, payload);
+                if (stringBits >= 0x8000)
+                {
+                    int highWord = stringBits >> 15;
+                    payload.WriteRawByte((byte)highWord);
+                    payload.WriteRawByte((byte)(highWord >> 8));
+                    stringBits = (stringBits & 0x7FFF) | 0x8000;
+                }
+
+
                 payload.WriteRawByte((byte)stringBits);
                 payload.WriteRawByte((byte)(stringBits >> 8));
                 payload.WriteBit(true);

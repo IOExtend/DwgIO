@@ -397,24 +397,22 @@ internal static class HeaderParser
     {
         private readonly BitReaderMsb _data;
         private readonly BitReaderMsb? _strings;
-        private readonly int _stringEndBit;
         private readonly BitReaderMsb? _handles;
         private readonly Encoding _encoding;
         private readonly int _year;
 
-        private HeaderFieldReader(BitReaderMsb data, BitReaderMsb? strings, int stringEndBit, BitReaderMsb? handles,
+        private HeaderFieldReader(BitReaderMsb data, BitReaderMsb? strings, BitReaderMsb? handles,
             Encoding encoding, int year)
         {
             _data = data;
             _strings = strings;
-            _stringEndBit = stringEndBit;
             _handles = handles;
             _encoding = encoding;
             _year = year;
         }
 
         public static HeaderFieldReader ForInlineStreams(byte[] data, int year, Encoding encoding) =>
-            new(new BitReaderMsb(data), strings: null, stringEndBit: 0, handles: null, encoding, year);
+            new(new BitReaderMsb(data), strings: null, handles: null, encoding, year);
 
         /// <summary>R2007+ framing: a 32-bit size in bits, then the data. The last bit inside that size says
         /// whether a string stream ends just before it; the handle stream starts right after it.</summary>
@@ -436,33 +434,47 @@ internal static class HeaderParser
             var probe = new BitReaderMsb(data);
             probe.SeekBit(flagBit);
             BitReaderMsb? strings = null;
-            int stringEndBit = 0;
+            int mainEndBit = flagBit;
             if (probe.ReadBit())
             {
-                if (flagBit < 32 + 16)
+                int stringEndBit = flagBit - 16;
+                if (stringEndBit < 32)
                 {
-                    throw new DwgException($"{Section} string stream header is truncated.");
+                    throw new DwgException($"{Section} string stream length is truncated.");
                 }
 
-                probe.SeekBit(flagBit - 16);
+                probe.SeekBit(stringEndBit);
                 int stringBits = probe.ReadRawByte() | (probe.ReadRawByte() << 8);
-                int stringStart = flagBit - 16 - stringBits;
+                if ((stringBits & 0x8000) != 0)
+                {
+                    stringEndBit -= 16;
+                    if (stringEndBit < 32)
+                    {
+                        throw new DwgException($"{Section} extended string stream length is truncated.");
+                    }
+
+                    probe.SeekBit(stringEndBit);
+                    int highWord = probe.ReadRawByte() | (probe.ReadRawByte() << 8);
+                    stringBits = (highWord << 15) | (stringBits & 0x7FFF);
+                }
+
+                int stringStart = stringEndBit - stringBits;
                 if (stringStart < 32)
                 {
                     throw new DwgException($"{Section} string stream start {stringStart} overlaps the header.");
                 }
 
-                stringEndBit = flagBit - 16;
-                strings = new BitReaderMsb(data);
+                mainEndBit = stringStart;
+                strings = new BitReaderMsb(data, endBit: stringEndBit);
                 strings.SeekBit(stringStart);
             }
 
             var handles = new BitReaderMsb(data);
             handles.SeekBit((int)sizeInBits);
 
-            var main = new BitReaderMsb(data);
+            var main = new BitReaderMsb(data, endBit: mainEndBit);
             main.SeekBit(32);
-            return new HeaderFieldReader(main, strings, stringEndBit, handles, encoding, year);
+            return new HeaderFieldReader(main, strings, handles, encoding, year);
         }
 
         public short Bs() => (short)_data.ReadPackedShort();
@@ -485,7 +497,7 @@ internal static class HeaderParser
             }
 
             // A header with no strings stores no string stream; every string is then empty.
-            if (_strings is null || _strings.PositionBit >= _stringEndBit)
+            if (_strings is null || _strings.RemainingBits == 0)
             {
                 return string.Empty;
             }
