@@ -149,7 +149,13 @@ public static class DwgSvgExporter
                     });
                     writer.WriteAttributeString("fill", stroke);
                     writer.WriteAttributeString("stroke", "none");
-                    if (Math.Abs(label.RotationRad) > 1e-6)
+                    if (label.Projection is { } projection)
+                    {
+                        double e = label.X - projection.A * label.X - projection.C * label.Y;
+                        double f = label.Y - projection.B * label.X - projection.D * label.Y;
+                        writer.WriteAttributeString("transform", FormattableString.Invariant($"matrix({Num(projection.A)} {Num(projection.B)} {Num(projection.C)} {Num(projection.D)} {Num(e)} {Num(f)})"));
+                    }
+                    else if (Math.Abs(label.RotationRad) > 1e-6)
                     {
                         double deg = -label.RotationRad * 180.0 / Math.PI;
                         writer.WriteAttributeString("transform", FormattableString.Invariant($"rotate({Num(deg)} {Num(label.X)} {Num(label.Y)})"));
@@ -213,7 +219,10 @@ public static class DwgSvgExporter
 
     private sealed record SvgText(
         double X, double Y, double Height, double RotationRad, string Text, int Column, int Row, int ColorIndex, uint? TrueColorRgb)
-        : SvgShape(ColorIndex, TrueColorRgb);
+        : SvgShape(ColorIndex, TrueColorRgb)
+    {
+        public (double A, double B, double C, double D)? Projection { get; init; }
+    }
 
     private readonly record struct OcsProjection(Vector3d X, Vector3d Y, Vector3d Offset, double Scale)
     {
@@ -355,16 +364,41 @@ public static class DwgSvgExporter
                     {
                         var (column, row) = TextPlacement.Alignment(entity.Kind, g);
                         bool byBlock = insert is not null && entity.EffectiveColorIndex == 0 && entity.EffectiveTrueColorRgb is null;
+                        double x = g[0] * scale, y = -g[1] * scale;
+                        (double A, double B, double C, double D)? projection = null;
+                        if (entity.TextExtrusion is { } textNormal)
+                        {
+                            var vector = new Vector3d(textNormal.X, textNormal.Y, textNormal.Z);
+                            if (!OcsAxes.IsValidNormal(vector) || !double.IsFinite(g[2]))
+                            {
+                                Skip(options.ReportDiagnostic, entity, "invalid text extrusion or elevation");
+                                break;
+                            }
+
+                            var (ax, ay, az) = OcsAxes.Basis(vector, 0);
+                            var anchor = ax * g[0] + ay * g[1] + az * g[2];
+                            x = anchor.X * scale;
+                            y = -anchor.Y * scale;
+                            var (u, v, _) = OcsAxes.Basis(vector, g[4]);
+                            projection = (u.X, -u.Y, -v.X, v.Y);
+                        }
+
+                        if (!IsUsable(x, y))
+                        {
+                            Skip(options.ReportDiagnostic, entity, "non-finite text position");
+                            break;
+                        }
+
                         shapes.Add(new SvgText(
-                            g[0] * scale,
-                            -g[1] * scale,
+                            x,
+                            y,
                             g[3] * scale,
                             g[4],
                             plain,
                             column,
                             row,
                             byBlock ? insert!.EffectiveColorIndex : entity.EffectiveColorIndex,
-                            byBlock ? insert!.EffectiveTrueColorRgb : entity.EffectiveTrueColorRgb));
+                            byBlock ? insert!.EffectiveTrueColorRgb : entity.EffectiveTrueColorRgb) { Projection = projection });
                     }
 
                     break;
@@ -722,9 +756,21 @@ public static class DwgSvgExporter
                     break;
                 case SvgText label:
                     var textBounds = TextPlacement.EstimateBounds(
-                        label.X, label.Y, label.Height, label.RotationRad, label.Text, label.Column, label.Row);
-                    Expand(textBounds.MinX, textBounds.MinY);
-                    Expand(textBounds.MaxX, textBounds.MaxY);
+                        label.X, label.Y, label.Height, label.Projection is null ? label.RotationRad : 0, label.Text, label.Column, label.Row);
+                    if (label.Projection is { } m)
+                    {
+                        foreach (double x in new[] { textBounds.MinX, textBounds.MaxX })
+                        foreach (double y in new[] { textBounds.MinY, textBounds.MaxY })
+                        {
+                            double dx = x - label.X, dy = y - label.Y;
+                            Expand(label.X + m.A * dx + m.C * dy, label.Y + m.B * dx + m.D * dy);
+                        }
+                    }
+                    else
+                    {
+                        Expand(textBounds.MinX, textBounds.MinY);
+                        Expand(textBounds.MaxX, textBounds.MaxY);
+                    }
                     break;
             }
         }
