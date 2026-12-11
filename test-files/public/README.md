@@ -125,6 +125,28 @@ Before committing a file, record here, next to the file name:
 When the licence is in doubt, the file stays out. The private-folder mechanism (`DWGIO_TEST_FILES`,
 see `docs/test-fixtures.md`) remains the place for larger local test sets.
 
+### 3DFACE with first corner at Z=0
+
+`face3d-zero-z-ac1032.dwg` is an original MIT-licensed drawing created with ACadSharp 3.8.35.
+SHA-256: `32bd10114ec4acf97def1f79cb1f7cdd716c6f16bc35e0f4105bd0466bd45107`.
+It contains two 3DFACE quads whose first corner has Z=0: one horizontal and one with later
+corners at different heights. To regenerate using the same console project:
+
+```csharp
+var drawing = new CadDocument(ACadVersion.AC1032);
+drawing.Entities.Add(new Face3D
+{
+    FirstCorner = new XYZ(30, 0, 0), SecondCorner = new XYZ(33, 0, 0),
+    ThirdCorner = new XYZ(33, 4, 0), FourthCorner = new XYZ(30, 4, 0),
+});
+drawing.Entities.Add(new Face3D
+{
+    FirstCorner = new XYZ(10, 2, 0), SecondCorner = new XYZ(13, 2, 2),
+    ThirdCorner = new XYZ(13, 6, 2), FourthCorner = new XYZ(10, 6, 0),
+});
+DwgWriter.Write("face3d-zero-z-ac1032.dwg", drawing);
+```
+
 ## The fixture search
 
 For optional fixture checks, `TestFiles` looks in `DWGIO_TEST_FILES`, ancestor `test_files` and
