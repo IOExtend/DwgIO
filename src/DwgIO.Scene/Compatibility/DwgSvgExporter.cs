@@ -135,8 +135,9 @@ public static class DwgSvgExporter
                     break;
                 case SvgText label:
                     writer.WriteStartElement("text");
-                    writer.WriteAttributeString("x", Num(label.X));
-                    writer.WriteAttributeString("y", Num(label.Y));
+                    string textX = Num(label.Projection is null ? label.X : 0);
+                    writer.WriteAttributeString("x", textX);
+                    writer.WriteAttributeString("y", Num(label.Projection is null ? label.Y : 0));
                     writer.WriteAttributeString("font-size", Num(label.Height));
                     writer.WriteAttributeString("font-family", "sans-serif");
                     writer.WriteAttributeString("text-anchor", label.Column switch { 1 => "middle", 2 => "end", _ => "start" });
@@ -151,9 +152,8 @@ public static class DwgSvgExporter
                     writer.WriteAttributeString("stroke", "none");
                     if (label.Projection is { } projection)
                     {
-                        double e = label.X - projection.A * label.X - projection.C * label.Y;
-                        double f = label.Y - projection.B * label.X - projection.D * label.Y;
-                        writer.WriteAttributeString("transform", FormattableString.Invariant($"matrix({Num(projection.A)} {Num(projection.B)} {Num(projection.C)} {Num(projection.D)} {Num(e)} {Num(f)})"));
+                        // Apply the plane axes at the local origin so rounding them cannot shift the anchor.
+                        writer.WriteAttributeString("transform", FormattableString.Invariant($"matrix({Num(projection.A)} {Num(projection.B)} {Num(projection.C)} {Num(projection.D)} {Num(label.X)} {Num(label.Y)})"));
                     }
                     else if (Math.Abs(label.RotationRad) > 1e-6)
                     {
@@ -176,7 +176,7 @@ public static class DwgSvgExporter
                         for (int li = 0; li < lines.Length; li++)
                         {
                             writer.WriteStartElement("tspan");
-                            writer.WriteAttributeString("x", Num(label.X));
+                            writer.WriteAttributeString("x", textX);
                             if (li > 0)
                             {
                                 writer.WriteAttributeString("dy", Num(label.Height * 1.25));

@@ -1,3 +1,4 @@
+using System.Globalization;
 using System.Text;
 using System.Text.Json;
 using System.Xml.Linq;
@@ -140,21 +141,46 @@ public class TextEntitiesTests
         Assert.Equal("2", (string?)elements["default"].Attribute("x"));
         Assert.Equal("-3", (string?)elements["default"].Attribute("y"));
         Assert.Null(elements["default"].Attribute("transform"));
-        Assert.Equal("-2", (string?)elements["reflected"].Attribute("x"));
-        Assert.Equal("-3", (string?)elements["reflected"].Attribute("y"));
-        Assert.Equal("matrix(-1 0 0 1 -4 0)", (string?)elements["reflected"].Attribute("transform"));
-        Assert.Equal("-2", (string?)elements["inclined"].Attribute("x"));
-        var y = double.Parse((string)elements["inclined"].Attribute("y")!, System.Globalization.CultureInfo.InvariantCulture);
-        Assert.Equal(0, y, 10);
+        Assert.Equal("0", (string?)elements["reflected"].Attribute("x"));
+        Assert.Equal("0", (string?)elements["reflected"].Attribute("y"));
+        Assert.Equal("matrix(-1 0 0 1 -2 -3)", (string?)elements["reflected"].Attribute("transform"));
+        Assert.Equal("0", (string?)elements["inclined"].Attribute("x"));
+        Assert.Equal("0", (string?)elements["inclined"].Attribute("y"));
         string matrix = (string)elements["inclined"].Attribute("transform")!;
         Assert.StartsWith("matrix(", matrix, StringComparison.Ordinal);
-        var values = matrix[7..^1].Split(' ').Select(s => double.Parse(s, System.Globalization.CultureInfo.InvariantCulture)).ToArray();
+        var values = matrix[7..^1].Split(' ').Select(s => double.Parse(s, CultureInfo.InvariantCulture)).ToArray();
         Assert.Equal(-1, values[0], 10);
         Assert.Equal(0, values[1], 10);
         Assert.Equal(0, values[2], 10);
         Assert.Equal(-0.8, values[3], 10);
-        Assert.Equal(-4, values[4], 10);
+        Assert.Equal(-2, values[4], 10);
         Assert.Equal(0, values[5], 10);
+    }
+
+    [Fact]
+    public void TextExtrusion_SvgPreservesLargeRotatedAnchor()
+    {
+        var document = DwgDocument.Open(TestFiles.PublicDrawing("text-ocs-ac1032.dwg"));
+        var label = Assert.Single(document.Entities, entity => entity.Text == "reflected");
+        var geometry = label.Geometry!;
+        geometry[0] = 1_000_000;
+        geometry[1] = 0;
+        geometry[3] = 0.1;
+        geometry[4] = Math.PI / 4;
+
+        using var svg = new MemoryStream();
+        DwgSvgExporter.Write(document, svg);
+        svg.Position = 0;
+        var text = Assert.Single(XDocument.Load(svg).Descendants(XName.Get("text", "http://www.w3.org/2000/svg")),
+            element => element.Value == "reflected");
+
+        double x = double.Parse(text.Attribute("x")!.Value, CultureInfo.InvariantCulture);
+        double y = double.Parse(text.Attribute("y")!.Value, CultureInfo.InvariantCulture);
+        string matrix = text.Attribute("transform")!.Value;
+        Assert.StartsWith("matrix(", matrix, StringComparison.Ordinal);
+        var values = matrix[7..^1].Split(' ').Select(value => double.Parse(value, CultureInfo.InvariantCulture)).ToArray();
+        Assert.Equal(-1_000_000, values[0] * x + values[2] * y + values[4], 6);
+        Assert.Equal(0, values[1] * x + values[3] * y + values[5], 6);
     }
 
     [Fact]
