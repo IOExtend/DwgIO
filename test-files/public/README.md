@@ -183,6 +183,23 @@ drawing.Entities.Add(new Face3D
 DwgWriter.Write("face3d-zero-z-ac1032.dwg", drawing);
 ```
 
+### Spline corner reference
+
+`spline-corner-ac1032.dwg` is an original MIT-licensed drawing created with ACadSharp 3.8.35.
+SHA-256: `d12b39eeec83da754c19eb7fc6ae926a21e7714c88978298cbfa5fe3feb35cc3`.
+It has a quadratic spline with two straight spans that meet at (2, 0, 0).
+The doubled interior knot at 0.13 puts the corner between the usual uniform samples.
+To regenerate using the same console project:
+
+```csharp
+var drawing = new CadDocument(ACadVersion.AC1032);
+var spline = new Spline { Degree = 2 };
+spline.ControlPoints.AddRange([new(0, 0, 0), new(1, 0, 0), new(2, 0, 0), new(2, 1, 0), new(2, 2, 0)]);
+spline.Knots.AddRange([0, 0, 0, .13, .13, 1, 1, 1]);
+drawing.Entities.Add(spline);
+DwgWriter.Write("spline-corner-ac1032.dwg", drawing);
+```
+
 ## The fixture search
 
 For optional fixture checks, `TestFiles` looks in `DWGIO_TEST_FILES`, ancestor `test_files` and
