@@ -157,12 +157,19 @@ public static partial class DwgJsonExporter
             WritePoint3D(writer, "extMax", headerVariables.ExtMax);
             WritePoint2D(writer, "limMin", headerVariables.LimMin);
             WritePoint2D(writer, "limMax", headerVariables.LimMax);
+            WritePoint3D(writer, "pInsBase", headerVariables.PInsBase);
+            WritePoint3D(writer, "pExtMin", headerVariables.PExtMin);
+            WritePoint3D(writer, "pExtMax", headerVariables.PExtMax);
+            WritePoint2D(writer, "pLimMin", headerVariables.PLimMin);
+            WritePoint2D(writer, "pLimMax", headerVariables.PLimMax);
             writer.WriteString("createdUtc", headerVariables.CreatedUtc?.ToString("O"));
             writer.WriteString("modifiedUtc", headerVariables.ModifiedUtc?.ToString("O"));
             writer.WriteNumber("handseed", headerVariables.Handseed);
             writer.WriteString("menuName", headerVariables.MenuName);
             writer.WriteString("fingerprintGuid", headerVariables.FingerprintGuid);
             writer.WriteString("versionGuid", headerVariables.VersionGuid);
+            writer.WriteString("hyperlinkBase", headerVariables.HyperlinkBase);
+            WriteHeaderHandles(writer, headerVariables.Handles);
             writer.WriteEndObject();
         }
 
@@ -482,6 +489,50 @@ public static partial class DwgJsonExporter
 
     private static bool IsIncluded(string name, DwgJsonExportOptions options) =>
         options.SectionsToInclude.Count == 0 || options.SectionsToInclude.Contains(name);
+
+    /// <summary>Header handle references as hex strings, omitting null and absent references.</summary>
+    private static void WriteHeaderHandles(Utf8JsonWriter writer, DwgHeaderHandles handles)
+    {
+        writer.WriteStartObject("handles");
+        WriteHandle("currentLayer", handles.CurrentLayer);
+        WriteHandle("currentTextStyle", handles.CurrentTextStyle);
+        WriteHandle("currentLinetype", handles.CurrentLinetype);
+        WriteHandle("currentMaterial", handles.CurrentMaterial);
+        WriteHandle("currentDimStyle", handles.CurrentDimStyle);
+        WriteHandle("currentMlineStyle", handles.CurrentMlineStyle);
+        WriteHandle("blockControl", handles.BlockControl);
+        WriteHandle("layerControl", handles.LayerControl);
+        WriteHandle("styleControl", handles.StyleControl);
+        WriteHandle("linetypeControl", handles.LinetypeControl);
+        WriteHandle("viewControl", handles.ViewControl);
+        WriteHandle("ucsControl", handles.UcsControl);
+        WriteHandle("vportControl", handles.VportControl);
+        WriteHandle("appIdControl", handles.AppIdControl);
+        WriteHandle("dimStyleControl", handles.DimStyleControl);
+        WriteHandle("groupDictionary", handles.GroupDictionary);
+        WriteHandle("mlineStyleDictionary", handles.MlineStyleDictionary);
+        WriteHandle("namedObjectsDictionary", handles.NamedObjectsDictionary);
+        WriteHandle("layoutsDictionary", handles.LayoutsDictionary);
+        WriteHandle("plotSettingsDictionary", handles.PlotSettingsDictionary);
+        WriteHandle("plotStylesDictionary", handles.PlotStylesDictionary);
+        WriteHandle("materialsDictionary", handles.MaterialsDictionary);
+        WriteHandle("colorsDictionary", handles.ColorsDictionary);
+        WriteHandle("visualStyleDictionary", handles.VisualStyleDictionary);
+        WriteHandle("paperSpaceBlockRecord", handles.PaperSpaceBlockRecord);
+        WriteHandle("modelSpaceBlockRecord", handles.ModelSpaceBlockRecord);
+        WriteHandle("byLayerLinetype", handles.ByLayerLinetype);
+        WriteHandle("byBlockLinetype", handles.ByBlockLinetype);
+        WriteHandle("continuousLinetype", handles.ContinuousLinetype);
+        writer.WriteEndObject();
+
+        void WriteHandle(string name, ulong handle)
+        {
+            if (handle != 0)
+            {
+                writer.WriteString(name, handle.ToString("X", System.Globalization.CultureInfo.InvariantCulture));
+            }
+        }
+    }
 
     private static void WritePoint2D(Utf8JsonWriter writer, string propertyName, DwgPoint2D point)
     {

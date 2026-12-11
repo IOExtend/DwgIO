@@ -109,20 +109,35 @@ public sealed class DwgHeaderVariables
     /// <summary>True when <see cref="Measurement"/> indicates metric units.</summary>
     public bool? IsMetric => Measurement is int m ? m != 0 : null;
 
-    /// <summary>Model-space drawing insertion base point (<c>$INSBASE</c>).</summary>
+    /// <summary>Model-space insertion base point (<c>$INSBASE</c>).</summary>
     public DwgPoint3D InsBase { get; init; }
 
-    /// <summary>Minimum X, Y, Z extents of the drawing (<c>$EXTMIN</c>).</summary>
+    /// <summary>Minimum X, Y, Z extents of model space (<c>$EXTMIN</c>).</summary>
     public DwgPoint3D ExtMin { get; init; }
 
-    /// <summary>Maximum X, Y, Z extents of the drawing (<c>$EXTMAX</c>).</summary>
+    /// <summary>Maximum X, Y, Z extents of model space (<c>$EXTMAX</c>).</summary>
     public DwgPoint3D ExtMax { get; init; }
 
-    /// <summary>Lower-left drawing limits (<c>$LIMMIN</c>).</summary>
+    /// <summary>Lower-left model-space limits (<c>$LIMMIN</c>).</summary>
     public DwgPoint2D LimMin { get; init; }
 
-    /// <summary>Upper-right drawing limits (<c>$LIMMAX</c>).</summary>
+    /// <summary>Upper-right model-space limits (<c>$LIMMAX</c>).</summary>
     public DwgPoint2D LimMax { get; init; }
+
+    /// <summary>Paper-space insertion base point (<c>$PINSBASE</c>).</summary>
+    public DwgPoint3D PInsBase { get; init; }
+
+    /// <summary>Minimum X, Y, Z extents of paper space (<c>$PEXTMIN</c>).</summary>
+    public DwgPoint3D PExtMin { get; init; }
+
+    /// <summary>Maximum X, Y, Z extents of paper space (<c>$PEXTMAX</c>).</summary>
+    public DwgPoint3D PExtMax { get; init; }
+
+    /// <summary>Lower-left paper-space limits (<c>$PLIMMIN</c>).</summary>
+    public DwgPoint2D PLimMin { get; init; }
+
+    /// <summary>Upper-right paper-space limits (<c>$PLIMMAX</c>).</summary>
+    public DwgPoint2D PLimMax { get; init; }
 
     /// <summary>Linear display units format (<c>$LUNITS</c>: 1=Scientific, 2=Decimal, 3=Engineering, 4=Architectural, 5=Fractional).</summary>
     public short LUnits { get; init; }
@@ -172,11 +187,18 @@ public sealed class DwgHeaderVariables
     /// <summary>Menu file name (<c>$MENUNAME</c>).</summary>
     public string MenuName { get; init; } = "";
 
+    /// <summary>Base address for relative hyperlinks (<c>$HYPERLINKBASE</c>).</summary>
+    public string HyperlinkBase { get; init; } = "";
+
     /// <summary>Unique drawing fingerprint GUID (<c>$FINGERPRINTGUID</c>).</summary>
     public string FingerprintGuid { get; init; } = "";
 
     /// <summary>Drawing version GUID (<c>$VERSIONGUID</c>).</summary>
     public string VersionGuid { get; init; } = "";
+
+    /// <summary>Handles of the table controls, dictionaries, layout block records and current settings the
+    /// header refers to.</summary>
+    public DwgHeaderHandles Handles { get; init; } = new();
 
     /// <summary>
     /// Attempts to map <see cref="InsUnits"/> to a scene length unit symbol (<c>mm</c>, <c>cm</c>, <c>m</c>, <c>ft</c>, or <c>in</c>).
@@ -196,4 +218,98 @@ public sealed class DwgHeaderVariables
         };
         return unit.Length > 0;
     }
+}
+
+/// <summary>
+/// Object handles stored in <c>AcDb:Header</c>. A value of <c>0</c> means the drawing stores a null reference
+/// or the release does not store the reference.
+/// </summary>
+public sealed class DwgHeaderHandles
+{
+    /// <summary>Current layer (<c>$CLAYER</c>).</summary>
+    public ulong CurrentLayer { get; init; }
+
+    /// <summary>Current text style (<c>$TEXTSTYLE</c>).</summary>
+    public ulong CurrentTextStyle { get; init; }
+
+    /// <summary>Current entity linetype (<c>$CELTYPE</c>).</summary>
+    public ulong CurrentLinetype { get; init; }
+
+    /// <summary>Current material (<c>$CMATERIAL</c>; R2007 and later).</summary>
+    public ulong CurrentMaterial { get; init; }
+
+    /// <summary>Current dimension style (<c>$DIMSTYLE</c>).</summary>
+    public ulong CurrentDimStyle { get; init; }
+
+    /// <summary>Current multiline style (<c>$CMLSTYLE</c>).</summary>
+    public ulong CurrentMlineStyle { get; init; }
+
+    /// <summary>BLOCK_CONTROL object, which owns the block records.</summary>
+    public ulong BlockControl { get; init; }
+
+    /// <summary>LAYER_CONTROL object.</summary>
+    public ulong LayerControl { get; init; }
+
+    /// <summary>STYLE_CONTROL object (text styles).</summary>
+    public ulong StyleControl { get; init; }
+
+    /// <summary>LTYPE_CONTROL object.</summary>
+    public ulong LinetypeControl { get; init; }
+
+    /// <summary>VIEW_CONTROL object.</summary>
+    public ulong ViewControl { get; init; }
+
+    /// <summary>UCS_CONTROL object.</summary>
+    public ulong UcsControl { get; init; }
+
+    /// <summary>VPORT_CONTROL object.</summary>
+    public ulong VportControl { get; init; }
+
+    /// <summary>APPID_CONTROL object.</summary>
+    public ulong AppIdControl { get; init; }
+
+    /// <summary>DIMSTYLE_CONTROL object.</summary>
+    public ulong DimStyleControl { get; init; }
+
+    /// <summary><c>ACAD_GROUP</c> dictionary.</summary>
+    public ulong GroupDictionary { get; init; }
+
+    /// <summary><c>ACAD_MLINESTYLE</c> dictionary.</summary>
+    public ulong MlineStyleDictionary { get; init; }
+
+    /// <summary>Named object dictionary (the root dictionary).</summary>
+    public ulong NamedObjectsDictionary { get; init; }
+
+    /// <summary><c>ACAD_LAYOUT</c> dictionary.</summary>
+    public ulong LayoutsDictionary { get; init; }
+
+    /// <summary><c>ACAD_PLOTSETTINGS</c> dictionary.</summary>
+    public ulong PlotSettingsDictionary { get; init; }
+
+    /// <summary><c>ACAD_PLOTSTYLENAME</c> dictionary.</summary>
+    public ulong PlotStylesDictionary { get; init; }
+
+    /// <summary><c>ACAD_MATERIAL</c> dictionary (R2004 and later).</summary>
+    public ulong MaterialsDictionary { get; init; }
+
+    /// <summary><c>ACAD_COLOR</c> dictionary (R2004 and later).</summary>
+    public ulong ColorsDictionary { get; init; }
+
+    /// <summary><c>ACAD_VISUALSTYLE</c> dictionary (R2007 and later).</summary>
+    public ulong VisualStyleDictionary { get; init; }
+
+    /// <summary>BLOCK_RECORD of <c>*Paper_Space</c>.</summary>
+    public ulong PaperSpaceBlockRecord { get; init; }
+
+    /// <summary>BLOCK_RECORD of <c>*Model_Space</c>.</summary>
+    public ulong ModelSpaceBlockRecord { get; init; }
+
+    /// <summary>The <c>ByLayer</c> linetype.</summary>
+    public ulong ByLayerLinetype { get; init; }
+
+    /// <summary>The <c>ByBlock</c> linetype.</summary>
+    public ulong ByBlockLinetype { get; init; }
+
+    /// <summary>The <c>Continuous</c> linetype.</summary>
+    public ulong ContinuousLinetype { get; init; }
 }
