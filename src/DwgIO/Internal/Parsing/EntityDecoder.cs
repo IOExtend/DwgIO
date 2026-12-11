@@ -575,19 +575,20 @@ internal static class EntityDecoder
     private static (DwgEntityKind, double[]) DecodeFace3d(BitReaderMsb reader)
     {
         bool hasNoFlags = reader.ReadBit();
-        bool zIsZero = reader.ReadBit();
+        bool firstZIsZero = reader.ReadBit();
         double x1 = reader.ReadRawDouble();
         double y1 = reader.ReadRawDouble();
-        double z1 = zIsZero ? 0.0 : reader.ReadRawDouble();
+        double z1 = firstZIsZero ? 0.0 : reader.ReadRawDouble();
+        // The zero flag omits only the first Z; later corners always store all three defaulted components.
         double x2 = reader.ReadDoubleWithDefault(x1);
         double y2 = reader.ReadDoubleWithDefault(y1);
-        double z2 = zIsZero ? 0.0 : reader.ReadDoubleWithDefault(z1);
+        double z2 = reader.ReadDoubleWithDefault(z1);
         double x3 = reader.ReadDoubleWithDefault(x2);
         double y3 = reader.ReadDoubleWithDefault(y2);
-        double z3 = zIsZero ? 0.0 : reader.ReadDoubleWithDefault(z2);
+        double z3 = reader.ReadDoubleWithDefault(z2);
         double x4 = reader.ReadDoubleWithDefault(x3);
         double y4 = reader.ReadDoubleWithDefault(y3);
-        double z4 = zIsZero ? 0.0 : reader.ReadDoubleWithDefault(z3);
+        double z4 = reader.ReadDoubleWithDefault(z3);
         if (!hasNoFlags)
         {
             reader.ReadPackedShort(); // invisible edge flags

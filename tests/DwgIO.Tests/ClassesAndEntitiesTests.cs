@@ -235,11 +235,11 @@ public class ClassesAndEntitiesTests : IDisposable
         byte[] faceStream = BuildStream(0x1C, w =>
         {
             w.WriteBit(true); // hasNoFlags
-            w.WriteBit(true); // zIsZero
+            w.WriteBit(true); // first Z is omitted
             w.WriteRawDouble(0.0); w.WriteRawDouble(0.0);
-            WriteNewDouble(w, 1.0); WriteNewDouble(w, 0.0);
-            WriteNewDouble(w, 1.0); WriteNewDouble(w, 1.0);
-            WriteNewDouble(w, 0.0); WriteNewDouble(w, 1.0);
+            WriteNewDouble(w, 1.0); WriteNewDouble(w, 0.0); WriteNewDouble(w, 0.0);
+            WriteNewDouble(w, 1.0); WriteNewDouble(w, 1.0); WriteNewDouble(w, 0.0);
+            WriteNewDouble(w, 0.0); WriteNewDouble(w, 1.0); WriteNewDouble(w, 0.0);
         });
         var face = EntityDecoder.Decode(Assert.Single(ObjectStreamWalker.Walk(faceStream, true)), faceStream, 2018)!;
         Assert.Equal(DwgEntityKind.Face3d, face.Kind);
@@ -253,6 +253,29 @@ public class ClassesAndEntitiesTests : IDisposable
         var ray = EntityDecoder.Decode(Assert.Single(ObjectStreamWalker.Walk(rayStream, true)), rayStream, 2018)!;
         Assert.Equal(DwgEntityKind.Ray, ray.Kind);
         Assert.Equal([2.0, 3.0, 0.0, 1.0, 0.0, 0.0], ray.Geometry!);
+    }
+
+    [Theory]
+    [InlineData(0)]
+    [InlineData(1)]
+    public void Face3d_WithZeroFirstZ_PreservesAllCorners(int index)
+    {
+        var document = DwgDocument.Open(TestFiles.PublicDrawing("face3d-zero-z-ac1032.dwg"));
+        var faces = document.Entities.Where(e => e.Kind == DwgEntityKind.Face3d).OrderBy(e => e.Handle).ToArray();
+        Assert.Equal(2, faces.Length);
+        var face = faces[index];
+        double[] expected = index == 0 ? [30, 0, 0, 33, 0, 0, 33, 4, 0, 30, 4, 0] : [10, 2, 0, 13, 2, 2, 13, 6, 2, 10, 6, 0];
+        Assert.Equal(expected, face.Geometry!);
+
+        var scene = DwgSceneReader.Read(document, new DwgSceneOptions { ModelKey = "face3d-zero-z" }).Document;
+        var element = Assert.Single(scene.Elements, e => e.SourceId == face.Handle.ToString("X", System.Globalization.CultureInfo.InvariantCulture));
+        var instance = Assert.Single(scene.Instances, i => i.ElementId == element.Id);
+        var geometry = Assert.Single(scene.Geometries, g => g.Id == instance.GeometryId);
+        Assert.Equal(SceneTopology.Triangles, geometry.Topology);
+        Assert.Equal(4, geometry.Vertices.Count);
+        Assert.Equal([0, 1, 2, 0, 2, 3], geometry.Indices);
+        for (int i = 0; i < 4; i++)
+            Assert.Equal(new Vector3d(expected[i * 3], expected[i * 3 + 1], expected[i * 3 + 2]), geometry.Vertices[i]);
     }
 
     [Theory]
