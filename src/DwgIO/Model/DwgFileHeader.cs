@@ -1,4 +1,5 @@
 using System.Buffers.Binary;
+using DwgIO.Internal.Parsing;
 
 namespace DwgIO.Model;
 
@@ -19,21 +20,9 @@ public sealed class DwgFileHeader
     /// <summary>Bytes 0x13-0x14: DWG codepage.</summary>
     public required ushort Codepage { get; init; }
 
-    /// <summary>Codepage name for diagnostics (AutoCAD's own enumeration: 29 = ANSI_1251, 30 = ANSI_1252).</summary>
-    public string CodepageName => Codepage switch
-    {
-        28 => "ANSI_1250",
-        29 => "ANSI_1251",
-        30 => "ANSI_1252",
-        32 => "ANSI_1253",
-        33 => "ANSI_1254",
-        36 => "ANSI_1257",
-        38 => "ANSI_932",
-        39 => "ANSI_936",
-        40 => "ANSI_949",
-        41 => "ANSI_950",
-        _ => $"codepage {Codepage}",
-    };
+    /// <summary>Codepage name as AutoCAD spells it (for example 27 = dos866, 29 = ANSI_1251, 30 = ANSI_1252);
+    /// "codepage N" for a value outside the documented 0-44 range.</summary>
+    public string CodepageName => DwgCodepage.Name(Codepage) ?? $"codepage {Codepage}";
 
     /// <summary>Parses the shared prefix from the start of a DWG file.</summary>
     internal static DwgFileHeader Parse(byte[] bytes)
