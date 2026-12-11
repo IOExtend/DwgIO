@@ -200,6 +200,21 @@ drawing.Entities.Add(spline);
 DwgWriter.Write("spline-corner-ac1032.dwg", drawing);
 ```
 
+### Nested block colours
+
+`nested-block-colors-ac1032.dwg` is an original MIT-licensed drawing authored as
+an R2018 DXF with ezdxf 1.4.5, then read with ACadSharp 3.8.35's `DxfReader` and
+saved with its `DwgWriter`. SHA-256: `dc0bb0b77205880fd96235af1cb4827a3db930be3cc9ade92570451427f564f4`.
+
+The `Leaf` block has four horizontal lines from X=0 to X=3, at Y=0..3 in order:
+layer 0/BYLAYER, layer 0/BYBLOCK, layer FIXED/BYLAYER (ACI 4), and layer 0/ACI 3.
+The `Outer` block inserts Leaf twice on layer 0: at (2, 0) with BYBLOCK and
+at (2, 10) with BYLAYER. Model space inserts Outer at (10, 0) on layer R (ACI 1)
+with explicit ACI 5 and at (20, 0) on layer RGB (true colour `#1973A9`, ACI 2)
+with explicit ACI 2. It also contains a standalone FIXED/BYLAYER line from
+(30, 0) to (33, 0). Default layer 0 has ACI 7. Verify the expanded line
+colours and coordinates using ezdxf's drawing frontend on the original DXF.
+
 ## The fixture search
 
 For optional fixture checks, `TestFiles` looks in `DWGIO_TEST_FILES`, ancestor `test_files` and
