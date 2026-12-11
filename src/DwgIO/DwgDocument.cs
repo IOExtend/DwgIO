@@ -39,6 +39,11 @@ public sealed partial class DwgDocument
             ? []
             : [.. container.SectionMap.Sections.Select(ToSectionInfo)];
         Diagnostics = _diagnostics;
+        if (container is not null && !DwgCodepage.IsKnown(fileHeader.Codepage))
+        {
+            AddDiagnostic($"File header: codepage {fileHeader.Codepage} is outside the documented range 0-{DwgCodepage.MaxKnownValue}; "
+                + "8-bit strings are decoded as Windows-1252.");
+        }
 
         options.Progress?.Report(new DwgReadProgress("container", Sections.Count, Sections.Count));
         SummaryInfo = container is null || !options.ReadSummaryInfo ? null : ReadOptionalSummaryInfo();
@@ -528,7 +533,7 @@ public sealed partial class DwgDocument
             return null;
         }
 
-        return TryParseMetadata("AcDb:SummaryInfo", static bytes => SummaryInfoParser.Parse(bytes), entry);
+        return TryParseMetadata("AcDb:SummaryInfo", bytes => SummaryInfoParser.Parse(bytes, FileHeader.Codepage), entry);
     }
 
     /// <summary>Looks up a named section the reader is expected to parse: present and not encrypted. An
@@ -921,6 +926,7 @@ public sealed partial class DwgDocument
         TypeName = source.TypeName,
         Kind = source.Kind,
         Geometry = geometry,
+        PolylineExtrusion = source.PolylineExtrusion,
         Text = source.Text,
         IsModelSpace = source.IsModelSpace,
         OwnerHandle = source.OwnerHandle,

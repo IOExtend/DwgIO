@@ -78,6 +78,27 @@ drawing.Entities.Add(new TextEntity("Right aligned")
 DwgWriter.Write("text-aligned-ac1032.dwg", drawing);
 ```
 
+### Legacy 2D polyline coordinate systems
+
+`legacy-polyline-ocs-ac1032.dwg` is an original MIT-licensed drawing generated using
+ACadSharp 3.8.35. SHA-256: `5a2468d85a1fe49f7878287c9ff5079115a3a1bd82b1821348e67c686232e896`.
+It contains three closed legacy 2D polylines with the same three OCS corners (1, 2), (4, 2), (4, 3)
+at elevation 5, with normals (0, 0.6, 0.8), (0, 0, -1), and (0, 0, 1).
+To regenerate, use the console project above with:
+
+```csharp
+var drawing = new CadDocument(ACadVersion.AC1032);
+foreach (var normal in new[] { new XYZ(0, .6, .8), new XYZ(0, 0, -1), new XYZ(0, 0, 1) })
+{
+    var polyline = new Polyline2D { Normal = normal, Elevation = 5, IsClosed = true };
+    polyline.Vertices.Add(new Vertex2D { Location = new XYZ(1, 2, 0) });
+    polyline.Vertices.Add(new Vertex2D { Location = new XYZ(4, 2, 0) });
+    polyline.Vertices.Add(new Vertex2D { Location = new XYZ(4, 3, 0) });
+    drawing.Entities.Add(polyline);
+}
+DwgWriter.Write("legacy-polyline-ocs-ac1032.dwg", drawing);
+```
+
 ## How a drawing qualifies
 
 Before committing a file, record here, next to the file name:
