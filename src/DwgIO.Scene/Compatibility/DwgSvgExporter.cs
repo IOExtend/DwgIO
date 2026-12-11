@@ -398,7 +398,8 @@ public static class DwgSvgExporter
                             column,
                             row,
                             byBlock ? insert!.EffectiveColorIndex : entity.EffectiveColorIndex,
-                            byBlock ? insert!.EffectiveTrueColorRgb : entity.EffectiveTrueColorRgb) { Projection = projection });
+                            byBlock ? insert!.EffectiveTrueColorRgb : entity.EffectiveTrueColorRgb)
+                        { Projection = projection });
                     }
 
                     break;
@@ -760,11 +761,11 @@ public static class DwgSvgExporter
                     if (label.Projection is { } m)
                     {
                         foreach (double x in new[] { textBounds.MinX, textBounds.MaxX })
-                        foreach (double y in new[] { textBounds.MinY, textBounds.MaxY })
-                        {
-                            double dx = x - label.X, dy = y - label.Y;
-                            Expand(label.X + m.A * dx + m.C * dy, label.Y + m.B * dx + m.D * dy);
-                        }
+                            foreach (double y in new[] { textBounds.MinY, textBounds.MaxY })
+                            {
+                                double dx = x - label.X, dy = y - label.Y;
+                                Expand(label.X + m.A * dx + m.C * dy, label.Y + m.B * dx + m.D * dy);
+                            }
                     }
                     else
                     {
