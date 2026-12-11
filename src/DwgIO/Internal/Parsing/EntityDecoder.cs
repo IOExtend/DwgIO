@@ -110,11 +110,12 @@ internal static class EntityDecoder
         DwgPoint3D? polylineExtrusion = null;
         DwgPoint3D? circularExtrusion = null;
         DwgPoint3D? solidExtrusion = null;
+        DwgPoint3D? textExtrusion = null;
         (DwgEntityKind kind, double[]? geometry, string? text)? body = info.TypeCode switch
         {
-            0x01 => DecodeText(reader, GetStrings(), year),
-            0x02 => DecodeAttribOrAttDef(reader, GetStrings(), year, isAttDef: false, out attribData),
-            0x03 => DecodeAttribOrAttDef(reader, GetStrings(), year, isAttDef: true, out attribData),
+            0x01 => DecodeText(reader, GetStrings(), year, out textExtrusion),
+            0x02 => DecodeAttribOrAttDef(reader, GetStrings(), year, isAttDef: false, out attribData, out textExtrusion),
+            0x03 => DecodeAttribOrAttDef(reader, GetStrings(), year, isAttDef: true, out attribData, out textExtrusion),
             0x04 => (DwgEntityKind.Block, null, null),
             0x05 => (DwgEntityKind.EndBlk, null, null),
             0x06 => (DwgEntityKind.SeqEnd, null, null),
@@ -172,6 +173,7 @@ internal static class EntityDecoder
             PolylineExtrusion = polylineExtrusion,
             CircularExtrusion = circularExtrusion,
             SolidExtrusion = solidExtrusion,
+            TextExtrusion = textExtrusion,
             Text = body?.text,
             ColorIndex = colorIndex,
             TrueColorRgb = trueColorRgb,
@@ -365,7 +367,7 @@ internal static class EntityDecoder
         throw new DwgException("Extended data loop exceeded 256 iterations; payload is malformed.");
     }
 
-    private static (DwgEntityKind, double[], string) DecodeText(BitReaderMsb reader, RecordStringStream strings, int year)
+    private static (DwgEntityKind, double[], string) DecodeText(BitReaderMsb reader, RecordStringStream strings, int year, out DwgPoint3D? extrusion)
     {
         byte dataFlags = reader.ReadRawByte();
         double elevation = (dataFlags & 0x01) == 0 ? reader.ReadRawDouble() : 0.0;
@@ -375,7 +377,9 @@ internal static class EntityDecoder
         double alignX = hasAlign ? reader.ReadDoubleWithDefault(insX) : insX;
         double alignY = hasAlign ? reader.ReadDoubleWithDefault(insY) : insY;
 
-        _ = ReadExtrusion(reader);
+        var normal = ReadExtrusion(reader);
+        extrusion = normal[0] == 0 && normal[1] == 0 && normal[2] == 1
+            ? null : new DwgPoint3D(normal[0], normal[1], normal[2]);
         _ = ReadThickness(reader);
         double oblique = (dataFlags & 0x04) == 0 ? reader.ReadRawDouble() : 0.0;
         double rotation = (dataFlags & 0x08) == 0 ? reader.ReadRawDouble() : 0.0;
@@ -915,9 +919,10 @@ internal static class EntityDecoder
         RecordStringStream strings,
         int year,
         bool isAttDef,
-        out DwgAttribData attrib)
+        out DwgAttribData attrib,
+        out DwgPoint3D? extrusion)
     {
-        (_, double[] geometry, string text) = DecodeText(reader, strings, year);
+        (_, double[] geometry, string text) = DecodeText(reader, strings, year, out extrusion);
         if (year >= 2010)
         {
             _ = reader.ReadRawByte(); // version / is_locked_in_block
