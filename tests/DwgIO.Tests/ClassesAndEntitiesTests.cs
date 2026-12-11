@@ -256,6 +256,35 @@ public class ClassesAndEntitiesTests : IDisposable
     }
 
     [Fact]
+    public void Spline_WithDenseRepeatedKnots_RetainsSamplesInsideSpans()
+    {
+        // Each quadratic span has endpoints at Y = 0 and its midpoint at Y = 1.
+        const int spanCount = 1024;
+        var knots = new List<double> { 0, 0, 0 };
+        var controls = new List<(double X, double Y, double Z, double W)> { (0, 0, 0, 1) };
+        for (int i = 0; i < spanCount; i++)
+        {
+            controls.Add((i + 0.5, 2, 0, 1));
+            controls.Add((i + 1, 0, 0, 1));
+            if (i < spanCount - 1)
+            {
+                double knot = (i + 0.5) / spanCount;
+                knots.Add(knot);
+                knots.Add(knot);
+            }
+        }
+
+        knots.AddRange([1, 1, 1]);
+
+        var points = SplineEvaluator.Evaluate(2, knots, controls, closed: false);
+
+        Assert.Equal(1025, points.Count);
+        Assert.Equal((0d, 0d, 0d), points[0]);
+        Assert.Equal((1024d, 0d, 0d), points[^1]);
+        Assert.Contains((1.5, 1d, 0d), points);
+    }
+
+    [Fact]
     public void Spline_WithAnInteriorCorner_ReachesTheCornerWithoutACut()
     {
         var document = DwgDocument.Open(TestFiles.PublicDrawing("spline-corner-ac1032.dwg"));

@@ -47,6 +47,9 @@ change in any release and is visible only to the test project through `Internals
 
 For MTEXT, `PlainText` turns `\P` into a line break, strips recognized paragraph properties and preserves text following malformed paragraph commands.
 
+For a SPLINE defined by control points, the reader adds interior knots that can form corners to the uniform
+sample grid. If the combined sample set would exceed the point budget, the reader keeps the uniform grid.
+
 ## JSON export (`DwgIO.Json`)
 
 | Type | Use |

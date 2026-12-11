@@ -42,6 +42,7 @@ internal static class SplineEvaluator
         }
 
         const int maxSteps = 1024;
+        const int maxPoints = maxSteps + 1;
         int spans = 0;
         int multiplicity = 1;
         var corners = new List<double>();
@@ -61,14 +62,16 @@ internal static class SplineEvaluator
             multiplicity = knots[i + 1] == knots[i] ? multiplicity + 1 : 1;
         }
 
-        // Keep the existing point budget. Exceptionally dense curves still use uniform sampling.
-        if (corners.Count == maxSteps)
+        int steps = Math.Clamp(Math.Max(spans, 1) * samplesPerSpan, 16, maxSteps);
+        var parameters = SampleParameters(uMin, uMax, steps, corners);
+        if (steps + corners.Count > maxSteps)
         {
-            corners.Clear();
+            // Keep the uniform grid if the distinct corner samples cannot fit alongside it.
+            var combined = parameters.Take(maxPoints + 1).ToArray();
+            parameters = combined.Length <= maxPoints ? combined : SampleParameters(uMin, uMax, steps, []);
         }
 
-        int steps = Math.Min(Math.Clamp(Math.Max(spans, 1) * samplesPerSpan, 16, maxSteps), maxSteps - corners.Count);
-        foreach (double u in SampleParameters(uMin, uMax, steps, corners))
+        foreach (double u in parameters)
         {
             int span = FindSpan(n - 1, degree, u, knots);
             var basis = BasisFunctions(span, u, degree, knots);
