@@ -90,6 +90,47 @@ public class BlocksAndSheetsTests
     }
 
     [Fact]
+    public void NestedInserts_ResolveLayerZeroByLayerSeparatelyFromByBlock()
+    {
+        var doc = DwgDocument.Open(TestFiles.PublicDrawing("nested-block-colors-ac1032.dwg"));
+        var scene = DwgSceneReader.Read(doc, new DwgSceneOptions { LengthUnit = "m", ModelKey = "nested-block-colors" }).Document;
+        Assert.Equal(17, scene.Instances.Count);
+
+        var geometries = scene.Geometries.ToDictionary(g => g.Id);
+        var lines = scene.Instances.ToDictionary(i => geometries[i.GeometryId].Vertices[0]);
+        var red = new RgbaColor(255, 0, 0);
+        var blue = new RgbaColor(0, 0, 255);
+        var teal = new RgbaColor(25, 115, 169);
+        var yellow = new RgbaColor(255, 255, 0);
+        var cyan = new RgbaColor(0, 255, 255);
+        var green = new RgbaColor(0, 255, 0);
+
+        // Expected positions and colours are independently checked against the authored DXF.
+        CheckBlock(12, 0, red, blue);
+        CheckBlock(12, 10, red, red);
+        CheckBlock(22, 0, teal, yellow);
+        CheckBlock(22, 10, teal, teal);
+        CheckLine(30, 0, cyan);
+
+        void CheckBlock(double x, double y, RgbaColor layerColor, RgbaColor blockColor)
+        {
+            CheckLine(x, y, layerColor);
+            CheckLine(x, y + 1, blockColor);
+            CheckLine(x, y + 2, cyan);
+            CheckLine(x, y + 3, green);
+        }
+
+        void CheckLine(double x, double y, RgbaColor color)
+        {
+            var line = lines[new Vector3d(x, y, 0)];
+            Assert.Equal(color, line.Color);
+            var geometry = geometries[line.GeometryId];
+            Assert.Equal(SceneTopology.Lines, geometry.Topology);
+            Assert.Equal([new Vector3d(x, y, 0), new Vector3d(x + 3, y, 0)], geometry.Vertices);
+        }
+    }
+
+    [Fact]
     public void Insert_TransformsTiltedLwPolylineAfterApplyingItsOcs()
     {
         const ulong modelHandle = 0x1F;
