@@ -105,6 +105,59 @@ public class TextEntitiesTests
     }
 
     [Fact]
+    public void PublicDrawing_TextExtrusionPreservesWorldAnchorsAndSvgProjection()
+    {
+        var document = DwgDocument.Open(TestFiles.PublicDrawing("text-ocs-ac1032.dwg"));
+        var texts = document.Entities.Where(e => e.Kind == DwgEntityKind.Text).ToDictionary(e => e.Text!);
+        Assert.Equal(3, texts.Count);
+        Assert.Null(texts["default"].TextExtrusion);
+        Assert.Equal(new DwgPoint3D(0, 0, -1), texts["reflected"].TextExtrusion);
+        Assert.Equal(new DwgPoint3D(0, 0.6, 0.8), texts["inclined"].TextExtrusion);
+        Assert.All(texts.Values, e => Assert.Equal(new[] { 2.0, 3, 4, 1, 0, 1, 0, 0, 0 }, e.Geometry!));
+
+        using var json = JsonDocument.Parse(document.ToJson());
+        var jsonLabels = json.RootElement.GetProperty("entities").EnumerateArray()
+            .Where(e => e.TryGetProperty("text", out _)).ToDictionary(e => e.GetProperty("text").GetString()!);
+        Assert.False(jsonLabels["default"].TryGetProperty("textExtrusion", out _));
+        Assert.Equal(-1, jsonLabels["reflected"].GetProperty("textExtrusion").GetProperty("z").GetDouble());
+        Assert.Equal(0.6, jsonLabels["inclined"].GetProperty("textExtrusion").GetProperty("y").GetDouble(), 10);
+        Assert.Equal(0.8, jsonLabels["inclined"].GetProperty("textExtrusion").GetProperty("z").GetDouble(), 10);
+
+        var scene = DwgSceneReader.Read(document, new DwgSceneOptions { LengthUnit = "m", ModelKey = "text-ocs" });
+        var labels = scene.Annotations.ToDictionary(a => a.Text);
+        Assert.Equal(3, labels.Count);
+        Assert.Equal(new IOScene.Vector3d(2, 3, 4), labels["default"].Position);
+        Assert.Equal(new IOScene.Vector3d(-2, 3, -4), labels["reflected"].Position);
+        Assert.Equal(-2, labels["inclined"].Position.X, 10);
+        Assert.Equal(0, labels["inclined"].Position.Y, 10);
+        Assert.Equal(5, labels["inclined"].Position.Z, 10);
+        Assert.Equal(Math.PI, Math.Abs(labels["reflected"].RotationRadians), 10);
+
+        using var svg = new MemoryStream();
+        DwgSvgExporter.Write(document, svg);
+        svg.Position = 0;
+        var elements = XDocument.Load(svg).Descendants(XName.Get("text", "http://www.w3.org/2000/svg")).ToDictionary(e => e.Value);
+        Assert.Equal("2", (string?)elements["default"].Attribute("x"));
+        Assert.Equal("-3", (string?)elements["default"].Attribute("y"));
+        Assert.Null(elements["default"].Attribute("transform"));
+        Assert.Equal("-2", (string?)elements["reflected"].Attribute("x"));
+        Assert.Equal("-3", (string?)elements["reflected"].Attribute("y"));
+        Assert.Equal("matrix(-1 0 0 1 -4 0)", (string?)elements["reflected"].Attribute("transform"));
+        Assert.Equal("-2", (string?)elements["inclined"].Attribute("x"));
+        var y = double.Parse((string)elements["inclined"].Attribute("y")!, System.Globalization.CultureInfo.InvariantCulture);
+        Assert.Equal(0, y, 10);
+        string matrix = (string)elements["inclined"].Attribute("transform")!;
+        Assert.StartsWith("matrix(", matrix, StringComparison.Ordinal);
+        var values = matrix[7..^1].Split(' ').Select(s => double.Parse(s, System.Globalization.CultureInfo.InvariantCulture)).ToArray();
+        Assert.Equal(-1, values[0], 10);
+        Assert.Equal(0, values[1], 10);
+        Assert.Equal(0, values[2], 10);
+        Assert.Equal(-0.8, values[3], 10);
+        Assert.Equal(-4, values[4], 10);
+        Assert.Equal(0, values[5], 10);
+    }
+
+    [Fact]
     public void DecodeMText_R2018_StripsFormattingAndExportsJsonSvgAndHtml()
     {
         const string formatted = @"{\fArial|b0|i0;Room 101\P\C1;Area 42\~m\S1^2;}";
