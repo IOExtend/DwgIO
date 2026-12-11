@@ -183,6 +183,21 @@ drawing.Entities.Add(new Face3D
 DwgWriter.Write("face3d-zero-z-ac1032.dwg", drawing);
 ```
 
+### Rotated block arrays
+
+`rotated-minsert-ac1032.dwg` is an original MIT-licensed drawing created as
+an R2018 DXF in ezdxf 1.4.5 and saved as DWG with ACadSharp 3.8.35
+(`DwgWriter.Write(path, DxfReader.Read(source))`).
+SHA-256: `525da4c835f0ed77b62ebd9eadbe5485f92edd832fa0b9a504499429b6ff4d4a`.
+
+Define block Marker with base point (0, 0, 0) and one LINE from that point to
+(2, 1, 1). Make three 2 by 2 block arrays, with 7 units between columns, 11
+between rows, and scales (2, 3, 4). Insert them at (10, 20, 30) with rotation
+90°, at (40, 50, 60) with rotation −90° and extrusion (0, 0.6, 0.8), and at
+(70, 80, 90) with no rotation. The DXF insertion points are in OCS. Add a
+single INSERT at (100, 110, 120) rotated 90°, with unit scale. The reference
+endpoints are obtained from ezdxf's virtual lines for these placements.
+
 ### Spline corner reference
 
 `spline-corner-ac1032.dwg` is an original MIT-licensed drawing created with ACadSharp 3.8.35.
