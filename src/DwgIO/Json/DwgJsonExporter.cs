@@ -317,6 +317,12 @@ public static partial class DwgJsonExporter
                 WritePoint3D(writer, "solidExtrusion", solidNormal);
             }
 
+            if (entity.TextExtrusion is { } textNormal
+                && double.IsFinite(textNormal.X) && double.IsFinite(textNormal.Y) && double.IsFinite(textNormal.Z))
+            {
+                WritePoint3D(writer, "textExtrusion", textNormal);
+            }
+
             // Written always: 0 (BYBLOCK) and 256 (BYLAYER) must be distinguishable.
             writer.WriteNumber("colorIndex", entity.ColorIndex);
             if (entity.TrueColorRgb is { } trueColor)

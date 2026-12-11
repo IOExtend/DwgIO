@@ -499,14 +499,21 @@ public static class DwgSceneReader
                     return;
                 }
 
-                var pos = transform.Apply(new Vector3d(tg[0], tg[1], tg[2])) * scale;
-                double textHeight = tg[3] * scale * transform.UniformScaleXY;
+                if (entity.TextExtrusion is { } textNormal
+                    && !OcsAxes.IsValidNormal(new Vector3d(textNormal.X, textNormal.Y, textNormal.Z)))
+                {
+                    return;
+                }
+
+                var textTransform = WithOcs(transform, entity.TextExtrusion);
+                var pos = textTransform.Apply(new Vector3d(tg[0], tg[1], tg[2])) * scale;
+                double textHeight = tg[3] * scale * textTransform.UniformScaleXY;
                 if (!IsFinite(pos) || !double.IsFinite(textHeight) || textHeight <= 0)
                 {
                     return;
                 }
 
-                var xDir = transform.ApplyVector(new Vector3d(Math.Cos(tg[4]), Math.Sin(tg[4]), 0));
+                var xDir = textTransform.ApplyVector(new Vector3d(Math.Cos(tg[4]), Math.Sin(tg[4]), 0));
                 double rot = Math.Atan2(xDir.Y, xDir.X);
                 double width = entity.Kind == DwgEntityKind.MText && tg.Length >= 6 ? tg[5] * scale * transform.UniformScaleXY : 0;
                 int att = MapAttachment(entity, tg);

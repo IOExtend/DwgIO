@@ -58,6 +58,20 @@ above identify the committed drawings, not all equivalent regenerations. Validat
 geometry with DwgIO before replacing a file, then update the recorded hash. These fixtures exercise
 the independent writer's output, not every DWG writer or entity kind.
 
+### TEXT in non-default object coordinate systems
+
+`text-ocs-ac1032.dwg` is an original MIT-licensed drawing created with ACadSharp 3.8.35.
+SHA-256: `b1659d0786fe1f725bb4f9c2516ea85c0f1748d10f4cabe8ee779d0ce58e29cb`.
+Three TEXT entities share OCS anchor (2, 3, 4), height 1 and zero rotation; the reflected
+and inclined planes give world anchors (-2, 3, -4) and (-2, 0, 5). To regenerate:
+
+```csharp
+var drawing = new CadDocument(ACadVersion.AC1032);
+foreach (var (label, normal) in new[] { ("default", new XYZ(0, 0, 1)), ("reflected", new XYZ(0, 0, -1)), ("inclined", new XYZ(0, 0.6, 0.8)) })
+    drawing.Entities.Add(new TextEntity(label) { InsertPoint = new XYZ(2, 3, 4), Height = 1, Normal = normal });
+DwgWriter.Write("text-ocs-ac1032.dwg", drawing);
+```
+
 ### Right-aligned TEXT
 
 `text-aligned-ac1032.dwg` is an original MIT-licensed drawing created for the TEXT alignment regression test

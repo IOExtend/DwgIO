@@ -128,6 +128,9 @@ public sealed class DwgEntity
     /// <summary>SOLID/TRACE extrusion normal. Null indicates default (0, 0, 1); stored corners remain in OCS.</summary>
     public DwgPoint3D? SolidExtrusion { get; init; }
 
+    /// <summary>TEXT/ATTRIB/ATTDEF extrusion normal. Null indicates default (0, 0, 1); stored anchor remains in OCS.</summary>
+    public DwgPoint3D? TextExtrusion { get; init; }
+
     /// <summary>Whether the entity belongs directly to model space.</summary>
     public bool IsModelSpace { get; init; } = true;
 
