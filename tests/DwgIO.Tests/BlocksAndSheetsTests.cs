@@ -426,4 +426,45 @@ public class BlocksAndSheetsTests
         string terrainHtml = Encoding.UTF8.GetString(terrainStream.ToArray());
         Assert.DoesNotContain("\"initial2DMode\":true", terrainHtml, StringComparison.Ordinal);
     }
+
+    [Fact]
+    public void RotatedMInsert_RotatesArraySpacingWithoutScalingIt()
+    {
+        var doc = DwgDocument.Open(TestFiles.PublicDrawing("rotated-minsert-ac1032.dwg"));
+        Assert.Equal(3, doc.Entities.Count(e => e.TypeCode == 0x08));
+
+        var scene = DwgSceneReader.Read(doc,
+            new DwgSceneOptions { LengthUnit = "m", ModelKey = "rotated-minsert" }).Document;
+        // World-space endpoints from the matching DXF's expanded INSERTs.
+        (Vector3d Start, Vector3d End)[] expected =
+        [
+            (new(10, 20, 30), new(7, 24, 34)),
+            (new(10, 27, 30), new(7, 31, 34)),
+            (new(-1, 20, 30), new(-4, 24, 34)),
+            (new(-1, 27, 30), new(-4, 31, 34)),
+            (new(-40, -4, 78), new(-43, 1.6, 78.8)),
+            (new(-40, 1.6, 73.8), new(-43, 7.2, 74.6)),
+            (new(-51, -4, 78), new(-54, 1.6, 78.8)),
+            (new(-51, 1.6, 73.8), new(-54, 7.2, 74.6)),
+            (new(70, 80, 90), new(74, 83, 94)),
+            (new(77, 80, 90), new(81, 83, 94)),
+            (new(70, 91, 90), new(74, 94, 94)),
+            (new(77, 91, 90), new(81, 94, 94)),
+            (new(100, 110, 120), new(99, 112, 121)),
+        ];
+
+        Assert.Equal(expected.Length, scene.Instances.Count);
+        var geometry = scene.Geometries.ToDictionary(g => g.Id);
+        var lines = scene.Instances.Select(instance => geometry[instance.GeometryId]).ToArray();
+        foreach (var line in lines)
+        {
+            Assert.Equal(SceneTopology.Lines, line.Topology);
+            Assert.Equal(2, line.Vertices.Count);
+            var match = Assert.Single(expected, e => (e.Start - line.Vertices[0]).Length < 1e-9);
+            Assert.True((match.End - line.Vertices[1]).Length < 1e-9);
+        }
+
+        foreach (var (start, _) in expected)
+            Assert.Single(lines, l => (start - l.Vertices[0]).Length < 1e-9);
+    }
 }
