@@ -563,7 +563,8 @@ public sealed partial class DwgDocument
                 ReadSectionCore(entry),
                 FileHeader.Version.Year,
                 FileHeader.Codepage,
-                Template?.Measurement);
+                Template?.Measurement,
+                FileHeader.MaintenanceVersion);
         }
         catch (Exception ex) when (IsParseFailure(ex))
         {
