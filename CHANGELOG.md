@@ -10,6 +10,9 @@ API between minor releases.
 - R2004 (AC1018) object records: read the 32-bit object size that R2000–R2007 store after the type code (ODA 20.1), so object handles, entity fields and the trailing handle stream (owner, layer, block) are found. Entities now read material and shadow flags only from R2007 on. Before, every R2004 object after the type was shifted by 32 bits and entities decoded as garbage or not at all.
 - R2004 (AC1018) LAYER and BLOCK_RECORD records: always read the xref index that table records before R2007 store after the 64-flag (ODA 20.4). It was skipped whenever the 64-flag was set, which shifted the flags, colour and handles of most layers: an AutoCAD 2025 drawing saved as R2004 gave 7 of 21 layers, all with wrong values, and entities without layer names. R2010 and later drawings decode as before.
 
+- R2004 (AC1018) `AcDb:SummaryInfo`: string byte counts include the NUL terminator, as in the ODA specification, and the text is decoded with the drawing codepage instead of UTF-8. Before, an AutoCAD R2004 drawing gave no summary at all ("does not match any known string layout"), and `primitives-ac1018.dwg` gave a title of one NUL character and no dates.
+- The DWG codepage at file offset 0x13 maps every documented value 0–44 to its encoding, for example 27 = DOS 866, 31 = GB2312, 34 = Hebrew, 37 = Thai and 44 = Vietnamese. Values outside the table, which were silently decoded as Windows-1252, still decode as Windows-1252 and now add a diagnostic. `DwgFileHeader.CodepageName` names every value in the table.
+
 ### Added
 - `test-files/public/primitives-ac1018.dwg`, an original R2004 drawing written by ACadSharp 3.8.35, checked by the public primitives test.
 

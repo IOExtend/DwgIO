@@ -8,18 +8,20 @@ namespace DwgIO.Internal.Parsing;
 
 /// <summary>
 /// Parses the decompressed <c>AcDb:SummaryInfo</c> payload.
-/// String encoding is auto-detected: AC1018 (R2004) files store 8-bit strings
-/// (u16 byte length + bytes + NUL), AC1021+ (R2007+) store UTF-16LE (u16 char count,
-/// count × 2 bytes where the last code unit is the NUL terminator).
+/// String encoding is auto-detected: AC1018 (R2004) files store 8-bit strings in the drawing
+/// codepage (u16 byte count, then that many bytes where the last byte is the NUL terminator),
+/// AC1021+ (R2007+) store UTF-16LE (u16 char count, count × 2 bytes where the last code unit
+/// is the NUL terminator).
 /// </summary>
 internal static class SummaryInfoParser
 {
-    /// <summary>Parses a SummaryInfo payload, trying the UTF-16 layout before the 8-bit one.</summary>
-    public static DwgSummaryInfo Parse(byte[] data)
+    /// <summary>Parses a SummaryInfo payload, trying the UTF-16 layout before the 8-bit one;
+    /// <paramref name="codepage"/> is the DWG codepage value that decodes 8-bit strings.</summary>
+    public static DwgSummaryInfo Parse(byte[] data, int codepage)
     {
         // Try the Unicode layout first (R2007 and later files); fall back to the 8-bit
         // layout for R2004-era files.
-        var summary = TryParse(data, unicode: true) ?? TryParse(data, unicode: false)
+        var summary = TryParse(data, unicode: true, codepage) ?? TryParse(data, unicode: false, codepage)
             ?? throw new DwgException("AcDb:SummaryInfo payload does not match any known string layout.");
 
         long? created = ToDateTimeUtc(summary.CreateDay, summary.CreateMs);
@@ -41,12 +43,13 @@ internal static class SummaryInfoParser
         };
     }
 
-    private static SummaryRaw? TryParse(byte[] data, bool unicode)
+    private static SummaryRaw? TryParse(byte[] data, bool unicode, int codepage)
     {
         try
         {
             int pos = 0;
-            var readString = () => unicode ? ReadUnicodeString(data, ref pos) : ReadAnsiString(data, ref pos);
+            Encoding? ansi = unicode ? null : MetadataByteCursor.GetEncoding(codepage);
+            var readString = () => unicode ? ReadUnicodeString(data, ref pos) : ReadAnsiString(data, ref pos, ansi!);
 
             var title = readString();
             var subject = readString();
@@ -159,8 +162,9 @@ internal static class SummaryInfoParser
         return new string(units, 0, charCount - 1);
     }
 
-    /// <summary>AC1018 layout: u16 byte length, then that many bytes, then a NUL byte.</summary>
-    private static string ReadAnsiString(byte[] data, ref int pos)
+    /// <summary>AC1018 layout: u16 byte count including the NUL terminator, then that many bytes.
+    /// An empty string is stored as count 1 and a single NUL.</summary>
+    private static string ReadAnsiString(byte[] data, ref int pos, Encoding encoding)
     {
         if (pos + 2 > data.Length)
         {
@@ -169,13 +173,23 @@ internal static class SummaryInfoParser
 
         int length = BinaryPrimitives.ReadUInt16LittleEndian(data.AsSpan(pos));
         pos += 2;
-        if (pos + length + 1 > data.Length)
+        if (length == 0)
+        {
+            return string.Empty;
+        }
+
+        if (pos + length > data.Length)
         {
             throw new DwgException("SummaryInfo ansi string truncated.");
         }
 
-        var value = Encoding.UTF8.GetString(data, pos, length);
-        pos += length + 1; // NUL terminator
+        if (data[pos + length - 1] != 0)
+        {
+            throw new DwgException("SummaryInfo ansi string is not NUL-terminated.");
+        }
+
+        var value = encoding.GetString(data, pos, length - 1);
+        pos += length;
         return value;
     }
 

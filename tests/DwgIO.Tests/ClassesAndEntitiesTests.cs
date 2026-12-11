@@ -454,6 +454,46 @@ public class ClassesAndEntitiesTests : IDisposable
         }
     }
 
+    [Fact]
+    public void LegacyPolylines_PreserveOcsThroughVertexAssemblyAndExports()
+    {
+        var doc = DwgDocument.Open(TestFiles.PublicDrawing("legacy-polyline-ocs-ac1032.dwg"));
+        var polylines = doc.Entities.Where(e => e.TypeCode == 0x0F).OrderBy(e => e.Handle).ToArray();
+        Assert.Equal(3, polylines.Length);
+        Assert.Equal(new DwgPoint3D(0, 0.6, 0.8), polylines[0].PolylineExtrusion);
+        Assert.Equal(new DwgPoint3D(0, 0, -1), polylines[1].PolylineExtrusion);
+        Assert.Null(polylines[2].PolylineExtrusion);
+        Assert.All(polylines, entity => Assert.Equal([1, 5, 1, 2, 0, 4, 2, 0, 4, 3, 0], entity.Geometry!));
+
+        var scene = DwgSceneReader.Read(doc, new DwgSceneOptions { ModelKey = "legacy-ocs" }).Document;
+        Vector3d[][] corners =
+        [
+            [new(-1, 1.4, 5.2), new(-4, 1.4, 5.2), new(-4, 0.6, 5.8)],
+            [new(-1, 2, -5), new(-4, 2, -5), new(-4, 3, -5)],
+            [new(1, 2, 5), new(4, 2, 5), new(4, 3, 5)],
+        ];
+        for (int i = 0; i < polylines.Length; i++)
+        {
+            var element = Assert.Single(scene.Elements, e => e.SourceId == polylines[i].Handle.ToString("X", System.Globalization.CultureInfo.InvariantCulture));
+            var instance = Assert.Single(scene.Instances, inst => inst.ElementId == element.Id);
+            var geometry = Assert.Single(scene.Geometries, g => g.Id == instance.GeometryId);
+            Assert.Equal(SceneTopology.Lines, geometry.Topology);
+            foreach (var vertex in corners[i])
+                Assert.Contains(geometry.Vertices, actual => (actual - vertex).Length < 1e-9);
+            Assert.All(geometry.Vertices, actual => Assert.Contains(corners[i], vertex => (actual - vertex).Length < 1e-9));
+        }
+
+        using var svg = new MemoryStream();
+        DwgSvgExporter.Write(doc, svg);
+        svg.Position = 0;
+        var paths = System.Xml.Linq.XDocument.Load(svg).Descendants("{http://www.w3.org/2000/svg}path")
+            .Select(p => (string)p.Attribute("d")!).ToArray();
+        Assert.Equal(3, paths.Length);
+        Assert.Contains("M -1 -1.4 L -4 -1.4 L -4 -0.6 Z", paths);
+        Assert.Contains("M -1 -2 L -4 -2 L -4 -3 Z", paths);
+        Assert.Contains("M 1 -2 L 4 -2 L 4 -3 L 1 -2 Z", paths);
+    }
+
     [Theory]
     [InlineData(0x11, 0.6, 0.8)]
     [InlineData(0x12, 0.0, -1.0)]

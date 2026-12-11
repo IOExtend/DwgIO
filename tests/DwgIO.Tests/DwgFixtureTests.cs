@@ -79,6 +79,22 @@ public class DwgFixtureTests
             entity => Assert.Equal(layer0.Handle, entity.LayerHandle));
     }
 
+    [Fact]
+    public void PublicR2004Drawing_ReadsSummaryStringsAndDates()
+    {
+        var doc = DwgDocument.Open(TestFiles.PublicDrawing(R2004Primitives));
+
+        // The writer leaves every summary string empty (stored as a count of 1 and a NUL) and stamps the
+        // same creation time as the auxiliary header.
+        var summary = Assert.IsType<DwgSummaryInfo>(doc.SummaryInfo);
+        Assert.Equal(string.Empty, summary.Title);
+        Assert.Equal(string.Empty, summary.LastSavedBy);
+        Assert.NotNull(doc.AuxHeader?.CreatedUtc);
+        Assert.NotNull(summary.CreatedUtc);
+        Assert.InRange((summary.CreatedUtc.Value - doc.AuxHeader.CreatedUtc.Value).Duration(), TimeSpan.Zero, TimeSpan.FromSeconds(1));
+        Assert.Equal(summary.CreatedUtc, summary.ModifiedUtc);
+    }
+
     private static void AssertGeometry(DwgDocument document, DwgEntityKind kind, double[] expected)
     {
         var entity = Assert.Single(document.Entities, entity => entity.Kind == kind);
