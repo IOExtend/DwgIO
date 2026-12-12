@@ -127,6 +127,31 @@ public class DwgSvgExporterTests
         Assert.StartsWith("-6.94", tokens[2], StringComparison.Ordinal);
     }
 
+    [Theory]
+    [InlineData(4, "-64.25 -8 228.5 216", "M 0 0 A 106.25 106.25 0 1 0 100 0")]
+    [InlineData(-4, "-64.25 -208 228.5 216", "M 0 0 A 106.25 106.25 0 1 1 100 0")]
+    [InlineData(0.5, "-8 -8 116 41", "M 0 0 A 62.5 62.5 0 0 0 100 0")]
+    [InlineData(-0.5, "-8 -33 116 41", "M 0 0 A 62.5 62.5 0 0 1 100 0")]
+    public void Write_ViewBoxContainsBulgedPolylineWithoutUnusedCircleBounds(
+        double bulge, string viewBox, string expectedPath)
+    {
+        var poly = Entity(1, DwgEntityKind.Polyline, "LWPOLYLINE", [0, 0, 0, 0, bulge, 100, 0, 0]);
+        var svg = System.Xml.Linq.XDocument.Parse(WriteToString(CreateDocument(poly)));
+        Assert.Equal(viewBox, (string?)svg.Root!.Attribute("viewBox"));
+        var path = Assert.Single(svg.Descendants(XName("path")));
+        Assert.Equal(expectedPath, (string?)path.Attribute("d"));
+    }
+
+    [Fact]
+    public void Write_ViewBoxIncludesBulgeInClosingPolylineSegment()
+    {
+        var poly = Entity(1, DwgEntityKind.Polyline, "LWPOLYLINE", [1, 0, 0, 0, 0, 100, 0, 4]);
+        var svg = System.Xml.Linq.XDocument.Parse(WriteToString(CreateDocument(poly)));
+        Assert.Equal("-64.25 -208 228.5 216", (string?)svg.Root!.Attribute("viewBox"));
+        var path = Assert.Single(svg.Descendants(XName("path")));
+        Assert.Equal("M 0 0 L 100 0 A 106.25 106.25 0 1 0 0 0 Z", (string?)path.Attribute("d"));
+    }
+
     [Fact]
     public void Write_FullTurnArcUsesACircle()
     {
