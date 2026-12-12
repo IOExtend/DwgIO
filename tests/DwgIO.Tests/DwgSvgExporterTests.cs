@@ -339,6 +339,25 @@ public class DwgSvgExporterTests
     }
 
     [Fact]
+    public void Write_FaceBoundsOnlyIncludeVisibleEdges()
+    {
+        var face = new DwgEntity
+        {
+            Handle = 0x2A,
+            TypeCode = 0x1C,
+            TypeName = "3DFACE",
+            Kind = DwgEntityKind.Face3d,
+            Geometry = [0, 0, 0, 10, 0, 0, 10, 1000, 0, 0, 1000, 0],
+            FaceInvisibleEdges = 14,
+        };
+        var svg = System.Xml.Linq.XDocument.Parse(WriteToString(CreateDocument(face)));
+        var path = Assert.Single(svg.Descendants(XName("path")));
+
+        Assert.Equal("M 0 0 L 10 0", (string?)path.Attribute("d"));
+        Assert.Equal("-8 -8 26 16", (string?)svg.Root!.Attribute("viewBox"));
+    }
+
+    [Fact]
     public void Write_ScaleMultipliesWidthAndHeight()
     {
         string svg = WriteToString(CreateDocument(Entity(0x2A, DwgEntityKind.Line, "LINE", [0.0, 0.0, 0.0, 10.0, 0.0, 0.0])), new DwgSvgOptions { Scale = 2.5 });

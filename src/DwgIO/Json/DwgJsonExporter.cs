@@ -323,6 +323,11 @@ public static partial class DwgJsonExporter
                 WritePoint3D(writer, "textExtrusion", textNormal);
             }
 
+            if (entity.Kind == DwgEntityKind.Face3d && entity.FaceInvisibleEdges != 0)
+            {
+                writer.WriteNumber("faceInvisibleEdges", entity.FaceInvisibleEdges);
+            }
+
             // Written always: 0 (BYBLOCK) and 256 (BYLAYER) must be distinguishable.
             writer.WriteNumber("colorIndex", entity.ColorIndex);
             if (entity.TrueColorRgb is { } trueColor)

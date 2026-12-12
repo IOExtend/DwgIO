@@ -128,6 +128,9 @@ public sealed class DwgEntity
     /// <summary>SOLID/TRACE extrusion normal. Null indicates default (0, 0, 1); stored corners remain in OCS.</summary>
     public DwgPoint3D? SolidExtrusion { get; init; }
 
+    /// <summary>3DFACE invisible-edge mask: bits 0–3 hide edges 1→2, 2→3, 3→4 and 4→1, respectively.</summary>
+    public byte FaceInvisibleEdges { get; init; }
+
     /// <summary>TEXT/ATTRIB/ATTDEF extrusion normal. Null indicates default (0, 0, 1); stored anchor remains in OCS.</summary>
     public DwgPoint3D? TextExtrusion { get; init; }
 
