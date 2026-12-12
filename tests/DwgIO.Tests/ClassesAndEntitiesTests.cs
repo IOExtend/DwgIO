@@ -648,6 +648,53 @@ public class ClassesAndEntitiesTests : IDisposable
     }
 
     [Theory]
+    [InlineData(0, false, "M 0 -1 L 4 -1 L 4 -4 L 0 -4 Z")]
+    [InlineData(2, false, "M 4 -4 L 0 -4 L 0 -1 L 4 -1")]
+    [InlineData(5, false, "M 4 -1 L 4 -4 M 0 -4 L 0 -1")]
+    [InlineData(8, true, "M 0 -1 L 4 -1 L 4 -4")]
+    [InlineData(15, false, null)]
+    public void Face3d_PreservesHiddenEdgesWithoutRemovingTheSurface(ushort flags, bool triangle, string? expectedPath)
+    {
+        byte[] stream = BuildStream(0x1C, w =>
+        {
+            w.WriteBit(flags == 0); // no edge mask when all edges are visible
+            w.WriteBit(false); // first Z is present
+            w.WriteRawDouble(0); w.WriteRawDouble(1); w.WriteRawDouble(1);
+            WriteNewDouble(w, 4); WriteNewDouble(w, 1); WriteNewDouble(w, 1);
+            WriteNewDouble(w, 4); WriteNewDouble(w, 4); WriteNewDouble(w, 1);
+            WriteNewDouble(w, triangle ? 4 : 0); WriteNewDouble(w, 4); WriteNewDouble(w, 1);
+            if (flags != 0) w.WritePackedShortRaw(flags);
+        });
+        var entity = Assert.IsType<DwgEntity>(EntityDecoder.Decode(
+            Assert.Single(ObjectStreamWalker.Walk(stream, true)), stream, 2018));
+        var doc = new DwgDocument("face-edges.dwg", new DwgFileHeader
+        {
+            Version = new DwgVersionInfo { Magic = "AC1032", Release = "R2018", Family = DwgContainerFamily.R2004Family, Year = 2018 },
+            MaintenanceVersion = 0, PreviewOffset = 0, Codepage = 30,
+        }, [entity]);
+
+        using var svg = new MemoryStream();
+        DwgSvgExporter.Write(doc, svg);
+        svg.Position = 0;
+        var paths = System.Xml.Linq.XDocument.Load(svg).Descendants("{http://www.w3.org/2000/svg}path");
+        if (expectedPath is null) Assert.Empty(paths);
+        else Assert.Equal(expectedPath, (string?)Assert.Single(paths).Attribute("d"));
+
+        Assert.Equal((byte)flags, entity.FaceInvisibleEdges);
+        using var jsonStream = new MemoryStream();
+        DwgIO.Json.DwgJsonExporter.Write(doc, jsonStream, DwgIO.Json.DwgJsonExportOptions.Default);
+        jsonStream.Position = 0;
+        using var json = JsonDocument.Parse(jsonStream);
+        bool hasMask = json.RootElement.GetProperty("entities")[0].TryGetProperty("faceInvisibleEdges", out var mask);
+        Assert.Equal(flags != 0, hasMask);
+        if (hasMask) Assert.Equal(flags, mask.GetUInt16());
+
+        var geometry = Assert.Single(DwgSceneReader.Read(doc, new DwgSceneOptions { ModelKey = "face-edges" }).Document.Geometries);
+        Assert.Equal(SceneTopology.Triangles, geometry.Topology);
+        Assert.Equal(triangle ? 3 : 6, geometry.Indices.Count);
+    }
+
+    [Theory]
     [InlineData(0x1F, 0.6, 0.8)]
     [InlineData(0x20, 0.0, -1.0)]
     public void PlanarSolid_ProjectsStoredCornersIntoSceneAndSvg(ushort type, double normalY, double normalZ)
