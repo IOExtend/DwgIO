@@ -734,7 +734,8 @@ public static class DwgSvgExporter
             .Select(t => ArcAngles.PositiveAngle(t - start)).Where(t => t > 0 && t < span)
             .Order().ToArray();
         var first = Project(0);
-        var bounds = new List<(double X, double Y)>(extrema.Length + 2) { first, Project(span) };
+        var last = Project(span);
+        var bounds = new List<(double X, double Y)>(extrema.Length + 2) { first, last };
         bounds.AddRange(extrema.Select(Project));
         if (bounds.Any(p => !double.IsFinite(p.X) || !double.IsFinite(p.Y)))
         {
@@ -769,11 +770,7 @@ public static class DwgSvgExporter
         {
             // An edge-on ellipse traces a line and can reverse direction within an arc.
             // Include the interior turning points even when the endpoints coincide.
-            foreach (double t in extrema.Append(span))
-            {
-                var point = Project(t);
-                data.Append(CultureInfo.InvariantCulture, $" L {point.X:R} {point.Y:R}");
-            }
+            AppendLineSpan(0, span, last);
         }
         else
         {
@@ -782,16 +779,30 @@ public static class DwgSvgExporter
             // Subdivide into quarter turns or less: coincident endpoints cannot encode a
             // full ellipse, and avoiding half turns keeps the selected centre unambiguous.
             int count = (int)Math.Ceiling(span / (Math.PI / 2));
+            var current = first;
+            double previousOffset = 0;
             for (int i = 1; i <= count; i++)
             {
-                var end = closed && i == count ? first : Project(span * i / count);
+                double offset = span * i / count;
+                var end = closed && i == count ? first : Project(offset);
                 if (!IsUsable(end.X, end.Y))
                 {
                     path = null!;
                     return false;
                 }
 
-                data.Append(CultureInfo.InvariantCulture, $" A {radius1:R} {radius2:R} {rotation:R} 0 {sweep} {end.X:R} {end.Y:R}");
+                if (end == current)
+                {
+                    // SVG omits arcs whose endpoints project to the same coordinates.
+                    AppendLineSpan(previousOffset, offset, end);
+                }
+                else
+                {
+                    data.Append(CultureInfo.InvariantCulture, $" A {radius1:R} {radius2:R} {rotation:R} 0 {sweep} {end.X:R} {end.Y:R}");
+                }
+
+                current = end;
+                previousOffset = offset;
             }
         }
 
@@ -803,6 +814,14 @@ public static class DwgSvgExporter
         {
             (double sin, double cos) = Math.SinCos(start + offset);
             return (cx + ux * cos + vx * sin, cy + uy * cos + vy * sin);
+        }
+
+        void AppendLineSpan(double from, double to, (double X, double Y) end)
+        {
+            foreach (var point in extrema.Where(t => t > from && t < to).Select(Project).Append(end))
+            {
+                data.Append(CultureInfo.InvariantCulture, $" L {point.X:R} {point.Y:R}");
+            }
         }
     }
 

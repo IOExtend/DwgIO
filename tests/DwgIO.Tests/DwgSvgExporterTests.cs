@@ -233,6 +233,23 @@ public class DwgSvgExporterTests
     }
 
     [Fact]
+    public void Write_EllipseWithCoincidentProjectedEndsKeepsTheInteriorTurningPoint()
+    {
+        var entity = Entity(1, DwgEntityKind.Ellipse, "ELLIPSE",
+            [100_000_000, 100_000_000, 0, 100, 0, 0, 0.5, Math.PI - 0.4, Math.PI + 0.4, 0, 1, 1e-10]);
+        string[] tokens = Between(WriteToString(CreateDocument(entity)), "<path d=\"", "\"").Split(' ');
+
+        Assert.DoesNotContain("A", tokens);
+        Assert.Equal(9, tokens.Length);
+        Assert.Equal("L", tokens[3]);
+        Assert.Equal(99_999_900, Parse(tokens[4]));
+        Assert.Equal(-100_000_000, Parse(tokens[5]));
+        Assert.Equal("L", tokens[6]);
+        Assert.Equal(tokens[1], tokens[7]);
+        Assert.Equal(tokens[2], tokens[8]);
+    }
+
+    [Fact]
     public void Write_LinearHatchGradientUsesOcsAngleAndKeepsTheIslandOpen()
     {
         var hatch = GradientHatch("LINEAR", 0);
