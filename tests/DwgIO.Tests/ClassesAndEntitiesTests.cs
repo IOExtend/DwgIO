@@ -518,14 +518,18 @@ public class ClassesAndEntitiesTests : IDisposable
         Assert.Equal(2, paths.Length);
         string hatchPath = (string)paths[0].Attribute("d")!;
         string boundaryPath = (string)paths[1].Attribute("d")!;
-        Assert.Equal(hatchPath, boundaryPath);
         if (expectedPath is not null)
         {
             Assert.Equal(expectedPath, hatchPath);
+            Assert.Equal(hatchPath, boundaryPath);
         }
         else
         {
+            // The hatch is still tessellated; the outline now follows the same circle with true SVG arcs.
             Assert.Contains("L -2.5 -2.6", hatchPath, StringComparison.Ordinal);
+            Assert.Equal("translate(-1 -1.4)", (string?)paths[1].Attribute("transform"));
+            Assert.StartsWith("M 0 -0 A ", boundaryPath, StringComparison.Ordinal);
+            Assert.EndsWith("-3 -0 L -3 0.8 L 0 0.8 Z", boundaryPath, StringComparison.Ordinal);
         }
     }
 
