@@ -120,7 +120,8 @@ uses a label based on its override text or recorded measurement at its text midp
 For LWPOLYLINE, `DwgEntity.PolylineExtrusion` exposes the stored extrusion normal when present. Its
 `Geometry` array retains the OCS vertices, bulges and elevation. The SVG exporter projects
 LWPOLYLINE and HATCH into the world top view and reports skipped hatches through
-`DwgSvgOptions.ReportDiagnostic` when supplied.
+`DwgSvgOptions.ReportDiagnostic` when supplied. In the default extrusion plane, SVG retains the
+precision of arc radii and endpoints so that short bulged segments keep their shape and fit the viewBox.
 
 For ARC and CIRCLE, `DwgEntity.CircularExtrusion` exposes the stored non-default normal. JSON includes
 `circularExtrusion` when that normal is finite. The geometry payload keeps the centre and arc angles

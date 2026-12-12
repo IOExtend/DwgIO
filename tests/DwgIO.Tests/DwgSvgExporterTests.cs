@@ -127,6 +127,80 @@ public class DwgSvgExporterTests
         Assert.StartsWith("-6.94", tokens[2], StringComparison.Ordinal);
     }
 
+    [Theory]
+    [InlineData(4, "-64.25 -8 228.5 216", "M 0 0 A 106.25 106.25 0 1 0 100 0")]
+    [InlineData(-4, "-64.25 -208 228.5 216", "M 0 0 A 106.25 106.25 0 1 1 100 0")]
+    [InlineData(0.5, "-8 -8 116 41", "M 0 0 A 62.5 62.5 0 0 0 100 0")]
+    [InlineData(-0.5, "-8 -33 116 41", "M 0 0 A 62.5 62.5 0 0 1 100 0")]
+    public void Write_ViewBoxContainsBulgedPolylineWithoutUnusedCircleBounds(
+        double bulge, string viewBox, string expectedPath)
+    {
+        var poly = Entity(1, DwgEntityKind.Polyline, "LWPOLYLINE", [0, 0, 0, 0, bulge, 100, 0, 0]);
+        var svg = System.Xml.Linq.XDocument.Parse(WriteToString(CreateDocument(poly)));
+        Assert.Equal(viewBox, (string?)svg.Root!.Attribute("viewBox"));
+        var path = Assert.Single(svg.Descendants(XName("path")));
+        Assert.Equal(expectedPath, (string?)path.Attribute("d"));
+    }
+
+    [Fact]
+    public void Write_ViewBoxIncludesBulgeInClosingPolylineSegment()
+    {
+        var poly = Entity(1, DwgEntityKind.Polyline, "LWPOLYLINE", [1, 0, 0, 0, 0, 100, 0, 4]);
+        var svg = System.Xml.Linq.XDocument.Parse(WriteToString(CreateDocument(poly)));
+        Assert.Equal("-64.25 -208 228.5 216", (string?)svg.Root!.Attribute("viewBox"));
+        var path = Assert.Single(svg.Descendants(XName("path")));
+        Assert.Equal("M 0 0 L 100 0 A 106.25 106.25 0 1 0 0 0 Z", (string?)path.Attribute("d"));
+    }
+
+    [Fact]
+    public void Write_ViewBoxContainsBulgedPolylineWithShortObliqueChord()
+    {
+        // Six-decimal coordinates would turn the oblique chord into a horizontal one.
+        var poly = Entity(1, DwgEntityKind.Polyline, "LWPOLYLINE",
+            [0, 0, 0, 0, 0, 0.49e-6, 0, 8e8, 0.51e-6, 0.49e-6, 0]);
+        var svg = System.Xml.Linq.XDocument.Parse(WriteToString(CreateDocument(poly)));
+        var path = Assert.Single(svg.Descendants(XName("path")));
+        string[] tokens = path.Attribute("d")!.Value.Split(' ');
+
+        Assert.Equal("L", tokens[3]);
+        Assert.Equal(0.49e-6, Parse(tokens[4]));
+        Assert.Equal(0.0, Parse(tokens[5]));
+        Assert.Equal("A", tokens[6]);
+        Assert.Equal(98.0815986819, Parse(tokens[7]), 10);
+        Assert.Equal(0.51e-6, Parse(tokens[12]));
+        Assert.Equal(-0.49e-6, Parse(tokens[13]));
+        Assert.Equal("-8.081598 -102.081599 212.163197 212.163197", (string?)svg.Root!.Attribute("viewBox"));
+    }
+
+    [Fact]
+    public void Write_KeepsDistinctBulgedPolylineEndpointsThatWouldRoundToTheSamePoint()
+    {
+        // An SVG arc with identical endpoints is omitted, even with the large-arc flag set.
+        var poly = Entity(1, DwgEntityKind.Polyline, "LWPOLYLINE", [0, 0, 0, 0, 8e8, 1e-7, 0, 0]);
+        var svg = System.Xml.Linq.XDocument.Parse(WriteToString(CreateDocument(poly)));
+        var path = Assert.Single(svg.Descendants(XName("path")));
+        string[] tokens = path.Attribute("d")!.Value.Split(' ');
+
+        Assert.Equal("A", tokens[3]);
+        Assert.Equal(20.0, Parse(tokens[4]));
+        Assert.Equal("1", tokens[7]);
+        Assert.Equal(0.0, Parse(tokens[1]));
+        Assert.Equal(1e-7, Parse(tokens[9]));
+        Assert.Equal("-28 -8 56 56", (string?)svg.Root!.Attribute("viewBox"));
+    }
+
+    [Fact]
+    public void Write_BulgedPolylineWithIdenticalVerticesHasNoArcBounds()
+    {
+        var poly = Entity(1, DwgEntityKind.Polyline, "LWPOLYLINE", [0, 0, 0, 0, 8e8, 0, 0, 0]);
+        var svg = System.Xml.Linq.XDocument.Parse(WriteToString(CreateDocument(poly)));
+        var path = Assert.Single(svg.Descendants(XName("path")));
+
+        Assert.Equal("M 0 0 L 0 0", (string?)path.Attribute("d"));
+        Assert.Equal("-8 -8 16 16", (string?)svg.Root!.Attribute("viewBox"));
+    }
+
+
     [Fact]
     public void Write_FullTurnArcUsesACircle()
     {
