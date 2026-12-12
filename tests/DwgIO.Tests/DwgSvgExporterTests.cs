@@ -26,7 +26,7 @@ public class DwgSvgExporterTests
             },
             entities);
 
-    private static DwgEntity Entity(ulong handle, DwgEntityKind kind, string typeName, double[] geometry, int colorIndex = 256) =>
+    private static DwgEntity Entity(ulong handle, DwgEntityKind kind, string typeName, double[] geometry, int colorIndex = 256, DwgPoint3D? normal = null) =>
         new()
         {
             Handle = handle,
@@ -35,6 +35,7 @@ public class DwgSvgExporterTests
             Kind = kind,
             Geometry = geometry,
             ColorIndex = colorIndex,
+            PolylineExtrusion = normal,
         };
 
     private static string WriteToString(DwgDocument document, DwgSvgOptions? options = null)
@@ -140,6 +141,42 @@ public class DwgSvgExporterTests
         Assert.Equal(viewBox, (string?)svg.Root!.Attribute("viewBox"));
         var path = Assert.Single(svg.Descendants(XName("path")));
         Assert.Equal(expectedPath, (string?)path.Attribute("d"));
+    }
+
+    [Theory]
+    [InlineData(1, "0", "-8 -8 116 56")]
+    [InlineData(-1, "1", "-8 -48 116 56")]
+    public void Write_TiltedPolylineBulgeUsesAnExactEllipse(double bulge, string sweep, string viewBox)
+    {
+        var poly = Entity(1, DwgEntityKind.Polyline, "LWPOLYLINE", [0, 0, 0, 0, bulge, -100, 0, 0], normal: new DwgPoint3D(0, 0.6, 0.8));
+        var svg = System.Xml.Linq.XDocument.Parse(WriteToString(CreateDocument(poly)));
+        var path = Assert.Single(svg.Descendants(XName("path")));
+        string[] tokens = path.Attribute("d")!.Value.Split(' ');
+
+        Assert.Equal(viewBox, (string?)svg.Root!.Attribute("viewBox"));
+        Assert.Equal(19, tokens.Length);
+        Assert.Equal("A", tokens[3]);
+        Assert.Equal("A", tokens[11]);
+        Assert.Equal(50, Parse(tokens[4]), 10);
+        Assert.Equal(40, Parse(tokens[5]), 10);
+        Assert.Equal(sweep, tokens[8]);
+        Assert.Equal(50, Parse(tokens[9]), 10);
+        Assert.Equal(40 * bulge, Parse(tokens[10]), 10);
+        Assert.Equal(100, Parse(tokens[17]), 10);
+        Assert.Equal(0, Parse(tokens[18]), 10);
+    }
+
+    [Fact]
+    public void Write_EdgeOnClosingBulgePreservesTheTurnAndClosesThePath()
+    {
+        var poly = Entity(1, DwgEntityKind.Polyline, "LWPOLYLINE", [1, 0, 0, 0, 0, 0, 100, 1], normal: new DwgPoint3D(0, 1, 0));
+        var svg = System.Xml.Linq.XDocument.Parse(WriteToString(CreateDocument(poly)));
+        var path = Assert.Single(svg.Descendants(XName("path")));
+        var tokens = path.Attribute("d")!.Value.Split(' ');
+
+        Assert.Equal("MLLZ", string.Concat(tokens.Where(t => t is "M" or "L" or "A" or "Z")));
+        Assert.Equal(50, Math.Abs(Parse(tokens[4])), 10);
+        Assert.Equal(0, Parse(tokens[7]), 10);
     }
 
     [Fact]
