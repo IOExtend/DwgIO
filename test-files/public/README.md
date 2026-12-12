@@ -58,6 +58,19 @@ above identify the committed drawings, not all equivalent regenerations. Validat
 geometry with DwgIO before replacing a file, then update the recorded hash. These fixtures exercise
 the independent writer's output, not every DWG writer or entity kind.
 
+### Non-zero block base point
+
+`nonzero-block-base-ac1032.dwg` is an original MIT-licensed drawing authored as
+an R2018 DXF with ezdxf 1.4.5 and saved as DWG with ACadSharp 3.8.35
+(`DwgWriter.Write(path, DxfReader.Read(source))`).
+SHA-256: `4b00a4dba77aaf3ce8aeab762c6a97c36471a5d0e88a05ca14cd428ac5d86169`.
+
+Block Marker has base point (1, −2, 3) and one LINE from the base point to
+(3, −1, 4). Model space inserts Marker at (10, 20, 30) with unit scale and at
+(40, 50, 60) with scale (2, 3, 4) and rotation 90°. A standalone line runs
+from (70, 80, 90) to (72, 81, 91). The expected world endpoints are checked
+against the matching DXF, expanding both inserts with ezdxf.
+
 ### TEXT in non-default object coordinate systems
 
 `text-ocs-ac1032.dwg` is an original MIT-licensed drawing created with ACadSharp 3.8.35.

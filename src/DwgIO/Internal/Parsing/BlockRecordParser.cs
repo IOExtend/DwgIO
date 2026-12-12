@@ -39,6 +39,8 @@ internal static class BlockRecordParser
         bool isLoaded = year >= 2000 && reader.ReadBit();
 
         uint ownedCount = year >= 2004 ? reader.ReadPackedInt() : 0U;
+        var basePoint = new DwgPoint3D(
+            reader.ReadPackedDouble(), reader.ReadPackedDouble(), reader.ReadPackedDouble());
         string? xrefPath = isXref ? strings.Read(reader, "BLOCK_RECORD", year) : null;
 
         var (ownedHandles, layoutHandle) = ReadHandles(
@@ -54,6 +56,7 @@ internal static class BlockRecordParser
             IsXrefOverlay = isXrefOverlay,
             IsLoaded = isLoaded,
             XrefPath = string.IsNullOrWhiteSpace(xrefPath) ? null : xrefPath,
+            BasePoint = basePoint,
             LayoutHandle = layoutHandle,
             OwnedEntityHandles = ownedHandles,
         };

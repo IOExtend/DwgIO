@@ -29,7 +29,7 @@ public sealed class DwgBlockInfo
     /// <summary>Optional external reference file path recorded on the block header.</summary>
     public string? XrefPath { get; init; }
 
-    /// <summary>Base point subtracted when inserting this block's entities (populated from <c>BLOCK</c> if non-zero).</summary>
+    /// <summary>Base point subtracted when inserting this block's entities as stored in the <c>BLOCK_RECORD</c>.</summary>
     public DwgPoint3D BasePoint { get; init; }
 
     /// <summary>Optional handle of the owning <c>LAYOUT</c> object when this block backs a space/layout.</summary>
