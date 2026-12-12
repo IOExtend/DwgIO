@@ -699,19 +699,21 @@ public static class DwgSvgExporter
 
         (double X, double Y)[] corners = [(x0, y0), (x1, y1), (x2, y2), (x3, y3)];
         int invisibleEdges = bowtie ? 0 : entity.FaceInvisibleEdges & 0x0F;
-        string data = invisibleEdges == 0
-            ? FormattableString.Invariant($"M {Num(x0)} {Num(y0)} L {Num(x1)} {Num(y1)} L {Num(x2)} {Num(y2)} L {Num(x3)} {Num(y3)} Z")
+        (string data, IReadOnlyList<(double X, double Y)> bounds) = invisibleEdges == 0
+            ? (FormattableString.Invariant($"M {Num(x0)} {Num(y0)} L {Num(x1)} {Num(y1)} L {Num(x2)} {Num(y2)} L {Num(x3)} {Num(y3)} Z"), corners)
             : VisibleFaceEdges(corners, invisibleEdges);
-        path = new SvgPath(data, corners, Fill: bowtie, entity.EffectiveColorIndex, entity.EffectiveTrueColorRgb);
+        path = new SvgPath(data, bounds, Fill: bowtie, entity.EffectiveColorIndex, entity.EffectiveTrueColorRgb);
         return true;
     }
 
-    private static string VisibleFaceEdges((double X, double Y)[] corners, int invisibleEdges)
+    private static (string Data, IReadOnlyList<(double X, double Y)> Bounds) VisibleFaceEdges(
+        (double X, double Y)[] corners, int invisibleEdges)
     {
         // Start after a hidden edge so a visible run can cross vertex 1 without breaking its stroke join.
         int first = 0;
         while ((invisibleEdges & (1 << first)) == 0) first++;
         var data = new System.Text.StringBuilder();
+        var bounds = new List<(double X, double Y)>(4);
         bool run = false;
         for (int i = 1; i <= 4; i++)
         {
@@ -726,12 +728,18 @@ public static class DwgSvgExporter
             var to = corners[(edge + 1) % 4];
             // A triangle repeats vertex 3 as vertex 4; the next edge still has the fourth flag.
             if (from == to) continue;
-            if (!run) data.Append(CultureInfo.InvariantCulture, $" M {Num(from.X)} {Num(from.Y)}");
+            if (!run)
+            {
+                data.Append(CultureInfo.InvariantCulture, $" M {Num(from.X)} {Num(from.Y)}");
+                bounds.Add(from);
+            }
+
             data.Append(CultureInfo.InvariantCulture, $" L {Num(to.X)} {Num(to.Y)}");
+            bounds.Add(to);
             run = true;
         }
 
-        return data.ToString().TrimStart();
+        return (data.ToString().TrimStart(), bounds);
     }
 
     private static void Skip(Action<string>? reportDiagnostic, DwgEntity entity, string reason) =>
