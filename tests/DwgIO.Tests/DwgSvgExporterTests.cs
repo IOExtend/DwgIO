@@ -190,6 +190,18 @@ public class DwgSvgExporterTests
         Assert.Equal(viewBox, (string?)svg.Root!.Attribute("viewBox"));
     }
 
+    [Fact]
+    public void Write_TiltedBulgeRetainsShortChordAfterLongStraightSegment()
+    {
+        var poly = Entity(1, DwgEntityKind.Polyline, "LWPOLYLINE", [0, 0, 1e10, 0, 0, 0, 0, 8e8, 1e-7, 0, 0],
+            normal: new DwgPoint3D(0, 0.6, 0.8));
+        var svg = System.Xml.Linq.XDocument.Parse(WriteToString(CreateDocument(poly)));
+        var path = Assert.Single(svg.Descendants(XName("path")));
+        string data = path.Attribute("d")!.Value;
+
+        Assert.StartsWith("M -10000000000 -0 L 0 -0 A ", data, StringComparison.Ordinal);
+        Assert.EndsWith("-1E-07 -0", data, StringComparison.Ordinal);
+    }
 
     [Fact]
     public void Write_EdgeOnClosingBulgePreservesTheTurnAndClosesThePath()

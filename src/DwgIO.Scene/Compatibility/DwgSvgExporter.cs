@@ -696,6 +696,8 @@ public static class DwgSvgExporter
         // SVG reconstructs each arc from its endpoints. Apply the drawing offset after
         // that reconstruction so rounding at large coordinates cannot distort a thin ellipse.
         DwgPoint2D origin = hasArcs ? ReadVertex(0) : default;
+        // Keep the OCS origin if moving it to a distant vertex would lose coordinate precision.
+        if (origin != default && !Enumerable.Range(0, count).All(PreservesVertex)) origin = default;
         var translation = hasArcs ? projection.Project(origin) : default;
         if (!IsUsable(translation.X, translation.Y)) return false;
         if (hasArcs) projection = projection with { Offset = default };
@@ -767,6 +769,12 @@ public static class DwgSvgExporter
         DwgPoint2D Vertex(int i) => new(g[2 + i * 3] - origin.X, g[3 + i * 3] - origin.Y);
         bool IsArc(int i, int j) => Math.Abs(g[4 + i * 3]) >= BulgeArc.MinimumSampledBulge && ReadVertex(i) != ReadVertex(j);
         string Coordinate(double value) => hasArcs ? value.ToString("R", CultureInfo.InvariantCulture) : Num(value);
+
+        bool PreservesVertex(int i)
+        {
+            var local = Vertex(i);
+            return new DwgPoint2D(local.X + origin.X, local.Y + origin.Y) == ReadVertex(i);
+        }
     }
 
     private static bool TryBuildProjectedCircular(double[] g, double scale, DwgPoint3D normal, DwgEntity entity, out SvgShape shape)
