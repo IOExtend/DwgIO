@@ -178,6 +178,73 @@ public class DwgSvgExporterTests
     }
 
     [Fact]
+    public void Write_LinearHatchGradientUsesOcsAngleAndKeepsTheIslandOpen()
+    {
+        var hatch = GradientHatch("LINEAR", 0);
+        var svg = System.Xml.Linq.XDocument.Parse(WriteToString(CreateDocument(hatch)));
+        var gradient = Assert.Single(svg.Descendants(XName("linearGradient")));
+        Assert.Equal("userSpaceOnUse", (string?)gradient.Attribute("gradientUnits"));
+        Assert.Equal(2, Parse((string)gradient.Attribute("x1")!), 8);
+        Assert.Equal(6, Parse((string)gradient.Attribute("x2")!), 8);
+        Assert.Equal(0, Parse((string)gradient.Attribute("y1")!), 8);
+        Assert.Equal(0, Parse((string)gradient.Attribute("y2")!), 8);
+        string matrix = (string)gradient.Attribute("gradientTransform")!;
+        Assert.StartsWith("matrix(", matrix, StringComparison.Ordinal);
+        double[] expected = [0, 0.8, 1, 0, 0, -3];
+        double[] actual = matrix[7..^1].Split(' ').Select(Parse).ToArray();
+        Assert.Equal(expected.Length, actual.Length);
+        for (int i = 0; i < expected.Length; i++)
+            Assert.Equal(expected[i], actual[i], 8);
+
+        Assert.Collection(gradient.Elements(XName("stop")),
+            stop =>
+            {
+                Assert.Equal("#FF0000", (string?)stop.Attribute("stop-color"));
+                Assert.Equal("0", (string?)stop.Attribute("offset"));
+            },
+            stop =>
+            {
+                Assert.Equal("#0000FF", (string?)stop.Attribute("stop-color"));
+                Assert.Equal("1", (string?)stop.Attribute("offset"));
+            });
+        var path = Assert.Single(svg.Descendants(XName("path")));
+        Assert.Equal($"url(#{(string?)gradient.Attribute("id")})", (string?)path.Attribute("fill"));
+        Assert.Equal("evenodd", (string?)path.Attribute("fill-rule"));
+        Assert.Equal(2, ((string)path.Attribute("d")!).Count(c => c == 'Z'));
+    }
+
+    [Theory]
+    [InlineData("CYLINDER", 0)]
+    [InlineData("LINEAR", 1)]
+    public void Write_UnsupportedHatchGradientsRemainOutlines(string name, double shift)
+    {
+        var svg = System.Xml.Linq.XDocument.Parse(WriteToString(CreateDocument(GradientHatch(name, shift))));
+        Assert.Empty(svg.Descendants(XName("linearGradient")));
+        Assert.Null(Assert.Single(svg.Descendants(XName("path"))).Attribute("fill"));
+    }
+
+    private static DwgEntity GradientHatch(string name, double shift) => new()
+    {
+        Handle = 1, TypeCode = 0x4E, TypeName = "HATCH", Kind = DwgEntityKind.Hatch,
+        ColorIndex = 7,
+        Hatch = new DwgHatchData
+        {
+            PatternName = "SOLID", IsSolidFill = true, IsGradient = true,
+            Elevation = 5, Extrusion = new(0, 0.6, 0.8),
+            Gradient = new DwgHatchGradient
+            {
+                Name = name, Shift = shift, AngleRadians = Math.PI / 2,
+                Stops = [new(0, 1, 0xC2FF0000, 0), new(1, 5, 0xC20000FF, 0)],
+            },
+            Loops =
+            [
+                new DwgHatchLoop { Flags = 1, Points = [new(1, 2), new(9, 2), new(9, 6), new(1, 6)] },
+                new DwgHatchLoop { Points = [new(3, 3), new(7, 3), new(7, 5), new(3, 5)] },
+            ],
+        },
+    };
+
+    [Fact]
     public void Write_IgnoresGeometryOutsideModelSpace()
     {
         var paperLine = new DwgEntity

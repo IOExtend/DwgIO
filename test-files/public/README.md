@@ -58,6 +58,19 @@ above identify the committed drawings, not all equivalent regenerations. Validat
 geometry with DwgIO before replacing a file, then update the recorded hash. These fixtures exercise
 the independent writer's output, not every DWG writer or entity kind.
 
+### Non-zero block base point
+
+`nonzero-block-base-ac1032.dwg` is an original MIT-licensed drawing authored as
+an R2018 DXF with ezdxf 1.4.5 and saved as DWG with ACadSharp 3.8.35
+(`DwgWriter.Write(path, DxfReader.Read(source))`).
+SHA-256: `4b00a4dba77aaf3ce8aeab762c6a97c36471a5d0e88a05ca14cd428ac5d86169`.
+
+Block Marker has base point (1, −2, 3) and one LINE from the base point to
+(3, −1, 4). Model space inserts Marker at (10, 20, 30) with unit scale and at
+(40, 50, 60) with scale (2, 3, 4) and rotation 90°. A standalone line runs
+from (70, 80, 90) to (72, 81, 91). The expected world endpoints are checked
+against the matching DXF, expanding both inserts with ezdxf.
+
 ### TEXT in non-default object coordinate systems
 
 `text-ocs-ac1032.dwg` is an original MIT-licensed drawing created with ACadSharp 3.8.35.
@@ -183,6 +196,21 @@ drawing.Entities.Add(new Face3D
 DwgWriter.Write("face3d-zero-z-ac1032.dwg", drawing);
 ```
 
+### Rotated block arrays
+
+`rotated-minsert-ac1032.dwg` is an original MIT-licensed drawing created as
+an R2018 DXF in ezdxf 1.4.5 and saved as DWG with ACadSharp 3.8.35
+(`DwgWriter.Write(path, DxfReader.Read(source))`).
+SHA-256: `525da4c835f0ed77b62ebd9eadbe5485f92edd832fa0b9a504499429b6ff4d4a`.
+
+Define block Marker with base point (0, 0, 0) and one LINE from that point to
+(2, 1, 1). Make three 2 by 2 block arrays, with 7 units between columns, 11
+between rows, and scales (2, 3, 4). Insert them at (10, 20, 30) with rotation
+90°, at (40, 50, 60) with rotation −90° and extrusion (0, 0.6, 0.8), and at
+(70, 80, 90) with no rotation. The DXF insertion points are in OCS. Add a
+single INSERT at (100, 110, 120) rotated 90°, with unit scale. The reference
+endpoints are obtained from ezdxf's virtual lines for these placements.
+
 ### Spline corner reference
 
 `spline-corner-ac1032.dwg` is an original MIT-licensed drawing created with ACadSharp 3.8.35.
@@ -199,6 +227,21 @@ spline.Knots.AddRange([0, 0, 0, .13, .13, 1, 1, 1]);
 drawing.Entities.Add(spline);
 DwgWriter.Write("spline-corner-ac1032.dwg", drawing);
 ```
+
+### Nested block colours
+
+`nested-block-colors-ac1032.dwg` is an original MIT-licensed drawing authored as
+an R2018 DXF with ezdxf 1.4.5, then read with ACadSharp 3.8.35's `DxfReader` and
+saved with its `DwgWriter`. SHA-256: `dc0bb0b77205880fd96235af1cb4827a3db930be3cc9ade92570451427f564f4`.
+
+The `Leaf` block has four horizontal lines from X=0 to X=3, at Y=0..3 in order:
+layer 0/BYLAYER, layer 0/BYBLOCK, layer FIXED/BYLAYER (ACI 4), and layer 0/ACI 3.
+The `Outer` block inserts Leaf twice on layer 0: at (2, 0) with BYBLOCK and
+at (2, 10) with BYLAYER. Model space inserts Outer at (10, 0) on layer R (ACI 1)
+with explicit ACI 5 and at (20, 0) on layer RGB (true colour `#1973A9`, ACI 2)
+with explicit ACI 2. It also contains a standalone FIXED/BYLAYER line from
+(30, 0) to (33, 0). Default layer 0 has ACI 7. Verify the expanded line
+colours and coordinates using ezdxf's drawing frontend on the original DXF.
 
 ## The fixture search
 

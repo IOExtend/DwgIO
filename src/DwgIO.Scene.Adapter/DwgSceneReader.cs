@@ -292,7 +292,8 @@ public static class DwgSceneReader
             bool recordForViewports,
             int depth,
             HashSet<ulong> visitedBlocks,
-            List<long> elementIds)
+            List<long> elementIds,
+            (int Aci, uint? Rgb)? insertionLayer = null)
         {
             if (depth > MaxInsertDepth || !visitedBlocks.Add(blockHandle))
             {
@@ -332,7 +333,8 @@ public static class DwgSceneReader
                         }
 
                         var targetBase = index.Blocks.TryGetValue(targetHandle, out var tb) ? tb.BasePoint : default;
-                        (int nextAci, uint? nextRgb) = ResolveByBlock(entity, byBlockAci, byBlockRgb);
+                        var nextLayer = LayerColor(entity, insertionLayer);
+                        var (nextAci, nextRgb) = ResolveColor(entity, byBlockAci, byBlockRgb, insertionLayer);
                         int cols = Math.Clamp((int)Math.Round(ig[10]), 1, 256);
                         int rows = Math.Clamp((int)Math.Round(ig[11]), 1, 256);
                         double colSp = ig[12], rowSp = ig[13];
@@ -344,7 +346,7 @@ public static class DwgSceneReader
                                 var local = Affine3d.FromInsert(ig, targetBase, c * colSp, r * rowSp);
                                 var composed = Affine3d.Multiply(transform, local);
                                 FlattenBlock(index, targetHandle, composed, scaleToMetres, nextAci, nextRgb,
-                                    sheetKey, recordForViewports, depth + 1, visitedBlocks, elementIds);
+                                    sheetKey, recordForViewports, depth + 1, visitedBlocks, elementIds, nextLayer);
                             }
                         }
 
@@ -355,9 +357,9 @@ public static class DwgSceneReader
                     {
                         int geometryBefore = ElementsWithGeometry;
                         int annotationsBefore = Annotations.Count;
-                        (int nextAci, uint? nextRgb) = ResolveByBlock(entity, byBlockAci, byBlockRgb);
+                        var (nextAci, nextRgb) = ResolveColor(entity, byBlockAci, byBlockRgb, insertionLayer);
                         FlattenBlock(index, dimBlockHandle, transform, scaleToMetres, nextAci, nextRgb,
-                            sheetKey, recordForViewports, depth + 1, visitedBlocks, elementIds);
+                            sheetKey, recordForViewports, depth + 1, visitedBlocks, elementIds, insertionLayer);
                         if (ElementsWithGeometry != geometryBefore || Annotations.Count != annotationsBefore)
                         {
                             continue;
@@ -365,8 +367,10 @@ public static class DwgSceneReader
                     }
 
                     var owner = FindOwningInsert(entity, index.EntitiesByHandle);
-                    var (aci, rgb) = owner is null ? (byBlockAci, byBlockRgb) : ResolveByBlock(owner, byBlockAci, byBlockRgb);
-                    EmitEntity(index.Document, entity, transform, scaleToMetres, aci, rgb, sheetKey, recordForViewports, elementIds);
+                    var (aci, rgb) = owner is null ? (byBlockAci, byBlockRgb) : ResolveColor(owner, byBlockAci, byBlockRgb, insertionLayer);
+                    // Attached attributes on layer 0 use their owning INSERT's layer.
+                    var layer = owner is null ? insertionLayer : LayerColor(owner, insertionLayer);
+                    EmitEntity(index.Document, entity, transform, scaleToMetres, aci, rgb, sheetKey, recordForViewports, elementIds, layer);
                 }
             }
             finally
@@ -471,7 +475,8 @@ public static class DwgSceneReader
             uint? byBlockRgb,
             string? sheetKey,
             bool recordForViewports,
-            List<long> elementIds)
+            List<long> elementIds,
+            (int Aci, uint? Rgb)? insertionLayer = null)
         {
             if (entity.Kind is DwgEntityKind.Block or DwgEntityKind.EndBlk or DwgEntityKind.SeqEnd or DwgEntityKind.Viewport
                 || entity.TypeCode is 0x04 or 0x05 or 0x06 or 0x0A or 0x0B or 0x22)
@@ -517,7 +522,7 @@ public static class DwgSceneReader
                 double rot = Math.Atan2(xDir.Y, xDir.X);
                 double width = entity.Kind == DwgEntityKind.MText && tg.Length >= 6 ? tg[5] * scale * transform.UniformScaleXY : 0;
                 int att = MapAttachment(entity, tg);
-                RgbaColor? col = ColourOf(entity, byBlockAci, byBlockRgb);
+                RgbaColor? col = ColourOf(entity, byBlockAci, byBlockRgb, insertionLayer);
 
                 ElementCount++;
                 var el = CreateElement(ownerDoc, entity);
@@ -558,7 +563,7 @@ public static class DwgSceneReader
                 return;
             }
 
-            var instanceColor = ColourOf(entity, byBlockAci, byBlockRgb);
+            var instanceColor = ColourOf(entity, byBlockAci, byBlockRgb, insertionLayer);
             var dimensionLabel = entity.Dimension is { } dimension
                 ? DimensionLabel(ownerDoc, entity, dimension, element.Id, sheetKey, transform, scale, instanceColor)
                 : null;
@@ -1016,34 +1021,35 @@ public static class DwgSceneReader
             : null;
     }
 
-    private static (int Aci, uint? Rgb) ResolveByBlock(DwgEntity insert, int parentAci, uint? parentRgb)
+    private static (int Aci, uint? Rgb) LayerColor(DwgEntity entity, (int Aci, uint? Rgb)? insertionLayer) =>
+        entity.LayerName == "0" && insertionLayer is { } inherited
+            ? inherited
+            : (entity.LayerColorIndex ?? 256, entity.LayerTrueColorRgb);
+
+    private static (int Aci, uint? Rgb) ResolveColor(
+        DwgEntity entity, int byBlockAci, uint? byBlockRgb, (int Aci, uint? Rgb)? insertionLayer)
     {
-        int aci = insert.EffectiveColorIndex;
-        uint? rgb = insert.EffectiveTrueColorRgb;
-        if (aci == 0 && rgb is null)
+        // BYLAYER on layer 0 uses the insertion layer, not an explicit colour on the INSERT.
+        if (entity.ColorIndex == 256 && entity.TrueColorRgb is null)
         {
-            return (parentAci, parentRgb);
+            return LayerColor(entity, insertionLayer);
         }
 
-        return (aci, rgb);
+        if (entity.ColorIndex == 0 && entity.TrueColorRgb is null)
+        {
+            return (byBlockAci, byBlockRgb);
+        }
+
+        return (entity.ColorIndex, entity.TrueColorRgb);
     }
 
-    private static RgbaColor? ColourOf(DwgEntity entity, int byBlockAci, uint? byBlockRgb)
+    private static RgbaColor? ColourOf(
+        DwgEntity entity, int byBlockAci, uint? byBlockRgb, (int Aci, uint? Rgb)? insertionLayer)
     {
-        if (entity.EffectiveTrueColorRgb is { } rgb)
+        var (colorIndex, trueColor) = ResolveColor(entity, byBlockAci, byBlockRgb, insertionLayer);
+        if (trueColor is { } rgb)
         {
             return new RgbaColor((byte)(rgb >> 16), (byte)(rgb >> 8), (byte)rgb);
-        }
-
-        int colorIndex = entity.EffectiveColorIndex;
-        if (colorIndex == 0)
-        {
-            if (byBlockRgb is { } brgb)
-            {
-                return new RgbaColor((byte)(brgb >> 16), (byte)(brgb >> 8), (byte)brgb);
-            }
-
-            colorIndex = byBlockAci;
         }
 
         if (colorIndex is <= 0 or >= 256)
@@ -1434,13 +1440,15 @@ public static class DwgSceneReader
             var (ocsX, ocsY, ocsZ) = OcsAxes.Basis(new Vector3d(ig[7], ig[8], ig[9]), 0);
 
             double c = Math.Cos(rot), s = Math.Sin(rot);
-            // Local point p -> p - base -> scale -> rotate(rot) -> gridOffset -> OCS->WCS -> + insPt
+            // The array rotates with the block in OCS, but only the block geometry is scaled.
             var rx = new Vector3d(c * sx, s * sx, 0);
             var ry = new Vector3d(-s * sy, c * sy, 0);
             var rz = new Vector3d(0, 0, sz);
+            double offsetX = c * gridX - s * gridY;
+            double offsetY = s * gridX + c * gridY;
             var rTrans = new Vector3d(
-                gridX - (rx.X * basePoint.X + ry.X * basePoint.Y),
-                gridY - (rx.Y * basePoint.X + ry.Y * basePoint.Y),
+                offsetX - (rx.X * basePoint.X + ry.X * basePoint.Y),
+                offsetY - (rx.Y * basePoint.X + ry.Y * basePoint.Y),
                 -sz * basePoint.Z);
 
             Vector3d ToWcs(Vector3d v) => ocsX * v.X + ocsY * v.Y + ocsZ * v.Z;
