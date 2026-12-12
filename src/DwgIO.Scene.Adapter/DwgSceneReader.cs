@@ -1440,13 +1440,15 @@ public static class DwgSceneReader
             var (ocsX, ocsY, ocsZ) = OcsAxes.Basis(new Vector3d(ig[7], ig[8], ig[9]), 0);
 
             double c = Math.Cos(rot), s = Math.Sin(rot);
-            // Local point p -> p - base -> scale -> rotate(rot) -> gridOffset -> OCS->WCS -> + insPt
+            // The array rotates with the block in OCS, but only the block geometry is scaled.
             var rx = new Vector3d(c * sx, s * sx, 0);
             var ry = new Vector3d(-s * sy, c * sy, 0);
             var rz = new Vector3d(0, 0, sz);
+            double offsetX = c * gridX - s * gridY;
+            double offsetY = s * gridX + c * gridY;
             var rTrans = new Vector3d(
-                gridX - (rx.X * basePoint.X + ry.X * basePoint.Y),
-                gridY - (rx.Y * basePoint.X + ry.Y * basePoint.Y),
+                offsetX - (rx.X * basePoint.X + ry.X * basePoint.Y),
+                offsetY - (rx.Y * basePoint.X + ry.Y * basePoint.Y),
                 -sz * basePoint.Z);
 
             Vector3d ToWcs(Vector3d v) => ocsX * v.X + ocsY * v.Y + ocsZ * v.Z;
