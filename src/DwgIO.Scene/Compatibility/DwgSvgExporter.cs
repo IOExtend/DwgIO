@@ -1075,6 +1075,8 @@ public static class DwgSvgExporter
         {
             if (path.Translation == default) continue;
             var (tx, ty) = path.Translation;
+            if (HasCollapsedWorldBounds(path))
+                return path.Translation;
 
             // Compare in the path's frame, with room for rounding of the serialized viewport
             // and translation. Adding the translation to the bounds here can erase the curve.
@@ -1094,6 +1096,24 @@ public static class DwgSvgExporter
         }
 
         return default;
+    }
+
+    private static bool HasCollapsedWorldBounds(SvgPath path)
+    {
+        // Some renderers round translated geometry again when painting. A local viewport
+        // keeps curves visible when their entire bounding box would round to a single point.
+        var (tx, ty) = path.Translation;
+        var first = path.BoundsPoints[0];
+        var rounded = ((float)(tx + first.X), (float)(ty + first.Y));
+        bool hasLocalExtent = false;
+        foreach (var point in path.BoundsPoints)
+        {
+            if (((float)(tx + point.X), (float)(ty + point.Y)) != rounded)
+                return false;
+            hasLocalExtent |= point != first;
+        }
+
+        return hasLocalExtent;
     }
 
     private static (double MinX, double MinY, double Width, double Height) ViewBox(
