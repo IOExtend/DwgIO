@@ -421,6 +421,42 @@ public class DwgSvgExporterTests
     }
 
     [Fact]
+    public void Write_ViewBoxContainsEllipticalArcAtLargeWorldOffset()
+    {
+        var ellipse = Entity(1, DwgEntityKind.Ellipse, "ELLIPSE",
+            [1e18, 0, 0, 32, 0, 0, 0.5, Math.Tau - 0.4, 0.4, 0, 0, 1]);
+        var svg = System.Xml.Linq.XDocument.Parse(WriteToString(CreateDocument(ellipse)));
+        var path = Assert.Single(svg.Descendants(XName("path")));
+        string[] tokens = path.Attribute("d")!.Value.Split(' ');
+
+        Assert.Equal("A", tokens[3]);
+        Assert.Equal(32 * Math.Cos(0.4), Parse(tokens[1]), 10);
+        Assert.Equal(32, Parse(tokens[4]), 10);
+        // The drawing offset is shared by the viewport and all of its content.
+        Assert.Equal("21.473952 -14.230693 18.526048 28.461387", (string?)svg.Root!.Attribute("viewBox"));
+        Assert.Equal("translate(-1E+18 0)", (string?)path.Parent!.Attribute("transform"));
+        Assert.Equal("translate(1E+18 -0)", (string?)path.Attribute("transform"));
+    }
+
+    [Fact]
+    public void Write_RebasedViewBoxAlsoContainsOtherGeometry()
+    {
+        double centerX = Math.BitIncrement(1e18);
+        var ellipse = Entity(1, DwgEntityKind.Ellipse, "ELLIPSE",
+            [centerX, 0, 0, 32, 0, 0, 0.5, Math.Tau - 0.4, 0.4, 0, 0, 1]);
+        var line = Entity(2, DwgEntityKind.Line, "LINE", [centerX, -25, 0, centerX, 25, 0]);
+        var svg = System.Xml.Linq.XDocument.Parse(WriteToString(CreateDocument(ellipse, line)));
+        var path = Assert.Single(svg.Descendants(XName("path")));
+        var svgLine = Assert.Single(svg.Descendants(XName("line")));
+
+        Assert.Equal("-8 -33 48 66", (string?)svg.Root!.Attribute("viewBox"));
+        Assert.Same(path.Parent, svgLine.Parent);
+        Assert.Equal("translate(-1.0000000000000001E+18 0)", (string?)svgLine.Parent!.Attribute("transform"));
+        Assert.Equal("1.0000000000000001E+18", (string?)svgLine.Attribute("x1"));
+        Assert.Equal("1.0000000000000001E+18", (string?)svgLine.Attribute("x2"));
+    }
+
+    [Fact]
     public void Write_EllipseKeepsDistinctLocalEndpointsAtLargeWorldOffset()
     {
         var entity = Entity(1, DwgEntityKind.Ellipse, "ELLIPSE",
