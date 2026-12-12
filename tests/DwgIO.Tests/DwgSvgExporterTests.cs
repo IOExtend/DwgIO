@@ -274,6 +274,43 @@ public class DwgSvgExporterTests
         Assert.Equal("-8 -8 16 16", (string?)svg.Root!.Attribute("viewBox"));
     }
 
+    [Theory]
+    [InlineData(0, 1e-8, "-8 -8 16 16")]
+    [InlineData(1e8, 1, "-6.039867 -8.397339 16.029875 16.197672")]
+    [InlineData(1e16, 1, "-6.039867 -8.397339 16.029875 16.197672")]
+    public void Write_FlatArcsWithRoundedCoincidentEndpointsRemainVisible(
+        double center, double scale, string viewBox)
+    {
+        var arc = Entity(1, DwgEntityKind.Arc, "ARC", [center, center, 0, 2, 0.1, 0.2]);
+        var svg = System.Xml.Linq.XDocument.Parse(WriteToString(CreateDocument(arc), new DwgSvgOptions { Scale = scale }));
+        var path = Assert.Single(svg.Descendants(XName("path")));
+        string[] tokens = path.Attribute("d")!.Value.Split(' ');
+        double radius = 2 * scale;
+        double tolerance = radius * 1e-12;
+
+        Assert.Equal("A", tokens[3]);
+        Assert.Equal(radius, Parse(tokens[4]));
+        Assert.Equal(radius, Parse(tokens[5]));
+        Assert.Equal(radius * Math.Cos(0.1), Parse(tokens[1]), tolerance);
+        Assert.Equal(-radius * Math.Sin(0.1), Parse(tokens[2]), tolerance);
+        Assert.Equal(radius * Math.Cos(0.2), Parse(tokens[^2]), tolerance);
+        Assert.Equal(-radius * Math.Sin(0.2), Parse(tokens[^1]), tolerance);
+        Assert.Null(path.Attribute("transform"));
+        Assert.Equal(viewBox, (string?)svg.Root!.Attribute("viewBox"));
+    }
+
+    [Fact]
+    public void Write_FlatArcRetainsEndpointsThatRoundToOppositeSignedZeros()
+    {
+        var arc = Entity(1, DwgEntityKind.Arc, "ARC", [0, -2, 0, 2, Math.PI / 2 - 1e-7, Math.PI / 2 + 1e-7]);
+        var svg = System.Xml.Linq.XDocument.Parse(WriteToString(CreateDocument(arc)));
+        var path = Assert.Single(svg.Descendants(XName("path")));
+        string[] tokens = path.Attribute("d")!.Value.Split(' ');
+
+        Assert.Equal("A", tokens[3]);
+        Assert.Equal(2e-7, Parse(tokens[1]), 1e-14);
+        Assert.Equal(-2e-7, Parse(tokens[^2]), 1e-14);
+    }
 
     [Fact]
     public void Write_FullTurnArcUsesACircle()
@@ -356,7 +393,8 @@ public class DwgSvgExporterTests
         };
         var svg = System.Xml.Linq.XDocument.Parse(WriteToString(CreateDocument(entity)));
         var path = Assert.Single(svg.Descendants(XName("path")));
-        Assert.Equal("matrix(1 0 0 1 -100000000 -100000000)", (string?)path.Attribute("transform"));
+        Assert.Null(path.Attribute("transform"));
+        Assert.Equal("-16 -8 16.159467 16", (string?)svg.Root!.Attribute("viewBox"));
         string[] tokens = path.Attribute("d")!.Value.Split(' ');
         Assert.Single(tokens, t => t == "A");
         Assert.Equal(-8 * Math.Cos(0.2), Parse(tokens[1]), 12);
@@ -463,7 +501,8 @@ public class DwgSvgExporterTests
             [100_000_000, 100_000_000, 0, 100, 0, 0, 0.5, Math.PI - 0.4, Math.PI + 0.4, 0, 1, 1e-10]);
         var svg = System.Xml.Linq.XDocument.Parse(WriteToString(CreateDocument(entity)));
         var path = Assert.Single(svg.Descendants(XName("path")));
-        Assert.Equal("matrix(1 0 0 1 100000000 -100000000)", (string?)path.Attribute("transform"));
+        Assert.Null(path.Attribute("transform"));
+        Assert.Equal("-108 -8 23.893901 16", (string?)svg.Root!.Attribute("viewBox"));
         string[] tokens = path.Attribute("d")!.Value.Split(' ');
 
         Assert.Single(tokens, t => t == "A");

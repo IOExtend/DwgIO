@@ -358,9 +358,12 @@ public static class DwgSvgExporter
                     if (IsUsable((Math.Abs(cx) + r) * scale, (Math.Abs(cy) + r) * scale, start, end) && r > 0)
                     {
                         var (arcStart, span) = ArcAngles.Normalize(start, end);
-                        shapes.Add(span == Math.Tau
-                            ? new SvgCircle(cx * scale, -cy * scale, r * scale, entity.EffectiveColorIndex, entity.EffectiveTrueColorRgb)
-                            : new SvgArc(cx * scale, -cy * scale, r * scale, arcStart, span, entity.EffectiveColorIndex, entity.EffectiveTrueColorRgb));
+                        if (span == Math.Tau)
+                            shapes.Add(new SvgCircle(cx * scale, -cy * scale, r * scale, entity.EffectiveColorIndex, entity.EffectiveTrueColorRgb));
+                        else if (TryBuildFlatArc(cx * scale, -cy * scale, r * scale, arcStart, span, entity, out var arc))
+                            shapes.Add(arc);
+                        else
+                            Skip(options.ReportDiagnostic, entity, "scaled arc has no usable radius");
                     }
                     else
                     {
@@ -779,6 +782,30 @@ public static class DwgSvgExporter
         }
     }
 
+    private static bool TryBuildFlatArc(double cx, double cy, double radius, double start, double span,
+        DwgEntity entity, out SvgShape shape)
+    {
+        shape = null!;
+        if (radius <= 0) return false;
+        var arc = new SvgArc(cx, cy, radius, start, span, entity.EffectiveColorIndex, entity.EffectiveTrueColorRgb);
+        var (x1, y1, x2, y2) = ArcEndpoints(arc);
+        // Compare the serialized numbers at the precision a renderer may use. This treats
+        // signed zeros as equal and catches short chords lost to single-precision rounding.
+        float svgRadius = ParseSvgFloat(Num(radius));
+        var svgStart = (X: ParseSvgFloat(Num(x1)), Y: ParseSvgFloat(Num(y1)));
+        var svgEnd = (X: ParseSvgFloat(Num(x2)), Y: ParseSvgFloat(Num(y2)));
+        if (svgRadius > 0 && svgStart != svgEnd && IsUsable(svgRadius, svgStart.X, svgStart.Y, svgEnd.X, svgEnd.Y))
+        {
+            shape = arc;
+            return true;
+        }
+
+        if (!TryBuildProjectedConic((cx, cy), (radius, 0), (0, -radius), start, span, entity, out var path))
+            return false;
+        shape = path;
+        return true;
+    }
+
     private static bool TryBuildProjectedCircular(double[] g, double scale, DwgPoint3D normal, DwgEntity entity, out SvgShape shape)
     {
         shape = null!;
@@ -1042,10 +1069,14 @@ public static class DwgSvgExporter
     private static (double X, double Y) ViewportOrigin(
         List<SvgShape> shapes, double minX, double minY, double width, double height)
     {
+        double svgMinX = ParseSvgFloat(Num(minX)), svgMinY = ParseSvgFloat(Num(minY));
+        double svgWidth = ParseSvgFloat(Num(width)), svgHeight = ParseSvgFloat(Num(height));
         foreach (var path in shapes.OfType<SvgPath>())
         {
             if (path.Translation == default) continue;
             var (tx, ty) = path.Translation;
+            if (HasCollapsedWorldBounds(path))
+                return path.Translation;
 
             // Compare in the path's frame, with room for rounding of the serialized viewport
             // and translation. Adding the translation to the bounds here can erase the curve.
@@ -1053,11 +1084,36 @@ public static class DwgSvgExporter
             double top = Math.BitIncrement(minY) - Math.BitDecrement(ty);
             double right = Math.BitDecrement(minX) - Math.BitIncrement(tx) + Math.BitDecrement(width);
             double bottom = Math.BitDecrement(minY) - Math.BitIncrement(ty) + Math.BitDecrement(height);
-            if (path.BoundsPoints.Any(p => p.X < left || p.Y < top || p.X > right || p.Y > bottom))
+            // A renderer can also store the viewport and matrix translation in single precision.
+            // The rounded viewport may lose its padding before the local path is drawn.
+            double svgLeft = svgMinX - ParseSvgFloat(tx.ToString("R", CultureInfo.InvariantCulture));
+            double svgTop = svgMinY - ParseSvgFloat(ty.ToString("R", CultureInfo.InvariantCulture));
+            double svgRight = svgLeft + svgWidth, svgBottom = svgTop + svgHeight;
+            if (path.BoundsPoints.Any(p =>
+                p.X < left || p.Y < top || p.X > right || p.Y > bottom ||
+                p.X < svgLeft || p.Y < svgTop || p.X > svgRight || p.Y > svgBottom))
                 return path.Translation;
         }
 
         return default;
+    }
+
+    private static bool HasCollapsedWorldBounds(SvgPath path)
+    {
+        // Some renderers round translated geometry again when painting. A local viewport
+        // keeps curves visible when their entire bounding box would round to a single point.
+        var (tx, ty) = path.Translation;
+        var first = path.BoundsPoints[0];
+        var rounded = ((float)(tx + first.X), (float)(ty + first.Y));
+        bool hasLocalExtent = false;
+        foreach (var point in path.BoundsPoints)
+        {
+            if (((float)(tx + point.X), (float)(ty + point.Y)) != rounded)
+                return false;
+            hasLocalExtent |= point != first;
+        }
+
+        return hasLocalExtent;
     }
 
     private static (double MinX, double MinY, double Width, double Height) ViewBox(
@@ -1158,6 +1214,8 @@ public static class DwgSvgExporter
         (byte r, byte g, byte b) = DwgAciPalette.RgbOf(resolved);
         return FormattableString.Invariant($"#{r:X2}{g:X2}{b:X2}");
     }
+
+    private static float ParseSvgFloat(string value) => float.Parse(value, CultureInfo.InvariantCulture);
 
     private static string Num(double value)
     {
