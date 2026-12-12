@@ -83,10 +83,6 @@ public static class DwgSvgExporter
         writer.WriteAttributeString("stroke", "#000000");
         writer.WriteAttributeString("stroke-width", Num(options.StrokeWidth));
         writer.WriteAttributeString("stroke-linecap", "round");
-        if (origin != default)
-        {
-            writer.WriteAttributeString("transform", FormattableString.Invariant($"translate({-origin.X:R} {-origin.Y:R})"));
-        }
 
         int gradientId = 0;
         foreach (var shape in shapes)
@@ -96,22 +92,23 @@ public static class DwgSvgExporter
             {
                 case SvgLine line:
                     writer.WriteStartElement("line");
-                    writer.WriteAttributeString("x1", Num(line.X1));
-                    writer.WriteAttributeString("y1", Num(line.Y1));
-                    writer.WriteAttributeString("x2", Num(line.X2));
-                    writer.WriteAttributeString("y2", Num(line.Y2));
+                    writer.WriteAttributeString("x1", Num(line.X1 - origin.X));
+                    writer.WriteAttributeString("y1", Num(line.Y1 - origin.Y));
+                    writer.WriteAttributeString("x2", Num(line.X2 - origin.X));
+                    writer.WriteAttributeString("y2", Num(line.Y2 - origin.Y));
                     writer.WriteAttributeString("stroke", stroke);
                     writer.WriteEndElement();
                     break;
                 case SvgCircle circle:
                     writer.WriteStartElement("circle");
-                    writer.WriteAttributeString("cx", Num(circle.Cx));
-                    writer.WriteAttributeString("cy", Num(circle.Cy));
+                    writer.WriteAttributeString("cx", Num(circle.Cx - origin.X));
+                    writer.WriteAttributeString("cy", Num(circle.Cy - origin.Y));
                     writer.WriteAttributeString("r", Num(circle.Radius));
                     writer.WriteAttributeString("stroke", stroke);
                     writer.WriteEndElement();
                     break;
-                case SvgArc arc:
+                case SvgArc worldArc:
+                    var arc = InViewport(worldArc, origin);
                     (double x1, double y1, double x2, double y2) = ArcEndpoints(arc);
                     writer.WriteStartElement("path");
                     writer.WriteAttributeString(
@@ -131,10 +128,12 @@ public static class DwgSvgExporter
                     }
                     writer.WriteStartElement("path");
                     writer.WriteAttributeString("d", path.Data);
-                    if (path.Translation != default)
+                    double tx = path.Translation.X - origin.X, ty = path.Translation.Y - origin.Y;
+                    if (tx != 0 || ty != 0)
                     {
-                        (double x, double y) = path.Translation;
-                        writer.WriteAttributeString("transform", FormattableString.Invariant($"translate({x:R} {y:R})"));
+                        // Compose the offsets here to avoid cancellation in the renderer.
+                        // A matrix avoids the limits some browsers apply to translate() lengths.
+                        writer.WriteAttributeString("transform", FormattableString.Invariant($"matrix(1 0 0 1 {tx:R} {ty:R})"));
                     }
 
                     if (path.Fill)
@@ -151,8 +150,8 @@ public static class DwgSvgExporter
                     break;
                 case SvgPoint point:
                     writer.WriteStartElement("circle");
-                    writer.WriteAttributeString("cx", Num(point.X));
-                    writer.WriteAttributeString("cy", Num(point.Y));
+                    writer.WriteAttributeString("cx", Num(point.X - origin.X));
+                    writer.WriteAttributeString("cy", Num(point.Y - origin.Y));
                     writer.WriteAttributeString("r", Num(markerRadius));
                     writer.WriteAttributeString("fill", stroke);
                     writer.WriteAttributeString("stroke", "none");
@@ -160,9 +159,10 @@ public static class DwgSvgExporter
                     break;
                 case SvgText label:
                     writer.WriteStartElement("text");
-                    string textX = Num(label.Projection is null ? label.X : 0);
+                    double labelX = label.X - origin.X, labelY = label.Y - origin.Y;
+                    string textX = Num(label.Projection is null ? labelX : 0);
                     writer.WriteAttributeString("x", textX);
-                    writer.WriteAttributeString("y", Num(label.Projection is null ? label.Y : 0));
+                    writer.WriteAttributeString("y", Num(label.Projection is null ? labelY : 0));
                     writer.WriteAttributeString("font-size", Num(label.Height));
                     writer.WriteAttributeString("font-family", "sans-serif");
                     writer.WriteAttributeString("text-anchor", label.Column switch { 1 => "middle", 2 => "end", _ => "start" });
@@ -178,12 +178,12 @@ public static class DwgSvgExporter
                     if (label.Projection is { } projection)
                     {
                         // Apply the plane axes at the local origin so rounding them cannot shift the anchor.
-                        writer.WriteAttributeString("transform", FormattableString.Invariant($"matrix({Num(projection.A)} {Num(projection.B)} {Num(projection.C)} {Num(projection.D)} {Num(label.X)} {Num(label.Y)})"));
+                        writer.WriteAttributeString("transform", FormattableString.Invariant($"matrix({Num(projection.A)} {Num(projection.B)} {Num(projection.C)} {Num(projection.D)} {Num(labelX)} {Num(labelY)})"));
                     }
                     else if (Math.Abs(label.RotationRad) > 1e-6)
                     {
                         double deg = -label.RotationRad * 180.0 / Math.PI;
-                        writer.WriteAttributeString("transform", FormattableString.Invariant($"rotate({Num(deg)} {Num(label.X)} {Num(label.Y)})"));
+                        writer.WriteAttributeString("transform", FormattableString.Invariant($"rotate({Num(deg)} {Num(labelX)} {Num(labelY)})"));
                     }
 
                     string[] lines = label.Text.Split('\n');
@@ -1034,6 +1034,9 @@ public static class DwgSvgExporter
             arc.Cy - arc.Radius * Math.Sin(arc.Start + arc.Span)
         );
 
+    private static SvgArc InViewport(SvgArc arc, (double X, double Y) origin) =>
+        origin == default ? arc : arc with { Cx = arc.Cx - origin.X, Cy = arc.Cy - origin.Y };
+
     private static double Margin(double width, double height) => Math.Max(0.02 * Math.Max(width, height), 8.0);
 
     private static (double X, double Y) ViewportOrigin(
@@ -1076,11 +1079,7 @@ public static class DwgSvgExporter
                     Expand(cx + circle.Radius, cy + circle.Radius);
                     break;
                 case SvgArc worldArc:
-                    var arc = origin == default ? worldArc : worldArc with
-                    {
-                        Cx = worldArc.Cx - origin.X,
-                        Cy = worldArc.Cy - origin.Y,
-                    };
+                    var arc = InViewport(worldArc, origin);
                     (double x1, double y1, double x2, double y2) = ArcEndpoints(arc);
                     Expand(x1, y1);
                     Expand(x2, y2);

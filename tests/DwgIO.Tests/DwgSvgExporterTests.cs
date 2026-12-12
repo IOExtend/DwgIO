@@ -167,8 +167,8 @@ public class DwgSvgExporterTests
     }
 
     [Theory]
-    [InlineData(1e8, 0, 0, "translate(0 -100000000)", "-20 -100000020 1040 40")]
-    [InlineData(0, -1e8, -1e8 / 1.5e-11, "translate(100000000 -100000000)", "99999980 -100000020 1040 40")]
+    [InlineData(1e8, 0, 0, "matrix(1 0 0 1 0 -100000000)", "-20 -100000020 1040 40")]
+    [InlineData(0, -1e8, -1e8 / 1.5e-11, "matrix(1 0 0 1 100000000 -100000000)", "99999980 -100000020 1040 40")]
     public void Write_NearlyEdgeOnBulgeKeepsArcInsideViewBoxAtLargeOffset(
         double elevation, double x, double y, string translation, string viewBox)
     {
@@ -335,7 +335,7 @@ public class DwgSvgExporterTests
         };
         var svg = System.Xml.Linq.XDocument.Parse(WriteToString(CreateDocument(entity)));
         var path = Assert.Single(svg.Descendants(XName("path")));
-        Assert.Equal("translate(-2 -0.5999999999999996)", (string?)path.Attribute("transform"));
+        Assert.Equal("matrix(1 0 0 1 -2 -0.5999999999999996)", (string?)path.Attribute("transform"));
         string[] tokens = path.Attribute("d")!.Value.Split(' ');
         Assert.Equal(4, tokens.Count(t => t == "A"));
         Assert.Equal(-4, Parse(tokens[1]), 9);
@@ -356,7 +356,7 @@ public class DwgSvgExporterTests
         };
         var svg = System.Xml.Linq.XDocument.Parse(WriteToString(CreateDocument(entity)));
         var path = Assert.Single(svg.Descendants(XName("path")));
-        Assert.Equal("translate(-100000000 -100000000)", (string?)path.Attribute("transform"));
+        Assert.Equal("matrix(1 0 0 1 -100000000 -100000000)", (string?)path.Attribute("transform"));
         string[] tokens = path.Attribute("d")!.Value.Split(' ');
         Assert.Single(tokens, t => t == "A");
         Assert.Equal(-8 * Math.Cos(0.2), Parse(tokens[1]), 12);
@@ -434,8 +434,8 @@ public class DwgSvgExporterTests
         Assert.Equal(32, Parse(tokens[4]), 10);
         // The drawing offset is shared by the viewport and all of its content.
         Assert.Equal("21.473952 -14.230693 18.526048 28.461387", (string?)svg.Root!.Attribute("viewBox"));
-        Assert.Equal("translate(-1E+18 0)", (string?)path.Parent!.Attribute("transform"));
-        Assert.Equal("translate(1E+18 -0)", (string?)path.Attribute("transform"));
+        Assert.Null(path.Parent!.Attribute("transform"));
+        Assert.Null(path.Attribute("transform"));
     }
 
     [Fact]
@@ -451,9 +451,9 @@ public class DwgSvgExporterTests
 
         Assert.Equal("-8 -33 48 66", (string?)svg.Root!.Attribute("viewBox"));
         Assert.Same(path.Parent, svgLine.Parent);
-        Assert.Equal("translate(-1.0000000000000001E+18 0)", (string?)svgLine.Parent!.Attribute("transform"));
-        Assert.Equal("1.0000000000000001E+18", (string?)svgLine.Attribute("x1"));
-        Assert.Equal("1.0000000000000001E+18", (string?)svgLine.Attribute("x2"));
+        Assert.Null(path.Attribute("transform"));
+        Assert.Equal("0", (string?)svgLine.Attribute("x1"));
+        Assert.Equal("0", (string?)svgLine.Attribute("x2"));
     }
 
     [Fact]
@@ -463,7 +463,7 @@ public class DwgSvgExporterTests
             [100_000_000, 100_000_000, 0, 100, 0, 0, 0.5, Math.PI - 0.4, Math.PI + 0.4, 0, 1, 1e-10]);
         var svg = System.Xml.Linq.XDocument.Parse(WriteToString(CreateDocument(entity)));
         var path = Assert.Single(svg.Descendants(XName("path")));
-        Assert.Equal("translate(100000000 -100000000)", (string?)path.Attribute("transform"));
+        Assert.Equal("matrix(1 0 0 1 100000000 -100000000)", (string?)path.Attribute("transform"));
         string[] tokens = path.Attribute("d")!.Value.Split(' ');
 
         Assert.Single(tokens, t => t == "A");
