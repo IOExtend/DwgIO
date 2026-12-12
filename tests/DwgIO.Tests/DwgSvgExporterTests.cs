@@ -177,6 +177,40 @@ public class DwgSvgExporterTests
         Assert.Equal(-lineY, Parse((string)control.Attribute("y2")!));
     }
 
+    [Fact]
+    public void Write_TiltedCircleKeepsItsProjectedCenterAndRadii()
+    {
+        var entity = new DwgEntity
+        {
+            Handle = 1, TypeCode = 0x12, TypeName = "CIRCLE", Kind = DwgEntityKind.Circle,
+            Geometry = [2, 3, 5, 4], CircularExtrusion = new(0, 0.6, 0.8),
+        };
+        string[] tokens = Between(WriteToString(CreateDocument(entity)), "<path d=\"", "\"").Split(' ');
+        Assert.Equal(4, tokens.Count(t => t == "A"));
+        Assert.Equal(-6, Parse(tokens[1]), 9);
+        Assert.Equal(-0.6, Parse(tokens[2]), 9);
+        Assert.Equal(4, Parse(tokens[4]), 9);
+        Assert.Equal(3.2, Parse(tokens[5]), 9);
+        Assert.Equal("Z", tokens[^1]);
+    }
+
+    [Fact]
+    public void Write_TiltedArcPreservesVisibleTurnWithCoincidentProjectedEndpoints()
+    {
+        var entity = new DwgEntity
+        {
+            Handle = 1, TypeCode = 0x11, TypeName = "ARC", Kind = DwgEntityKind.Arc,
+            Geometry = [100_000_000, 0, 100_000_000, 8, -0.2, 0.2],
+            CircularExtrusion = new(0, 1, 1e-9),
+        };
+        string[] tokens = Between(WriteToString(CreateDocument(entity)), "<path d=\"", "\"").Split(' ');
+        Assert.DoesNotContain("A", tokens);
+        Assert.Equal(2, tokens.Count(t => t == "L"));
+        Assert.Equal(-100_000_008, Parse(tokens[4]), 7);
+        Assert.Equal(tokens[1], tokens[^2]);
+        Assert.Equal(tokens[2], tokens[^1]);
+    }
+
     [Theory]
     [InlineData(1, "0")]
     [InlineData(-1, "1")]
