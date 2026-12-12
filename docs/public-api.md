@@ -130,8 +130,9 @@ For ARC and CIRCLE, `DwgEntity.CircularExtrusion` exposes the stored non-default
 in object coordinates. The scene and SVG exporters apply the normal when placing the curve and report
 invalid normals that prevent geometry from being exported.
 
-SVG represents projected ELLIPSE geometry with elliptical arcs. Edge-on spans and spans with
-coincident projected endpoints use line segments through their interior extrema.
+SVG writes projected ARC, CIRCLE and ELLIPSE paths around a local centre, then applies the world
+offset as a translation. This preserves narrow arcs far from the drawing origin. Edge-on spans and
+spans with coincident local endpoints use line segments through their interior extrema.
 
 For SOLID and TRACE, `DwgEntity.SolidExtrusion` exposes the stored non-default normal. The geometry
 payload keeps the corners in object coordinates, and JSON includes `solidExtrusion` when the normal is finite.
