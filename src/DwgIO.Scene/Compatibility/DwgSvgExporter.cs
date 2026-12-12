@@ -677,33 +677,26 @@ public static class DwgSvgExporter
         if (OcsProjection.Create(normal, g[2], scale) is not { } projection)
             return false;
 
+        var center = projection.Project(new DwgPoint2D(g[0], g[1]));
+        double radius = g[3] * scale;
         if (g.Length == 4 && normal is { X: 0, Y: 0 })
         {
-            var (cx, cy) = projection.Project(new DwgPoint2D(g[0], g[1]));
-            double radius = g[3] * scale;
-            if (!IsUsable(Math.Abs(cx) + radius, Math.Abs(cy) + radius))
+            if (!IsUsable(Math.Abs(center.X) + radius, Math.Abs(center.Y) + radius))
                 return false;
 
-            shape = new SvgCircle(cx, cy, radius, entity.EffectiveColorIndex, entity.EffectiveTrueColorRgb);
+            shape = new SvgCircle(center.X, center.Y, radius, entity.EffectiveColorIndex, entity.EffectiveTrueColorRgb);
             return true;
         }
 
+        // Project the radius vectors independently of the center to preserve small
+        // curves at large world coordinates.
+        var cosineAxis = (projection.X.X * radius, -projection.X.Y * radius);
+        var sineAxis = (projection.Y.X * radius, -projection.Y.Y * radius);
         var (start, span) = g.Length == 6 ? ArcAngles.Normalize(g[4], g[5]) : (0.0, Math.Tau);
-        bool closed = span >= Math.Tau - 1e-9;
-        int steps = Math.Clamp((int)Math.Ceiling(span / (5.0 * Math.PI / 180.0)), 16, 256);
-        var points = new List<(double X, double Y)>(steps + 1);
-        var sb = new System.Text.StringBuilder();
-        for (int i = 0; i <= steps; i++)
-        {
-            double angle = start + span * i / steps;
-            var point = projection.Project(new DwgPoint2D(g[0] + g[3] * Math.Cos(angle), g[1] + g[3] * Math.Sin(angle)));
-            if (!IsUsable(point.X, point.Y)) return false;
-            points.Add(point);
-            sb.Append(FormattableString.Invariant($"{(i == 0 ? 'M' : 'L')} {Num(point.X)} {Num(point.Y)} "));
-        }
+        if (!TryBuildProjectedConic(center, cosineAxis, sineAxis, start, span, entity, out var path))
+            return false;
 
-        if (closed) sb.Append('Z');
-        shape = new SvgPath(sb.ToString().TrimEnd(), points, Fill: false, entity.EffectiveColorIndex, entity.EffectiveTrueColorRgb);
+        shape = path;
         return true;
     }
 
@@ -715,16 +708,25 @@ public static class DwgSvgExporter
             return false;
         }
 
-        double cx = g[0] * scale, cy = -g[1] * scale;
-        double ux = g[3] * scale, uy = -g[4] * scale;
-        double vx = minor.X * scale, vy = -minor.Y * scale;
+        var (start, span) = ArcAngles.Normalize(g[7], g[8]);
+        return TryBuildProjectedConic((g[0] * scale, -g[1] * scale),
+            (g[3] * scale, -g[4] * scale), (minor.X * scale, -minor.Y * scale),
+            start, span, entity, out path);
+    }
+
+    private static bool TryBuildProjectedConic(
+        (double X, double Y) center, (double X, double Y) cosineAxis, (double X, double Y) sineAxis,
+        double start, double span, DwgEntity entity, out SvgPath path)
+    {
+        var (cx, cy) = center;
+        var (ux, uy) = cosineAxis;
+        var (vx, vy) = sineAxis;
         if (!IsUsable(cx, cy, ux, uy, vx, vy))
         {
             path = null!;
             return false;
         }
 
-        var (start, span) = ArcAngles.Normalize(g[7], g[8]);
         bool closed = span >= Math.Tau - 1e-9;
         if (closed) span = Math.Tau;
 
