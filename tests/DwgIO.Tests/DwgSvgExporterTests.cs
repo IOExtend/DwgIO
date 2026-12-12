@@ -333,17 +333,20 @@ public class DwgSvgExporterTests
             Handle = 1, TypeCode = 0x12, TypeName = "CIRCLE", Kind = DwgEntityKind.Circle,
             Geometry = [2, 3, 5, 4], CircularExtrusion = new(0, 0.6, 0.8),
         };
-        string[] tokens = Between(WriteToString(CreateDocument(entity)), "<path d=\"", "\"").Split(' ');
+        var svg = System.Xml.Linq.XDocument.Parse(WriteToString(CreateDocument(entity)));
+        var path = Assert.Single(svg.Descendants(XName("path")));
+        Assert.Equal("translate(-2 -0.5999999999999996)", (string?)path.Attribute("transform"));
+        string[] tokens = path.Attribute("d")!.Value.Split(' ');
         Assert.Equal(4, tokens.Count(t => t == "A"));
-        Assert.Equal(-6, Parse(tokens[1]), 9);
-        Assert.Equal(-0.6, Parse(tokens[2]), 9);
+        Assert.Equal(-4, Parse(tokens[1]), 9);
+        Assert.Equal(0, Parse(tokens[2]), 9);
         Assert.Equal(4, Parse(tokens[4]), 9);
         Assert.Equal(3.2, Parse(tokens[5]), 9);
         Assert.Equal("Z", tokens[^1]);
     }
 
     [Fact]
-    public void Write_TiltedArcPreservesVisibleTurnWithCoincidentProjectedEndpoints()
+    public void Write_TiltedArcKeepsDistinctLocalEndpointsAtLargeWorldOffset()
     {
         var entity = new DwgEntity
         {
@@ -351,12 +354,15 @@ public class DwgSvgExporterTests
             Geometry = [100_000_000, 0, 100_000_000, 8, -0.2, 0.2],
             CircularExtrusion = new(0, 1, 1e-9),
         };
-        string[] tokens = Between(WriteToString(CreateDocument(entity)), "<path d=\"", "\"").Split(' ');
-        Assert.DoesNotContain("A", tokens);
-        Assert.Equal(2, tokens.Count(t => t == "L"));
-        Assert.Equal(-100_000_008, Parse(tokens[4]), 7);
-        Assert.Equal(tokens[1], tokens[^2]);
-        Assert.Equal(tokens[2], tokens[^1]);
+        var svg = System.Xml.Linq.XDocument.Parse(WriteToString(CreateDocument(entity)));
+        var path = Assert.Single(svg.Descendants(XName("path")));
+        Assert.Equal("translate(-100000000 -100000000)", (string?)path.Attribute("transform"));
+        string[] tokens = path.Attribute("d")!.Value.Split(' ');
+        Assert.Single(tokens, t => t == "A");
+        Assert.Equal(-8 * Math.Cos(0.2), Parse(tokens[1]), 12);
+        Assert.Equal(8e-9 * -Math.Sin(0.2), Parse(tokens[2]), 15);
+        Assert.Equal(8e-9 * Math.Sin(0.2), Parse(tokens[^1]), 15);
+        Assert.Equal(8e-9, Parse(tokens[5]), 15);
     }
 
     [Theory]
@@ -415,20 +421,20 @@ public class DwgSvgExporterTests
     }
 
     [Fact]
-    public void Write_EllipseWithCoincidentProjectedEndsKeepsTheInteriorTurningPoint()
+    public void Write_EllipseKeepsDistinctLocalEndpointsAtLargeWorldOffset()
     {
         var entity = Entity(1, DwgEntityKind.Ellipse, "ELLIPSE",
             [100_000_000, 100_000_000, 0, 100, 0, 0, 0.5, Math.PI - 0.4, Math.PI + 0.4, 0, 1, 1e-10]);
-        string[] tokens = Between(WriteToString(CreateDocument(entity)), "<path d=\"", "\"").Split(' ');
+        var svg = System.Xml.Linq.XDocument.Parse(WriteToString(CreateDocument(entity)));
+        var path = Assert.Single(svg.Descendants(XName("path")));
+        Assert.Equal("translate(100000000 -100000000)", (string?)path.Attribute("transform"));
+        string[] tokens = path.Attribute("d")!.Value.Split(' ');
 
-        Assert.DoesNotContain("A", tokens);
-        Assert.Equal(9, tokens.Length);
-        Assert.Equal("L", tokens[3]);
-        Assert.Equal(99_999_900, Parse(tokens[4]));
-        Assert.Equal(-100_000_000, Parse(tokens[5]));
-        Assert.Equal("L", tokens[6]);
-        Assert.Equal(tokens[1], tokens[7]);
-        Assert.Equal(tokens[2], tokens[8]);
+        Assert.Single(tokens, t => t == "A");
+        Assert.Equal(-100 * Math.Cos(0.4), Parse(tokens[1]), 11);
+        Assert.Equal(-5e-9 * Math.Sin(0.4), Parse(tokens[2]), 15);
+        Assert.Equal(5e-9 * Math.Sin(0.4), Parse(tokens[^1]), 15);
+        Assert.Equal(5e-9, Parse(tokens[5]), 15);
     }
 
     [Fact]
