@@ -343,7 +343,10 @@ public class DwgSvgExporterTests
     {
         var face = new DwgEntity
         {
-            Handle = 0x2A, TypeCode = 0x1C, TypeName = "3DFACE", Kind = DwgEntityKind.Face3d,
+            Handle = 0x2A,
+            TypeCode = 0x1C,
+            TypeName = "3DFACE",
+            Kind = DwgEntityKind.Face3d,
             Geometry = [0, 0, 0, 10, 0, 0, 10, 1000, 0, 0, 1000, 0],
             FaceInvisibleEdges = 14,
         };
