@@ -625,8 +625,17 @@ public class ClassesAndEntitiesTests : IDisposable
         {
             var path = Assert.Single(svgDocument.Descendants("{http://www.w3.org/2000/svg}path"));
             string data = (string)path.Attribute("d")!;
-            Assert.StartsWith("M -6 -0.6", data, StringComparison.Ordinal);
-            Assert.EndsWith("L -2 2.6", data, StringComparison.Ordinal);
+            var tokens = data.Split(' ');
+            static double Coordinate(string value) => double.Parse(value, System.Globalization.CultureInfo.InvariantCulture);
+            Assert.Equal("M", tokens[0]);
+            Assert.Equal(-6, Coordinate(tokens[1]), 9);
+            Assert.Equal(-0.6, Coordinate(tokens[2]), 9);
+            Assert.Equal("A", tokens[3]);
+            Assert.Equal(4, Coordinate(tokens[4]), 9);
+            Assert.Equal(3.2, Coordinate(tokens[5]), 9);
+            Assert.Equal("0", tokens[8]); // Sweep flag includes the SVG Y flip.
+            Assert.Equal(-2, Coordinate(tokens[^2]), 9);
+            Assert.Equal(2.6, Coordinate(tokens[^1]), 9);
         }
         else
         {
