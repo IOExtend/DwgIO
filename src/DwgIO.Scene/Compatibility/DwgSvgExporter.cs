@@ -828,10 +828,24 @@ public static class DwgSvgExporter
         double start, double span, DwgEntity entity, out SvgPath path)
     {
         path = null!;
+        if (!IsUsable(center.X, center.Y)) return false;
         var data = new System.Text.StringBuilder();
         var bounds = new List<(double X, double Y)>(6);
-        if (!TryAppendProjectedConic(data, bounds, center, cosineAxis, sineAxis, start, span)) return false;
-        path = new SvgPath(data.ToString(), bounds, Fill: false, entity.EffectiveColorIndex, entity.EffectiveTrueColorRgb);
+        // Let the SVG renderer reconstruct the curve before adding the world offset.
+        // Otherwise a thin ellipse can acquire coincident endpoints after that addition.
+        if (!TryAppendProjectedConic(data, bounds, (0, 0), cosineAxis, sineAxis, start, span)) return false;
+        for (int i = 0; i < bounds.Count; i++)
+        {
+            var (x, y) = bounds[i];
+            x += center.X;
+            y += center.Y;
+            if (!IsUsable(x, y)) return false;
+            bounds[i] = (x, y);
+        }
+        path = new SvgPath(data.ToString(), bounds, Fill: false, entity.EffectiveColorIndex, entity.EffectiveTrueColorRgb)
+        {
+            Translation = center,
+        };
         return true;
     }
 
