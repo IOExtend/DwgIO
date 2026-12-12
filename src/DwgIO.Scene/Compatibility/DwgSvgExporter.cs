@@ -586,17 +586,34 @@ public static class DwgSvgExporter
             return TryBuildProjectedPolyline(g, count, scale, normal, entity, out path);
         }
 
+        const double minimumBulge = 1e-12;
         bool closed = g[0] != 0.0;
+        int segments = closed ? count : count - 1;
+
+        // SVG derives an arc's centre from the serialized chord and radius. Keep their full
+        // precision, including a start vertex written by an earlier move or line command.
+        bool hasBulges = false;
+        for (int i = 0; i < segments; i++)
+        {
+            if (Math.Abs(g[4 + i * 3]) >= minimumBulge)
+            {
+                hasBulges = true;
+                break;
+            }
+        }
+
+        string PathNumber(double value) =>
+            hasBulges && value != 0.0 ? value.ToString("R", CultureInfo.InvariantCulture) : Num(value);
+
         var sb = new System.Text.StringBuilder();
         var bounds = new List<(double X, double Y)>(count);
         double x0 = g[2] * scale;
         double y0 = -g[3] * scale;
         path = null!;
         if (!IsUsable(x0, y0)) return false;
-        sb.Append(FormattableString.Invariant($"M {Num(x0)} {Num(y0)}"));
+        sb.Append(FormattableString.Invariant($"M {PathNumber(x0)} {PathNumber(y0)}"));
         bounds.Add((x0, y0));
 
-        int segments = closed ? count : count - 1;
         for (int i = 0; i < segments; i++)
         {
             int next = (i + 1) % count;
@@ -608,9 +625,9 @@ public static class DwgSvgExporter
             if (!IsUsable(x2, y2)) return false;
             bounds.Add((x2, y2));
 
-            if (Math.Abs(bulge) < 1e-12 || (x1 == x2 && y1 == y2))
+            if (Math.Abs(bulge) < minimumBulge || (x1 == x2 && y1 == y2))
             {
-                sb.Append(FormattableString.Invariant($" L {Num(x2)} {Num(y2)}"));
+                sb.Append(FormattableString.Invariant($" L {PathNumber(x2)} {PathNumber(y2)}"));
             }
             else
             {
@@ -626,7 +643,8 @@ public static class DwgSvgExporter
                 int largeArc = absBulge > 1.0 ? 1 : 0;
                 // In SVG y-down space, positive world bulge (CCW) sweeps with flag 0, negative with flag 1.
                 int sweep = bulge > 0 ? 0 : 1;
-                sb.Append(FormattableString.Invariant($" A {Num(r)} {Num(r)} 0 {largeArc} {sweep} {Num(x2)} {Num(y2)}"));
+                string radius = PathNumber(r);
+                sb.Append(FormattableString.Invariant($" A {radius} {radius} 0 {largeArc} {sweep} {PathNumber(x2)} {PathNumber(y2)}"));
 
                 // The vertex list alone does not enclose the curved path. Add only the
                 // cardinal points inside this signed sweep, not the whole circle.
