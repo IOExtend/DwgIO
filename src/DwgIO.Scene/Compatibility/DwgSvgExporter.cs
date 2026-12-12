@@ -591,6 +591,8 @@ public static class DwgSvgExporter
         var bounds = new List<(double X, double Y)>(count);
         double x0 = g[2] * scale;
         double y0 = -g[3] * scale;
+        path = null!;
+        if (!IsUsable(x0, y0)) return false;
         sb.Append(FormattableString.Invariant($"M {Num(x0)} {Num(y0)}"));
         bounds.Add((x0, y0));
 
@@ -603,20 +605,48 @@ public static class DwgSvgExporter
             double bulge = g[2 + i * 3 + 2];
             double x2 = g[2 + next * 3] * scale;
             double y2 = -g[2 + next * 3 + 1] * scale;
+            if (!IsUsable(x2, y2)) return false;
             bounds.Add((x2, y2));
 
-            if (Math.Abs(bulge) < 1e-12)
+            if (Math.Abs(bulge) < 1e-12 || (x1 == x2 && y1 == y2))
             {
                 sb.Append(FormattableString.Invariant($" L {Num(x2)} {Num(y2)}"));
             }
             else
             {
-                double chord = double.Hypot(x2 - x1, y2 - y1);
-                double r = chord * (1.0 + bulge * bulge) / (4.0 * Math.Abs(bulge));
-                int largeArc = Math.Abs(bulge) > 1.0 ? 1 : 0;
+                double dx = x2 - x1, dy = y2 - y1;
+                double chord = double.Hypot(dx, dy);
+                double absBulge = Math.Abs(bulge);
+                double r = (chord / 4) * (absBulge + 1 / absBulge);
+                double h = (chord / 4) * (bulge - 1 / bulge);
+                double cx = x1 * 0.5 + x2 * 0.5 - h * (dy / chord);
+                double cy = y1 * 0.5 + y2 * 0.5 + h * (dx / chord);
+                if (!IsUsable(r, cx, cy)) return false;
+
+                int largeArc = absBulge > 1.0 ? 1 : 0;
                 // In SVG y-down space, positive world bulge (CCW) sweeps with flag 0, negative with flag 1.
                 int sweep = bulge > 0 ? 0 : 1;
                 sb.Append(FormattableString.Invariant($" A {Num(r)} {Num(r)} 0 {largeArc} {sweep} {Num(x2)} {Num(y2)}"));
+
+                // The vertex list alone does not enclose the curved path. Add only the
+                // cardinal points inside this signed sweep, not the whole circle.
+                double start = Math.Atan2(y1 - cy, x1 - cx);
+                double span = 4 * Math.Atan(absBulge);
+                for (int k = 0; k < 4; k++)
+                {
+                    double angle = k * Math.PI / 2;
+                    double offset = ArcAngles.PositiveAngle(sweep == 0 ? start - angle : angle - start);
+                    if (offset > span) continue;
+                    var (x, y) = k switch
+                    {
+                        0 => (cx + r, cy),
+                        1 => (cx, cy + r),
+                        2 => (cx - r, cy),
+                        _ => (cx, cy - r),
+                    };
+                    if (!IsUsable(x, y)) return false;
+                    bounds.Add((x, y));
+                }
             }
         }
 
