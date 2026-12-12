@@ -632,14 +632,15 @@ public class ClassesAndEntitiesTests : IDisposable
             var tokens = data.Split(' ');
             static double Coordinate(string value) => double.Parse(value, System.Globalization.CultureInfo.InvariantCulture);
             Assert.Equal("M", tokens[0]);
-            Assert.Equal(-6, Coordinate(tokens[1]), 9);
-            Assert.Equal(-0.6, Coordinate(tokens[2]), 9);
+            Assert.Equal("translate(-2 -0.5999999999999996)", (string?)path.Attribute("transform"));
+            Assert.Equal(-4, Coordinate(tokens[1]), 9);
+            Assert.Equal(0, Coordinate(tokens[2]), 9);
             Assert.Equal("A", tokens[3]);
             Assert.Equal(4, Coordinate(tokens[4]), 9);
             Assert.Equal(3.2, Coordinate(tokens[5]), 9);
             Assert.Equal("0", tokens[8]); // Sweep flag includes the SVG Y flip.
-            Assert.Equal(-2, Coordinate(tokens[^2]), 9);
-            Assert.Equal(2.6, Coordinate(tokens[^1]), 9);
+            Assert.Equal(0, Coordinate(tokens[^2]), 9);
+            Assert.Equal(3.2, Coordinate(tokens[^1]), 9);
         }
         else
         {
