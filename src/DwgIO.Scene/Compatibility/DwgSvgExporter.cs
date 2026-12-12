@@ -789,9 +789,12 @@ public static class DwgSvgExporter
         if (radius <= 0) return false;
         var arc = new SvgArc(cx, cy, radius, start, span, entity.EffectiveColorIndex, entity.EffectiveTrueColorRgb);
         var (x1, y1, x2, y2) = ArcEndpoints(arc);
-        // The legacy six-decimal path can become an SVG no-op at small scales or at a large offset.
-        // Keep its existing representation unless its radius or both endpoint components collapse.
-        if (Num(radius) != "0" && (Num(x1) != Num(x2) || Num(y1) != Num(y2)))
+        // Compare the serialized numbers at the precision a renderer may use. This treats
+        // signed zeros as equal and catches short chords lost to single-precision rounding.
+        float svgRadius = ParseSvgFloat(Num(radius));
+        var svgStart = (X: ParseSvgFloat(Num(x1)), Y: ParseSvgFloat(Num(y1)));
+        var svgEnd = (X: ParseSvgFloat(Num(x2)), Y: ParseSvgFloat(Num(y2)));
+        if (svgRadius > 0 && svgStart != svgEnd && IsUsable(svgRadius, svgStart.X, svgStart.Y, svgEnd.X, svgEnd.Y))
         {
             shape = arc;
             return true;
@@ -1066,6 +1069,8 @@ public static class DwgSvgExporter
     private static (double X, double Y) ViewportOrigin(
         List<SvgShape> shapes, double minX, double minY, double width, double height)
     {
+        double svgMinX = ParseSvgFloat(Num(minX)), svgMinY = ParseSvgFloat(Num(minY));
+        double svgWidth = ParseSvgFloat(Num(width)), svgHeight = ParseSvgFloat(Num(height));
         foreach (var path in shapes.OfType<SvgPath>())
         {
             if (path.Translation == default) continue;
@@ -1077,7 +1082,14 @@ public static class DwgSvgExporter
             double top = Math.BitIncrement(minY) - Math.BitDecrement(ty);
             double right = Math.BitDecrement(minX) - Math.BitIncrement(tx) + Math.BitDecrement(width);
             double bottom = Math.BitDecrement(minY) - Math.BitIncrement(ty) + Math.BitDecrement(height);
-            if (path.BoundsPoints.Any(p => p.X < left || p.Y < top || p.X > right || p.Y > bottom))
+            // A renderer can also store the viewport and matrix translation in single precision.
+            // The rounded viewport may lose its padding before the local path is drawn.
+            double svgLeft = svgMinX - ParseSvgFloat(tx.ToString("R", CultureInfo.InvariantCulture));
+            double svgTop = svgMinY - ParseSvgFloat(ty.ToString("R", CultureInfo.InvariantCulture));
+            double svgRight = svgLeft + svgWidth, svgBottom = svgTop + svgHeight;
+            if (path.BoundsPoints.Any(p =>
+                p.X < left || p.Y < top || p.X > right || p.Y > bottom ||
+                p.X < svgLeft || p.Y < svgTop || p.X > svgRight || p.Y > svgBottom))
                 return path.Translation;
         }
 
@@ -1182,6 +1194,8 @@ public static class DwgSvgExporter
         (byte r, byte g, byte b) = DwgAciPalette.RgbOf(resolved);
         return FormattableString.Invariant($"#{r:X2}{g:X2}{b:X2}");
     }
+
+    private static float ParseSvgFloat(string value) => float.Parse(value, CultureInfo.InvariantCulture);
 
     private static string Num(double value)
     {
