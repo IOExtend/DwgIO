@@ -77,6 +77,7 @@ public static class DwgSvgExporter
         writer.WriteAttributeString("stroke-width", Num(options.StrokeWidth));
         writer.WriteAttributeString("stroke-linecap", "round");
 
+        int gradientId = 0;
         foreach (var shape in shapes)
         {
             string stroke = ColourOf(shape.ColorIndex, shape.TrueColorRgb);
@@ -110,11 +111,18 @@ public static class DwgSvgExporter
                     writer.WriteEndElement();
                     break;
                 case SvgPath path:
+                    string fillColor = stroke;
+                    if (path.Gradient is { } gradient)
+                    {
+                        string id = FormattableString.Invariant($"hatch-gradient-{++gradientId}");
+                        WriteHatchGradient(writer, id, gradient);
+                        fillColor = $"url(#{id})";
+                    }
                     writer.WriteStartElement("path");
                     writer.WriteAttributeString("d", path.Data);
                     if (path.Fill)
                     {
-                        writer.WriteAttributeString("fill", stroke);
+                        writer.WriteAttributeString("fill", fillColor);
                         if (path.EvenOdd)
                         {
                             writer.WriteAttributeString("fill-rule", "evenodd");
@@ -197,6 +205,33 @@ public static class DwgSvgExporter
         writer.WriteEndDocument();
     }
 
+    private static void WriteHatchGradient(XmlWriter writer, string id, SvgGradient gradient)
+    {
+        writer.WriteStartElement("defs");
+        writer.WriteStartElement("linearGradient");
+        writer.WriteAttributeString("id", id);
+        writer.WriteAttributeString("gradientUnits", "userSpaceOnUse");
+        writer.WriteAttributeString("gradientTransform", gradient.Transform);
+        writer.WriteAttributeString("x1", GradientNumber(gradient.Start));
+        writer.WriteAttributeString("y1", "0");
+        writer.WriteAttributeString("x2", GradientNumber(gradient.End));
+        writer.WriteAttributeString("y2", "0");
+        WriteStop("0", gradient.StartRgb);
+        WriteStop("1", gradient.EndRgb);
+        writer.WriteEndElement();
+        writer.WriteEndElement();
+
+        void WriteStop(string offset, uint rgb)
+        {
+            writer.WriteStartElement("stop");
+            writer.WriteAttributeString("offset", offset);
+            writer.WriteAttributeString("stop-color", ColourOf(0, rgb));
+            writer.WriteEndElement();
+        }
+    }
+
+    private sealed record SvgGradient(double Start, double End, uint StartRgb, uint EndRgb, string Transform);
+
     private abstract record SvgShape(int ColorIndex, uint? TrueColorRgb);
 
     private sealed record SvgLine(double X1, double Y1, double X2, double Y2, int ColorIndex, uint? TrueColorRgb)
@@ -215,6 +250,7 @@ public static class DwgSvgExporter
         : SvgShape(ColorIndex, TrueColorRgb)
     {
         public bool EvenOdd { get; init; }
+        public SvgGradient? Gradient { get; init; }
     }
 
     private sealed record SvgText(
@@ -460,7 +496,9 @@ public static class DwgSvgExporter
 
         var sb = new System.Text.StringBuilder();
         var bounds = new List<(double X, double Y)>();
-        bool fill = hatch.IsSolidFill && !hatch.IsGradient && hatch.Loops.Any(loop => HatchBoundaries.Fills(hatch, loop));
+        var gradient = hatch.IsGradient ? TryBuildLinearGradient(hatch, projection) : null;
+        bool fill = gradient is not null ||
+            (hatch.IsSolidFill && !hatch.IsGradient && hatch.Loops.Any(loop => HatchBoundaries.Fills(hatch, loop)));
         foreach (var loop in hatch.Loops)
         {
             if (loop.Points.Count < 2 || (fill && !HatchBoundaries.Fills(hatch, loop))) continue;
@@ -489,9 +527,50 @@ public static class DwgSvgExporter
         path = new SvgPath(sb.ToString().TrimEnd(), bounds, fill, entity.EffectiveColorIndex, entity.EffectiveTrueColorRgb)
         {
             EvenOdd = fill,
+            Gradient = gradient,
         };
         return true;
     }
+
+    private static SvgGradient? TryBuildLinearGradient(DwgHatchData hatch, OcsProjection projection)
+    {
+        if (hatch.Gradient is not { IsSingleColor: false, Shift: 0, Stops: [var start, var end] } data ||
+            !data.Name.Equals("LINEAR", StringComparison.OrdinalIgnoreCase) || !double.IsFinite(data.AngleRadians) ||
+            start.Position != 0 || end.Position != 1 ||
+            (start.PackedColor >> 24) != 0xC2 || (end.PackedColor >> 24) != 0xC2)
+        {
+            return null;
+        }
+
+        double cos = Math.Cos(data.AngleRadians), sin = Math.Sin(data.AngleRadians);
+        double min = double.PositiveInfinity, max = double.NegativeInfinity;
+        foreach (var loop in hatch.Loops)
+        {
+            if (!HatchBoundaries.Fills(hatch, loop)) continue;
+            foreach (var point in loop.Points)
+            {
+                double along = cos * point.X + sin * point.Y;
+                min = Math.Min(min, along);
+                max = Math.Max(max, along);
+            }
+        }
+
+        if (!IsUsable(min, max) || max <= min) return null;
+
+        // Determine the endpoints in OCS. Transform the whole gradient, not just its endpoints:
+        // a tilted hatch foreshortens one axis, so projecting only the vector changes the colour bands.
+        var x = projection.X * cos + projection.Y * sin;
+        var y = projection.Y * cos - projection.X * sin;
+        if (Math.Abs(x.X * y.Y - x.Y * y.X) <= 1e-12) return null; // Edge-on plane.
+        double scale = projection.Scale;
+        double a = x.X * scale, b = -x.Y * scale, c = y.X * scale, d = -y.Y * scale;
+        double e = projection.Offset.X * scale, f = -projection.Offset.Y * scale;
+        if (!IsUsable(a, b, c, d, e, f)) return null;
+        string matrix = $"matrix({GradientNumber(a)} {GradientNumber(b)} {GradientNumber(c)} {GradientNumber(d)} {GradientNumber(e)} {GradientNumber(f)})";
+        return new SvgGradient(min, max, start.Rgb, end.Rgb, matrix);
+    }
+
+    private static string GradientNumber(double value) => value.ToString("G17", CultureInfo.InvariantCulture);
 
     private static bool TryBuildPolyline(double[] g, double scale, DwgEntity entity, out SvgPath path)
     {
