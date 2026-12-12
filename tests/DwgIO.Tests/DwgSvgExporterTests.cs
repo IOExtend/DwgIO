@@ -177,6 +177,78 @@ public class DwgSvgExporterTests
         Assert.Equal(-lineY, Parse((string)control.Attribute("y2")!));
     }
 
+    [Theory]
+    [InlineData(1, "0")]
+    [InlineData(-1, "1")]
+    public void Write_EllipseUsesTrueArcsAndKeepsProjectionDirection(double normalZ, string sweep)
+    {
+        var entity = Entity(1, DwgEntityKind.Ellipse, "ELLIPSE", [0, 0, 0, 8, 0, 0, 0.5, 0, Math.PI * 1.5, 0, 0, normalZ]);
+        string svg = WriteToString(CreateDocument(entity));
+        string[] tokens = Between(svg, "<path d=\"", "\"").Split(' ');
+
+        Assert.Equal(3, tokens.Count(t => t == "A"));
+        Assert.DoesNotContain("L", tokens);
+        Assert.DoesNotContain("Z", tokens);
+        Assert.Equal("M", tokens[0]);
+        Assert.Equal(8, Parse(tokens[1]), 10);
+        Assert.Equal(0, Parse(tokens[2]), 10);
+        for (int i = 3; i < tokens.Length; i += 8)
+        {
+            Assert.Equal(8, Parse(tokens[i + 1]), 10);
+            Assert.Equal(4, Parse(tokens[i + 2]), 10);
+            Assert.Equal("0", tokens[i + 4]); // No individual segment spans more than a quarter turn.
+            Assert.Equal(sweep, tokens[i + 5]);
+        }
+        Assert.Equal(0, Parse(tokens[^2]), 10);
+        Assert.Equal(4 * normalZ, Parse(tokens[^1]), 10);
+    }
+
+    [Fact]
+    public void Write_FullObliqueEllipseClosesWithFourArcs()
+    {
+        var entity = Entity(1, DwgEntityKind.Ellipse, "ELLIPSE",
+            [4, 7, 0, 8, 4, -3, 0.65, 0, Math.Tau, 0, 0.6, 0.8]);
+        string[] tokens = Between(WriteToString(CreateDocument(entity)), "<path d=\"", "\"").Split(' ');
+        Assert.Equal(4, tokens.Count(t => t == "A"));
+        Assert.Equal("Z", tokens[^1]);
+        Assert.Equal(tokens[1], tokens[^3]);
+        Assert.Equal(tokens[2], tokens[^2]);
+        // The projected conjugate axes aren't orthogonal: neither their lengths nor the
+        // angle of the projected 3D major vector can directly serve as SVG arc parameters.
+        Assert.NotEqual(Math.Sqrt(80), Parse(tokens[4]), 6);
+        Assert.NotEqual(-Math.Atan2(4, 8) * 180 / Math.PI, Parse(tokens[6]), 6);
+    }
+
+    [Fact]
+    public void Write_EdgeOnEllipseKeepsTheInteriorTurningPoint()
+    {
+        var entity = Entity(1, DwgEntityKind.Ellipse, "ELLIPSE",
+            [0, 0, 0, 7, 0, 0, 0.5, Math.PI / 2, Math.PI * 1.5, 0, 1, 0]);
+        string[] tokens = Between(WriteToString(CreateDocument(entity)), "<path d=\"", "\"").Split(' ');
+        Assert.DoesNotContain("A", tokens);
+        Assert.Contains("L", tokens);
+        Assert.Equal(-7, Enumerable.Range(0, tokens.Length / 3).Min(i => Parse(tokens[i * 3 + 1])), 10);
+        Assert.Equal(0, Parse(tokens[1]), 10);
+        Assert.Equal(0, Parse(tokens[^2]), 10);
+    }
+
+    [Fact]
+    public void Write_EllipseWithCoincidentProjectedEndsKeepsTheInteriorTurningPoint()
+    {
+        var entity = Entity(1, DwgEntityKind.Ellipse, "ELLIPSE",
+            [100_000_000, 100_000_000, 0, 100, 0, 0, 0.5, Math.PI - 0.4, Math.PI + 0.4, 0, 1, 1e-10]);
+        string[] tokens = Between(WriteToString(CreateDocument(entity)), "<path d=\"", "\"").Split(' ');
+
+        Assert.DoesNotContain("A", tokens);
+        Assert.Equal(9, tokens.Length);
+        Assert.Equal("L", tokens[3]);
+        Assert.Equal(99_999_900, Parse(tokens[4]));
+        Assert.Equal(-100_000_000, Parse(tokens[5]));
+        Assert.Equal("L", tokens[6]);
+        Assert.Equal(tokens[1], tokens[7]);
+        Assert.Equal(tokens[2], tokens[8]);
+    }
+
     [Fact]
     public void Write_LinearHatchGradientUsesOcsAngleAndKeepsTheIslandOpen()
     {

@@ -715,32 +715,114 @@ public static class DwgSvgExporter
             return false;
         }
 
-        double scx = g[0] * scale, scy = -g[1] * scale;
-        double smx = g[3] * scale, smy = -g[4] * scale;
-        double snx = minor.X * scale, sny = -minor.Y * scale;
+        double cx = g[0] * scale, cy = -g[1] * scale;
+        double ux = g[3] * scale, uy = -g[4] * scale;
+        double vx = minor.X * scale, vy = -minor.Y * scale;
+        if (!IsUsable(cx, cy, ux, uy, vx, vy))
+        {
+            path = null!;
+            return false;
+        }
+
         var (start, span) = ArcAngles.Normalize(g[7], g[8]);
         bool closed = span >= Math.Tau - 1e-9;
-        int steps = Math.Clamp((int)Math.Ceiling(span / (5.0 * Math.PI / 180.0)), 16, 256);
-        var sb = new System.Text.StringBuilder();
-        var bounds = new List<(double X, double Y)>(steps + 1);
-        for (int i = 0; i <= steps; i++)
+        if (closed) span = Math.Tau;
+
+        // For each screen axis, extrema occur where the derivative of u*cos(t)+v*sin(t) is zero.
+        double tx = Math.Atan2(vx, ux), ty = Math.Atan2(vy, uy);
+        var extrema = new[] { tx, tx + Math.PI, ty, ty + Math.PI }
+            .Select(t => ArcAngles.PositiveAngle(t - start)).Where(t => t > 0 && t < span)
+            .Order().ToArray();
+        var first = Project(0);
+        var last = Project(span);
+        var bounds = new List<(double X, double Y)>(extrema.Length + 2) { first, last };
+        bounds.AddRange(extrema.Select(Project));
+        if (bounds.Any(p => !double.IsFinite(p.X) || !double.IsFinite(p.Y)))
         {
-            double angle = start + span * i / steps;
-            double px = scx + smx * Math.Cos(angle) + snx * Math.Sin(angle);
-            double py = scy + smy * Math.Cos(angle) + sny * Math.Sin(angle);
-            bounds.Add((px, py));
-            sb.Append(i == 0
-                ? FormattableString.Invariant($"M {Num(px)} {Num(py)}")
-                : FormattableString.Invariant($" L {Num(px)} {Num(py)}"));
+            path = null!;
+            return false;
         }
 
-        if (closed)
+        var data = new System.Text.StringBuilder();
+        data.Append(CultureInfo.InvariantCulture, $"M {first.X:R} {first.Y:R}");
+
+        // The projected basis need not be orthogonal. The eigenvalues of M*M^T are
+        // the squared SVG radii; its principal eigenvector gives the SVG axis angle.
+        double norm = Math.Max(Math.Max(Math.Abs(ux), Math.Abs(uy)), Math.Max(Math.Abs(vx), Math.Abs(vy)));
+        if (norm == 0)
         {
-            sb.Append(" Z");
+            path = null!;
+            return false;
         }
 
-        path = new SvgPath(sb.ToString(), bounds, Fill: false, entity.EffectiveColorIndex, entity.EffectiveTrueColorRgb);
+        double ax = ux / norm, ay = uy / norm, bx = vx / norm, by = vy / norm;
+        double xx = ax * ax + bx * bx, xy = ax * ay + bx * by, yy = ay * ay + by * by;
+        double determinant = ax * by - ay * bx;
+        double major = Math.Sqrt((xx + yy + double.Hypot(xx - yy, 2 * xy)) * 0.5);
+        double radius1 = major * norm, radius2 = Math.Abs(determinant) / major * norm;
+        if (!IsUsable(radius1, radius2))
+        {
+            path = null!;
+            return false;
+        }
+
+        if (radius2 <= radius1 * 1e-12)
+        {
+            // An edge-on ellipse traces a line and can reverse direction within an arc.
+            // Include the interior turning points even when the endpoints coincide.
+            AppendLineSpan(0, span, last);
+        }
+        else
+        {
+            double rotation = Math.Atan2(2 * xy, xx - yy) * (90.0 / Math.PI);
+            int sweep = determinant > 0 ? 1 : 0;
+            // Subdivide into quarter turns or less: coincident endpoints cannot encode a
+            // full ellipse, and avoiding half turns keeps the selected centre unambiguous.
+            int count = (int)Math.Ceiling(span / (Math.PI / 2));
+            var current = first;
+            double previousOffset = 0;
+            for (int i = 1; i <= count; i++)
+            {
+                double offset = span * i / count;
+                var end = closed && i == count ? first : Project(offset);
+                if (!IsUsable(end.X, end.Y))
+                {
+                    path = null!;
+                    return false;
+                }
+
+                if (end == current)
+                {
+                    // SVG omits arcs whose endpoints project to the same coordinates.
+                    AppendLineSpan(previousOffset, offset, end);
+                }
+                else
+                {
+                    data.Append(CultureInfo.InvariantCulture, $" A {radius1:R} {radius2:R} {rotation:R} 0 {sweep} {end.X:R} {end.Y:R}");
+                }
+
+                current = end;
+                previousOffset = offset;
+            }
+        }
+
+        if (closed) data.Append(" Z");
+        path = new SvgPath(data.ToString(), bounds, Fill: false, entity.EffectiveColorIndex, entity.EffectiveTrueColorRgb);
         return true;
+
+        (double X, double Y) Project(double offset)
+        {
+            (double sin, double cos) = Math.SinCos(start + offset);
+            return (cx + ux * cos + vx * sin, cy + uy * cos + vy * sin);
+        }
+
+        void AppendLineSpan(double from, double to, (double X, double Y) end)
+        {
+            foreach (var point in extrema.Where(t => t > from && t < to).Select(Project).Append(end))
+            {
+                data.Append(CultureInfo.InvariantCulture, $" L {point.X:R} {point.Y:R}");
+            }
+        }
     }
 
     private static bool TryBuildQuad(double[] g, double scale, DwgEntity entity, out SvgPath path)
