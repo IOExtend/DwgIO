@@ -350,7 +350,7 @@ public static class DwgSvgExporter
                 case (DwgEntityKind.Solid or DwgEntityKind.Face3d, { Length: 12 } g):
                     if (TryBuildQuad(g, scale, entity, out var quad))
                     {
-                        shapes.Add(quad);
+                        if (quad.Data.Length > 0) shapes.Add(quad);
                     }
                     else
                     {
@@ -697,9 +697,41 @@ public static class DwgSvgExporter
             return false;
         }
 
-        string data = FormattableString.Invariant($"M {Num(x0)} {Num(y0)} L {Num(x1)} {Num(y1)} L {Num(x2)} {Num(y2)} L {Num(x3)} {Num(y3)} Z");
-        path = new SvgPath(data, [(x0, y0), (x1, y1), (x2, y2), (x3, y3)], Fill: entity.Kind == DwgEntityKind.Solid, entity.EffectiveColorIndex, entity.EffectiveTrueColorRgb);
+        (double X, double Y)[] corners = [(x0, y0), (x1, y1), (x2, y2), (x3, y3)];
+        int invisibleEdges = bowtie ? 0 : entity.FaceInvisibleEdges & 0x0F;
+        string data = invisibleEdges == 0
+            ? FormattableString.Invariant($"M {Num(x0)} {Num(y0)} L {Num(x1)} {Num(y1)} L {Num(x2)} {Num(y2)} L {Num(x3)} {Num(y3)} Z")
+            : VisibleFaceEdges(corners, invisibleEdges);
+        path = new SvgPath(data, corners, Fill: bowtie, entity.EffectiveColorIndex, entity.EffectiveTrueColorRgb);
         return true;
+    }
+
+    private static string VisibleFaceEdges((double X, double Y)[] corners, int invisibleEdges)
+    {
+        // Start after a hidden edge so a visible run can cross vertex 1 without breaking its stroke join.
+        int first = 0;
+        while ((invisibleEdges & (1 << first)) == 0) first++;
+        var data = new System.Text.StringBuilder();
+        bool run = false;
+        for (int i = 1; i <= 4; i++)
+        {
+            int edge = (first + i) % 4;
+            if ((invisibleEdges & (1 << edge)) != 0)
+            {
+                run = false;
+                continue;
+            }
+
+            var from = corners[edge];
+            var to = corners[(edge + 1) % 4];
+            // A triangle repeats vertex 3 as vertex 4; the next edge still has the fourth flag.
+            if (from == to) continue;
+            if (!run) data.Append(CultureInfo.InvariantCulture, $" M {Num(from.X)} {Num(from.Y)}");
+            data.Append(CultureInfo.InvariantCulture, $" L {Num(to.X)} {Num(to.Y)}");
+            run = true;
+        }
+
+        return data.ToString().TrimStart();
     }
 
     private static void Skip(Action<string>? reportDiagnostic, DwgEntity entity, string reason) =>
