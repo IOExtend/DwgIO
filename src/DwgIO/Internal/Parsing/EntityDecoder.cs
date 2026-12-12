@@ -111,6 +111,7 @@ internal static class EntityDecoder
         DwgPoint3D? circularExtrusion = null;
         DwgPoint3D? solidExtrusion = null;
         DwgPoint3D? textExtrusion = null;
+        byte faceInvisibleEdges = 0;
         (DwgEntityKind kind, double[]? geometry, string? text)? body = info.TypeCode switch
         {
             0x01 => DecodeText(reader, GetStrings(), year, out textExtrusion),
@@ -130,7 +131,7 @@ internal static class EntityDecoder
             0x13 => WithNoText(DecodeLine(reader)),
             >= 0x14 and <= 0x1A => DecodeDimension(reader, GetStrings(), info.TypeCode, year, out dimensionData),
             0x1B => WithNoText(DecodePoint(reader)),
-            0x1C => WithNoText(DecodeFace3d(reader)),
+            0x1C => WithNoText(DecodeFace3d(reader, out faceInvisibleEdges)),
             0x1F or 0x20 => WithNoText(DecodeSolidOrTrace(reader, out solidExtrusion)),
             0x22 => DecodeViewport(reader, year, out viewportData),
             0x23 => WithNoText(DecodeEllipse(reader)),
@@ -174,6 +175,7 @@ internal static class EntityDecoder
             CircularExtrusion = circularExtrusion,
             SolidExtrusion = solidExtrusion,
             TextExtrusion = textExtrusion,
+            FaceInvisibleEdges = faceInvisibleEdges,
             Text = body?.text,
             ColorIndex = colorIndex,
             TrueColorRgb = trueColorRgb,
@@ -572,7 +574,7 @@ internal static class EntityDecoder
         return (DwgEntityKind.Solid, [x1, y1, elevation, x2, y2, elevation, x3, y3, elevation, x4, y4, elevation]);
     }
 
-    private static (DwgEntityKind, double[]) DecodeFace3d(BitReaderMsb reader)
+    private static (DwgEntityKind, double[]) DecodeFace3d(BitReaderMsb reader, out byte invisibleEdges)
     {
         bool hasNoFlags = reader.ReadBit();
         bool firstZIsZero = reader.ReadBit();
@@ -589,10 +591,7 @@ internal static class EntityDecoder
         double x4 = reader.ReadDoubleWithDefault(x3);
         double y4 = reader.ReadDoubleWithDefault(y3);
         double z4 = reader.ReadDoubleWithDefault(z3);
-        if (!hasNoFlags)
-        {
-            reader.ReadPackedShort(); // invisible edge flags
-        }
+        invisibleEdges = hasNoFlags ? (byte)0 : (byte)(reader.ReadPackedShort() & 0x0F);
 
         return (DwgEntityKind.Face3d, [x1, y1, z1, x2, y2, z2, x3, y3, z3, x4, y4, z4]);
     }
