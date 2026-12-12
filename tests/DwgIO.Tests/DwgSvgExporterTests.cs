@@ -275,6 +275,25 @@ public class DwgSvgExporterTests
     }
 
 
+    [Theory]
+    [InlineData(0, 1e-8)]
+    [InlineData(1e16, 1)]
+    public void Write_FlatArcsWithRoundedCoincidentEndpointsRemainVisible(double center, double scale)
+    {
+        var arc = Entity(1, DwgEntityKind.Arc, "ARC", [center, center, 0, 2, 0.1, 0.2]);
+        var svg = System.Xml.Linq.XDocument.Parse(WriteToString(CreateDocument(arc), new DwgSvgOptions { Scale = scale }));
+        var path = Assert.Single(svg.Descendants(XName("path")));
+        string[] tokens = path.Attribute("d")!.Value.Split(' ');
+
+        Assert.Equal("A", tokens[3]);
+        Assert.Equal(2 * scale, Parse(tokens[4]));
+        Assert.Equal(2 * scale, Parse(tokens[5]));
+        Assert.Equal(2 * scale * Math.Cos(0.1), Parse(tokens[1]), 15);
+        Assert.Equal(-2 * scale * Math.Sin(0.1), Parse(tokens[2]), 15);
+        Assert.Equal(2 * scale * Math.Cos(0.2), Parse(tokens[^2]), 15);
+        Assert.Equal(-2 * scale * Math.Sin(0.2), Parse(tokens[^1]), 15);
+    }
+
     [Fact]
     public void Write_FullTurnArcUsesACircle()
     {
