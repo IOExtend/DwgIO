@@ -684,36 +684,58 @@ public static class DwgSvgExporter
         if (OcsProjection.Create(normal, g[1], scale) is not { } projection) return false;
 
         bool closed = g[0] != 0.0;
-        var points = new List<(double X, double Y)>(count);
-        for (int i = 0; i < count; i++)
+        int segments = closed ? count : count - 1;
+        bool hasArcs = Enumerable.Range(0, segments).Any(i => IsArc(i, (i + 1) % count));
+        var data = new System.Text.StringBuilder();
+        var bounds = new List<(double X, double Y)>(count);
+        var first = projection.Project(Vertex(0));
+        if (!IsUsable(first.X, first.Y)) return false;
+        data.Append(CultureInfo.InvariantCulture, $"M {Coordinate(first.X)} {Coordinate(first.Y)}");
+        bounds.Add(first);
+
+        for (int i = 0; i < segments; i++)
         {
-            int offset = 2 + i * 3;
-            var start = new DwgPoint2D(g[offset], g[offset + 1]);
-            points.Add(projection.Project(start));
-            double bulge = g[offset + 2];
-            if (Math.Abs(bulge) >= BulgeArc.MinimumSampledBulge && (closed || i + 1 < count))
+            int j = (i + 1) % count;
+            var end = projection.Project(Vertex(j));
+            if (!IsUsable(end.X, end.Y)) return false;
+            if (!IsArc(i, j))
             {
-                int next = 2 + ((i + 1) % count) * 3;
-                var end = new DwgPoint2D(g[next], g[next + 1]);
-                // Use the same OCS samples as a HATCH polyline loop before projecting the arc.
-                foreach (var point in BulgeArc.SampleInterior(start, end, bulge))
-                {
-                    points.Add(projection.Project(point));
-                }
+                // Z alone draws a straight closing segment.
+                if ((!closed || j != 0) && (!hasArcs || end != projection.Project(Vertex(i))))
+                    data.Append(CultureInfo.InvariantCulture, $" L {Coordinate(end.X)} {Coordinate(end.Y)}");
+                bounds.Add(end);
+                continue;
             }
+
+            var start = Vertex(i);
+            var last = Vertex(j);
+            double dx = last.X - start.X, dy = last.Y - start.Y;
+            double chord = double.Hypot(dx, dy);
+            double bulge = g[4 + i * 3], magnitude = Math.Abs(bulge);
+            double radius = (chord / 4) * (magnitude + 1 / magnitude);
+            double height = (chord / 4) * (1 / bulge - bulge);
+            double cx = start.X * 0.5 + last.X * 0.5 - height * (dy / chord);
+            double cy = start.Y * 0.5 + last.Y * 0.5 + height * (dx / chord);
+            double angle = Math.Atan2(start.Y - cy, start.X - cx);
+            double scaledRadius = radius * scale;
+            double signedRadius = Math.CopySign(scaledRadius, bulge);
+
+            // Reverse the sine axis and start parameter together for a clockwise OCS bulge.
+            // Supply the actual polyline vertices so both neighbours meet the arc exactly.
+            if (!TryAppendProjectedConic(data, bounds, projection.Project(new DwgPoint2D(cx, cy)),
+                (projection.X.X * scaledRadius, -projection.X.Y * scaledRadius),
+                (projection.Y.X * signedRadius, -projection.Y.Y * signedRadius),
+                bulge > 0 ? angle : -angle, 4 * Math.Atan(magnitude), (projection.Project(start), end)))
+                return false;
         }
 
-        var sb = new System.Text.StringBuilder();
-        for (int i = 0; i < points.Count; i++)
-        {
-            var (x, y) = points[i];
-            if (!double.IsFinite(x) || !double.IsFinite(y)) return false;
-            sb.Append(FormattableString.Invariant($"{(i == 0 ? 'M' : 'L')} {Num(x)} {Num(y)} "));
-        }
-
-        if (closed) sb.Append('Z');
-        path = new SvgPath(sb.ToString().TrimEnd(), points, Fill: false, entity.EffectiveColorIndex, entity.EffectiveTrueColorRgb);
+        if (closed) data.Append(" Z");
+        path = new SvgPath(data.ToString(), bounds, Fill: false, entity.EffectiveColorIndex, entity.EffectiveTrueColorRgb);
         return true;
+
+        DwgPoint2D Vertex(int i) => new(g[2 + i * 3], g[3 + i * 3]);
+        bool IsArc(int i, int j) => Math.Abs(g[4 + i * 3]) >= BulgeArc.MinimumSampledBulge && Vertex(i) != Vertex(j);
+        string Coordinate(double value) => hasArcs ? value.ToString("R", CultureInfo.InvariantCulture) : Num(value);
     }
 
     private static bool TryBuildProjectedCircular(double[] g, double scale, DwgPoint3D normal, DwgEntity entity, out SvgShape shape)
@@ -766,16 +788,25 @@ public static class DwgSvgExporter
         (double X, double Y) center, (double X, double Y) cosineAxis, (double X, double Y) sineAxis,
         double start, double span, DwgEntity entity, out SvgPath path)
     {
+        path = null!;
+        var data = new System.Text.StringBuilder();
+        var bounds = new List<(double X, double Y)>(6);
+        if (!TryAppendProjectedConic(data, bounds, center, cosineAxis, sineAxis, start, span)) return false;
+        path = new SvgPath(data.ToString(), bounds, Fill: false, entity.EffectiveColorIndex, entity.EffectiveTrueColorRgb);
+        return true;
+    }
+
+    private static bool TryAppendProjectedConic(
+        System.Text.StringBuilder data, List<(double X, double Y)> bounds,
+        (double X, double Y) center, (double X, double Y) cosineAxis, (double X, double Y) sineAxis,
+        double start, double span, ((double X, double Y) Start, (double X, double Y) End)? vertices = null)
+    {
         var (cx, cy) = center;
         var (ux, uy) = cosineAxis;
         var (vx, vy) = sineAxis;
-        if (!IsUsable(cx, cy, ux, uy, vx, vy))
-        {
-            path = null!;
-            return false;
-        }
+        if (!IsUsable(cx, cy, ux, uy, vx, vy)) return false;
 
-        bool closed = span >= Math.Tau - 1e-9;
+        bool closed = vertices is null && span >= Math.Tau - 1e-9;
         if (closed) span = Math.Tau;
 
         // For each screen axis, extrema occur where the derivative of u*cos(t)+v*sin(t) is zero.
@@ -783,38 +814,29 @@ public static class DwgSvgExporter
         var extrema = new[] { tx, tx + Math.PI, ty, ty + Math.PI }
             .Select(t => ArcAngles.PositiveAngle(t - start)).Where(t => t > 0 && t < span)
             .Order().ToArray();
-        var first = Project(0);
-        var last = Project(span);
-        var bounds = new List<(double X, double Y)>(extrema.Length + 2) { first, last };
-        bounds.AddRange(extrema.Select(Project));
-        if (bounds.Any(p => !double.IsFinite(p.X) || !double.IsFinite(p.Y)))
+        var first = vertices?.Start ?? Project(0);
+        var last = vertices?.End ?? Project(span);
+        if (!IsUsable(first.X, first.Y, last.X, last.Y)) return false;
+        foreach (var point in extrema.Select(Project))
         {
-            path = null!;
-            return false;
+            if (!IsUsable(point.X, point.Y)) return false;
+            bounds.Add(point);
         }
-
-        var data = new System.Text.StringBuilder();
-        data.Append(CultureInfo.InvariantCulture, $"M {first.X:R} {first.Y:R}");
+        bounds.Add(first);
+        bounds.Add(last);
+        if (vertices is null) data.Append(CultureInfo.InvariantCulture, $"M {first.X:R} {first.Y:R}");
 
         // The projected basis need not be orthogonal. The eigenvalues of M*M^T are
         // the squared SVG radii; its principal eigenvector gives the SVG axis angle.
         double norm = Math.Max(Math.Max(Math.Abs(ux), Math.Abs(uy)), Math.Max(Math.Abs(vx), Math.Abs(vy)));
-        if (norm == 0)
-        {
-            path = null!;
-            return false;
-        }
+        if (norm == 0) return false;
 
         double ax = ux / norm, ay = uy / norm, bx = vx / norm, by = vy / norm;
         double xx = ax * ax + bx * bx, xy = ax * ay + bx * by, yy = ay * ay + by * by;
         double determinant = ax * by - ay * bx;
         double major = Math.Sqrt((xx + yy + double.Hypot(xx - yy, 2 * xy)) * 0.5);
         double radius1 = major * norm, radius2 = Math.Abs(determinant) / major * norm;
-        if (!IsUsable(radius1, radius2))
-        {
-            path = null!;
-            return false;
-        }
+        if (!IsUsable(radius1, radius2)) return false;
 
         if (radius2 <= radius1 * 1e-12)
         {
@@ -834,12 +856,8 @@ public static class DwgSvgExporter
             for (int i = 1; i <= count; i++)
             {
                 double offset = span * i / count;
-                var end = closed && i == count ? first : Project(offset);
-                if (!IsUsable(end.X, end.Y))
-                {
-                    path = null!;
-                    return false;
-                }
+                var end = i == count ? (closed ? first : last) : Project(offset);
+                if (!IsUsable(end.X, end.Y)) return false;
 
                 if (end == current)
                 {
@@ -857,7 +875,6 @@ public static class DwgSvgExporter
         }
 
         if (closed) data.Append(" Z");
-        path = new SvgPath(data.ToString(), bounds, Fill: false, entity.EffectiveColorIndex, entity.EffectiveTrueColorRgb);
         return true;
 
         (double X, double Y) Project(double offset)
@@ -868,9 +885,12 @@ public static class DwgSvgExporter
 
         void AppendLineSpan(double from, double to, (double X, double Y) end)
         {
+            var previous = from == 0 ? first : Project(from);
             foreach (var point in extrema.Where(t => t > from && t < to).Select(Project).Append(end))
             {
+                if (vertices is not null && point == previous) continue;
                 data.Append(CultureInfo.InvariantCulture, $" L {point.X:R} {point.Y:R}");
+                previous = point;
             }
         }
     }
