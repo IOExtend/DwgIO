@@ -527,9 +527,9 @@ public class ClassesAndEntitiesTests : IDisposable
         {
             // The hatch is still tessellated; the outline now follows the same circle with true SVG arcs.
             Assert.Contains("L -2.5 -2.6", hatchPath, StringComparison.Ordinal);
-            Assert.StartsWith("M -1 -1.4 A ", boundaryPath, StringComparison.Ordinal);
-            Assert.EndsWith("-4 -1.4 L -4 -0.5999999999999996 L -1 -0.5999999999999996 Z",
-                boundaryPath, StringComparison.Ordinal);
+            Assert.Equal("translate(-1 -1.4)", (string?)paths[1].Attribute("transform"));
+            Assert.StartsWith("M 0 -0 A ", boundaryPath, StringComparison.Ordinal);
+            Assert.EndsWith("-3 -0 L -3 0.8 L 0 0.8 Z", boundaryPath, StringComparison.Ordinal);
         }
     }
 

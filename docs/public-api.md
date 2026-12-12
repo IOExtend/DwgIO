@@ -122,6 +122,8 @@ For LWPOLYLINE, `DwgEntity.PolylineExtrusion` exposes the stored extrusion norma
 LWPOLYLINE and HATCH into the world top view and reports skipped hatches through
 `DwgSvgOptions.ReportDiagnostic` when supplied. In the default extrusion plane, SVG retains the
 precision of arc radii and endpoints so that short bulged segments keep their shape and fit the viewBox.
+Tilted bulged polylines use elliptical arcs in a local coordinate system, with their position applied
+by an SVG translation. Projections that collapse to a line include their interior turning points.
 
 For ARC and CIRCLE, `DwgEntity.CircularExtrusion` exposes the stored non-default normal. JSON includes
 `circularExtrusion` when that normal is finite. The geometry payload keeps the centre and arc angles

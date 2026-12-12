@@ -120,6 +120,12 @@ public static class DwgSvgExporter
                     }
                     writer.WriteStartElement("path");
                     writer.WriteAttributeString("d", path.Data);
+                    if (path.Translation != default)
+                    {
+                        (double x, double y) = path.Translation;
+                        writer.WriteAttributeString("transform", FormattableString.Invariant($"translate({x:R} {y:R})"));
+                    }
+
                     if (path.Fill)
                     {
                         writer.WriteAttributeString("fill", fillColor);
@@ -251,6 +257,7 @@ public static class DwgSvgExporter
     {
         public bool EvenOdd { get; init; }
         public SvgGradient? Gradient { get; init; }
+        public (double X, double Y) Translation { get; init; }
     }
 
     private sealed record SvgText(
@@ -686,6 +693,13 @@ public static class DwgSvgExporter
         bool closed = g[0] != 0.0;
         int segments = closed ? count : count - 1;
         bool hasArcs = Enumerable.Range(0, segments).Any(i => IsArc(i, (i + 1) % count));
+        // SVG reconstructs each arc from its endpoints. Apply the drawing offset after
+        // that reconstruction so rounding at large coordinates cannot distort a thin ellipse.
+        DwgPoint2D origin = hasArcs ? ReadVertex(0) : default;
+        var translation = hasArcs ? projection.Project(origin) : default;
+        if (!IsUsable(translation.X, translation.Y)) return false;
+        if (hasArcs) projection = projection with { Offset = default };
+
         var data = new System.Text.StringBuilder();
         var bounds = new List<(double X, double Y)>(count);
         var first = projection.Project(Vertex(0));
@@ -730,11 +744,28 @@ public static class DwgSvgExporter
         }
 
         if (closed) data.Append(" Z");
-        path = new SvgPath(data.ToString(), bounds, Fill: false, entity.EffectiveColorIndex, entity.EffectiveTrueColorRgb);
+
+        if (translation != default)
+        {
+            for (int i = 0; i < bounds.Count; i++)
+            {
+                var (x, y) = bounds[i];
+                x += translation.X;
+                y += translation.Y;
+                if (!IsUsable(x, y)) return false;
+                bounds[i] = (x, y);
+            }
+        }
+
+        path = new SvgPath(data.ToString(), bounds, Fill: false, entity.EffectiveColorIndex, entity.EffectiveTrueColorRgb)
+        {
+            Translation = translation,
+        };
         return true;
 
-        DwgPoint2D Vertex(int i) => new(g[2 + i * 3], g[3 + i * 3]);
-        bool IsArc(int i, int j) => Math.Abs(g[4 + i * 3]) >= BulgeArc.MinimumSampledBulge && Vertex(i) != Vertex(j);
+        DwgPoint2D ReadVertex(int i) => new(g[2 + i * 3], g[3 + i * 3]);
+        DwgPoint2D Vertex(int i) => new(g[2 + i * 3] - origin.X, g[3 + i * 3] - origin.Y);
+        bool IsArc(int i, int j) => Math.Abs(g[4 + i * 3]) >= BulgeArc.MinimumSampledBulge && ReadVertex(i) != ReadVertex(j);
         string Coordinate(double value) => hasArcs ? value.ToString("R", CultureInfo.InvariantCulture) : Num(value);
     }
 

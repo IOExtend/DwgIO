@@ -166,6 +166,31 @@ public class DwgSvgExporterTests
         Assert.Equal(0, Parse(tokens[18]), 10);
     }
 
+    [Theory]
+    [InlineData(1e8, 0, 0, "translate(0 -100000000)", "-20 -100000020 1040 40")]
+    [InlineData(0, -1e8, -1e8 / 1.5e-11, "translate(100000000 -100000000)", "99999980 -100000020 1040 40")]
+    public void Write_NearlyEdgeOnBulgeKeepsArcInsideViewBoxAtLargeOffset(
+        double elevation, double x, double y, string translation, string viewBox)
+    {
+        var poly = Entity(1, DwgEntityKind.Polyline, "LWPOLYLINE", [0, elevation, x, y, 1, x - 1000, y, 0],
+            normal: new DwgPoint3D(0, 1, 1.5e-11));
+        var svg = System.Xml.Linq.XDocument.Parse(WriteToString(CreateDocument(poly)));
+        var path = Assert.Single(svg.Descendants(XName("path")));
+        string[] tokens = path.Attribute("d")!.Value.Split(' ');
+
+        Assert.Equal(19, tokens.Length);
+        Assert.Equal("A", tokens[3]);
+        Assert.Equal("A", tokens[11]);
+        Assert.Equal(500, Parse(tokens[4]), 10);
+        Assert.Equal(500, Parse(tokens[9]), 10);
+        Assert.Equal(1.0, (Parse(tokens[10]) - Parse(tokens[2])) / Parse(tokens[5]), 10);
+        Assert.Equal(1.0, (Parse(tokens[10]) - Parse(tokens[18])) / Parse(tokens[13]), 10);
+        Assert.Equal(1000, Parse(tokens[17]), 10);
+        Assert.Equal(translation, (string?)path.Attribute("transform"));
+        Assert.Equal(viewBox, (string?)svg.Root!.Attribute("viewBox"));
+    }
+
+
     [Fact]
     public void Write_EdgeOnClosingBulgePreservesTheTurnAndClosesThePath()
     {
