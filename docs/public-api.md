@@ -100,13 +100,15 @@ Solid `HATCH` fills preserve islands according to the recorded detection style. 
 the fill to the paper viewport. `DwgHatchData.Style` and the drawing JSON `hatch.style` expose that setting.
 [AutoCAD hatch island detection](https://help.autodesk.com/cloudhelp/2023/ENU/AutoCAD-Core/files/GUID-981679AC-7097-4724-A30D-33F1CAFDD81D.htm)
 
-Gradient `HATCH` entities export their outlines in SVG and scene-based formats.
+SVG previews fill unshifted two-colour LINEAR `HATCH` gradients with explicit RGB endpoints at 0 and 1.
+The preview uses the stored angle and spans the boundary in the hatch plane. Island detection matches solid
+hatches. Other gradient types and scene-based exports still show outlines.
 `DwgHatchData.IsGradient` and the optional JSON field `hatch.isGradient` identify
 gradient fills. `IsSolidFill` retains the drawing's solid-fill flag, which can
 also be set on a gradient. Decoded gradients expose their name, angle (radians), shift,
 single-colour flag, tint and ordered colour stops through `DwgHatchData.Gradient`
 and the optional JSON object `hatch.gradient`. The stop index, raw packed colour (including method byte) and
-additional colour byte are preserved as stored, with RGB exposed as the low 24 bits; this metadata does not imply gradient rendering.
+additional colour byte are preserved as stored, with RGB exposed as the low 24 bits.
 
 Visible `ATTRIB` labels follow the space of their owning `INSERT`. A dimension without rendered block graphics
 uses a label based on its override text or recorded measurement at its text midpoint.
