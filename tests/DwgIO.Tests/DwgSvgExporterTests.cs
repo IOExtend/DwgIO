@@ -167,8 +167,8 @@ public class DwgSvgExporterTests
     }
 
     [Theory]
-    [InlineData(1e8, 0, 0, "translate(0 -100000000)", "-20 -100000020 1040 40")]
-    [InlineData(0, -1e8, -1e8 / 1.5e-11, "translate(100000000 -100000000)", "99999980 -100000020 1040 40")]
+    [InlineData(1e8, 0, 0, "matrix(1 0 0 1 0 -100000000)", "-20 -100000020 1040 40")]
+    [InlineData(0, -1e8, -1e8 / 1.5e-11, "matrix(1 0 0 1 100000000 -100000000)", "99999980 -100000020 1040 40")]
     public void Write_NearlyEdgeOnBulgeKeepsArcInsideViewBoxAtLargeOffset(
         double elevation, double x, double y, string translation, string viewBox)
     {
@@ -333,17 +333,20 @@ public class DwgSvgExporterTests
             Handle = 1, TypeCode = 0x12, TypeName = "CIRCLE", Kind = DwgEntityKind.Circle,
             Geometry = [2, 3, 5, 4], CircularExtrusion = new(0, 0.6, 0.8),
         };
-        string[] tokens = Between(WriteToString(CreateDocument(entity)), "<path d=\"", "\"").Split(' ');
+        var svg = System.Xml.Linq.XDocument.Parse(WriteToString(CreateDocument(entity)));
+        var path = Assert.Single(svg.Descendants(XName("path")));
+        Assert.Equal("matrix(1 0 0 1 -2 -0.5999999999999996)", (string?)path.Attribute("transform"));
+        string[] tokens = path.Attribute("d")!.Value.Split(' ');
         Assert.Equal(4, tokens.Count(t => t == "A"));
-        Assert.Equal(-6, Parse(tokens[1]), 9);
-        Assert.Equal(-0.6, Parse(tokens[2]), 9);
+        Assert.Equal(-4, Parse(tokens[1]), 9);
+        Assert.Equal(0, Parse(tokens[2]), 9);
         Assert.Equal(4, Parse(tokens[4]), 9);
         Assert.Equal(3.2, Parse(tokens[5]), 9);
         Assert.Equal("Z", tokens[^1]);
     }
 
     [Fact]
-    public void Write_TiltedArcPreservesVisibleTurnWithCoincidentProjectedEndpoints()
+    public void Write_TiltedArcKeepsDistinctLocalEndpointsAtLargeWorldOffset()
     {
         var entity = new DwgEntity
         {
@@ -351,12 +354,15 @@ public class DwgSvgExporterTests
             Geometry = [100_000_000, 0, 100_000_000, 8, -0.2, 0.2],
             CircularExtrusion = new(0, 1, 1e-9),
         };
-        string[] tokens = Between(WriteToString(CreateDocument(entity)), "<path d=\"", "\"").Split(' ');
-        Assert.DoesNotContain("A", tokens);
-        Assert.Equal(2, tokens.Count(t => t == "L"));
-        Assert.Equal(-100_000_008, Parse(tokens[4]), 7);
-        Assert.Equal(tokens[1], tokens[^2]);
-        Assert.Equal(tokens[2], tokens[^1]);
+        var svg = System.Xml.Linq.XDocument.Parse(WriteToString(CreateDocument(entity)));
+        var path = Assert.Single(svg.Descendants(XName("path")));
+        Assert.Equal("matrix(1 0 0 1 -100000000 -100000000)", (string?)path.Attribute("transform"));
+        string[] tokens = path.Attribute("d")!.Value.Split(' ');
+        Assert.Single(tokens, t => t == "A");
+        Assert.Equal(-8 * Math.Cos(0.2), Parse(tokens[1]), 12);
+        Assert.Equal(8e-9 * -Math.Sin(0.2), Parse(tokens[2]), 15);
+        Assert.Equal(8e-9 * Math.Sin(0.2), Parse(tokens[^1]), 15);
+        Assert.Equal(8e-9, Parse(tokens[5]), 15);
     }
 
     [Theory]
@@ -415,20 +421,56 @@ public class DwgSvgExporterTests
     }
 
     [Fact]
-    public void Write_EllipseWithCoincidentProjectedEndsKeepsTheInteriorTurningPoint()
+    public void Write_ViewBoxContainsEllipticalArcAtLargeWorldOffset()
+    {
+        var ellipse = Entity(1, DwgEntityKind.Ellipse, "ELLIPSE",
+            [1e18, 0, 0, 32, 0, 0, 0.5, Math.Tau - 0.4, 0.4, 0, 0, 1]);
+        var svg = System.Xml.Linq.XDocument.Parse(WriteToString(CreateDocument(ellipse)));
+        var path = Assert.Single(svg.Descendants(XName("path")));
+        string[] tokens = path.Attribute("d")!.Value.Split(' ');
+
+        Assert.Equal("A", tokens[3]);
+        Assert.Equal(32 * Math.Cos(0.4), Parse(tokens[1]), 10);
+        Assert.Equal(32, Parse(tokens[4]), 10);
+        // The drawing offset is shared by the viewport and all of its content.
+        Assert.Equal("21.473952 -14.230693 18.526048 28.461387", (string?)svg.Root!.Attribute("viewBox"));
+        Assert.Null(path.Parent!.Attribute("transform"));
+        Assert.Null(path.Attribute("transform"));
+    }
+
+    [Fact]
+    public void Write_RebasedViewBoxAlsoContainsOtherGeometry()
+    {
+        double centerX = Math.BitIncrement(1e18);
+        var ellipse = Entity(1, DwgEntityKind.Ellipse, "ELLIPSE",
+            [centerX, 0, 0, 32, 0, 0, 0.5, Math.Tau - 0.4, 0.4, 0, 0, 1]);
+        var line = Entity(2, DwgEntityKind.Line, "LINE", [centerX, -25, 0, centerX, 25, 0]);
+        var svg = System.Xml.Linq.XDocument.Parse(WriteToString(CreateDocument(ellipse, line)));
+        var path = Assert.Single(svg.Descendants(XName("path")));
+        var svgLine = Assert.Single(svg.Descendants(XName("line")));
+
+        Assert.Equal("-8 -33 48 66", (string?)svg.Root!.Attribute("viewBox"));
+        Assert.Same(path.Parent, svgLine.Parent);
+        Assert.Null(path.Attribute("transform"));
+        Assert.Equal("0", (string?)svgLine.Attribute("x1"));
+        Assert.Equal("0", (string?)svgLine.Attribute("x2"));
+    }
+
+    [Fact]
+    public void Write_EllipseKeepsDistinctLocalEndpointsAtLargeWorldOffset()
     {
         var entity = Entity(1, DwgEntityKind.Ellipse, "ELLIPSE",
             [100_000_000, 100_000_000, 0, 100, 0, 0, 0.5, Math.PI - 0.4, Math.PI + 0.4, 0, 1, 1e-10]);
-        string[] tokens = Between(WriteToString(CreateDocument(entity)), "<path d=\"", "\"").Split(' ');
+        var svg = System.Xml.Linq.XDocument.Parse(WriteToString(CreateDocument(entity)));
+        var path = Assert.Single(svg.Descendants(XName("path")));
+        Assert.Equal("matrix(1 0 0 1 100000000 -100000000)", (string?)path.Attribute("transform"));
+        string[] tokens = path.Attribute("d")!.Value.Split(' ');
 
-        Assert.DoesNotContain("A", tokens);
-        Assert.Equal(9, tokens.Length);
-        Assert.Equal("L", tokens[3]);
-        Assert.Equal(99_999_900, Parse(tokens[4]));
-        Assert.Equal(-100_000_000, Parse(tokens[5]));
-        Assert.Equal("L", tokens[6]);
-        Assert.Equal(tokens[1], tokens[7]);
-        Assert.Equal(tokens[2], tokens[8]);
+        Assert.Single(tokens, t => t == "A");
+        Assert.Equal(-100 * Math.Cos(0.4), Parse(tokens[1]), 11);
+        Assert.Equal(-5e-9 * Math.Sin(0.4), Parse(tokens[2]), 15);
+        Assert.Equal(5e-9 * Math.Sin(0.4), Parse(tokens[^1]), 15);
+        Assert.Equal(5e-9, Parse(tokens[5]), 15);
     }
 
     [Fact]

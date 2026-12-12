@@ -527,7 +527,7 @@ public class ClassesAndEntitiesTests : IDisposable
         {
             // The hatch is still tessellated; the outline now follows the same circle with true SVG arcs.
             Assert.Contains("L -2.5 -2.6", hatchPath, StringComparison.Ordinal);
-            Assert.Equal("translate(-1 -1.4)", (string?)paths[1].Attribute("transform"));
+            Assert.Equal("matrix(1 0 0 1 -1 -1.4)", (string?)paths[1].Attribute("transform"));
             Assert.StartsWith("M 0 -0 A ", boundaryPath, StringComparison.Ordinal);
             Assert.EndsWith("-3 -0 L -3 0.8 L 0 0.8 Z", boundaryPath, StringComparison.Ordinal);
         }
@@ -632,14 +632,15 @@ public class ClassesAndEntitiesTests : IDisposable
             var tokens = data.Split(' ');
             static double Coordinate(string value) => double.Parse(value, System.Globalization.CultureInfo.InvariantCulture);
             Assert.Equal("M", tokens[0]);
-            Assert.Equal(-6, Coordinate(tokens[1]), 9);
-            Assert.Equal(-0.6, Coordinate(tokens[2]), 9);
+            Assert.Equal("matrix(1 0 0 1 -2 -0.5999999999999996)", (string?)path.Attribute("transform"));
+            Assert.Equal(-4, Coordinate(tokens[1]), 9);
+            Assert.Equal(0, Coordinate(tokens[2]), 9);
             Assert.Equal("A", tokens[3]);
             Assert.Equal(4, Coordinate(tokens[4]), 9);
             Assert.Equal(3.2, Coordinate(tokens[5]), 9);
             Assert.Equal("0", tokens[8]); // Sweep flag includes the SVG Y flip.
-            Assert.Equal(-2, Coordinate(tokens[^2]), 9);
-            Assert.Equal(2.6, Coordinate(tokens[^1]), 9);
+            Assert.Equal(0, Coordinate(tokens[^2]), 9);
+            Assert.Equal(3.2, Coordinate(tokens[^1]), 9);
         }
         else
         {
