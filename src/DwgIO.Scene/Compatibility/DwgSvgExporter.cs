@@ -358,9 +358,12 @@ public static class DwgSvgExporter
                     if (IsUsable((Math.Abs(cx) + r) * scale, (Math.Abs(cy) + r) * scale, start, end) && r > 0)
                     {
                         var (arcStart, span) = ArcAngles.Normalize(start, end);
-                        shapes.Add(span == Math.Tau
-                            ? new SvgCircle(cx * scale, -cy * scale, r * scale, entity.EffectiveColorIndex, entity.EffectiveTrueColorRgb)
-                            : new SvgArc(cx * scale, -cy * scale, r * scale, arcStart, span, entity.EffectiveColorIndex, entity.EffectiveTrueColorRgb));
+                        if (span == Math.Tau)
+                            shapes.Add(new SvgCircle(cx * scale, -cy * scale, r * scale, entity.EffectiveColorIndex, entity.EffectiveTrueColorRgb));
+                        else if (TryBuildFlatArc(cx * scale, -cy * scale, r * scale, arcStart, span, entity, out var arc))
+                            shapes.Add(arc);
+                        else
+                            Skip(options.ReportDiagnostic, entity, "scaled arc has no usable radius");
                     }
                     else
                     {
@@ -777,6 +780,27 @@ public static class DwgSvgExporter
             var local = Vertex(i);
             return new DwgPoint2D(local.X + origin.X, local.Y + origin.Y) == ReadVertex(i);
         }
+    }
+
+    private static bool TryBuildFlatArc(double cx, double cy, double radius, double start, double span,
+        DwgEntity entity, out SvgShape shape)
+    {
+        shape = null!;
+        if (radius <= 0) return false;
+        var arc = new SvgArc(cx, cy, radius, start, span, entity.EffectiveColorIndex, entity.EffectiveTrueColorRgb);
+        var (x1, y1, x2, y2) = ArcEndpoints(arc);
+        // The legacy six-decimal path can become an SVG no-op at small scales or at a large offset.
+        // Keep its existing representation unless its radius or both endpoint components collapse.
+        if (Num(radius) != "0" && (Num(x1) != Num(x2) || Num(y1) != Num(y2)))
+        {
+            shape = arc;
+            return true;
+        }
+
+        if (!TryBuildProjectedConic((cx, cy), (radius, 0), (0, -radius), start, span, entity, out var path))
+            return false;
+        shape = path;
+        return true;
     }
 
     private static bool TryBuildProjectedCircular(double[] g, double scale, DwgPoint3D normal, DwgEntity entity, out SvgShape shape)
