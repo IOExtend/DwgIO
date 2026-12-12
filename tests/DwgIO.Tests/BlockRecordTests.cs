@@ -1,5 +1,7 @@
 using DwgIO.Internal.Parsing;
 using DwgIO.Model;
+using DwgIO.Scene;
+using IOScene;
 using Xunit;
 
 namespace DwgIO.Tests;
@@ -36,8 +38,9 @@ public class BlockRecordTests
         writer.WriteBit(true); // loaded
         writer.WriteTwoBits(1);
         writer.WriteRawByte(2); // owned object count
-        writer.WriteTwoBits(2); // base X
-        writer.WriteTwoBits(2); // base Y
+        writer.WriteTwoBits(1); // base X = 1
+        writer.WriteTwoBits(0);
+        writer.WriteRawDouble(-2.5); // base Y
         writer.WriteTwoBits(2); // base Z
         writer.WriteTwoBits(2); // empty XREF path
         writer.WriteRawByte(1); // one insert references this definition
@@ -75,6 +78,7 @@ public class BlockRecordTests
         Assert.Equal("*U", block.Name);
         Assert.True(block.IsAnonymous);
         Assert.True(block.HasAttributes);
+        Assert.Equal(new DwgPoint3D(1, -2.5, 0), block.BasePoint);
         Assert.False(block.IsXref);
         Assert.Equal((ulong)layoutHandle, block.LayoutHandle);
         Assert.Collection(block.OwnedEntityHandles, h => Assert.Equal(0x44UL, h), h => Assert.Equal(0x45UL, h));
@@ -83,6 +87,34 @@ public class BlockRecordTests
         {
             writer.WriteRawByte((byte)((code << 4) | 1));
             writer.WriteRawByte(handle);
+        }
+    }
+
+    [Fact]
+    public void BlockRecord_NonzeroBasePointPlacesEachInsertInWorldSpace()
+    {
+        var doc = DwgDocument.Open(TestFiles.PublicDrawing("nonzero-block-base-ac1032.dwg"));
+        var block = Assert.Single(doc.Blocks, b => b.Name == "Marker");
+        Assert.Equal(new DwgPoint3D(1, -2, 3), block.BasePoint);
+
+        var scene = DwgSceneReader.Read(doc,
+            new DwgSceneOptions { ModelKey = "nonzero-block-base", LengthUnit = "m" }).Document;
+        (Vector3d Start, Vector3d End)[] expected =
+        [
+            (new(10, 20, 30), new(12, 21, 31)),
+            (new(40, 50, 60), new(37, 54, 64)),
+            (new(70, 80, 90), new(72, 81, 91)),
+        ];
+
+        Assert.Equal(expected.Length, scene.Instances.Count);
+        var geometries = scene.Geometries.ToDictionary(g => g.Id);
+        foreach (var (start, end) in expected)
+        {
+            var line = Assert.Single(scene.Instances.Select(i => geometries[i.GeometryId]),
+                g => (g.Vertices[0] - start).Length < 1e-9);
+            Assert.Equal(SceneTopology.Lines, line.Topology);
+            Assert.Equal(2, line.Vertices.Count);
+            Assert.True((line.Vertices[1] - end).Length < 1e-9);
         }
     }
 }
