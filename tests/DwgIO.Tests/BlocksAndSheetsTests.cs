@@ -184,10 +184,12 @@ public class BlocksAndSheetsTests
         }
     }
 
-    private static DwgDocument DrawingWithViewport(bool includePoints = false, bool freezeSurvey = false)
+    private static DwgDocument DrawingWithViewport(
+        bool includePoints = false, bool freezeSurvey = false, bool includeUnfrozenContent = true)
     {
         const ulong modelHandle = 0x1F;
         const ulong paperHandle = 0x20;
+        bool includeThawedViewport = freezeSurvey && includeUnfrozenContent;
 
         var blocks = new DwgBlockInfo[]
         {
@@ -196,14 +198,15 @@ public class BlocksAndSheetsTests
                 Handle = modelHandle,
                 Name = "*Model_Space",
                 LayoutHandle = 0x200,
-                OwnedEntityHandles = includePoints ? [0x101, 0x104, 0x105] : [0x101],
+                OwnedEntityHandles = !includeUnfrozenContent ? [0x104, 0x105]
+                    : includePoints ? [0x101, 0x104, 0x105] : [0x101],
             },
             new()
             {
                 Handle = paperHandle,
                 Name = "*Paper_Space",
                 LayoutHandle = 0x201,
-                OwnedEntityHandles = freezeSurvey ? [0x102, 0x103, 0x106] : [0x102, 0x103],
+                OwnedEntityHandles = includeThawedViewport ? [0x102, 0x103, 0x106] : [0x102, 0x103],
             },
         };
 
@@ -222,7 +225,7 @@ public class BlocksAndSheetsTests
                 Name = "A102 - Plans",
                 BlockHeaderHandle = paperHandle,
                 OverallViewportHandle = 0x102,
-                ViewportHandles = freezeSurvey ? [0x102, 0x103, 0x106] : [0x102, 0x103],
+                ViewportHandles = includeThawedViewport ? [0x102, 0x103, 0x106] : [0x102, 0x103],
                 IsModelSpace = false,
             },
         };
@@ -283,7 +286,12 @@ public class BlocksAndSheetsTests
             },
         };
 
-        if (freezeSurvey)
+        if (!includeUnfrozenContent)
+        {
+            entities = entities.Where(entity => entity.Handle != 0x101).ToArray();
+        }
+
+        if (includeThawedViewport)
         {
             entities = [.. entities, new DwgEntity
             {
@@ -397,6 +405,31 @@ public class BlocksAndSheetsTests
         var source = Assert.Single(modelPoints, i => geometries[i.GeometryId].Vertices[0].X == 1);
         Assert.NotNull(source.Color);
         Assert.Equal(source.Color, projection.Color);
+    }
+
+    [Fact]
+    public void PaperSpaceViewport_KeepsSheetWhenAllProjectedGeometryIsFrozen()
+    {
+        var doc = DrawingWithViewport(includePoints: true, freezeSurvey: true, includeUnfrozenContent: false);
+        var result = DwgSceneReader.Read(doc, new DwgSceneOptions
+        {
+            LengthUnit = "m", ModelKey = "sheets.dwg", IncludePaperSpace = true,
+        });
+
+        var paper = Assert.Single(result.Sheets, sheet => !sheet.IsModelSpace);
+        Assert.Equal(paper.Key, result.InitialSheetKey);
+        Assert.Empty(paper.ElementIds);
+        var bounds = Assert.IsType<BoundingBox3d>(paper.PaperBounds);
+        Assert.Equal(new Vector3d(8, 4, 0), bounds.Min);
+        Assert.Equal(new Vector3d(12, 6, 0), bounds.Max);
+        var model = Assert.Single(result.Sheets, sheet => sheet.IsModelSpace);
+        Assert.Equal(2, model.ElementIds.Count);
+        Assert.Equal(2, result.Document.Instances.Count);
+
+        using var stream = new MemoryStream();
+        Export.DwgViewerExport.ExportToStream(doc, stream, new DwgViewerOptions { Mode = DwgViewerMode.Auto });
+        string html = Encoding.UTF8.GetString(stream.ToArray());
+        Assert.Contains("\"initialSheet\":\"sheet:201\"", html, StringComparison.Ordinal);
     }
 
     [Fact]

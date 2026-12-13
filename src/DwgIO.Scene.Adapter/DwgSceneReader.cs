@@ -262,9 +262,12 @@ public static class DwgSceneReader
                         EmitViewportContent(vp, sheetKey, sheetElementIds);
                     }
 
-                    if (sheetElementIds.Count > 0)
+                    bool hasElements = sheetElementIds.Count > 0;
+                    if (hasElements || layout.Viewports.Any(vp => vp.FrozenLayerHandles.Count > 0))
                     {
-                        var bounds = ComputeElementBounds(sheetElementIds);
+                        var bounds = hasElements
+                            ? ComputeElementBounds(sheetElementIds)
+                            : ComputeViewportBounds(layout.Viewports);
                         paperSheets.Add(new DwgSceneSheet(sheetKey, sheetName, IsModelSpace: false, bounds, sheetElementIds));
                     }
                 }
@@ -716,14 +719,34 @@ public static class DwgSceneReader
             return new ViewportLayer(handle, parent);
         }
 
+        private (Vector3d Center, Vector3d Min, Vector3d Max) ViewportWindow(DwgViewportData viewport)
+        {
+            var center = new Vector3d(viewport.Center.X, viewport.Center.Y, viewport.Center.Z) * _rootScale;
+            var halfSize = new Vector3d(viewport.Width * _rootScale * 0.5, viewport.Height * _rootScale * 0.5, 0);
+            return (center, center - halfSize, center + halfSize);
+        }
+
+        private BoundingBox3d? ComputeViewportBounds(IReadOnlyList<DwgViewportData> viewports)
+        {
+            var bounds = BoundingBox3d.Empty;
+            foreach (var viewport in viewports)
+            {
+                var (_, min, max) = ViewportWindow(viewport);
+                if (IsFinite(min) && IsFinite(max) && min.X < max.X && min.Y < max.Y)
+                {
+                    bounds = bounds.Encapsulate(min).Encapsulate(max);
+                }
+            }
+
+            return bounds.IsEmpty ? null : bounds;
+        }
+
         private void EmitViewportContent(DwgViewportData vp, string sheetKey, List<long> sheetElementIds)
         {
             double paperScale = _rootScale;
-            var centerPaper = new Vector3d(vp.Center.X * paperScale, vp.Center.Y * paperScale, vp.Center.Z * paperScale);
-            double halfW = vp.Width * paperScale * 0.5;
-            double halfH = vp.Height * paperScale * 0.5;
-            double minX = centerPaper.X - halfW, maxX = centerPaper.X + halfW;
-            double minY = centerPaper.Y - halfH, maxY = centerPaper.Y + halfH;
+            var (centerPaper, min, max) = ViewportWindow(vp);
+            double minX = min.X, maxX = max.X;
+            double minY = min.Y, maxY = max.Y;
             double vpScale = vp.Height / vp.ViewHeight;
 
             var dir = new Vector3d(vp.ViewDirection.X, vp.ViewDirection.Y, vp.ViewDirection.Z);
