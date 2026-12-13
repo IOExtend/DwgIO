@@ -243,6 +243,21 @@ with explicit ACI 2. It also contains a standalone FIXED/BYLAYER line from
 (30, 0) to (33, 0). Default layer 0 has ACI 7. Verify the expanded line
 colours and coordinates using ezdxf's drawing frontend on the original DXF.
 
+### Concave paper viewport masks
+
+`concave-viewport-ac1032.dwg` is an original MIT-licensed drawing generated
+with ACadSharp 3.8.35 (R2018 writer). SHA-256:
+`573d2399e0feef5f14834bedf6aab950d06d61d7a65cbbad3f908cd83ddf25f2`.
+
+Layout1 contains three 10-by-10 top viewports at the same 1:1 scale, centered at
+(5,5), (20,5) and (35,5). The first two link to closed paper-space LWPOLYLINEs
+with relative vertices (0,0), (10,0), (10,10), (7,10), (7,3), (3,3), (3,10)
+and (0,10), measured from the bottom-left. Only the middle viewport freezes
+the Frozen layer. The third is rectangular. The model contains two crossing
+lines at y=1 and y=2, two points at (-4,1) and (0,1), and a solid hatch spanning
+[-6,6] on both axes. The notch splits both lines, rejects the point at x=0,
+and reduces the hatch from 100 to 72 square units in either masked viewport.
+
 ## The fixture search
 
 For optional fixture checks, `TestFiles` looks in `DWGIO_TEST_FILES`, ancestor `test_files` and
