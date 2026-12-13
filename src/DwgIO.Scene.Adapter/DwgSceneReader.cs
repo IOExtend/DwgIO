@@ -131,6 +131,7 @@ public static class DwgSceneReader
         private readonly Dictionary<string, DwgDocument> _xrefCache = new(StringComparer.OrdinalIgnoreCase);
         private readonly HashSet<string> _activeXrefPaths = new(StringComparer.OrdinalIgnoreCase);
         private readonly List<(Vector3d A, Vector3d B, RgbaColor? Color, string? Layer, ViewportLayer? Layers)> _modelSegments = [];
+        private readonly List<(Vector3d Origin, Vector3d Direction, bool IsRay, RgbaColor? Color, string? Layer, ViewportLayer? Layers)> _constructionLines = [];
         private readonly List<(Vector3d Position, RgbaColor? Color, string? Layer, ViewportLayer? Layers)> _modelPoints = [];
         private readonly List<(SceneGeometry Geometry, RgbaColor? Color, string? Layer, ViewportLayer? Layers)> _modelHatchFills = [];
         private readonly List<(DwgSceneAnnotation Annotation, ViewportLayer? Layers)> _modelAnnotations = [];
@@ -581,6 +582,15 @@ public static class DwgSceneReader
             }
 
             var instanceColor = ColourOf(entity, byBlockAci, byBlockRgb, insertionLayer);
+            if (recordForViewports && entity.Kind is DwgEntityKind.Ray or DwgEntityKind.XLine &&
+                entity.Geometry is [var x, var y, var z, var dx, var dy, var dz])
+            {
+                var start = transform.Apply(new Vector3d(x, y, z)) * scale;
+                var direction = transform.ApplyVector(new Vector3d(dx, dy, dz));
+                if (IsFinite(start) && IsFinite(direction))
+                    _constructionLines.Add((start, direction, entity.Kind == DwgEntityKind.Ray, instanceColor, entity.LayerName, layers));
+            }
+
             var dimensionLabel = entity.Dimension is { } dimension
                 ? DimensionLabel(ownerDoc, entity, dimension, element.Id, sheetKey, transform, scale, instanceColor)
                 : null;
@@ -798,6 +808,18 @@ public static class DwgSceneReader
                 var list = GetBatch(seg.Layer, seg.Color, SceneTopology.Lines);
                 list.Add(p0);
                 list.Add(p1);
+            }
+
+            foreach (var (origin, direction, isRay, color, layer, layers) in _constructionLines)
+            {
+                if (Hidden(layers)) continue;
+                var anchor = Project(origin);
+                double dx = Vector3d.Dot(direction, vx), dy = Vector3d.Dot(direction, vy);
+                if (!TryClipConstructionLine(anchor, dx, dy, isRay, minX, minY, maxX, maxY, out var from, out var to))
+                    continue;
+                var list = GetBatch(layer, color, SceneTopology.Lines);
+                list.Add(from);
+                list.Add(to);
             }
 
             foreach (var (position, color, layer, layers) in _modelPoints)
@@ -1152,6 +1174,44 @@ public static class DwgSceneReader
         }
 
         return 1;
+    }
+
+    private static bool TryClipConstructionLine(Vector3d origin, double dx, double dy, bool isRay,
+        double minX, double minY, double maxX, double maxY, out Vector3d from, out Vector3d to)
+    {
+        from = to = default;
+        double scale = Math.Max(Math.Abs(dx), Math.Abs(dy));
+        if (!(scale > 0) || !double.IsFinite(scale) || !IsFinite(origin)
+            || !(minX < maxX) || !(minY < maxY)) return false;
+
+        dx /= scale;
+        dy /= scale;
+        double enter = isRay ? 0 : double.NegativeInfinity;
+        double leave = double.PositiveInfinity;
+        if (!ClipAxis(origin.X, dx, minX, maxX, ref enter, ref leave)
+            || !ClipAxis(origin.Y, dy, minY, maxY, ref enter, ref leave)
+            || !double.IsFinite(enter) || !double.IsFinite(leave))
+            return false;
+
+        from = At(enter);
+        to = At(leave);
+        return IsFinite(from) && IsFinite(to) && from != to;
+
+        Vector3d At(double t) => new(
+            Math.Clamp(Math.FusedMultiplyAdd(t, dx, origin.X), minX, maxX),
+            Math.Clamp(Math.FusedMultiplyAdd(t, dy, origin.Y), minY, maxY),
+            origin.Z);
+
+        static bool ClipAxis(double start, double direction, double min, double max, ref double enter, ref double leave)
+        {
+            if (direction == 0) return start >= min && start <= max;
+            double near = (min - start) / direction;
+            double far = (max - start) / direction;
+            if (near > far) (near, far) = (far, near);
+            enter = Math.Max(enter, near);
+            leave = Math.Min(leave, far);
+            return enter < leave;
+        }
     }
 
     private static bool ClipSegment2D(ref Vector3d a, ref Vector3d b, double minX, double minY, double maxX, double maxY)
