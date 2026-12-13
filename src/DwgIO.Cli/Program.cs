@@ -21,10 +21,14 @@ internal static class Program
     /// <summary>Formats a bare number, invariantly.</summary>
     internal static string Plain(double value) => value.ToString(CultureInfo.InvariantCulture);
 
-    private static int Main(string[] args) => Run(args, Console.Out, Console.Error);
+    private static int Main(string[] args)
+    {
+        using var stdout = Console.OpenStandardOutput();
+        return Run(args, Console.Out, Console.Error, stdout);
+    }
 
     /// <summary>Runs one command. Internal for the CLI tests.</summary>
-    internal static int Run(string[] args, TextWriter output, TextWriter error)
+    internal static int Run(string[] args, TextWriter output, TextWriter error, Stream? stdout = null)
     {
         if (args.Length == 0)
         {
@@ -43,9 +47,9 @@ internal static class Program
                 "preview" => Preview(args, output, error),
                 "scene" => Scene(args, output, error),
                 "svg" => Svg(args, output, error),
-                "entities" => Entities(args, output, error),
+                "entities" => Entities(args, output, error, stdout),
                 string option when option.StartsWith('-') => UnknownOption(option, output, error),
-                _ => Export(args, output, error),
+                _ => Export(args, output, error, stdout),
             };
         }
         catch (UsageException ex)
@@ -268,7 +272,7 @@ internal static class Program
         return DwgExitCodes.Ok;
     }
 
-    private static int Export(string[] args, TextWriter output, TextWriter error)
+    private static int Export(string[] args, TextWriter output, TextWriter error, Stream? stdout)
     {
         string? unit = null;
         DwgViewerMode? mode = null;
@@ -346,7 +350,7 @@ internal static class Program
         }
 
         var doc = DwgDocument.Open(source);
-        return ExportDocument(doc, target, output, error, unit, mode, theme);
+        return ExportDocument(doc, target, output, error, unit, mode, theme, stdout);
     }
 
     /// <summary>Exports an opened document to a target path, where <c>-</c> means standard output. Internal for the CLI tests.</summary>
@@ -357,14 +361,22 @@ internal static class Program
         TextWriter error,
         string? unit = null,
         DwgViewerMode? mode = null,
-        DwgCadTheme? theme = null)
+        DwgCadTheme? theme = null,
+        Stream? stdout = null)
     {
         if (target == "-")
         {
             // The JSON export to standard output: no summary line may pollute the stream.
-            using var json = new MemoryStream();
-            DwgJsonExporter.Write(doc, json, DwgJsonExportOptions.Default);
-            output.Write(Encoding.UTF8.GetString(json.ToArray()));
+            if (stdout is not null)
+            {
+                DwgJsonExporter.Write(doc, stdout, DwgJsonExportOptions.Default);
+            }
+            else
+            {
+                using var json = new MemoryStream();
+                DwgJsonExporter.Write(doc, json, DwgJsonExportOptions.Default);
+                output.Write(Encoding.UTF8.GetString(json.ToArray()));
+            }
             return DwgExitCodes.Ok;
         }
 
@@ -622,7 +634,7 @@ internal static class Program
     }
 
     /// <summary>Lists decoded entities, one line each, or as a JSON array with --json (#19).</summary>
-    private static int Entities(string[] args, TextWriter output, TextWriter error)
+    private static int Entities(string[] args, TextWriter output, TextWriter error, Stream? stdout)
     {
         string? file = null;
         string? types = null;
@@ -692,11 +704,11 @@ internal static class Program
         }
 
         var doc = DwgDocument.Open(file);
-        return EntitiesDocument(doc, json, filter, output);
+        return EntitiesDocument(doc, json, filter, output, stdout);
     }
 
     /// <summary>Writes the entities of an opened document, filtered by type; internal for the CLI tests.</summary>
-    internal static int EntitiesDocument(DwgDocument document, bool json, HashSet<string>? filter, TextWriter output)
+    internal static int EntitiesDocument(DwgDocument document, bool json, HashSet<string>? filter, TextWriter output, Stream? stdout = null)
     {
         IEnumerable<DwgEntity> entities = document.Entities;
         if (filter is not null)
@@ -706,7 +718,13 @@ internal static class Program
 
         if (json)
         {
-            WriteEntitiesJson(output, entities);
+            if (stdout is not null) WriteEntitiesJson(stdout, entities);
+            else
+            {
+                using var buffer = new MemoryStream();
+                WriteEntitiesJson(buffer, entities);
+                output.Write(Encoding.UTF8.GetString(buffer.ToArray()));
+            }
         }
         else
         {
@@ -719,49 +737,47 @@ internal static class Program
         return DwgExitCodes.Ok;
     }
 
-    private static void WriteEntitiesJson(TextWriter output, IEnumerable<DwgEntity> entities)
+    private static void WriteEntitiesJson(Stream output, IEnumerable<DwgEntity> entities)
     {
-        using var json = new MemoryStream();
-        using (var writer = new Utf8JsonWriter(json, new JsonWriterOptions { Indented = false }))
+        const int flushThreshold = 64 * 1024;
+        using var writer = new Utf8JsonWriter(output);
+        writer.WriteStartArray();
+        foreach (var entity in entities)
         {
-            writer.WriteStartArray();
-            foreach (var entity in entities)
+            writer.WriteStartObject();
+            writer.WriteString("type", entity.TypeName);
+            writer.WriteString("handle", entity.Handle.ToString("X", CultureInfo.InvariantCulture));
+            writer.WriteString("kind", entity.Kind.ToString());
+            if (entity.Geometry is { } geometry)
             {
-                writer.WriteStartObject();
-                writer.WriteString("type", entity.TypeName);
-                writer.WriteString("handle", entity.Handle.ToString("X", CultureInfo.InvariantCulture));
-                writer.WriteString("kind", entity.Kind.ToString());
-                if (entity.Geometry is { } geometry)
+                writer.WriteStartArray("geometry");
+                foreach (var value in geometry)
                 {
-                    writer.WriteStartArray("geometry");
-                    foreach (var value in geometry)
+                    if (double.IsFinite(value))
                     {
-                        if (double.IsFinite(value))
-                        {
-                            writer.WriteNumberValue(Math.Round(value, 6));
-                        }
-                        else
-                        {
-                            writer.WriteNullValue();
-                        }
+                        writer.WriteNumberValue(Math.Round(value, 6));
                     }
-
-                    writer.WriteEndArray();
+                    else
+                    {
+                        writer.WriteNullValue();
+                    }
+                    if (writer.BytesPending >= flushThreshold) writer.Flush();
                 }
 
-                writer.WriteNumber("colorIndex", entity.ColorIndex);
-                if (entity.TrueColorRgb is { } trueColor)
-                {
-                    writer.WriteString("trueColorRgb", $"#{trueColor:X6}");
-                }
-
-                writer.WriteEndObject();
+                writer.WriteEndArray();
             }
 
-            writer.WriteEndArray();
+            writer.WriteNumber("colorIndex", entity.ColorIndex);
+            if (entity.TrueColorRgb is { } trueColor)
+            {
+                writer.WriteString("trueColorRgb", $"#{trueColor:X6}");
+            }
+
+            writer.WriteEndObject();
+            if (writer.BytesPending >= flushThreshold) writer.Flush();
         }
 
-        output.Write(Encoding.UTF8.GetString(json.ToArray()));
+        writer.WriteEndArray();
     }
 
     private static bool CheckOutputDistinct(string inputPath, string outputPath, TextWriter error)
