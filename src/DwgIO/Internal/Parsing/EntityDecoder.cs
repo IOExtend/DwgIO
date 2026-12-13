@@ -345,7 +345,7 @@ internal static class EntityDecoder
             }
 
             if (viewport is not null && ObjectRecordPreamble.HasHandleStreamPosition(year)
-                && frozenViewportLayerCount > 0 && frozenViewportLayerCount <= reader.RemainingBits / 8)
+                && frozenViewportLayerCount <= reader.RemainingBits / 8)
             {
                 // ODA VIEWPORT: the frozen-layer references immediately follow the common entity handles.
                 var layers = new List<ulong>((int)Math.Min(frozenViewportLayerCount, 64));
@@ -354,7 +354,12 @@ internal static class EntityDecoder
                     ulong handle = reader.ReadHandle().ResolveTarget(info.Handle);
                     if (handle != 0) layers.Add(handle);
                 }
-                viewport.FrozenLayerHandles = layers.AsReadOnly();
+                if (layers.Count > 0) viewport.FrozenLayerHandles = layers.AsReadOnly();
+                if (viewport.HasNonRectangularClip && reader.RemainingBits >= 8)
+                {
+                    ulong handle = reader.ReadHandle().ResolveTarget(info.Handle);
+                    if (handle != 0) viewport.ClipBoundaryHandle = handle;
+                }
             }
 
             return (ownerHandle, layerHandle, blockHeaderHandle, bookColorHandle);

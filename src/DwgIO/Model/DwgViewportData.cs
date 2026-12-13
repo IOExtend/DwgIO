@@ -38,6 +38,12 @@ public sealed class DwgViewportData
     /// <summary>Layer table handles frozen in this viewport, independent of the drawing-wide layer state.</summary>
     public IReadOnlyList<ulong> FrozenLayerHandles { get; internal set; } = [];
 
+    /// <summary>Paper-space clipping entity handle, when nonrectangular clipping is enabled.</summary>
+    public ulong? ClipBoundaryHandle { get; internal set; }
+
+    /// <summary>True when a nonrectangular clipping boundary is enabled.</summary>
+    public bool HasNonRectangularClip => (StatusFlags & 0x10000) != 0;
+
     /// <summary>True when the viewport is turned on and maps a positive Model Space height into paper coordinates.</summary>
     public bool IsActive => Width > 0 && Height > 0 && ViewHeight > 0 && (StatusFlags & 0x20000) == 0;
 }

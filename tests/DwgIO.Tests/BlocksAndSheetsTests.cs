@@ -186,7 +186,7 @@ public class BlocksAndSheetsTests
 
     private static DwgDocument DrawingWithViewport(
         bool includePoints = false, bool freezeSurvey = false, bool includeUnfrozenContent = true, bool includeFaces = false, bool includeConstruction = false,
-        DwgPoint3D? viewDirection = null, double constructionBaseX = 3, double[]? singleFace = null)
+        DwgPoint3D? viewDirection = null, double constructionBaseX = 3, double[]? singleFace = null, bool missingClipBoundary = false)
     {
         const ulong modelHandle = 0x1F;
         const ulong paperHandle = 0x20;
@@ -285,7 +285,8 @@ public class BlocksAndSheetsTests
                     ViewDirection = viewDirection ?? new DwgPoint3D(0, 0, 1),
                     ViewCenter = new DwgPoint2D(0, 0),
                     ViewHeight = 2,
-                    StatusFlags = 0,
+                    StatusFlags = missingClipBoundary ? 0x10000u : 0,
+                    ClipBoundaryHandle = missingClipBoundary ? 0x777UL : null,
                 },
             },
         };
@@ -615,6 +616,162 @@ public class BlocksAndSheetsTests
         Export.DwgViewerExport.ExportToStream(doc, stream, new DwgViewerOptions { Mode = DwgViewerMode.Auto });
         string html = Encoding.UTF8.GetString(stream.ToArray());
         Assert.Contains("\"initialSheet\":\"sheet:201\"", html, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void PaperSpaceViewport_ClipsNativeConcaveMasksWithOrWithoutFrozenLayers()
+    {
+        var doc = DwgDocument.Open(TestFiles.PublicDrawing("concave-viewport-ac1032.dwg"));
+        var viewports = doc.Entities.Where(e => e.Viewport?.ViewHeight == 10)
+            .Select(e => e.Viewport!).OrderBy(v => v.Center.X).ToArray();
+        Assert.Equal(3, viewports.Length);
+        Assert.All(viewports[..2], v =>
+        {
+            ulong handle = Assert.IsType<ulong>(v.ClipBoundaryHandle);
+            Assert.Equal("LWPOLYLINE", Assert.Single(doc.Entities, e => e.Handle == handle).TypeName);
+        });
+        Assert.Empty(viewports[0].FrozenLayerHandles);
+        Assert.Single(viewports[1].FrozenLayerHandles);
+        Assert.Null(viewports[2].ClipBoundaryHandle);
+
+        var result = DwgSceneReader.Read(doc, new DwgSceneOptions
+        {
+            LengthUnit = "m", ModelKey = "concave-viewport", IncludePaperSpace = true,
+        });
+        Assert.DoesNotContain(result.Diagnostics, d => d.Code == "unsupported-viewport-clip");
+        var sheet = Assert.Single(result.Sheets, s => !s.IsModelSpace);
+        var geometry = result.Document.Geometries.ToDictionary(g => g.Id);
+        var elements = result.Document.Elements.ToDictionary(e => e.Id);
+        var projected = result.Document.Instances.Where(i => sheet.ElementIds.Contains(i.ElementId)
+            && elements[i.ElementId].TypeName == "VIEWPORT_CONTENT").ToArray();
+        Vector3d[] Vertices(string layer, SceneTopology topology) => projected
+            .Where(i => elements[i.ElementId].Category == layer && geometry[i.GeometryId].Topology == topology)
+            .SelectMany(i => geometry[i.GeometryId].Vertices).ToArray();
+
+        var lines = Vertices("Crossing", SceneTopology.Lines);
+        Assert.Equal(new double[] { 0, 3, 7, 10, 15, 18, 22, 25, 30, 40 }, lines.Select(p => p.X).Order());
+        Assert.All(lines, p => Assert.Equal(6, p.Y));
+        Assert.Equal(new double[] { 0, 3, 7, 10, 30, 40 },
+            Vertices("Frozen", SceneTopology.Lines).Select(p => p.X).Order());
+        Assert.Equal(new double[] { 1, 16, 31, 35 },
+            Vertices("Points", SceneTopology.Points).Select(p => p.X).Order());
+
+        var triangles = Vertices("Fill", SceneTopology.Triangles).Chunk(3).ToArray();
+        foreach (var (left, area) in new[] { (0, 72d), (15, 72d), (30, 100d) })
+        {
+            double total = 0;
+            foreach (var triangle in triangles.Where(t => t[0].X >= left && t[0].X <= left + 10))
+            {
+                var (a, b, c) = (triangle[0], triangle[1], triangle[2]);
+                total += ((b.X - a.X) * (c.Y - a.Y) - (b.Y - a.Y) * (c.X - a.X)) / 2;
+                Assert.All(triangle, p =>
+                {
+                    Assert.InRange(p.X, left - 1e-10, left + 10 + 1e-10);
+                    Assert.InRange(p.Y, -1e-10, 10 + 1e-10);
+                });
+                if (left != 30)
+                    Assert.True(triangle.Max(p => p.Y) <= 3 + 1e-10
+                        || triangle.Max(p => p.X) <= left + 3 + 1e-10
+                        || triangle.Min(p => p.X) >= left + 7 - 1e-10);
+            }
+            Assert.Equal(area, total, 9);
+        }
+    }
+
+    [Fact]
+    public void PaperSpaceViewport_WarnsAndUsesRectangleForMissingClipBoundary()
+    {
+        var result = DwgSceneReader.Read(DrawingWithViewport(missingClipBoundary: true), new DwgSceneOptions
+        {
+            LengthUnit = "m", ModelKey = "missing-clip", IncludePaperSpace = true,
+        });
+        Assert.Single(result.Diagnostics, d => d.Code == "unsupported-viewport-clip");
+        var sheet = Assert.Single(result.Sheets, s => !s.IsModelSpace);
+        var instance = Assert.Single(result.Document.Instances, i => sheet.ElementIds.Contains(i.ElementId));
+        var line = Assert.Single(result.Document.Geometries, g => g.Id == instance.GeometryId);
+        Assert.Equal(new[] { new Vector3d(8, 5, 0), new Vector3d(12, 5, 0) }, line.Vertices);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void PaperSpaceViewport_EmptyRectangleFallbackDoesNotBecomeTheInitialSheet(bool missingClipBoundary)
+    {
+        var drawing = DrawingWithViewport(missingClipBoundary: missingClipBoundary,
+            singleFace: [0, 0, 0, 0, 0, 2, 1, 0.5, 2, 1, 0.5, 2]);
+        var result = DwgSceneReader.Read(drawing, new DwgSceneOptions
+        {
+            ModelKey = "sheets", LengthUnit = "m", IncludePaperSpace = true,
+        });
+
+        Assert.Equal(missingClipBoundary ? 1 : 0, result.Diagnostics.Count(d => d.Code == "unsupported-viewport-clip"));
+        Assert.Single(result.Document.Instances);
+        Assert.DoesNotContain(result.Sheets, sheet => !sheet.IsModelSpace);
+        using var stream = new MemoryStream();
+        Export.DwgViewerExport.ExportToStream(drawing, stream, new DwgViewerOptions { Mode = DwgViewerMode.Auto });
+        Assert.DoesNotContain("\"initial2DMode\":true", Encoding.UTF8.GetString(stream.ToArray()), StringComparison.Ordinal);
+    }
+
+    [Theory]
+    [InlineData(6, false)]
+    [InlineData(1e18, false)]
+    [InlineData(6, true)]
+    [InlineData(1e18, true)]
+    public void PaperSpaceViewport_ClipsLargeHatchToWindowAndMask(double extent, bool diagonal)
+    {
+        var fixture = DwgDocument.Open(TestFiles.PublicDrawing("concave-viewport-ac1032.dwg"));
+        var original = Assert.Single(fixture.Entities, e => e.Kind == DwgEntityKind.Hatch);
+        var hatch = new DwgEntity
+        {
+            Handle = original.Handle, OwnerHandle = original.OwnerHandle, IsModelSpace = true,
+            TypeCode = original.TypeCode, TypeName = original.TypeName, Kind = original.Kind, LayerName = "Fill",
+            Hatch = new DwgHatchData
+            {
+                IsSolidFill = true, PatternName = "SOLID",
+                Loops = [new DwgHatchLoop
+                {
+                    Flags = 3,
+                    Points = diagonal ? [new(-extent, -extent), new(extent, -extent), new(-extent, extent)]
+                        : [new(-extent, -extent), new(extent, -extent), new(extent, extent), new(-extent, extent)],
+                }],
+            },
+        };
+        var drawing = new DwgDocument("large-hatch.dwg", fixture.FileHeader,
+            fixture.Entities.Select(e => e.Handle == hatch.Handle ? hatch : e).ToArray(),
+            layers: fixture.Layers, blocks: fixture.Blocks, layouts: fixture.Layouts);
+        var result = DwgSceneReader.Read(drawing, new DwgSceneOptions
+        {
+            ModelKey = "large-hatch", LengthUnit = "m", IncludePaperSpace = true,
+        });
+
+        Assert.DoesNotContain(result.Diagnostics, d => d.Code == "unsupported-viewport-clip");
+        var sheet = Assert.Single(result.Sheets, s => !s.IsModelSpace);
+        var geometries = result.Document.Geometries.ToDictionary(g => g.Id);
+        var triangles = result.Document.Instances
+            .Where(i => sheet.ElementIds.Contains(i.ElementId) && geometries[i.GeometryId].Topology == SceneTopology.Triangles)
+            .SelectMany(i => geometries[i.GeometryId].Vertices).Chunk(3).ToArray();
+        double maskedArea = diagonal ? 42 : 72;
+        double rectangleArea = diagonal ? 50 : 100;
+        foreach (var (left, expectedArea) in new[] { (0, maskedArea), (15, maskedArea), (30, rectangleArea) })
+        {
+            double area = 0;
+            foreach (var triangle in triangles.Where(t => t[0].X >= left && t[0].X <= left + 10))
+            {
+                var (a, b, c) = (triangle[0], triangle[1], triangle[2]);
+                area += ((b.X - a.X) * (c.Y - a.Y) - (b.Y - a.Y) * (c.X - a.X)) / 2;
+                Assert.All(triangle, p =>
+                {
+                    Assert.InRange(p.X, left - 1e-10, left + 10 + 1e-10);
+                    Assert.InRange(p.Y, -1e-10, 10 + 1e-10);
+                    if (diagonal) Assert.True(p.X - (left + 5) + (p.Y - 5) <= 1e-10);
+                });
+                if (left != 30)
+                    Assert.True(triangle.Max(p => p.Y) <= 3 + 1e-10
+                        || triangle.Max(p => p.X) <= left + 3 + 1e-10
+                        || triangle.Min(p => p.X) >= left + 7 - 1e-10);
+            }
+            Assert.Equal(expectedArea, area, 9);
+        }
     }
 
     [Fact]
