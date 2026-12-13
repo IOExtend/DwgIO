@@ -186,7 +186,7 @@ public class BlocksAndSheetsTests
 
     private static DwgDocument DrawingWithViewport(
         bool includePoints = false, bool freezeSurvey = false, bool includeUnfrozenContent = true, bool includeFaces = false, bool includeConstruction = false,
-        DwgPoint3D? viewDirection = null, double constructionBaseX = 3)
+        DwgPoint3D? viewDirection = null, double constructionBaseX = 3, double[]? singleFace = null)
     {
         const ulong modelHandle = 0x1F;
         const ulong paperHandle = 0x20;
@@ -199,7 +199,8 @@ public class BlocksAndSheetsTests
                 Handle = modelHandle,
                 Name = "*Model_Space",
                 LayoutHandle = 0x200,
-                OwnedEntityHandles = includeFaces ? [0x101, 0x110, 0x111, 0x112]
+                OwnedEntityHandles = singleFace is not null ? [0x110]
+                    : includeFaces ? [0x101, 0x110, 0x111, 0x112]
                     : includeConstruction ? [0x101, 0x107, 0x108, 0x109, 0x10A, 0x10B]
                     : !includeUnfrozenContent ? [0x104, 0x105]
                     : includePoints ? [0x101, 0x104, 0x105] : [0x101],
@@ -336,6 +337,12 @@ public class BlocksAndSheetsTests
                 Face(0x110, "Quad", 2, [-3, -0.75, 1, 1, -0.75, 1, 1, 0, 2, -3, 0, 2]),
                 Face(0x111, "Triangle", 8, [-1, 0.25, 1, 1, 0.25, 1, 0, 0.75, 2, 0, 0.75, 2]),
                 Face(0x112, "Hidden", 15, [-1, -0.75, 2, 1, -0.75, 2, 1, 0, 3, -1, 0, 3])];
+        }
+
+        if (singleFace is not null)
+        {
+            // Leave only the first edge visible so the viewport depends on its projection.
+            entities = [.. entities.Where(e => e.Kind == DwgEntityKind.Viewport), Face(0x110, "Face", 14, singleFace)];
         }
 
         return new DwgDocument("sheets.dwg", TestHeader, entities, blocks: blocks, layouts: layouts);
@@ -497,6 +504,63 @@ public class BlocksAndSheetsTests
             Assert.Equal(SceneTopology.Lines, geometry.Topology);
             return geometry.Vertices;
         }
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void PaperSpaceViewport_AFaceEdgeProjectedToAPointDoesNotCreateAnInitialPaperSheet(bool touchesCorner)
+    {
+        var drawing = DrawingWithViewport(singleFace: touchesCorner
+            ? [-3, 0, 0, -2, 1, 0, -1, 1.5, 1, -1, 1.5, 1]
+            : [0, 0, 0, 0, 0, 2, 1, 0.5, 2, 1, 0.5, 2]);
+        var result = DwgSceneReader.Read(drawing, new DwgSceneOptions
+        {
+            ModelKey = "sheets.dwg", LengthUnit = "m", IncludePaperSpace = true,
+        });
+
+        Assert.Single(result.Document.Instances);
+        Assert.DoesNotContain(result.Sheets, sheet => !sheet.IsModelSpace);
+        using var stream = new MemoryStream();
+        Export.DwgViewerExport.ExportToStream(drawing, stream, new DwgViewerOptions { Mode = DwgViewerMode.Auto });
+        Assert.DoesNotContain("\"initial2DMode\":true", Encoding.UTF8.GetString(stream.ToArray()), StringComparison.Ordinal);
+    }
+
+    [Theory]
+    [InlineData(3, false)]
+    [InlineData(1e18, false)]
+    [InlineData(1e18, true)]
+    public void PaperSpaceViewport_ClipsLongFaceEdgeToBothViewportBoundaries(double extent, bool vertical)
+    {
+        var drawing = DrawingWithViewport(singleFace: vertical
+            ? [0, extent, 0, 0, -extent, 0, 1, 0.5, 2, 1, 0.5, 2]
+            : [-extent, 0, 0, extent, 0, 0, 1, 0.5, 2, 1, 0.5, 2]);
+        var result = DwgSceneReader.Read(drawing, new DwgSceneOptions
+        {
+            ModelKey = "sheets.dwg", LengthUnit = "m", IncludePaperSpace = true,
+        });
+
+        var sheet = Assert.Single(result.Sheets, sheet => !sheet.IsModelSpace);
+        var instance = Assert.Single(result.Document.Instances, i => sheet.ElementIds.Contains(i.ElementId));
+        var geometry = Assert.Single(result.Document.Geometries, g => g.Id == instance.GeometryId);
+        Assert.Equal(SceneTopology.Lines, geometry.Topology);
+        Vector3d[] expected = vertical ? [new(10, 6, 0), new(10, 4, 0)] : [new(8, 5, 0), new(12, 5, 0)];
+        Assert.Equal(expected, geometry.Vertices);
+    }
+
+    [Fact]
+    public void PaperSpaceViewport_ClipsLongFaceEdgeWithoutExtendingItsInteriorEndpoint()
+    {
+        var drawing = DrawingWithViewport(singleFace: [1e18, 1e18, 0, 0.5, 0.25, 0, 1, 0.5, 2, 1, 0.5, 2]);
+        var result = DwgSceneReader.Read(drawing, new DwgSceneOptions
+        {
+            ModelKey = "sheets.dwg", LengthUnit = "m", IncludePaperSpace = true,
+        });
+
+        var sheet = Assert.Single(result.Sheets, sheet => !sheet.IsModelSpace);
+        var instance = Assert.Single(result.Document.Instances, i => sheet.ElementIds.Contains(i.ElementId));
+        var geometry = Assert.Single(result.Document.Geometries, g => g.Id == instance.GeometryId);
+        Assert.Equal([new(11.25, 6, 0), new(10.5, 5.25, 0)], geometry.Vertices);
     }
 
     [Fact]

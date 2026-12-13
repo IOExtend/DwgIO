@@ -778,13 +778,13 @@ public static class DwgSceneReader
             double vcX = vp.ViewCenter.X * paperScale;
             double vcY = vp.ViewCenter.Y * paperScale;
 
-            Vector3d Project(Vector3d worldM)
+            Vector3d ProjectOffset(Vector3d worldM)
             {
                 var d = worldM - targetM;
-                double px = centerPaper.X + (Vector3d.Dot(d, vx) - vcX) * vpScale;
-                double py = centerPaper.Y + (Vector3d.Dot(d, vy) - vcY) * vpScale;
-                return new Vector3d(px, py, centerPaper.Z);
+                return new Vector3d((Vector3d.Dot(d, vx) - vcX) * vpScale, (Vector3d.Dot(d, vy) - vcY) * vpScale, 0);
             }
+
+            Vector3d Project(Vector3d worldM) => centerPaper + ProjectOffset(worldM);
 
             var batches = new Dictionary<(string Layer, RgbaColor? Color, SceneTopology Topology), List<Vector3d>>();
             List<Vector3d> GetBatch(string? layer, RgbaColor? color, SceneTopology topology)
@@ -808,19 +808,27 @@ public static class DwgSceneReader
                 return false;
             }
 
+            void AddSegment(Vector3d from, Vector3d to, string? layer, RgbaColor? color)
+            {
+                from += centerPaper;
+                to += centerPaper;
+                if (from == to) return;
+                var list = GetBatch(layer, color, SceneTopology.Lines);
+                list.Add(from);
+                list.Add(to);
+            }
+
+            var localMin = min - centerPaper;
+            var localMax = max - centerPaper;
             foreach (var seg in _modelSegments)
             {
                 if (Hidden(seg.Layers)) continue;
-                var p0 = Project(seg.A);
-                var p1 = Project(seg.B);
-                if (!ClipSegment2D(ref p0, ref p1, minX, minY, maxX, maxY))
-                {
-                    continue;
-                }
-
-                var list = GetBatch(seg.Layer, seg.Color, SceneTopology.Lines);
-                list.Add(p0);
-                list.Add(p1);
+                var start = ProjectOffset(seg.A);
+                var end = ProjectOffset(seg.B);
+                var direction = end - start;
+                if (!IsFinite(direction)) direction = end * 0.5 - start * 0.5;
+                if (TryClipViewportLine(start, direction, localMin, localMax, out var from, out var to, segmentEnd: end))
+                    AddSegment(from, to, seg.Layer, seg.Color);
             }
 
             var viewNormal = OcsAxes.IsValidNormal(dir) ? dir : vz;
@@ -830,20 +838,9 @@ public static class DwgSceneReader
                 // The cross product vanishes for a direction along the view, even when
                 // dotting that direction with the rounded viewport axes would leave a residual.
                 var transverse = Vector3d.Cross(viewNormal, direction);
-                double dx = Vector3d.Dot(transverse, vy), dy = -Vector3d.Dot(transverse, vx);
-                var relative = origin - targetM;
-                var anchor = new Vector3d(
-                    (Vector3d.Dot(relative, vx) - vcX) * vpScale,
-                    (Vector3d.Dot(relative, vy) - vcY) * vpScale, 0);
-                if (!TryClipConstructionLine(anchor, dx, dy, isRay,
-                    minX - centerPaper.X, minY - centerPaper.Y, maxX - centerPaper.X, maxY - centerPaper.Y, out var from, out var to))
-                    continue;
-                from += centerPaper;
-                to += centerPaper;
-                if (from == to) continue;
-                var list = GetBatch(layer, color, SceneTopology.Lines);
-                list.Add(from);
-                list.Add(to);
+                var projectedDirection = new Vector3d(Vector3d.Dot(transverse, vy), -Vector3d.Dot(transverse, vx), 0);
+                if (TryClipViewportLine(ProjectOffset(origin), projectedDirection, localMin, localMax, out var from, out var to, isRay: isRay))
+                    AddSegment(from, to, layer, color);
             }
 
             foreach (var (position, color, layer, layers) in _modelPoints)
@@ -1200,12 +1197,24 @@ public static class DwgSceneReader
         return 1;
     }
 
-    private static bool TryClipConstructionLine(Vector3d origin, double dx, double dy, bool isRay,
-        double minX, double minY, double maxX, double maxY, out Vector3d from, out Vector3d to)
+    private static bool TryClipViewportLine(Vector3d origin, Vector3d direction, Vector3d min, Vector3d max,
+        out Vector3d from, out Vector3d to, Vector3d? segmentEnd = null, bool isRay = false)
     {
         from = to = default;
-        if (!double.IsFinite(dx) || !double.IsFinite(dy) || !IsFinite(origin)
-            || !(minX < maxX) || !(minY < maxY)) return false;
+        if (!IsFinite(direction) || !IsFinite(origin) || !(min.X < max.X) || !(min.Y < max.Y)) return false;
+        if (segmentEnd is { } endpoint)
+        {
+            if (!IsFinite(endpoint)) return false;
+            if (Inside(origin) && Inside(endpoint))
+            {
+                from = origin;
+                to = endpoint;
+                return from != to;
+            }
+        }
+
+        double dx = direction.X, dy = direction.Y;
+        double minX = min.X, minY = min.Y, maxX = max.X, maxY = max.Y;
 
         // Use the dominant paper coordinate as the parameter so the clipping
         // interval stays in the viewport even when the line starts far away.
@@ -1221,7 +1230,20 @@ public static class DwgSceneReader
         double originX = swap ? origin.Y : origin.X;
         double originY = swap ? origin.X : origin.Y;
         double enter = minX, leave = maxX;
-        if (isRay)
+        if (segmentEnd is { } end)
+        {
+            double endX = swap ? end.Y : end.X;
+            enter = Math.Max(enter, Math.Min(originX, endX));
+            leave = Math.Min(leave, Math.Max(originX, endX));
+            // Anchor the intercept at the nearer endpoint to preserve its offset
+            // when the direction loses low bits in the difference of endpoints.
+            if (Math.Abs(endX) < Math.Abs(originX))
+            {
+                originX = endX;
+                originY = swap ? end.X : end.Y;
+            }
+        }
+        else if (isRay)
         {
             if (dx > 0) enter = Math.Max(enter, originX);
             else leave = Math.Min(leave, originX);
@@ -1252,56 +1274,18 @@ public static class DwgSceneReader
             if (!(enter < leave)) return false;
         }
 
-        from = At(dx > 0 ? enter : leave);
-        to = At(dx > 0 ? leave : enter);
+        from = At(dx > 0 ? enter : leave, origin);
+        to = At(dx > 0 ? leave : enter, segmentEnd);
         return IsFinite(from) && IsFinite(to) && from != to;
 
-        Vector3d At(double x)
+        bool Inside(Vector3d point) => point.X >= min.X && point.X <= max.X && point.Y >= min.Y && point.Y <= max.Y;
+
+        Vector3d At(double x, Vector3d? endpoint)
         {
+            if (endpoint is { } point && x == (swap ? point.Y : point.X) && Inside(point)) return point;
             double y = Math.Clamp(Math.FusedMultiplyAdd(x, slope, intercept), minY, maxY);
             return swap ? new(y, x, 0) : new(x, y, 0);
         }
-    }
-
-    private static bool ClipSegment2D(ref Vector3d a, ref Vector3d b, double minX, double minY, double maxX, double maxY)
-    {
-        double dx = b.X - a.X;
-        double dy = b.Y - a.Y;
-        double dz = b.Z - a.Z;
-        double t0 = 0.0, t1 = 1.0;
-
-        bool Clip(double p, double q)
-        {
-            if (Math.Abs(p) < 1e-12)
-            {
-                return q >= 0;
-            }
-
-            double r = q / p;
-            if (p < 0)
-            {
-                if (r > t1) return false;
-                if (r > t0) t0 = r;
-            }
-            else
-            {
-                if (r < t0) return false;
-                if (r < t1) t1 = r;
-            }
-
-            return true;
-        }
-
-        if (!Clip(-dx, a.X - minX) || !Clip(dx, maxX - a.X) || !Clip(-dy, a.Y - minY) || !Clip(dy, maxY - a.Y))
-        {
-            return false;
-        }
-
-        var na = new Vector3d(a.X + t0 * dx, a.Y + t0 * dy, a.Z + t0 * dz);
-        var nb = new Vector3d(a.X + t1 * dx, a.Y + t1 * dy, a.Z + t1 * dz);
-        a = na;
-        b = nb;
-        return true;
     }
 
     private static int ClipTriangleToViewport(Span<Vector3d> polygon, double minX, double minY, double maxX, double maxY)
