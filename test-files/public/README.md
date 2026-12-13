@@ -258,6 +258,19 @@ lines at y=1 and y=2, two points at (-4,1) and (0,1), and a solid hatch spanning
 [-6,6] on both axes. The notch splits both lines, rejects the point at x=0,
 and reduces the hatch from 100 to 72 square units in either masked viewport.
 
+### Planar solids in paper viewports
+
+`planar-solids-viewports-ac1032.dwg` is an original MIT-licensed AC1032 drawing
+generated with ACadSharp 3.8.35. SHA-256: `3bef8ea954d81ebfab79cae48c54f6072178010e46b1a2406a983473cff6f789`.
+
+The three 1:1 top viewports use the same masks and positions as the concave
+viewport fixture. A red SOLID strip on RectSolid spans x=-7 to 7 and y=0 to 2
+in model space. The first viewport clips it to two filled strips of total area
+12; the middle viewport freezes RectSolid; the third clips it to a rectangle
+of area 20. A blue triangular SOLID with normal (0,0.6,0.8) projects to area
+2.4 in each masked viewport and 3.2 in the rectangular viewport. A third SOLID with normal (0,1,0) is edge-on in top view and
+retains its model mesh without producing a sheet fill.
+
 ## The fixture search
 
 For optional fixture checks, `TestFiles` looks in `DWGIO_TEST_FILES`, ancestor `test_files` and
