@@ -678,6 +678,73 @@ public class BlocksAndSheetsTests
         }
     }
 
+    [Fact]
+    public void PaperSpaceViewport_ClipsCircularMasksInEitherOcsDirection()
+    {
+        var doc = DwgDocument.Open(TestFiles.PublicDrawing("circle-viewport-ac1032.dwg"));
+        var viewports = doc.Entities.Where(e => e.Viewport?.ViewHeight == 10)
+            .Select(e => e.Viewport!).OrderBy(v => v.Center.X).ToArray();
+        Assert.Equal(3, viewports.Length);
+        Assert.Null(viewports[2].ClipBoundaryHandle);
+        for (int i = 0; i < 2; i++)
+        {
+            var circle = Assert.Single(doc.Entities, e => e.Handle == viewports[i].ClipBoundaryHandle);
+            Assert.Equal(DwgEntityKind.Circle, circle.Kind);
+            Assert.Equal(i == 0 ? 5 : -20, circle.Geometry![0]);
+            Assert.Equal(i == 0 ? 1 : -1, circle.CircularExtrusion?.Z ?? 1);
+        }
+        Assert.Empty(viewports[0].FrozenLayerHandles);
+        Assert.Single(viewports[1].FrozenLayerHandles);
+
+        var result = DwgSceneReader.Read(doc, new DwgSceneOptions
+        {
+            LengthUnit = "m", ModelKey = "circle-viewport", IncludePaperSpace = true,
+        });
+        Assert.DoesNotContain(result.Diagnostics, d => d.Code == "unsupported-viewport-clip");
+        var sheet = Assert.Single(result.Sheets, s => !s.IsModelSpace);
+        var geometry = result.Document.Geometries.ToDictionary(g => g.Id);
+        var elements = result.Document.Elements.ToDictionary(e => e.Id);
+        var projected = result.Document.Instances.Where(i => sheet.ElementIds.Contains(i.ElementId)
+            && elements[i.ElementId].TypeName == "VIEWPORT_CONTENT").ToArray();
+        Vector3d[] Vertices(string layer) => projected.Where(i => elements[i.ElementId].Category == layer)
+            .SelectMany(i => geometry[i.GeometryId].Vertices).ToArray();
+
+        var lines = Vertices("Crossing").OrderBy(p => p.X).ToArray();
+        Assert.Equal(6, lines.Length);
+        Assert.All(lines, p => Assert.Equal(8, p.Y, 10));
+        for (int i = 0; i < 2; i++)
+        {
+            double center = 5 + i * 15;
+            // Exact circle chord endpoints are ±4. The visible inscribed outline stops slightly inside.
+            Assert.InRange(lines[2 * i].X, center - 4 - 1e-10, center - 3.99);
+            Assert.InRange(lines[2 * i + 1].X, center + 3.99, center + 4 + 1e-10);
+        }
+        Assert.Equal(new Vector3d(30, 8, 0), lines[4]);
+        Assert.Equal(new Vector3d(40, 8, 0), lines[5]);
+        Assert.Equal(new double[] { 0, 10, 30, 40 }, Vertices("Frozen").Select(p => p.X).Order());
+        Assert.Equal(new double[] { 4, 19, 34, 39.5 }, Vertices("Points").Select(p => p.X).Order());
+
+        var triangles = Vertices("Fill").Chunk(3);
+        var areas = new double[3];
+        foreach (var triangle in triangles)
+        {
+            var (a, b, c) = (triangle[0], triangle[1], triangle[2]);
+            int window = (int)(a.X / 15);
+            double area = ((b.X - a.X) * (c.Y - a.Y) - (b.Y - a.Y) * (c.X - a.X)) / 2;
+            areas[window] += area;
+            if (window < 2)
+                Assert.All(triangle, p =>
+                {
+                    double dx = p.X - (5 + window * 15), dy = p.Y - 5;
+                    Assert.InRange(dx * dx + dy * dy, 0, 25 + 1e-9);
+                });
+        }
+        double disk = 32 * 25 * Math.Sin(Math.Tau / 64);
+        Assert.Equal(disk, areas[0], 9);
+        Assert.Equal(disk, areas[1], 9);
+        Assert.Equal(100, areas[2], 9);
+    }
+
     [Theory]
     [InlineData(false)]
     [InlineData(true)]
