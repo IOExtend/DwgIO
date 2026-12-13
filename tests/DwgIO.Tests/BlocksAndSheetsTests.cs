@@ -748,6 +748,77 @@ public class BlocksAndSheetsTests
             Assert.Equal(window == 2 ? 3.2 : 2.4, areas[("TiltedSolid", window)], 9);
     }
 
+    [Theory]
+    [InlineData(false, false)]
+    [InlineData(true, false)]
+    [InlineData(false, true)]
+    [InlineData(true, true)]
+    public void PaperSpaceViewport_EdgeOnPlanarFillInTiltedViewDoesNotCreateAnInitialSheet(bool useTrace, bool useInsert)
+    {
+        var drawing = DrawingWithTiltedPlanarFill(useTrace, useInsert, viewZ: 1);
+        var result = DwgSceneReader.Read(drawing, new DwgSceneOptions
+        {
+            ModelKey = "sheets", LengthUnit = "m", IncludePaperSpace = true,
+        });
+
+        Assert.Single(result.Document.Geometries, g => g.Topology == SceneTopology.Triangles);
+        Assert.DoesNotContain(result.Sheets, s => !s.IsModelSpace);
+        using var stream = new MemoryStream();
+        Export.DwgViewerExport.ExportToStream(drawing, stream, new DwgViewerOptions { Mode = DwgViewerMode.Auto });
+        Assert.DoesNotContain("\"initial2DMode\":true", Encoding.UTF8.GetString(stream.ToArray()), StringComparison.Ordinal);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void PaperSpaceViewport_RetainsANarrowPlanarFillWithNonzeroProjectedArea(bool useInsert)
+    {
+        var drawing = DrawingWithTiltedPlanarFill(useTrace: false, useInsert, viewZ: 1 + 1e-8);
+        var result = DwgSceneReader.Read(drawing, new DwgSceneOptions
+        {
+            ModelKey = "sheets", LengthUnit = "m", IncludePaperSpace = true,
+        });
+
+        var sheet = Assert.Single(result.Sheets, s => !s.IsModelSpace);
+        var instance = Assert.Single(result.Document.Instances, i => sheet.ElementIds.Contains(i.ElementId));
+        var geometry = Assert.Single(result.Document.Geometries, g => g.Id == instance.GeometryId);
+        Assert.Equal(SceneTopology.Triangles, geometry.Topology);
+        Assert.Equal(3, geometry.Vertices.Count);
+    }
+
+    private static DwgDocument DrawingWithTiltedPlanarFill(bool useTrace, bool useInsert, double viewZ)
+    {
+        const ulong modelHandle = 0x1F;
+        const ulong blockHandle = 0x50;
+        // With a 2x INSERT scale on X, the plane normal becomes proportional to (1, 0, -2).
+        var fixture = DrawingWithViewport(viewDirection: new DwgPoint3D(useInsert ? 2 : 1, 1, viewZ));
+        var fill = new DwgEntity
+        {
+            Handle = useInsert ? 0x104UL : 0x101UL,
+            OwnerHandle = useInsert ? blockHandle : modelHandle,
+            IsModelSpace = !useInsert,
+            TypeCode = useTrace ? (ushort)0x20 : (ushort)0x1F,
+            TypeName = useTrace ? "TRACE" : "SOLID",
+            Kind = DwgEntityKind.Solid,
+            Geometry = [0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 1, 0],
+            SolidExtrusion = new DwgPoint3D(1, 0, -1),
+        };
+        DwgEntity[] entities = [.. fixture.Entities.Where(e => e.Handle != 0x101), fill];
+        var blocks = fixture.Blocks;
+        if (useInsert)
+        {
+            entities = [.. entities, new DwgEntity
+            {
+                Handle = 0x101, OwnerHandle = modelHandle, BlockHeaderHandle = blockHandle, IsModelSpace = true,
+                TypeCode = 0x07, TypeName = "INSERT", Kind = DwgEntityKind.Insert,
+                Geometry = [0, 0, 0, 2, 1, 1, 0, 0, 0, 1, 1, 1, 0, 0],
+            }];
+            blocks = [.. blocks, new DwgBlockInfo { Handle = blockHandle, Name = "PlanarFill", OwnedEntityHandles = [fill.Handle] }];
+        }
+
+        return new DwgDocument("planar-fill.dwg", TestHeader, entities, blocks: blocks, layouts: fixture.Layouts);
+    }
+
     [Fact]
     public void PaperSpaceViewport_WarnsAndUsesRectangleForMissingClipBoundary()
     {
