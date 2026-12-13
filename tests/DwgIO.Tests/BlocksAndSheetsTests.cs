@@ -184,7 +184,7 @@ public class BlocksAndSheetsTests
         }
     }
 
-    private static DwgDocument DrawingWithViewport()
+    private static DwgDocument DrawingWithViewport(bool includePoints = false)
     {
         const ulong modelHandle = 0x1F;
         const ulong paperHandle = 0x20;
@@ -196,7 +196,7 @@ public class BlocksAndSheetsTests
                 Handle = modelHandle,
                 Name = "*Model_Space",
                 LayoutHandle = 0x200,
-                OwnedEntityHandles = [0x101],
+                OwnedEntityHandles = includePoints ? [0x101, 0x104, 0x105] : [0x101],
             },
             new()
             {
@@ -282,7 +282,25 @@ public class BlocksAndSheetsTests
             },
         };
 
+        if (includePoints)
+        {
+            entities = [.. entities, Point(0x104, 1, 0.5, 1), Point(0x105, 2.25, 0.5, 3)];
+        }
+
         return new DwgDocument("sheets.dwg", TestHeader, entities, blocks: blocks, layouts: layouts);
+
+        static DwgEntity Point(ulong handle, double x, double y, int color) => new()
+        {
+            Handle = handle,
+            TypeCode = 0x1B,
+            TypeName = "POINT",
+            Kind = DwgEntityKind.Point,
+            IsModelSpace = true,
+            OwnerHandle = modelHandle,
+            LayerName = "Survey",
+            ColorIndex = color,
+            Geometry = [x, y, 3],
+        };
     }
 
     [Fact]
@@ -330,6 +348,33 @@ public class BlocksAndSheetsTests
         string autoHtml = Encoding.UTF8.GetString(autoStream.ToArray());
         Assert.Contains("\"initialSheet\":\"sheet:201\"", autoHtml, StringComparison.Ordinal);
         Assert.Contains("\"initial2DMode\":true", autoHtml, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void PaperSpaceViewport_ProjectsSingleVisibleModelPointAndKeepsItsColour()
+    {
+        var result = DwgSceneReader.Read(DrawingWithViewport(includePoints: true), new DwgSceneOptions
+        {
+            LengthUnit = "m",
+            ModelKey = "sheets.dwg",
+            IncludePaperSpace = true,
+        });
+
+        var sheet = Assert.Single(result.Sheets, s => !s.IsModelSpace);
+        var model = Assert.Single(result.Sheets, s => s.IsModelSpace);
+        var geometries = result.Document.Geometries.ToDictionary(g => g.Id);
+        var points = result.Document.Instances.Where(i => geometries[i.GeometryId].Topology == SceneTopology.Points).ToArray();
+        var modelPoints = points.Where(i => model.ElementIds.Contains(i.ElementId)).ToArray();
+        Assert.Equal(2, modelPoints.Length);
+
+        var projection = Assert.Single(points, i => sheet.ElementIds.Contains(i.ElementId));
+        var projected = geometries[projection.GeometryId];
+        Assert.Equal(new Vector3d(11, 5.5, 0), Assert.Single(projected.Vertices));
+        Assert.Empty(projected.Indices);
+        Assert.Equal("Survey", Assert.Single(result.Document.Elements, e => e.Id == projection.ElementId).Category);
+        var source = Assert.Single(modelPoints, i => geometries[i.GeometryId].Vertices[0].X == 1);
+        Assert.NotNull(source.Color);
+        Assert.Equal(source.Color, projection.Color);
     }
 
     [Theory]

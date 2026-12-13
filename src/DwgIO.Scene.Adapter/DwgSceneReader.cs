@@ -131,6 +131,7 @@ public static class DwgSceneReader
         private readonly Dictionary<string, DwgDocument> _xrefCache = new(StringComparer.OrdinalIgnoreCase);
         private readonly HashSet<string> _activeXrefPaths = new(StringComparer.OrdinalIgnoreCase);
         private readonly List<(Vector3d A, Vector3d B, RgbaColor? Color, string? Layer)> _modelSegments = [];
+        private readonly List<(Vector3d Position, RgbaColor? Color, string? Layer)> _modelPoints = [];
         private readonly List<(SceneGeometry Geometry, RgbaColor? Color, string? Layer)> _modelHatchFills = [];
         private readonly List<DwgSceneAnnotation> _modelAnnotations = [];
 
@@ -657,6 +658,12 @@ public static class DwgSceneReader
                 }
             }
 
+            if (recordForViewports && built.Value.topology == SceneTopology.Points)
+            {
+                foreach (var point in built.Value.vertices)
+                    _modelPoints.Add((point, instanceColor, entity.LayerName));
+            }
+
             if (entity.Kind == DwgEntityKind.Hatch
                 && entity.Hatch is { IsSolidFill: true, IsGradient: false, Loops.Count: > 0 } solidHatch)
             {
@@ -736,6 +743,13 @@ public static class DwgSceneReader
                 list.Add(p1);
             }
 
+            foreach (var (position, color, layer) in _modelPoints)
+            {
+                var point = Project(position);
+                if (IsFinite(point) && point.X >= minX && point.X <= maxX && point.Y >= minY && point.Y <= maxY)
+                    GetBatch(layer, color, SceneTopology.Points).Add(point);
+            }
+
             Span<Vector3d> polygon = stackalloc Vector3d[7];
             var fillOffset = Vector3d.UnitZ * HatchFillOffset;
             foreach (var (fill, color, layer) in _modelHatchFills)
@@ -765,7 +779,7 @@ public static class DwgSceneReader
 
             foreach (var ((layer, color, topology), verts) in batches)
             {
-                if (verts.Count < 2)
+                if (verts.Count < (topology == SceneTopology.Points ? 1 : 2))
                 {
                     continue;
                 }
