@@ -271,6 +271,20 @@ of area 20. A blue triangular SOLID with normal (0,0.6,0.8) projects to area
 2.4 in each masked viewport and 3.2 in the rectangular viewport. A third SOLID with normal (0,1,0) is edge-on in top view and
 retains its model mesh without producing a sheet fill.
 
+### Circular paper viewport masks
+
+`circle-viewport-ac1032.dwg` is an original MIT-licensed AC1032 drawing
+generated with ACadSharp 3.8.35. SHA-256: `eeed9056a96b9e726b15957f0857f491a083c7227569f1bf1d0bd3aa7f5045da`.
+
+There are three 1:1 square viewport windows centered at (5,5), (20,5) and
+(35,5). The first two use radius-5 circle masks; the second circle's OCS
+normal is -Z and its stored center is (-20,5). Only the second viewport
+freezes the Frozen layer. The fixtures are a crossing line at model y=3,
+a diameter line on Frozen, points (-1,3) and (4.5,3), and a solid hatch
+spanning [-6,6] on both axes. The circle mask clips the crossing line to a
+chord, drops the corner point and turns the hatch into a disk; the third
+viewport retains the rectangle.
+
 ## The fixture search
 
 For optional fixture checks, `TestFiles` looks in `DWGIO_TEST_FILES`, ancestor `test_files` and
