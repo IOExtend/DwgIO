@@ -98,6 +98,8 @@ IOScene JSON with its line, point and triangle topology.
 
 Solid `HATCH` fills preserve islands according to the recorded detection style. Floating viewports project and clip
 the fill to the paper viewport. `DwgHatchData.Style` and the drawing JSON `hatch.style` expose that setting.
+Each viewport suppresses projected content on its own frozen layers; model space and other viewports are unaffected.
+`DwgViewportData.FrozenLayerHandles` exposes the host drawing’s stored references. XREF layer overrides are not resolved.
 [AutoCAD hatch island detection](https://help.autodesk.com/cloudhelp/2023/ENU/AutoCAD-Core/files/GUID-981679AC-7097-4724-A30D-33F1CAFDD81D.htm)
 
 SVG previews fill unshifted two-colour LINEAR `HATCH` gradients with explicit RGB endpoints at 0 and 1.
