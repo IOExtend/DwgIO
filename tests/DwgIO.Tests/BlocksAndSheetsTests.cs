@@ -746,6 +746,103 @@ public class BlocksAndSheetsTests
     }
 
     [Theory]
+    [InlineData(1, 1)]
+    [InlineData(-1, 1)]
+    [InlineData(-1, 9)]
+    public void PaperSpaceViewport_CircleMaskKeepsPointsOnTheVisibleOutline(double normalZ, int vertex)
+    {
+        var (outline, _) = RenderCircularViewport(0, normalZ, DwgEntityKind.Point, [0, 0, 0]);
+        var point = outline.Vertices[vertex];
+        var (_, projected) = RenderCircularViewport(0, normalZ, DwgEntityKind.Point, [point.X, point.Y, 0]);
+        Assert.True(projected is not null, $"Point on visible circle outline rejected: ({point.X:R}, {point.Y:R}).");
+        Assert.Equal(point, Assert.Single(projected!.Vertices));
+    }
+
+    [Theory]
+    [InlineData(0)]
+    [InlineData(1e16)]
+    public void PaperSpaceViewport_CircleMaskKeepsTranslatedLineInsideTheVisibleOutline(double paperX)
+    {
+        const double y = 3.9;
+        var (outline, projected) = RenderCircularViewport(paperX, 1, DwgEntityKind.Line, [-6, y, 0, 6, y, 0]);
+        var vertices = Assert.IsType<SceneGeometry>(projected).Vertices;
+        Assert.Equal(2, vertices.Count);
+        var cuts = new List<double>();
+        for (int i = 0; i < outline.Vertices.Count; ++i)
+        {
+            var a = outline.Vertices[i];
+            var b = outline.Vertices[(i + 1) % outline.Vertices.Count];
+            if ((a.Y > y) != (b.Y > y))
+                cuts.Add(a.X - paperX + (b.X - a.X) * (y - a.Y) / (b.Y - a.Y));
+        }
+        Assert.Equal(2, cuts.Count);
+        Assert.All(vertices, p => Assert.InRange(p.X - paperX, cuts.Min() - 1e-10, cuts.Max() + 1e-10));
+        Assert.True(vertices[0].X < paperX && vertices[1].X > paperX);
+    }
+
+    private static (SceneGeometry Outline, SceneGeometry? Probe) RenderCircularViewport(
+        double paperX, double normalZ, DwgEntityKind probeKind, double[] probeGeometry)
+    {
+        var fixture = DrawingWithViewport();
+        var blocks = new DwgBlockInfo[]
+        {
+            Assert.Single(fixture.Blocks, b => b.Handle == 0x1F),
+            new() { Handle = 0x20, Name = "*Paper_Space", LayoutHandle = 0x201, OwnedEntityHandles = [0x102, 0x103, 0x111] },
+        };
+        var entities = new DwgEntity[]
+        {
+            Assert.Single(fixture.Entities, e => e.Handle == 0x102),
+            new() { Handle = 0x103, OwnerHandle = 0x20, IsModelSpace = false, Kind = DwgEntityKind.Viewport, TypeName = "VIEWPORT", TypeCode = 0x22,
+                Viewport = new DwgViewportData
+                {
+                    Center = new(paperX, 0, 0), Width = 10, Height = 10, ViewHeight = 10, ViewDirection = new(0, 0, 1),
+                    StatusFlags = 0x10000, ClipBoundaryHandle = 0x111,
+                },
+            },
+            new() { Handle = 0x111, OwnerHandle = 0x20, IsModelSpace = false, Kind = DwgEntityKind.Circle, TypeName = "CIRCLE", TypeCode = 0x12,
+                Geometry = [paperX * normalZ, 0, 0, 5], CircularExtrusion = new(0, 0, normalZ),
+            },
+            new() { Handle = 0x101, OwnerHandle = 0x1F, IsModelSpace = true, Kind = probeKind,
+                TypeName = probeKind == DwgEntityKind.Line ? "LINE" : "POINT",
+                TypeCode = probeKind == DwgEntityKind.Line ? (ushort)0x13 : (ushort)0x1B,
+                LayerName = "Probe", Geometry = probeGeometry,
+            },
+        };
+        var doc = new DwgDocument("circle-clip.dwg", TestHeader, entities, blocks: blocks, layouts: fixture.Layouts);
+        var result = DwgSceneReader.Read(doc, new DwgSceneOptions
+        {
+            ModelKey = "circle-clip", LengthUnit = "m", IncludePaperSpace = true,
+        });
+        Assert.DoesNotContain(result.Diagnostics, d => d.Code == "unsupported-viewport-clip");
+        var sheet = Assert.Single(result.Sheets, s => !s.IsModelSpace);
+        var geometry = result.Document.Geometries.ToDictionary(g => g.Id);
+        var elements = result.Document.Elements.ToDictionary(e => e.Id);
+        var instances = result.Document.Instances.Where(i => sheet.ElementIds.Contains(i.ElementId)).ToArray();
+        var outline = Assert.Single(instances, i => elements[i.ElementId].TypeName == "CIRCLE");
+        var probe = instances.SingleOrDefault(i => elements[i.ElementId].TypeName == "VIEWPORT_CONTENT"
+            && elements[i.ElementId].Category == "Probe");
+        return (geometry[outline.GeometryId], probe is null ? null : geometry[probe.GeometryId]);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void PaperSpaceViewport_CircleMaskKeepsLinesAlongItsVisibleEdges(bool reversed)
+    {
+        var (outline, _) = RenderCircularViewport(0, 1, DwgEntityKind.Point, [0, 0, 0]);
+        var changed = new List<int>();
+        for (int i = 0; i < outline.Vertices.Count; i++)
+        {
+            var a = outline.Vertices[i];
+            var b = outline.Vertices[(i + 1) % outline.Vertices.Count];
+            if (reversed) (a, b) = (b, a);
+            var (_, projected) = RenderCircularViewport(0, 1, DwgEntityKind.Line, [a.X, a.Y, 0, b.X, b.Y, 0]);
+            if (projected is null || !projected.Vertices.SequenceEqual([a, b])) changed.Add(i);
+        }
+        Assert.True(changed.Count == 0, $"Lines on the following visible polygon edges were lost or shortened: {string.Join(", ", changed)}.");
+    }
+
+    [Theory]
     [InlineData(false)]
     [InlineData(true)]
     public void PaperSpaceViewport_ProjectsAndClipsPlanarSolids(bool useTrace)

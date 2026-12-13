@@ -10,12 +10,14 @@ internal sealed class ViewportClip
     private readonly DwgPoint2D[] _boundary;
     private readonly List<DwgPoint2D> _vertices;
     private readonly List<int> _triangles;
+    private readonly bool _circular;
 
-    private ViewportClip(DwgPoint2D[] boundary, List<DwgPoint2D> vertices, List<int> triangles)
+    private ViewportClip(DwgPoint2D[] boundary, List<DwgPoint2D> vertices, List<int> triangles, bool circular = false)
     {
         _boundary = boundary;
         _vertices = vertices;
         _triangles = triangles;
+        _circular = circular;
         Min = new(boundary.Min(p => p.X), boundary.Min(p => p.Y), 0);
         Max = new(boundary.Max(p => p.X), boundary.Max(p => p.Y), 0);
     }
@@ -54,41 +56,40 @@ internal sealed class ViewportClip
 
     private static ViewportClip? CreateCircle(DwgViewportData viewport, DwgEntity entity, double scale)
     {
-        if (entity.Geometry is not [var x, var y, _, var radius]) return null;
+        if (entity.Geometry is not { Length: 4 } geometry || !double.IsFinite(geometry[3]) || geometry[3] <= 0)
+            return null;
         var normal = entity.CircularExtrusion ?? new DwgPoint3D(0, 0, 1);
-        if (normal.X != 0 || normal.Y != 0 || !double.IsFinite(normal.Z) || normal.Z == 0)
+        if (normal.X != 0 || normal.Y != 0 || !OcsAxes.IsValidNormal(new Vector3d(normal.X, normal.Y, normal.Z)))
             return null;
 
-        // Convert the OCS center before scaling, in viewport-local coordinates.
-        var center = new DwgPoint2D((x * Math.Sign(normal.Z) - viewport.Center.X) * scale,
-            (y - viewport.Center.Y) * scale);
-        radius *= scale;
-        if (radius <= 0 || !double.IsFinite(radius)) return null;
-
-        // Use the same sampling as the visible CIRCLE outline. One polygon is shared by
-        // points, lines and fills so the window will not leak at different tessellation tolerances.
-        const int segments = DwgSceneReader.CircleSegments;
-        var boundary = new DwgPoint2D[segments];
-        for (int i = 0; i < segments; i++)
+        // Start with the rendered vertices, including the OCS reflection and paper rounding.
+        var outline = DwgSceneReader.PaperCircleOutline(geometry, entity.CircularExtrusion, scale);
+        double paperX = viewport.Center.X * scale, paperY = viewport.Center.Y * scale;
+        var points = new List<DwgPoint2D>(outline.Length);
+        foreach (var vertex in outline)
         {
-            double angle = 2.0 * Math.PI * i / segments;
-            var p = new DwgPoint2D(center.X + radius * Math.Cos(angle), center.Y + radius * Math.Sin(angle));
-            if (!double.IsFinite(p.X) || !double.IsFinite(p.Y)) return null;
-            boundary[i] = p;
+            var p = new DwgPoint2D(vertex.X - paperX, vertex.Y - paperY);
+            if (!double.IsFinite(p.X) || !double.IsFinite(p.Y) || !double.IsFinite(vertex.Z)) return null;
+            if (points.Count == 0 || points[^1] != p) points.Add(p);
         }
-        if (boundary.Distinct().Count() != segments) return null;
+        if (points[0] == points[^1]) points.RemoveAt(points.Count - 1);
+        if (points.Count < 3) return null;
+        if (normal.Z < 0) points.Reverse();
 
-        var vertices = new List<DwgPoint2D>(segments + 1);
-        vertices.AddRange(boundary);
-        vertices.Add(center);
-        var triangles = new List<int>(segments * 3);
-        for (int i = 0; i < segments; i++)
+        var center = new DwgPoint2D(0.5 * points.Min(p => p.X) + 0.5 * points.Max(p => p.X),
+            0.5 * points.Min(p => p.Y) + 0.5 * points.Max(p => p.Y));
+        var triangles = new List<int>(points.Count * 3);
+        for (int i = 0; i < points.Count; i++)
         {
-            triangles.Add(segments);
+            int next = (i + 1) % points.Count;
+            if (!(Turn(center, points[i], points[next]) > 0)) continue;
+            triangles.Add(points.Count);
             triangles.Add(i);
-            triangles.Add((i + 1) % segments);
+            triangles.Add(next);
         }
-        return new ViewportClip(boundary, vertices, triangles);
+        if (triangles.Count == 0) return null;
+        var vertices = new List<DwgPoint2D>(points) { center };
+        return new ViewportClip(points.ToArray(), vertices, triangles, circular: true);
     }
 
     public bool Contains(Vector3d p)
@@ -115,6 +116,8 @@ internal sealed class ViewportClip
         cuts.Add(1);
         var d = end - start;
         if (d.X == 0 && d.Y == 0) return;
+        Span<(double From, double To)> boundaryRuns = stackalloc (double, double)[_boundary.Length];
+        int boundaryRunCount = 0;
         for (int i = 0; i < _boundary.Length; i++)
         {
             var a = _boundary[i];
@@ -130,8 +133,14 @@ internal sealed class ViewportClip
             }
             else if (Cross(ax, ay, d.X, d.Y) == 0)
             {
-                AddVertex(a);
-                AddVertex(b);
+                double ta = Parameter(a), tb = Parameter(b);
+                double from = Math.Max(0, Math.Min(ta, tb)), to = Math.Min(1, Math.Max(ta, tb));
+                if (from < to)
+                {
+                    cuts.Add(from);
+                    cuts.Add(to);
+                    boundaryRuns[boundaryRunCount++] = (from, to);
+                }
             }
         }
         cuts.Sort();
@@ -140,7 +149,17 @@ internal sealed class ViewportClip
         {
             double from = cuts[i], to = cuts[i + 1];
             if (from == to) continue;
-            if (Contains(At(from + (to - from) / 2))) runStart ??= from;
+            // An interpolated midpoint may round to the wrong side of a coincident edge.
+            bool onBoundary = false;
+            foreach (var run in boundaryRuns[..boundaryRunCount])
+            {
+                if (from >= run.From && to <= run.To)
+                {
+                    onBoundary = true;
+                    break;
+                }
+            }
+            if (onBoundary || Contains(At(from + (to - from) / 2))) runStart ??= from;
             else if (runStart is double t)
             {
                 emit(At(t), At(from));
@@ -150,11 +169,57 @@ internal sealed class ViewportClip
         if (runStart is double rest) emit(At(rest), end);
 
         Vector3d At(double t) => t == 1 ? end : start + d * t;
-        void AddVertex(DwgPoint2D p)
+        double Parameter(DwgPoint2D p) => Math.Abs(d.X) >= Math.Abs(d.Y)
+            ? (p.X - start.X) / d.X : (p.Y - start.Y) / d.Y;
+    }
+
+    public bool TryPlaceSegment(Vector3d start, Vector3d end, Vector3d paperCenter, out Vector3d from, out Vector3d to)
+    {
+        from = paperCenter + start;
+        to = paperCenter + end;
+        if (!_circular) return true;
+
+        double width = Max.X - Min.X, height = Max.Y - Min.Y;
+        double xUlp = Math.BitIncrement(width) - width, yUlp = Math.BitIncrement(height) - height;
+        bool startFits = Fits(start, from), endFits = Fits(end, to);
+        if (startFits && endFits) return true;
+
+        var interior = startFits ? start : endFits ? end : Midpoint(start, end);
+        var paperInterior = paperCenter + interior;
+        if (!Fits(interior, paperInterior)) return false;
+        if (!startFits) from = RoundInward(start, interior, paperInterior);
+        if (!endFits) to = RoundInward(end, interior, paperInterior);
+        return true;
+
+        bool Fits(Vector3d local, Vector3d paper)
         {
-            double t = Math.Abs(d.X) >= Math.Abs(d.Y) ? (p.X - start.X) / d.X : (p.Y - start.Y) / d.Y;
-            if (t > 0 && t < 1) cuts.Add(t);
+            var rounded = paper - paperCenter;
+            // Ignore roundoff at the mask's own resolution, but check the actual
+            // emitted point when translating to paper loses significant local bits.
+            return (Math.Abs(rounded.X - local.X) <= xUlp && Math.Abs(rounded.Y - local.Y) <= yUlp)
+                || Contains(rounded);
         }
+
+        Vector3d RoundInward(Vector3d outside, Vector3d inside, Vector3d placed)
+        {
+            while (true)
+            {
+                var mid = Midpoint(outside, inside);
+                if (mid == outside || mid == inside) return placed;
+                var paper = paperCenter + mid;
+                if (Fits(mid, paper))
+                {
+                    inside = mid;
+                    placed = paper;
+                }
+                else
+                {
+                    outside = mid;
+                }
+            }
+        }
+
+        static Vector3d Midpoint(Vector3d a, Vector3d b) => a * 0.5 + b * 0.5;
     }
 
     public void ClipTriangle(Vector3d a, Vector3d b, Vector3d c, List<Vector3d> output)

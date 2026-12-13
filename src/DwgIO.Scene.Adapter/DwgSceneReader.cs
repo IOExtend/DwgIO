@@ -17,7 +17,7 @@ public static class DwgSceneReader
     private static readonly string Producer = "DwgIO.Scene "
         + typeof(DwgSceneReader).Assembly.GetCustomAttribute<AssemblyInformationalVersionAttribute>()!.InformationalVersion.Split('+')[0];
 
-    internal const int CircleSegments = 64;
+    private const int CircleSegments = 64;
     private const double ArcRadiansPerSegment = 5.0 * Math.PI / 180.0;
     private const int MinArcSegments = 8;
     private const int MaxInsertDepth = 16;
@@ -829,10 +829,8 @@ public static class DwgSceneReader
                 return false;
             }
 
-            void AddSegment(Vector3d from, Vector3d to, string? layer, RgbaColor? color)
+            void AddPaperSegment(Vector3d from, Vector3d to, string? layer, RgbaColor? color)
             {
-                from += centerPaper;
-                to += centerPaper;
                 if (from == to) return;
                 var list = GetBatch(layer, color, SceneTopology.Lines);
                 list.Add(from);
@@ -845,8 +843,16 @@ public static class DwgSceneReader
 
             void AddClippedSegment(Vector3d from, Vector3d to, string? layer, RgbaColor? color)
             {
-                if (clip is null) AddSegment(from, to, layer, color);
-                else clip.ClipSegment(from, to, cuts!, (a, b) => AddSegment(a, b, layer, color));
+                if (clip is null)
+                {
+                    AddPaperSegment(centerPaper + from, centerPaper + to, layer, color);
+                    return;
+                }
+                clip.ClipSegment(from, to, cuts!, (a, b) =>
+                {
+                    if (clip.TryPlaceSegment(a, b, centerPaper, out var paperFrom, out var paperTo))
+                        AddPaperSegment(paperFrom, paperTo, layer, color);
+                });
             }
             foreach (var seg in _modelSegments)
             {
@@ -1615,6 +1621,9 @@ public static class DwgSceneReader
     }
 
     private static Vector3d[] LineVertices(double[] g) => [new(g[0], g[1], g[2]), new(g[3], g[4], g[5])];
+
+    internal static Vector3d[] PaperCircleOutline(double[] geometry, DwgPoint3D? extrusion, double scale)
+        => TransformVertices(CircleVertices(geometry), WithOcs(Affine3d.Identity, extrusion), scale);
 
     private static Vector3d[] CircleVertices(double[] g)
     {
