@@ -684,6 +684,19 @@ public static class DwgSceneReader
                 }
             }
 
+            if (recordForViewports && entity.Kind == DwgEntityKind.Face3d)
+            {
+                var vertices = built.Value.vertices;
+                for (int edge = 0; edge < 4; edge++)
+                {
+                    if ((entity.FaceInvisibleEdges & (1 << edge)) != 0) continue;
+                    // Triangular faces repeat corner 3. Keep edge 4's flag for the closing edge.
+                    var from = vertices[Math.Min(edge, vertices.Length - 1)];
+                    var to = vertices[Math.Min((edge + 1) % 4, vertices.Length - 1)];
+                    if (from != to) _modelSegments.Add((from, to, instanceColor, entity.LayerName, layers));
+                }
+            }
+
             if (recordForViewports && built.Value.topology == SceneTopology.Points)
             {
                 foreach (var point in built.Value.vertices)
