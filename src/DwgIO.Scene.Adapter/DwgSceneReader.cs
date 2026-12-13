@@ -17,7 +17,7 @@ public static class DwgSceneReader
     private static readonly string Producer = "DwgIO.Scene "
         + typeof(DwgSceneReader).Assembly.GetCustomAttribute<AssemblyInformationalVersionAttribute>()!.InformationalVersion.Split('+')[0];
 
-    private const int CircleSegments = 64;
+    internal const int CircleSegments = 64;
     private const double ArcRadiansPerSegment = 5.0 * Math.PI / 180.0;
     private const int MinArcSegments = 8;
     private const int MaxInsertDepth = 16;

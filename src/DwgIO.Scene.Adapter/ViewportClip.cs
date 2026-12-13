@@ -25,6 +25,9 @@ internal sealed class ViewportClip
 
     public static ViewportClip? Create(DwgViewportData viewport, DwgEntity entity, double scale)
     {
+        if (entity.Kind == DwgEntityKind.Circle)
+            return CreateCircle(viewport, entity, scale);
+
         if (entity.TypeCode != 0x4D || entity.Geometry is not { Length: >= 11 and <= 2 + 3 * (MaxBoundaryVertices + 1) } g || g[0] != 1
             || (g.Length - 2) % 3 != 0)
             return null;
@@ -47,6 +50,45 @@ internal sealed class ViewportClip
         if (points.Count is < 3 or > MaxBoundaryVertices || !IsSimple(points)) return null;
         return HatchFill.Triangulate([points]) is { } fill
             ? new ViewportClip(points.ToArray(), fill.Vertices, fill.Indices) : null;
+    }
+
+    private static ViewportClip? CreateCircle(DwgViewportData viewport, DwgEntity entity, double scale)
+    {
+        if (entity.Geometry is not [var x, var y, _, var radius]) return null;
+        var normal = entity.CircularExtrusion ?? new DwgPoint3D(0, 0, 1);
+        if (normal.X != 0 || normal.Y != 0 || !double.IsFinite(normal.Z) || normal.Z == 0)
+            return null;
+
+        // Convert the OCS center before scaling, in viewport-local coordinates.
+        var center = new DwgPoint2D((x * Math.Sign(normal.Z) - viewport.Center.X) * scale,
+            (y - viewport.Center.Y) * scale);
+        radius *= scale;
+        if (radius <= 0 || !double.IsFinite(radius)) return null;
+
+        // Use the same sampling as the visible CIRCLE outline. One polygon is shared by
+        // points, lines and fills so the window will not leak at different tessellation tolerances.
+        const int segments = DwgSceneReader.CircleSegments;
+        var boundary = new DwgPoint2D[segments];
+        for (int i = 0; i < segments; i++)
+        {
+            double angle = 2.0 * Math.PI * i / segments;
+            var p = new DwgPoint2D(center.X + radius * Math.Cos(angle), center.Y + radius * Math.Sin(angle));
+            if (!double.IsFinite(p.X) || !double.IsFinite(p.Y)) return null;
+            boundary[i] = p;
+        }
+        if (boundary.Distinct().Count() != segments) return null;
+
+        var vertices = new List<DwgPoint2D>(segments + 1);
+        vertices.AddRange(boundary);
+        vertices.Add(center);
+        var triangles = new List<int>(segments * 3);
+        for (int i = 0; i < segments; i++)
+        {
+            triangles.Add(segments);
+            triangles.Add(i);
+            triangles.Add((i + 1) % segments);
+        }
+        return new ViewportClip(boundary, vertices, triangles);
     }
 
     public bool Contains(Vector3d p)
