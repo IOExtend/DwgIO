@@ -678,6 +678,76 @@ public class BlocksAndSheetsTests
         }
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void PaperSpaceViewport_ProjectsAndClipsPlanarSolids(bool useTrace)
+    {
+        var fixture = DwgDocument.Open(TestFiles.PublicDrawing("planar-solids-viewports-ac1032.dwg"));
+        var original = Assert.Single(fixture.Entities, e => e.Kind == DwgEntityKind.Solid && e.LayerName == "TiltedSolid");
+        // TRACE shares the SOLID representation after its own type code is decoded.
+        var trace = new DwgEntity
+        {
+            Handle = original.Handle, OwnerHandle = original.OwnerHandle, IsModelSpace = true,
+            TypeCode = 0x20, TypeName = "TRACE", Kind = original.Kind, LayerName = original.LayerName,
+            LayerHandle = original.LayerHandle, Geometry = original.Geometry, SolidExtrusion = original.SolidExtrusion,
+            ColorIndex = original.ColorIndex,
+        };
+        var drawing = useTrace
+            ? new DwgDocument("trace.dwg", fixture.FileHeader,
+                fixture.Entities.Select(e => e.Handle == trace.Handle ? trace : e).ToArray(),
+                layers: fixture.Layers, blocks: fixture.Blocks, layouts: fixture.Layouts)
+            : fixture;
+        var result = DwgSceneReader.Read(drawing, new DwgSceneOptions
+        {
+            ModelKey = "planar-solids", LengthUnit = "m", IncludePaperSpace = true,
+        });
+        Assert.DoesNotContain(result.Diagnostics, d => d.Code == "unsupported-viewport-clip");
+        var sheet = Assert.Single(result.Sheets, s => !s.IsModelSpace);
+        var model = Assert.Single(result.Sheets, s => s.IsModelSpace);
+        var geoms = result.Document.Geometries.ToDictionary(g => g.Id);
+        var elements = result.Document.Elements.ToDictionary(e => e.Id);
+        var modelFills = result.Document.Instances.Where(i => model.ElementIds.Contains(i.ElementId)
+            && geoms[i.GeometryId].Topology == SceneTopology.Triangles).ToArray();
+        Assert.Equal(3, modelFills.Length);
+
+        var projected = result.Document.Instances.Where(i => sheet.ElementIds.Contains(i.ElementId)
+            && geoms[i.GeometryId].Topology == SceneTopology.Triangles).ToArray();
+        Assert.Equal(5, projected.Length);
+        Assert.DoesNotContain(projected, i => elements[i.ElementId].Category == "EdgeOnSolid");
+        var areas = new Dictionary<(string Layer, int Window), double>();
+        foreach (var instance in projected)
+        {
+            string layer = Assert.IsType<string>(elements[instance.ElementId].Category);
+            Assert.Equal(Assert.Single(modelFills, i => elements[i.ElementId].Category == layer).Color, instance.Color);
+            var vertices = geoms[instance.GeometryId].Vertices;
+            Assert.All(vertices, p => Assert.InRange(p.Z, -0.000501, -0.000499));
+            int window = (int)(vertices[0].X / 15);
+            double left = 15 * window;
+            double area = 0;
+            foreach (var triangle in vertices.Chunk(3))
+            {
+                var (a, b, c) = (triangle[0], triangle[1], triangle[2]);
+                double signedArea = ((b.X - a.X) * (c.Y - a.Y) - (b.Y - a.Y) * (c.X - a.X)) / 2;
+                Assert.True(signedArea > 0);
+                area += signedArea;
+                Assert.All(triangle, p => Assert.InRange(p.X, left - 1e-10, left + 10 + 1e-10));
+                if (layer == "RectSolid")
+                {
+                    Assert.All(triangle, p => Assert.InRange(p.Y, 5 - 1e-10, 7 + 1e-10));
+                    if (window == 0)
+                        Assert.True(triangle.Max(p => p.X) <= left + 3 + 1e-10 || triangle.Min(p => p.X) >= left + 7 - 1e-10);
+                }
+            }
+            areas.Add((layer, window), area);
+        }
+        Assert.Equal(12, areas[("RectSolid", 0)], 9);
+        Assert.False(areas.ContainsKey(("RectSolid", 1)));
+        Assert.Equal(20, areas[("RectSolid", 2)], 9);
+        for (int window = 0; window < 3; window++)
+            Assert.Equal(window == 2 ? 3.2 : 2.4, areas[("TiltedSolid", window)], 9);
+    }
+
     [Fact]
     public void PaperSpaceViewport_WarnsAndUsesRectangleForMissingClipBoundary()
     {
