@@ -10,14 +10,14 @@ internal sealed class ViewportClip
     private readonly DwgPoint2D[] _boundary;
     private readonly List<DwgPoint2D> _vertices;
     private readonly List<int> _triangles;
-    private readonly bool _circular;
+    private readonly bool _curved;
 
-    private ViewportClip(DwgPoint2D[] boundary, List<DwgPoint2D> vertices, List<int> triangles, bool circular = false)
+    private ViewportClip(DwgPoint2D[] boundary, List<DwgPoint2D> vertices, List<int> triangles, bool curved = false)
     {
         _boundary = boundary;
         _vertices = vertices;
         _triangles = triangles;
-        _circular = circular;
+        _curved = curved;
         Min = new(boundary.Min(p => p.X), boundary.Min(p => p.Y), 0);
         Max = new(boundary.Max(p => p.X), boundary.Max(p => p.Y), 0);
     }
@@ -29,6 +29,13 @@ internal sealed class ViewportClip
     {
         if (entity.Kind == DwgEntityKind.Circle)
             return CreateCircle(viewport, entity, scale);
+        if (entity.Kind == DwgEntityKind.Ellipse)
+        {
+            return entity.Geometry is { Length: 12 } ellipse &&
+                DwgSceneReader.PaperEllipseOutline(ellipse, scale) is { } outline
+                ? CreateCurvedOutline(viewport, outline, ellipse[11] < 0, scale)
+                : null;
+        }
 
         if (entity.TypeCode != 0x4D || entity.Geometry is not { Length: >= 11 and <= 2 + 3 * (MaxBoundaryVertices + 1) } g || g[0] != 1
             || (g.Length - 2) % 3 != 0)
@@ -64,6 +71,11 @@ internal sealed class ViewportClip
 
         // Start with the rendered vertices, including the OCS reflection and paper rounding.
         var outline = DwgSceneReader.PaperCircleOutline(geometry, entity.CircularExtrusion, scale);
+        return CreateCurvedOutline(viewport, outline, normal.Z < 0, scale);
+    }
+
+    private static ViewportClip? CreateCurvedOutline(DwgViewportData viewport, Vector3d[] outline, bool clockwise, double scale)
+    {
         double paperX = viewport.Center.X * scale, paperY = viewport.Center.Y * scale;
         var points = new List<DwgPoint2D>(outline.Length);
         foreach (var vertex in outline)
@@ -74,7 +86,7 @@ internal sealed class ViewportClip
         }
         if (points[0] == points[^1]) points.RemoveAt(points.Count - 1);
         if (points.Count < 3) return null;
-        if (normal.Z < 0) points.Reverse();
+        if (clockwise) points.Reverse();
 
         var center = new DwgPoint2D(0.5 * points.Min(p => p.X) + 0.5 * points.Max(p => p.X),
             0.5 * points.Min(p => p.Y) + 0.5 * points.Max(p => p.Y));
@@ -89,7 +101,7 @@ internal sealed class ViewportClip
         }
         if (triangles.Count == 0) return null;
         var vertices = new List<DwgPoint2D>(points) { center };
-        return new ViewportClip(points.ToArray(), vertices, triangles, circular: true);
+        return new ViewportClip(points.ToArray(), vertices, triangles, curved: true);
     }
 
     public bool Contains(Vector3d p)
@@ -177,7 +189,7 @@ internal sealed class ViewportClip
     {
         from = paperCenter + start;
         to = paperCenter + end;
-        if (!_circular) return true;
+        if (!_curved) return true;
 
         double width = Max.X - Min.X, height = Max.Y - Min.Y;
         double xUlp = Math.BitIncrement(width) - width, yUlp = Math.BitIncrement(height) - height;

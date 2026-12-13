@@ -1581,6 +1581,17 @@ public static class DwgSceneReader
         }
     }
 
+    internal static Vector3d[]? PaperEllipseOutline(double[] g, double scale)
+    {
+        // A viewport boundary is a full, planar ellipse, not an elliptical arc or a tilted projection.
+        if (g[5] != 0 || g[9] != 0 || g[10] != 0 || !double.IsFinite(g[11]) || g[11] == 0 ||
+            g[3] == 0 && g[4] == 0 || !(g[6] > 0 && g[6] <= 1) ||
+            !double.IsFinite(g[7]) || !double.IsFinite(g[8]))
+            return null;
+        var (_, span) = ArcAngles.Normalize(g[7], g[8]);
+        return span >= Math.Tau - 1e-9 ? BuildEllipse(g, Affine3d.Identity, scale)?.Item2 : null;
+    }
+
     private static (SceneTopology, Vector3d[], IReadOnlyList<int>)? BuildEllipse(double[] g, Affine3d t, double scale)
     {
         double cx = g[0], cy = g[1], cz = g[2];
