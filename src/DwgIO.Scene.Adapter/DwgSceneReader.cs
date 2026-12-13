@@ -131,6 +131,7 @@ public static class DwgSceneReader
         private readonly Dictionary<string, DwgDocument> _xrefCache = new(StringComparer.OrdinalIgnoreCase);
         private readonly HashSet<string> _activeXrefPaths = new(StringComparer.OrdinalIgnoreCase);
         private readonly List<(Vector3d A, Vector3d B, RgbaColor? Color, string? Layer, ViewportLayer? Layers)> _modelSegments = [];
+        private readonly List<(Vector3d Origin, Vector3d Direction, bool IsRay, RgbaColor? Color, string? Layer, ViewportLayer? Layers)> _constructionLines = [];
         private readonly List<(Vector3d Position, RgbaColor? Color, string? Layer, ViewportLayer? Layers)> _modelPoints = [];
         private readonly List<(SceneGeometry Geometry, RgbaColor? Color, string? Layer, ViewportLayer? Layers)> _modelHatchFills = [];
         private readonly List<(DwgSceneAnnotation Annotation, ViewportLayer? Layers)> _modelAnnotations = [];
@@ -581,6 +582,15 @@ public static class DwgSceneReader
             }
 
             var instanceColor = ColourOf(entity, byBlockAci, byBlockRgb, insertionLayer);
+            if (recordForViewports && entity.Kind is DwgEntityKind.Ray or DwgEntityKind.XLine &&
+                entity.Geometry is [var x, var y, var z, var dx, var dy, var dz])
+            {
+                var start = transform.Apply(new Vector3d(x, y, z)) * scale;
+                var direction = transform.ApplyVector(new Vector3d(dx, dy, dz));
+                if (IsFinite(start) && IsFinite(direction))
+                    _constructionLines.Add((start, direction, entity.Kind == DwgEntityKind.Ray, instanceColor, entity.LayerName, layers));
+            }
+
             var dimensionLabel = entity.Dimension is { } dimension
                 ? DimensionLabel(ownerDoc, entity, dimension, element.Id, sheetKey, transform, scale, instanceColor)
                 : null;
@@ -750,7 +760,7 @@ public static class DwgSceneReader
             double vpScale = vp.Height / vp.ViewHeight;
 
             var dir = new Vector3d(vp.ViewDirection.X, vp.ViewDirection.Y, vp.ViewDirection.Z);
-            var (vx, vy, _) = OcsAxes.Basis(dir, vp.TwistAngleRadians);
+            var (vx, vy, vz) = OcsAxes.Basis(dir, vp.TwistAngleRadians);
             var targetM = new Vector3d(vp.ViewTarget.X * paperScale, vp.ViewTarget.Y * paperScale, vp.ViewTarget.Z * paperScale);
             double vcX = vp.ViewCenter.X * paperScale;
             double vcY = vp.ViewCenter.Y * paperScale;
@@ -798,6 +808,29 @@ public static class DwgSceneReader
                 var list = GetBatch(seg.Layer, seg.Color, SceneTopology.Lines);
                 list.Add(p0);
                 list.Add(p1);
+            }
+
+            var viewNormal = OcsAxes.IsValidNormal(dir) ? dir : vz;
+            foreach (var (origin, direction, isRay, color, layer, layers) in _constructionLines)
+            {
+                if (Hidden(layers)) continue;
+                // The cross product vanishes for a direction along the view, even when
+                // dotting that direction with the rounded viewport axes would leave a residual.
+                var transverse = Vector3d.Cross(viewNormal, direction);
+                double dx = Vector3d.Dot(transverse, vy), dy = -Vector3d.Dot(transverse, vx);
+                var relative = origin - targetM;
+                var anchor = new Vector3d(
+                    (Vector3d.Dot(relative, vx) - vcX) * vpScale,
+                    (Vector3d.Dot(relative, vy) - vcY) * vpScale, 0);
+                if (!TryClipConstructionLine(anchor, dx, dy, isRay,
+                    minX - centerPaper.X, minY - centerPaper.Y, maxX - centerPaper.X, maxY - centerPaper.Y, out var from, out var to))
+                    continue;
+                from += centerPaper;
+                to += centerPaper;
+                if (from == to) continue;
+                var list = GetBatch(layer, color, SceneTopology.Lines);
+                list.Add(from);
+                list.Add(to);
             }
 
             foreach (var (position, color, layer, layers) in _modelPoints)
@@ -1152,6 +1185,69 @@ public static class DwgSceneReader
         }
 
         return 1;
+    }
+
+    private static bool TryClipConstructionLine(Vector3d origin, double dx, double dy, bool isRay,
+        double minX, double minY, double maxX, double maxY, out Vector3d from, out Vector3d to)
+    {
+        from = to = default;
+        if (!double.IsFinite(dx) || !double.IsFinite(dy) || !IsFinite(origin)
+            || !(minX < maxX) || !(minY < maxY)) return false;
+
+        // Use the dominant paper coordinate as the parameter so the clipping
+        // interval stays in the viewport even when the line starts far away.
+        bool swap = Math.Abs(dy) > Math.Abs(dx);
+        if (swap)
+        {
+            (dx, dy) = (dy, dx);
+            (minX, minY) = (minY, minX);
+            (maxX, maxY) = (maxY, maxX);
+        }
+
+        if (dx == 0) return false;
+        double originX = swap ? origin.Y : origin.X;
+        double originY = swap ? origin.X : origin.Y;
+        double enter = minX, leave = maxX;
+        if (isRay)
+        {
+            if (dx > 0) enter = Math.Max(enter, originX);
+            else leave = Math.Min(leave, originX);
+        }
+        if (!(enter < leave)) return false;
+
+        // Scale by a power of two, then compute the intercept with the product's
+        // rounding error restored. A rounded slope alone can move a distant line.
+        int exponent = -Math.ILogB(Math.Abs(dx)) - 1;
+        dx = Math.ScaleB(dx, exponent);
+        dy = Math.ScaleB(dy, exponent);
+        double product = originX * dy;
+        double error = Math.FusedMultiplyAdd(originX, dy, -product);
+        double intercept = (Math.FusedMultiplyAdd(originY, dx, -product) - error) / dx;
+        double slope = dy / dx;
+        if (!double.IsFinite(intercept)) return false;
+        if (slope == 0)
+        {
+            if (intercept < minY || intercept > maxY) return false;
+        }
+        else
+        {
+            double near = (minY - intercept) / slope;
+            double far = (maxY - intercept) / slope;
+            if (near > far) (near, far) = (far, near);
+            enter = Math.Max(enter, near);
+            leave = Math.Min(leave, far);
+            if (!(enter < leave)) return false;
+        }
+
+        from = At(dx > 0 ? enter : leave);
+        to = At(dx > 0 ? leave : enter);
+        return IsFinite(from) && IsFinite(to) && from != to;
+
+        Vector3d At(double x)
+        {
+            double y = Math.Clamp(Math.FusedMultiplyAdd(x, slope, intercept), minY, maxY);
+            return swap ? new(y, x, 0) : new(x, y, 0);
+        }
     }
 
     private static bool ClipSegment2D(ref Vector3d a, ref Vector3d b, double minX, double minY, double maxX, double maxY)
