@@ -98,6 +98,7 @@ IOScene JSON with its line, point and triangle topology.
 
 Solid `HATCH` fills preserve islands according to the recorded detection style. Floating viewports project and clip
 the fill to the paper viewport. `DwgHatchData.Style` and the drawing JSON `hatch.style` expose that setting.
+In the wireframe paper-space projection, `3DFACE` contributes its visible boundary edges, not its triangulation.
 Each viewport suppresses projected content on its own frozen layers; model space and other viewports are unaffected.
 If freezing leaves a paper-space sheet empty, the sheet remains available with bounds based on its viewports.
 `DwgViewportData.FrozenLayerHandles` exposes the host drawing’s stored references. XREF layer overrides are not resolved.
