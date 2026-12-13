@@ -185,7 +185,7 @@ public class BlocksAndSheetsTests
     }
 
     private static DwgDocument DrawingWithViewport(
-        bool includePoints = false, bool freezeSurvey = false, bool includeUnfrozenContent = true)
+        bool includePoints = false, bool freezeSurvey = false, bool includeUnfrozenContent = true, bool includeConstruction = false)
     {
         const ulong modelHandle = 0x1F;
         const ulong paperHandle = 0x20;
@@ -198,7 +198,8 @@ public class BlocksAndSheetsTests
                 Handle = modelHandle,
                 Name = "*Model_Space",
                 LayoutHandle = 0x200,
-                OwnedEntityHandles = !includeUnfrozenContent ? [0x104, 0x105]
+                OwnedEntityHandles = includeConstruction ? [0x101, 0x107, 0x108, 0x109, 0x10A, 0x10B]
+                    : !includeUnfrozenContent ? [0x104, 0x105]
                     : includePoints ? [0x101, 0x104, 0x105] : [0x101],
             },
             new()
@@ -316,7 +317,29 @@ public class BlocksAndSheetsTests
             entities = [.. entities, Point(0x104, 1, 0.5, 1), Point(0x105, 2.25, 0.5, 3)];
         }
 
+        if (includeConstruction)
+        {
+            entities = [.. entities,
+                Construction(0x107, DwgEntityKind.Ray, "Forward", [0, -0.5, 2, 1, 0, 0]),
+                Construction(0x108, DwgEntityKind.XLine, "Through", [3, 0.5, 2, 1, 0, 0]),
+                Construction(0x109, DwgEntityKind.Ray, "Away", [3, 0, 0, 1, 0, 0]),
+                Construction(0x10A, DwgEntityKind.Ray, "Entering", [3, 0.75, 0, -1, 0, 0]),
+                Construction(0x10B, DwgEntityKind.XLine, "Vertical", [0, 0, 0, 0, 0, 1])];
+        }
+
         return new DwgDocument("sheets.dwg", TestHeader, entities, blocks: blocks, layouts: layouts);
+
+        static DwgEntity Construction(ulong handle, DwgEntityKind kind, string layer, double[] geometry) => new()
+        {
+            Handle = handle,
+            TypeCode = kind == DwgEntityKind.Ray ? (ushort)0x28 : (ushort)0x29,
+            TypeName = kind == DwgEntityKind.Ray ? "RAY" : "XLINE",
+            LayerName = layer,
+            Kind = kind,
+            Geometry = geometry,
+            OwnerHandle = modelHandle,
+            IsModelSpace = true,
+        };
 
         static DwgEntity Point(ulong handle, double x, double y, int color) => new()
         {
@@ -378,6 +401,34 @@ public class BlocksAndSheetsTests
         string autoHtml = Encoding.UTF8.GetString(autoStream.ToArray());
         Assert.Contains("\"initialSheet\":\"sheet:201\"", autoHtml, StringComparison.Ordinal);
         Assert.Contains("\"initial2DMode\":true", autoHtml, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void PaperSpaceViewport_ClipsRaysAndConstructionLinesWithoutExtendingModelSpace()
+    {
+        var result = DwgSceneReader.Read(DrawingWithViewport(includeConstruction: true), new DwgSceneOptions
+        {
+            ModelKey = "sheets.dwg", LengthUnit = "m", IncludePaperSpace = true,
+        });
+
+        var model = Assert.Single(result.Sheets, sheet => sheet.IsModelSpace);
+        Assert.Single(result.Document.Instances, instance => model.ElementIds.Contains(instance.ElementId));
+        var sheet = Assert.Single(result.Sheets, sheet => !sheet.IsModelSpace);
+        var layers = result.Document.Elements.Where(e => sheet.ElementIds.Contains(e.Id)).ToDictionary(e => e.Category!);
+        Assert.Equal(4, layers.Count);
+        AssertSegment("Forward", new(10, 4.5, 0), new(12, 4.5, 0));
+        AssertSegment("Through", new(8, 5.5, 0), new(12, 5.5, 0));
+        AssertSegment("Entering", new(12, 5.75, 0), new(8, 5.75, 0));
+        Assert.DoesNotContain("Away", layers.Keys);
+        Assert.DoesNotContain("Vertical", layers.Keys);
+
+        void AssertSegment(string layer, Vector3d from, Vector3d to)
+        {
+            var instance = Assert.Single(result.Document.Instances, i => i.ElementId == layers[layer].Id);
+            var geometry = Assert.Single(result.Document.Geometries, g => g.Id == instance.GeometryId);
+            Assert.Equal(SceneTopology.Lines, geometry.Topology);
+            Assert.Collection(geometry.Vertices, p => Assert.Equal(from, p), p => Assert.Equal(to, p));
+        }
     }
 
     [Fact]
