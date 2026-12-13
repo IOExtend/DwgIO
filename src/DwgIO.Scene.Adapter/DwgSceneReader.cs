@@ -260,11 +260,23 @@ public static class DwgSceneReader
 
                     foreach (var vp in layout.Viewports)
                     {
-                        EmitViewportContent(vp, sheetKey, sheetElementIds);
+                        ViewportClip? clip = null;
+                        if (vp.HasNonRectangularClip)
+                        {
+                            if (vp.ClipBoundaryHandle is ulong handle
+                                && docIndex.EntitiesByBlock.TryGetValue(layout.BlockHandle, out var sheetEntities)
+                                && sheetEntities.Find(e => e.Handle == handle) is { } boundary)
+                                clip = ViewportClip.Create(vp, boundary, _rootScale);
+
+                            if (clip is null)
+                                Diagnostics.Add(new SceneDiagnostic(SceneSeverity.Warning, "unsupported-viewport-clip",
+                                    $"A viewport on '{sheetName}' has an unsupported clipping boundary; used its rectangle."));
+                        }
+                        EmitViewportContent(vp, sheetKey, sheetElementIds, clip);
                     }
 
                     bool hasElements = sheetElementIds.Count > 0;
-                    if (hasElements || layout.Viewports.Any(vp => vp.FrozenLayerHandles.Count > 0))
+                    if (hasElements || layout.Viewports.Any(vp => vp.FrozenLayerHandles.Count > 0 || vp.HasNonRectangularClip))
                     {
                         var bounds = hasElements
                             ? ComputeElementBounds(sheetElementIds)
@@ -764,7 +776,7 @@ public static class DwgSceneReader
             return bounds.IsEmpty ? null : bounds;
         }
 
-        private void EmitViewportContent(DwgViewportData vp, string sheetKey, List<long> sheetElementIds)
+        private void EmitViewportContent(DwgViewportData vp, string sheetKey, List<long> sheetElementIds, ViewportClip? clip)
         {
             double paperScale = _rootScale;
             var (centerPaper, min, max) = ViewportWindow(vp);
@@ -818,8 +830,15 @@ public static class DwgSceneReader
                 list.Add(to);
             }
 
-            var localMin = min - centerPaper;
-            var localMax = max - centerPaper;
+            var localMin = clip?.Min ?? min - centerPaper;
+            var localMax = clip?.Max ?? max - centerPaper;
+            var cuts = clip is not null ? new List<double>() : null;
+
+            void AddClippedSegment(Vector3d from, Vector3d to, string? layer, RgbaColor? color)
+            {
+                if (clip is null) AddSegment(from, to, layer, color);
+                else clip.ClipSegment(from, to, cuts!, (a, b) => AddSegment(a, b, layer, color));
+            }
             foreach (var seg in _modelSegments)
             {
                 if (Hidden(seg.Layers)) continue;
@@ -828,7 +847,7 @@ public static class DwgSceneReader
                 var direction = end - start;
                 if (!IsFinite(direction)) direction = end * 0.5 - start * 0.5;
                 if (TryClipViewportLine(start, direction, localMin, localMax, out var from, out var to, segmentEnd: end))
-                    AddSegment(from, to, seg.Layer, seg.Color);
+                    AddClippedSegment(from, to, seg.Layer, seg.Color);
             }
 
             var viewNormal = OcsAxes.IsValidNormal(dir) ? dir : vz;
@@ -840,25 +859,49 @@ public static class DwgSceneReader
                 var transverse = Vector3d.Cross(viewNormal, direction);
                 var projectedDirection = new Vector3d(Vector3d.Dot(transverse, vy), -Vector3d.Dot(transverse, vx), 0);
                 if (TryClipViewportLine(ProjectOffset(origin), projectedDirection, localMin, localMax, out var from, out var to, isRay: isRay))
-                    AddSegment(from, to, layer, color);
+                    AddClippedSegment(from, to, layer, color);
             }
 
             foreach (var (position, color, layer, layers) in _modelPoints)
             {
                 if (Hidden(layers)) continue;
-                var point = Project(position);
-                if (IsFinite(point) && point.X >= minX && point.X <= maxX && point.Y >= minY && point.Y <= maxY)
+                var offset = ProjectOffset(position);
+                var point = centerPaper + offset;
+                if (IsFinite(point) && (clip?.Contains(offset)
+                    ?? (point.X >= minX && point.X <= maxX && point.Y >= minY && point.Y <= maxY)))
                     GetBatch(layer, color, SceneTopology.Points).Add(point);
             }
 
             Span<Vector3d> polygon = stackalloc Vector3d[7];
             var fillOffset = Vector3d.UnitZ * HatchFillOffset;
+            var clippedFill = clip is not null ? new List<Vector3d>() : null;
             foreach (var (fill, color, layer, layers) in _modelHatchFills)
             {
                 if (Hidden(layers)) continue;
                 List<Vector3d>? list = null;
                 for (int i = 0; i < fill.Indices.Count; i += 3)
                 {
+                    if (clip is not null)
+                    {
+                        var a = ProjectOffset(fill.Vertices[fill.Indices[i]]) - fillOffset;
+                        var b = ProjectOffset(fill.Vertices[fill.Indices[i + 1]]) - fillOffset;
+                        var c = ProjectOffset(fill.Vertices[fill.Indices[i + 2]]) - fillOffset;
+                        if (!IsFinite(a) || !IsFinite(b) || !IsFinite(c)) continue;
+                        // First bound the subject triangle using the same rectangular clipper as regular viewports.
+                        polygon[0] = a;
+                        polygon[1] = b;
+                        polygon[2] = c;
+                        int bounded = ClipTriangleToViewport(polygon, localMin.X, localMin.Y, localMax.X, localMax.Y);
+                        clippedFill!.Clear();
+                        for (int j = 1; j + 1 < bounded; j++)
+                            clip.ClipTriangle(polygon[0], polygon[j], polygon[j + 1], clippedFill);
+                        if (clippedFill.Count > 0)
+                        {
+                            list ??= GetBatch(layer, color, SceneTopology.Triangles);
+                            foreach (var vertex in clippedFill) list.Add(centerPaper + vertex);
+                        }
+                        continue;
+                    }
                     polygon[0] = Project(fill.Vertices[fill.Indices[i]]) - fillOffset;
                     polygon[1] = Project(fill.Vertices[fill.Indices[i + 1]]) - fillOffset;
                     polygon[2] = Project(fill.Vertices[fill.Indices[i + 2]]) - fillOffset;
@@ -915,8 +958,9 @@ public static class DwgSceneReader
             foreach (var (ann, layers) in _modelAnnotations)
             {
                 if (Hidden(layers)) continue;
-                var p = Project(ann.Position);
-                if (p.X < minX || p.X > maxX || p.Y < minY || p.Y > maxY)
+                var offset = ProjectOffset(ann.Position);
+                var p = centerPaper + offset;
+                if (!(clip?.Contains(offset) ?? (p.X >= minX && p.X <= maxX && p.Y >= minY && p.Y <= maxY)))
                 {
                     continue;
                 }

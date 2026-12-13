@@ -10,16 +10,18 @@ internal static class HatchFill
     }
 
     public static (List<DwgPoint2D> Vertices, List<int> Indices)? Triangulate(DwgHatchData hatch)
+        => Triangulate(hatch.Loops.Where(loop => HatchBoundaries.Fills(hatch, loop)).Select(loop => loop.Points));
+
+    internal static (List<DwgPoint2D> Vertices, List<int> Indices)? Triangulate(IEnumerable<IReadOnlyList<DwgPoint2D>> loops)
     {
         var edges = new List<Edge>();
         var elevations = new SortedSet<double>();
-        foreach (var loop in hatch.Loops)
+        foreach (var loop in loops)
         {
-            if (!HatchBoundaries.Fills(hatch, loop)) continue;
-            for (int i = 0; i < loop.Points.Count; i++)
+            for (int i = 0; i < loop.Count; i++)
             {
-                var a = loop.Points[i];
-                var b = loop.Points[(i + 1) % loop.Points.Count];
+                var a = loop[i];
+                var b = loop[(i + 1) % loop.Count];
                 if (!double.IsFinite(a.X) || !double.IsFinite(a.Y)) return null;
                 if (a.Y == b.Y) continue;
                 edges.Add(a.Y < b.Y ? new Edge(a, b) : new Edge(b, a));
