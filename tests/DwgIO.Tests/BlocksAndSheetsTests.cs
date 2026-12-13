@@ -413,7 +413,9 @@ public class BlocksAndSheetsTests
         var doc = DrawingWithViewport(includePoints: true, freezeSurvey: true, includeUnfrozenContent: false);
         var result = DwgSceneReader.Read(doc, new DwgSceneOptions
         {
-            LengthUnit = "m", ModelKey = "sheets.dwg", IncludePaperSpace = true,
+            LengthUnit = "m",
+            ModelKey = "sheets.dwg",
+            IncludePaperSpace = true,
         });
 
         var paper = Assert.Single(result.Sheets, sheet => !sheet.IsModelSpace);
@@ -437,7 +439,9 @@ public class BlocksAndSheetsTests
     {
         var result = DwgSceneReader.Read(DrawingWithViewport(includePoints: true, freezeSurvey: true), new DwgSceneOptions
         {
-            LengthUnit = "m", ModelKey = "sheets.dwg", IncludePaperSpace = true,
+            LengthUnit = "m",
+            ModelKey = "sheets.dwg",
+            IncludePaperSpace = true,
         });
 
         var sheet = Assert.Single(result.Sheets, s => !s.IsModelSpace);
