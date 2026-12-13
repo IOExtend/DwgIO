@@ -36,6 +36,42 @@ public class JsonExporterTests
         };
 
     [Fact]
+    public void Write_StreamsLargeGeometryInBoundedChunks()
+    {
+        double[] coordinates = Enumerable.Range(0, 25_000).Select(i => i + 0.123456).ToArray();
+        var document = CreateDocument(CreateEntity(coordinates));
+        using var stream = new WriteRecordingStream();
+        DwgJsonExporter.Write(document, stream, DwgJsonExportOptions.Default);
+
+        Assert.True(stream.Writes.Count >= 3);
+        Assert.All(stream.Writes, length => Assert.InRange(length, 1, 70 * 1024));
+        stream.Position = 0;
+        using var json = JsonDocument.Parse(stream);
+        var geometry = json.RootElement.GetProperty("entities")[0].GetProperty("geometry");
+        Assert.Equal(coordinates.Length, geometry.GetArrayLength());
+        Assert.Equal(coordinates[0], geometry[0].GetDouble(), 6);
+        Assert.Equal(coordinates[^1], geometry[coordinates.Length - 1].GetDouble(), 6);
+    }
+
+    private sealed class WriteRecordingStream : MemoryStream
+    {
+        public List<int> Writes { get; } = [];
+
+        public override void Write(ReadOnlySpan<byte> buffer)
+        {
+            // Use the base array overload to avoid counting delegating MemoryStream overloads twice.
+            var data = buffer.ToArray();
+            Write(data, 0, data.Length);
+        }
+
+        public override void Write(byte[] buffer, int offset, int count)
+        {
+            if (count != 0) Writes.Add(count);
+            base.Write(buffer, offset, count);
+        }
+    }
+
+    [Fact]
     public void Write_LeavesObjectTypeCodesAndAddsNames()
     {
         var header = new DwgFileHeader

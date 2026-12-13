@@ -7,6 +7,24 @@ namespace DwgIO.Tests;
 
 public class CliOutputTests
 {
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void Run_JsonStdoutMatchesTheTextWriterWithoutExtraOutput(bool entities)
+    {
+        string path = TestFiles.PublicDrawing("primitives-ac1032.dwg");
+        string[] args = entities ? ["entities", path, "--json"] : [path, "-"];
+        using var expected = new StringWriter();
+        using var text = new StringWriter();
+        using var error = new StringWriter();
+        using var bytes = new MemoryStream();
+        Assert.Equal(0, Program.Run(args, expected, error));
+        Assert.Equal(0, Program.Run(args, text, error, bytes));
+        Assert.Empty(text.ToString());
+        Assert.Empty(error.ToString());
+        Assert.Equal(System.Text.Encoding.UTF8.GetBytes(expected.ToString()), bytes.ToArray());
+    }
+
     [Fact]
     public void Count_GroupsWithTheInvariantSeparator_UnderANonEnglishCulture()
     {
