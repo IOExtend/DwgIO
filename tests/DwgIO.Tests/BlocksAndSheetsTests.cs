@@ -185,7 +185,7 @@ public class BlocksAndSheetsTests
     }
 
     private static DwgDocument DrawingWithViewport(
-        bool includePoints = false, bool freezeSurvey = false, bool includeUnfrozenContent = true, bool includeConstruction = false,
+        bool includePoints = false, bool freezeSurvey = false, bool includeUnfrozenContent = true, bool includeFaces = false, bool includeConstruction = false,
         DwgPoint3D? viewDirection = null, double constructionBaseX = 3)
     {
         const ulong modelHandle = 0x1F;
@@ -199,7 +199,8 @@ public class BlocksAndSheetsTests
                 Handle = modelHandle,
                 Name = "*Model_Space",
                 LayoutHandle = 0x200,
-                OwnedEntityHandles = includeConstruction ? [0x101, 0x107, 0x108, 0x109, 0x10A, 0x10B]
+                OwnedEntityHandles = includeFaces ? [0x101, 0x110, 0x111, 0x112]
+                    : includeConstruction ? [0x101, 0x107, 0x108, 0x109, 0x10A, 0x10B]
                     : !includeUnfrozenContent ? [0x104, 0x105]
                     : includePoints ? [0x101, 0x104, 0x105] : [0x101],
             },
@@ -329,7 +330,22 @@ public class BlocksAndSheetsTests
                 Construction(0x10B, DwgEntityKind.XLine, "ViewParallel", [0, 0, 0, parallel.X, parallel.Y, parallel.Z])];
         }
 
+        if (includeFaces)
+        {
+            entities = [.. entities,
+                Face(0x110, "Quad", 2, [-3, -0.75, 1, 1, -0.75, 1, 1, 0, 2, -3, 0, 2]),
+                Face(0x111, "Triangle", 8, [-1, 0.25, 1, 1, 0.25, 1, 0, 0.75, 2, 0, 0.75, 2]),
+                Face(0x112, "Hidden", 15, [-1, -0.75, 2, 1, -0.75, 2, 1, 0, 3, -1, 0, 3])];
+        }
+
         return new DwgDocument("sheets.dwg", TestHeader, entities, blocks: blocks, layouts: layouts);
+
+        static DwgEntity Face(ulong handle, string layer, byte invisibleEdges, double[] geometry) => new()
+        {
+            Handle = handle, TypeCode = 0x1C, TypeName = "3DFACE", Kind = DwgEntityKind.Face3d,
+            Geometry = geometry, FaceInvisibleEdges = invisibleEdges, LayerName = layer,
+            OwnerHandle = modelHandle, IsModelSpace = true,
+        };
 
         static DwgEntity Construction(ulong handle, DwgEntityKind kind, string layer, double[] geometry) => new()
         {
@@ -453,6 +469,34 @@ public class BlocksAndSheetsTests
         var elements = result.Document.Elements.Where(e => sheet.ElementIds.Contains(e.Id));
         Assert.Contains(elements, e => e.Category == "Through");
         Assert.DoesNotContain(elements, e => e.Category == "ViewParallel");
+    }
+
+    [Fact]
+    public void PaperSpaceViewport_UsesVisibleFaceEdgesNotTriangulation()
+    {
+        var result = DwgSceneReader.Read(DrawingWithViewport(includeFaces: true), new DwgSceneOptions
+        {
+            ModelKey = "sheets.dwg", LengthUnit = "m", IncludePaperSpace = true,
+        });
+
+        var geometries = result.Document.Geometries.ToDictionary(g => g.Id);
+        var model = Assert.Single(result.Sheets, sheet => sheet.IsModelSpace);
+        Assert.Equal(3, result.Document.Instances.Count(i =>
+            model.ElementIds.Contains(i.ElementId) && geometries[i.GeometryId].Topology == SceneTopology.Triangles));
+        var sheet = Assert.Single(result.Sheets, sheet => !sheet.IsModelSpace);
+        var layers = result.Document.Elements.Where(e => sheet.ElementIds.Contains(e.Id)).ToDictionary(e => e.Category!);
+        Assert.Equal(3, layers.Count);
+        Assert.DoesNotContain("Hidden", layers.Keys);
+        Assert.Equal([new(8, 4.25, 0), new(11, 4.25, 0), new(11, 5, 0), new(8, 5, 0)], Edges("Quad"));
+        Assert.Equal([new(9, 5.25, 0), new(11, 5.25, 0), new(11, 5.25, 0), new(10, 5.75, 0)], Edges("Triangle"));
+
+        IReadOnlyList<Vector3d> Edges(string layer)
+        {
+            var instance = Assert.Single(result.Document.Instances, i => i.ElementId == layers[layer].Id);
+            var geometry = geometries[instance.GeometryId];
+            Assert.Equal(SceneTopology.Lines, geometry.Topology);
+            return geometry.Vertices;
+        }
     }
 
     [Fact]
