@@ -184,7 +184,7 @@ public class BlocksAndSheetsTests
         }
     }
 
-    private static DwgDocument DrawingWithViewport(bool includePoints = false)
+    private static DwgDocument DrawingWithViewport(bool includePoints = false, bool freezeSurvey = false)
     {
         const ulong modelHandle = 0x1F;
         const ulong paperHandle = 0x20;
@@ -203,7 +203,7 @@ public class BlocksAndSheetsTests
                 Handle = paperHandle,
                 Name = "*Paper_Space",
                 LayoutHandle = 0x201,
-                OwnedEntityHandles = [0x102, 0x103],
+                OwnedEntityHandles = freezeSurvey ? [0x102, 0x103, 0x106] : [0x102, 0x103],
             },
         };
 
@@ -222,7 +222,7 @@ public class BlocksAndSheetsTests
                 Name = "A102 - Plans",
                 BlockHeaderHandle = paperHandle,
                 OverallViewportHandle = 0x102,
-                ViewportHandles = [0x102, 0x103],
+                ViewportHandles = freezeSurvey ? [0x102, 0x103, 0x106] : [0x102, 0x103],
                 IsModelSpace = false,
             },
         };
@@ -271,6 +271,7 @@ public class BlocksAndSheetsTests
                 Viewport = new DwgViewportData
                 {
                     Center = new DwgPoint3D(10, 5, 0),
+                    FrozenLayerHandles = freezeSurvey ? [0x55UL] : [],
                     Width = 4,
                     Height = 2,
                     ViewTarget = new DwgPoint3D(0, 0, 0),
@@ -281,6 +282,26 @@ public class BlocksAndSheetsTests
                 },
             },
         };
+
+        if (freezeSurvey)
+        {
+            entities = [.. entities, new DwgEntity
+            {
+                Handle = 0x106,
+                TypeCode = 0x22,
+                TypeName = "VIEWPORT",
+                Kind = DwgEntityKind.Viewport,
+                OwnerHandle = paperHandle,
+                Viewport = new DwgViewportData
+                {
+                    Center = new DwgPoint3D(20, 5, 0),
+                    Width = 4,
+                    Height = 2,
+                    ViewDirection = new DwgPoint3D(0, 0, 1),
+                    ViewHeight = 2,
+                },
+            }];
+        }
 
         if (includePoints)
         {
@@ -298,6 +319,7 @@ public class BlocksAndSheetsTests
             IsModelSpace = true,
             OwnerHandle = modelHandle,
             LayerName = "Survey",
+            LayerHandle = 0x55,
             ColorIndex = color,
             Geometry = [x, y, 3],
         };
@@ -375,6 +397,28 @@ public class BlocksAndSheetsTests
         var source = Assert.Single(modelPoints, i => geometries[i.GeometryId].Vertices[0].X == 1);
         Assert.NotNull(source.Color);
         Assert.Equal(source.Color, projection.Color);
+    }
+
+    [Fact]
+    public void PaperSpaceViewport_FreezeIsLocalToOneViewport()
+    {
+        var result = DwgSceneReader.Read(DrawingWithViewport(includePoints: true, freezeSurvey: true), new DwgSceneOptions
+        {
+            LengthUnit = "m", ModelKey = "sheets.dwg", IncludePaperSpace = true,
+        });
+
+        var sheet = Assert.Single(result.Sheets, s => !s.IsModelSpace);
+        var model = Assert.Single(result.Sheets, s => s.IsModelSpace);
+        var geometries = result.Document.Geometries.ToDictionary(g => g.Id);
+        var modelGeometries = result.Document.Instances.Where(i => model.ElementIds.Contains(i.ElementId)).Select(i => geometries[i.GeometryId]);
+        Assert.Equal(2, modelGeometries.Count(g => g.Topology == SceneTopology.Points));
+
+        var projected = result.Document.Instances.Where(i => sheet.ElementIds.Contains(i.ElementId)).Select(i => geometries[i.GeometryId]).ToArray();
+        var point = Assert.Single(projected, g => g.Topology == SceneTopology.Points);
+        Assert.Equal(new Vector3d(21, 5.5, 0), Assert.Single(point.Vertices));
+        Assert.Collection(projected.Where(g => g.Topology == SceneTopology.Lines)
+            .Select(g => g.Vertices.Min(v => v.X)).OrderBy(x => x),
+            x => Assert.Equal(8.0, x), x => Assert.Equal(18.0, x));
     }
 
     [Theory]
