@@ -133,7 +133,7 @@ public static class DwgSceneReader
         private readonly List<(Vector3d A, Vector3d B, RgbaColor? Color, string? Layer, ViewportLayer? Layers)> _modelSegments = [];
         private readonly List<(Vector3d Origin, Vector3d Direction, bool IsRay, RgbaColor? Color, string? Layer, ViewportLayer? Layers)> _constructionLines = [];
         private readonly List<(Vector3d Position, RgbaColor? Color, string? Layer, ViewportLayer? Layers)> _modelPoints = [];
-        private readonly List<(SceneGeometry Geometry, RgbaColor? Color, string? Layer, ViewportLayer? Layers)> _modelHatchFills = [];
+        private readonly List<(SceneGeometry Geometry, RgbaColor? Color, string? Layer, ViewportLayer? Layers)> _modelPlanarFills = [];
         private readonly List<(DwgSceneAnnotation Annotation, ViewportLayer? Layers)> _modelAnnotations = [];
 
         private sealed record ViewportLayer(ulong Handle, ViewportLayer? Parent);
@@ -712,6 +712,12 @@ public static class DwgSceneReader
                 }
             }
 
+            // SOLID and TRACE are planar fills; 3DFACE remains a boundary-only sheet projection.
+            if (recordForViewports && entity.Kind == DwgEntityKind.Solid)
+            {
+                _modelPlanarFills.Add((geometry, instanceColor, entity.LayerName, layers));
+            }
+
             if (recordForViewports && built.Value.topology == SceneTopology.Points)
             {
                 foreach (var point in built.Value.vertices)
@@ -740,7 +746,7 @@ public static class DwgSceneReader
                     });
                     if (recordForViewports)
                     {
-                        _modelHatchFills.Add((fillGeom, instanceColor, entity.LayerName, layers));
+                        _modelPlanarFills.Add((fillGeom, instanceColor, entity.LayerName, layers));
                     }
                 }
             }
@@ -874,9 +880,10 @@ public static class DwgSceneReader
             }
 
             Span<Vector3d> polygon = stackalloc Vector3d[7];
+            // Put flat fills behind the sheet linework, as with existing solid HATCH output.
             var fillOrigin = centerPaper - Vector3d.UnitZ * HatchFillOffset;
             var clippedFill = clip is not null ? new List<Vector3d>() : null;
-            foreach (var (fill, color, layer, layers) in _modelHatchFills)
+            foreach (var (fill, color, layer, layers) in _modelPlanarFills)
             {
                 if (Hidden(layers)) continue;
                 List<Vector3d>? list = null;
