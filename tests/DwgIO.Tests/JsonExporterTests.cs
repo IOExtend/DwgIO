@@ -53,6 +53,25 @@ public class JsonExporterTests
         Assert.Equal(coordinates[^1], geometry[coordinates.Length - 1].GetDouble(), 6);
     }
 
+    [Fact]
+    public void Write_StreamsLargeLayerTableInBoundedChunks()
+    {
+        var layers = Enumerable.Range(1, 10_000)
+            .Select(i => new DwgLayerInfo { Handle = (ulong)i, Name = $"Layer-{i:D6}" })
+            .ToArray();
+        var document = new DwgDocument("layers.dwg", CreateDocument().FileHeader, [], layers: layers);
+        using var stream = new WriteRecordingStream();
+        DwgJsonExporter.Write(document, stream, DwgJsonExportOptions.Default);
+
+        Assert.All(stream.Writes, length => Assert.InRange(length, 1, 70 * 1024));
+        Assert.True(stream.Writes.Count > 1);
+        stream.Position = 0;
+        using var json = JsonDocument.Parse(stream);
+        var serializedLayers = json.RootElement.GetProperty("layers").EnumerateArray();
+        Assert.Equal(layers.Select(layer => layer.Name),
+            serializedLayers.Select(layer => layer.GetProperty("name").GetString()));
+    }
+
     private sealed class WriteRecordingStream : MemoryStream
     {
         public List<int> Writes { get; } = [];

@@ -269,6 +269,7 @@ public static partial class DwgJsonExporter
                 writer.WriteBoolean("isPlottable", layer.IsPlottable);
                 writer.WriteNumber("lineWeight", layer.LineWeight);
                 writer.WriteEndObject();
+                FlushWhenReady(writer);
             }
 
             writer.WriteEndArray();

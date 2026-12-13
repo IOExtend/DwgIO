@@ -103,8 +103,8 @@ The JSON export also writes to standard output when the target is `-`:
 dwgio drawing.dwg - | jq .summaryInfo
 ```
 
-The JSON writer emits entity data incrementally, including on standard output. The drawing itself is still read
-into memory before export.
+The JSON writer emits the layer table and entity data incrementally, including on standard output.
+The drawing itself is still read into memory before export.
 
 `dwgio --version` prints the package version, `dwgio --help` the usage. Errors go to standard error.
 
