@@ -6,6 +6,8 @@ namespace DwgIO.Json;
 /// <summary>Writes a parsed <see cref="DwgDocument"/> to JSON.</summary>
 public static partial class DwgJsonExporter
 {
+    private const int FlushThreshold = 64 * 1024;
+
     /// <summary>Writes <paramref name="document"/> as JSON to <paramref name="output"/>.</summary>
     public static void Write(DwgDocument document, Stream output, DwgJsonExportOptions options)
     {
@@ -267,6 +269,7 @@ public static partial class DwgJsonExporter
                 writer.WriteBoolean("isPlottable", layer.IsPlottable);
                 writer.WriteNumber("lineWeight", layer.LineWeight);
                 writer.WriteEndObject();
+                FlushWhenReady(writer);
             }
 
             writer.WriteEndArray();
@@ -295,6 +298,7 @@ public static partial class DwgJsonExporter
                         writer.WriteNullValue();
                         nonFiniteValues++;
                     }
+                    FlushWhenReady(writer);
                 }
 
                 writer.WriteEndArray();
@@ -455,6 +459,7 @@ public static partial class DwgJsonExporter
             }
 
             writer.WriteEndObject();
+            FlushWhenReady(writer);
         }
 
         writer.WriteEndArray();
@@ -485,11 +490,18 @@ public static partial class DwgJsonExporter
             }
 
             writer.WriteEndObject();
+            FlushWhenReady(writer);
         }
 
         writer.WriteEndArray();
         writer.WriteEndObject();
         writer.Flush();
+    }
+
+    // Utf8JsonWriter retains pending bytes until Flush when backed by a Stream.
+    private static void FlushWhenReady(Utf8JsonWriter writer)
+    {
+        if (writer.BytesPending >= FlushThreshold) writer.Flush();
     }
 
     private static bool IsIncluded(string name, DwgJsonExportOptions options) =>
