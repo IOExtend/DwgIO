@@ -35,6 +35,9 @@ public sealed class DwgViewportData
     /// <summary>Raw AutoCAD viewport status flags.</summary>
     public uint StatusFlags { get; init; }
 
+    /// <summary>Layer table handles frozen in this viewport, independent of the drawing-wide layer state.</summary>
+    public IReadOnlyList<ulong> FrozenLayerHandles { get; internal set; } = [];
+
     /// <summary>True when the viewport is turned on and maps a positive Model Space height into paper coordinates.</summary>
     public bool IsActive => Width > 0 && Height > 0 && ViewHeight > 0 && (StatusFlags & 0x20000) == 0;
 }

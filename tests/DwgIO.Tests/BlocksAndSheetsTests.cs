@@ -184,10 +184,12 @@ public class BlocksAndSheetsTests
         }
     }
 
-    private static DwgDocument DrawingWithViewport(bool includePoints = false)
+    private static DwgDocument DrawingWithViewport(
+        bool includePoints = false, bool freezeSurvey = false, bool includeUnfrozenContent = true)
     {
         const ulong modelHandle = 0x1F;
         const ulong paperHandle = 0x20;
+        bool includeThawedViewport = freezeSurvey && includeUnfrozenContent;
 
         var blocks = new DwgBlockInfo[]
         {
@@ -196,14 +198,15 @@ public class BlocksAndSheetsTests
                 Handle = modelHandle,
                 Name = "*Model_Space",
                 LayoutHandle = 0x200,
-                OwnedEntityHandles = includePoints ? [0x101, 0x104, 0x105] : [0x101],
+                OwnedEntityHandles = !includeUnfrozenContent ? [0x104, 0x105]
+                    : includePoints ? [0x101, 0x104, 0x105] : [0x101],
             },
             new()
             {
                 Handle = paperHandle,
                 Name = "*Paper_Space",
                 LayoutHandle = 0x201,
-                OwnedEntityHandles = [0x102, 0x103],
+                OwnedEntityHandles = includeThawedViewport ? [0x102, 0x103, 0x106] : [0x102, 0x103],
             },
         };
 
@@ -222,7 +225,7 @@ public class BlocksAndSheetsTests
                 Name = "A102 - Plans",
                 BlockHeaderHandle = paperHandle,
                 OverallViewportHandle = 0x102,
-                ViewportHandles = [0x102, 0x103],
+                ViewportHandles = includeThawedViewport ? [0x102, 0x103, 0x106] : [0x102, 0x103],
                 IsModelSpace = false,
             },
         };
@@ -271,6 +274,7 @@ public class BlocksAndSheetsTests
                 Viewport = new DwgViewportData
                 {
                     Center = new DwgPoint3D(10, 5, 0),
+                    FrozenLayerHandles = freezeSurvey ? [0x55UL] : [],
                     Width = 4,
                     Height = 2,
                     ViewTarget = new DwgPoint3D(0, 0, 0),
@@ -281,6 +285,31 @@ public class BlocksAndSheetsTests
                 },
             },
         };
+
+        if (!includeUnfrozenContent)
+        {
+            entities = entities.Where(entity => entity.Handle != 0x101).ToArray();
+        }
+
+        if (includeThawedViewport)
+        {
+            entities = [.. entities, new DwgEntity
+            {
+                Handle = 0x106,
+                TypeCode = 0x22,
+                TypeName = "VIEWPORT",
+                Kind = DwgEntityKind.Viewport,
+                OwnerHandle = paperHandle,
+                Viewport = new DwgViewportData
+                {
+                    Center = new DwgPoint3D(20, 5, 0),
+                    Width = 4,
+                    Height = 2,
+                    ViewDirection = new DwgPoint3D(0, 0, 1),
+                    ViewHeight = 2,
+                },
+            }];
+        }
 
         if (includePoints)
         {
@@ -298,6 +327,7 @@ public class BlocksAndSheetsTests
             IsModelSpace = true,
             OwnerHandle = modelHandle,
             LayerName = "Survey",
+            LayerHandle = 0x55,
             ColorIndex = color,
             Geometry = [x, y, 3],
         };
@@ -375,6 +405,57 @@ public class BlocksAndSheetsTests
         var source = Assert.Single(modelPoints, i => geometries[i.GeometryId].Vertices[0].X == 1);
         Assert.NotNull(source.Color);
         Assert.Equal(source.Color, projection.Color);
+    }
+
+    [Fact]
+    public void PaperSpaceViewport_KeepsSheetWhenAllProjectedGeometryIsFrozen()
+    {
+        var doc = DrawingWithViewport(includePoints: true, freezeSurvey: true, includeUnfrozenContent: false);
+        var result = DwgSceneReader.Read(doc, new DwgSceneOptions
+        {
+            LengthUnit = "m",
+            ModelKey = "sheets.dwg",
+            IncludePaperSpace = true,
+        });
+
+        var paper = Assert.Single(result.Sheets, sheet => !sheet.IsModelSpace);
+        Assert.Equal(paper.Key, result.InitialSheetKey);
+        Assert.Empty(paper.ElementIds);
+        var bounds = Assert.IsType<BoundingBox3d>(paper.PaperBounds);
+        Assert.Equal(new Vector3d(8, 4, 0), bounds.Min);
+        Assert.Equal(new Vector3d(12, 6, 0), bounds.Max);
+        var model = Assert.Single(result.Sheets, sheet => sheet.IsModelSpace);
+        Assert.Equal(2, model.ElementIds.Count);
+        Assert.Equal(2, result.Document.Instances.Count);
+
+        using var stream = new MemoryStream();
+        Export.DwgViewerExport.ExportToStream(doc, stream, new DwgViewerOptions { Mode = DwgViewerMode.Auto });
+        string html = Encoding.UTF8.GetString(stream.ToArray());
+        Assert.Contains("\"initialSheet\":\"sheet:201\"", html, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void PaperSpaceViewport_FreezeIsLocalToOneViewport()
+    {
+        var result = DwgSceneReader.Read(DrawingWithViewport(includePoints: true, freezeSurvey: true), new DwgSceneOptions
+        {
+            LengthUnit = "m",
+            ModelKey = "sheets.dwg",
+            IncludePaperSpace = true,
+        });
+
+        var sheet = Assert.Single(result.Sheets, s => !s.IsModelSpace);
+        var model = Assert.Single(result.Sheets, s => s.IsModelSpace);
+        var geometries = result.Document.Geometries.ToDictionary(g => g.Id);
+        var modelGeometries = result.Document.Instances.Where(i => model.ElementIds.Contains(i.ElementId)).Select(i => geometries[i.GeometryId]);
+        Assert.Equal(2, modelGeometries.Count(g => g.Topology == SceneTopology.Points));
+
+        var projected = result.Document.Instances.Where(i => sheet.ElementIds.Contains(i.ElementId)).Select(i => geometries[i.GeometryId]).ToArray();
+        var point = Assert.Single(projected, g => g.Topology == SceneTopology.Points);
+        Assert.Equal(new Vector3d(21, 5.5, 0), Assert.Single(point.Vertices));
+        Assert.Collection(projected.Where(g => g.Topology == SceneTopology.Lines)
+            .Select(g => g.Vertices.Min(v => v.X)).OrderBy(x => x),
+            x => Assert.Equal(8.0, x), x => Assert.Equal(18.0, x));
     }
 
     [Theory]

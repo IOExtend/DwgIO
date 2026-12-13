@@ -130,10 +130,12 @@ public static class DwgSceneReader
         private readonly double _rootScale;
         private readonly Dictionary<string, DwgDocument> _xrefCache = new(StringComparer.OrdinalIgnoreCase);
         private readonly HashSet<string> _activeXrefPaths = new(StringComparer.OrdinalIgnoreCase);
-        private readonly List<(Vector3d A, Vector3d B, RgbaColor? Color, string? Layer)> _modelSegments = [];
-        private readonly List<(Vector3d Position, RgbaColor? Color, string? Layer)> _modelPoints = [];
-        private readonly List<(SceneGeometry Geometry, RgbaColor? Color, string? Layer)> _modelHatchFills = [];
-        private readonly List<DwgSceneAnnotation> _modelAnnotations = [];
+        private readonly List<(Vector3d A, Vector3d B, RgbaColor? Color, string? Layer, ViewportLayer? Layers)> _modelSegments = [];
+        private readonly List<(Vector3d Position, RgbaColor? Color, string? Layer, ViewportLayer? Layers)> _modelPoints = [];
+        private readonly List<(SceneGeometry Geometry, RgbaColor? Color, string? Layer, ViewportLayer? Layers)> _modelHatchFills = [];
+        private readonly List<(DwgSceneAnnotation Annotation, ViewportLayer? Layers)> _modelAnnotations = [];
+
+        private sealed record ViewportLayer(ulong Handle, ViewportLayer? Parent);
 
         public SceneDocument Scene { get; }
         public List<SceneDiagnostic> Diagnostics { get; } = [];
@@ -143,6 +145,7 @@ public static class DwgSceneReader
         public string? InitialSheetKey { get; private set; }
         public int ElementCount { get; private set; }
         public int ElementsWithGeometry { get; private set; }
+        private bool _trackViewportLayers;
         private int _geometryId;
         private int _nonFiniteCount;
         private int _invalidCircularExtrusionCount;
@@ -225,6 +228,7 @@ public static class DwgSceneReader
             var docIndex = IndexDocument(_rootDoc);
             bool hasPaperLayouts = _options.IncludePaperSpace && docIndex.PaperLayouts.Count > 0;
             bool needModelForViewports = hasPaperLayouts && docIndex.PaperLayouts.Any(l => l.Viewports.Count > 0);
+            _trackViewportLayers = needModelForViewports && docIndex.PaperLayouts.Any(l => l.Viewports.Any(v => v.FrozenLayerHandles.Count > 0));
 
             var modelElementIds = new List<long>();
             if (docIndex.ModelBlockHandle is ulong modelHandle)
@@ -258,9 +262,12 @@ public static class DwgSceneReader
                         EmitViewportContent(vp, sheetKey, sheetElementIds);
                     }
 
-                    if (sheetElementIds.Count > 0)
+                    bool hasElements = sheetElementIds.Count > 0;
+                    if (hasElements || layout.Viewports.Any(vp => vp.FrozenLayerHandles.Count > 0))
                     {
-                        var bounds = ComputeElementBounds(sheetElementIds);
+                        var bounds = hasElements
+                            ? ComputeElementBounds(sheetElementIds)
+                            : ComputeViewportBounds(layout.Viewports);
                         paperSheets.Add(new DwgSceneSheet(sheetKey, sheetName, IsModelSpace: false, bounds, sheetElementIds));
                     }
                 }
@@ -294,7 +301,8 @@ public static class DwgSceneReader
             int depth,
             HashSet<ulong> visitedBlocks,
             List<long> elementIds,
-            (int Aci, uint? Rgb)? insertionLayer = null)
+            (int Aci, uint? Rgb)? insertionLayer = null,
+            ViewportLayer? viewportLayers = null)
         {
             if (depth > MaxInsertDepth || !visitedBlocks.Add(blockHandle))
             {
@@ -313,7 +321,7 @@ public static class DwgSceneReader
                     if (_options.ResolveXrefs && !string.IsNullOrWhiteSpace(block.XrefPath))
                     {
                         ResolveAndFlattenXref(block.XrefPath, index.Document.SourcePath ?? _rootPath, transform,
-                            scaleToMetres, byBlockAci, byBlockRgb, sheetKey, recordForViewports, depth + 1, elementIds);
+                            scaleToMetres, byBlockAci, byBlockRgb, sheetKey, recordForViewports, depth + 1, elementIds, viewportLayers);
                     }
 
                     return;
@@ -335,6 +343,7 @@ public static class DwgSceneReader
 
                         var targetBase = index.Blocks.TryGetValue(targetHandle, out var tb) ? tb.BasePoint : default;
                         var nextLayer = LayerColor(entity, insertionLayer);
+                        var nextViewportLayers = recordForViewports ? AddViewportLayer(index.Document, entity, viewportLayers) : null;
                         var (nextAci, nextRgb) = ResolveColor(entity, byBlockAci, byBlockRgb, insertionLayer);
                         int cols = Math.Clamp((int)Math.Round(ig[10]), 1, 256);
                         int rows = Math.Clamp((int)Math.Round(ig[11]), 1, 256);
@@ -347,7 +356,7 @@ public static class DwgSceneReader
                                 var local = Affine3d.FromInsert(ig, targetBase, c * colSp, r * rowSp);
                                 var composed = Affine3d.Multiply(transform, local);
                                 FlattenBlock(index, targetHandle, composed, scaleToMetres, nextAci, nextRgb,
-                                    sheetKey, recordForViewports, depth + 1, visitedBlocks, elementIds, nextLayer);
+                                    sheetKey, recordForViewports, depth + 1, visitedBlocks, elementIds, nextLayer, nextViewportLayers);
                             }
                         }
 
@@ -360,7 +369,8 @@ public static class DwgSceneReader
                         int annotationsBefore = Annotations.Count;
                         var (nextAci, nextRgb) = ResolveColor(entity, byBlockAci, byBlockRgb, insertionLayer);
                         FlattenBlock(index, dimBlockHandle, transform, scaleToMetres, nextAci, nextRgb,
-                            sheetKey, recordForViewports, depth + 1, visitedBlocks, elementIds, insertionLayer);
+                            sheetKey, recordForViewports, depth + 1, visitedBlocks, elementIds, insertionLayer,
+                            recordForViewports ? AddViewportLayer(index.Document, entity, viewportLayers) : null);
                         if (ElementsWithGeometry != geometryBefore || Annotations.Count != annotationsBefore)
                         {
                             continue;
@@ -371,7 +381,10 @@ public static class DwgSceneReader
                     var (aci, rgb) = owner is null ? (byBlockAci, byBlockRgb) : ResolveColor(owner, byBlockAci, byBlockRgb, insertionLayer);
                     // Attached attributes on layer 0 use their owning INSERT's layer.
                     var layer = owner is null ? insertionLayer : LayerColor(owner, insertionLayer);
-                    EmitEntity(index.Document, entity, transform, scaleToMetres, aci, rgb, sheetKey, recordForViewports, elementIds, layer);
+                    var parentLayers = recordForViewports && owner is not null
+                        ? AddViewportLayer(index.Document, owner, viewportLayers)
+                        : viewportLayers;
+                    EmitEntity(index.Document, entity, transform, scaleToMetres, aci, rgb, sheetKey, recordForViewports, elementIds, layer, parentLayers);
                 }
             }
             finally
@@ -390,7 +403,8 @@ public static class DwgSceneReader
             string? sheetKey,
             bool recordForViewports,
             int depth,
-            List<long> elementIds)
+            List<long> elementIds,
+            ViewportLayer? viewportLayers)
         {
             string? resolved = ResolveXrefFilePath(xrefRawPath, hostPath);
             if (resolved is null)
@@ -431,7 +445,7 @@ public static class DwgSceneReader
                 if (xIndex.ModelBlockHandle is ulong modelHandle)
                 {
                     FlattenBlock(xIndex, modelHandle, scaledTransform, xrefScale, byBlockAci, byBlockRgb,
-                        sheetKey, recordForViewports, depth, [], elementIds);
+                        sheetKey, recordForViewports, depth, [], elementIds, viewportLayers: viewportLayers);
                 }
             }
             catch (Exception ex)
@@ -477,8 +491,10 @@ public static class DwgSceneReader
             string? sheetKey,
             bool recordForViewports,
             List<long> elementIds,
-            (int Aci, uint? Rgb)? insertionLayer = null)
+            (int Aci, uint? Rgb)? insertionLayer = null,
+            ViewportLayer? viewportLayers = null)
         {
+            var layers = recordForViewports ? AddViewportLayer(ownerDoc, entity, viewportLayers) : null;
             if (entity.Kind is DwgEntityKind.Block or DwgEntityKind.EndBlk or DwgEntityKind.SeqEnd or DwgEntityKind.Viewport
                 || entity.TypeCode is 0x04 or 0x05 or 0x06 or 0x0A or 0x0B or 0x22)
             {
@@ -531,7 +547,7 @@ public static class DwgSceneReader
                 elementIds.Add(el.Id);
 
                 var ann = new DwgSceneAnnotation(plain, pos, textHeight, rot, width, att, col, el.Id, sheetKey);
-                AddAnnotation(ann, recordForViewports);
+                AddAnnotation(ann, recordForViewports, layers);
 
                 return;
             }
@@ -570,7 +586,7 @@ public static class DwgSceneReader
                 : null;
             if (dimensionLabel is not null)
             {
-                AddAnnotation(dimensionLabel, recordForViewports);
+                AddAnnotation(dimensionLabel, recordForViewports, layers);
             }
 
             (SceneTopology topology, Vector3d[] vertices, IReadOnlyList<int> indices)? built = entity.Kind switch
@@ -654,14 +670,14 @@ public static class DwgSceneReader
                 {
                     var a = idx.Count > 0 ? verts[idx[k]] : verts[k];
                     var b = idx.Count > 0 ? verts[idx[k + 1]] : verts[k + 1];
-                    _modelSegments.Add((a, b, instanceColor, entity.LayerName));
+                    _modelSegments.Add((a, b, instanceColor, entity.LayerName, layers));
                 }
             }
 
             if (recordForViewports && built.Value.topology == SceneTopology.Points)
             {
                 foreach (var point in built.Value.vertices)
-                    _modelPoints.Add((point, instanceColor, entity.LayerName));
+                    _modelPoints.Add((point, instanceColor, entity.LayerName, layers));
             }
 
             if (entity.Kind == DwgEntityKind.Hatch
@@ -686,20 +702,51 @@ public static class DwgSceneReader
                     });
                     if (recordForViewports)
                     {
-                        _modelHatchFills.Add((fillGeom, instanceColor, entity.LayerName));
+                        _modelHatchFills.Add((fillGeom, instanceColor, entity.LayerName, layers));
                     }
                 }
             }
         }
 
+        private ViewportLayer? AddViewportLayer(DwgDocument document, DwgEntity entity, ViewportLayer? parent)
+        {
+            // Handles are scoped to the root drawing. A host INSERT can hide an XREF, but identical
+            // numeric handles inside the external drawing do not identify layers in the host.
+            if (!_trackViewportLayers || document != _rootDoc || entity.LayerHandle is not ulong handle || handle == 0
+                || parent is not null && entity.LayerName == "0")
+                return parent;
+
+            return new ViewportLayer(handle, parent);
+        }
+
+        private (Vector3d Center, Vector3d Min, Vector3d Max) ViewportWindow(DwgViewportData viewport)
+        {
+            var center = new Vector3d(viewport.Center.X, viewport.Center.Y, viewport.Center.Z) * _rootScale;
+            var halfSize = new Vector3d(viewport.Width * _rootScale * 0.5, viewport.Height * _rootScale * 0.5, 0);
+            return (center, center - halfSize, center + halfSize);
+        }
+
+        private BoundingBox3d? ComputeViewportBounds(IReadOnlyList<DwgViewportData> viewports)
+        {
+            var bounds = BoundingBox3d.Empty;
+            foreach (var viewport in viewports)
+            {
+                var (_, min, max) = ViewportWindow(viewport);
+                if (IsFinite(min) && IsFinite(max) && min.X < max.X && min.Y < max.Y)
+                {
+                    bounds = bounds.Encapsulate(min).Encapsulate(max);
+                }
+            }
+
+            return bounds.IsEmpty ? null : bounds;
+        }
+
         private void EmitViewportContent(DwgViewportData vp, string sheetKey, List<long> sheetElementIds)
         {
             double paperScale = _rootScale;
-            var centerPaper = new Vector3d(vp.Center.X * paperScale, vp.Center.Y * paperScale, vp.Center.Z * paperScale);
-            double halfW = vp.Width * paperScale * 0.5;
-            double halfH = vp.Height * paperScale * 0.5;
-            double minX = centerPaper.X - halfW, maxX = centerPaper.X + halfW;
-            double minY = centerPaper.Y - halfH, maxY = centerPaper.Y + halfH;
+            var (centerPaper, min, max) = ViewportWindow(vp);
+            double minX = min.X, maxX = max.X;
+            double minY = min.Y, maxY = max.Y;
             double vpScale = vp.Height / vp.ViewHeight;
 
             var dir = new Vector3d(vp.ViewDirection.X, vp.ViewDirection.Y, vp.ViewDirection.Z);
@@ -729,8 +776,18 @@ public static class DwgSceneReader
                 return list;
             }
 
+            var frozen = vp.FrozenLayerHandles.Count == 0 ? null : vp.FrozenLayerHandles.ToHashSet();
+            bool Hidden(ViewportLayer? layer)
+            {
+                if (frozen is null) return false;
+                for (; layer is not null; layer = layer.Parent)
+                    if (frozen.Contains(layer.Handle)) return true;
+                return false;
+            }
+
             foreach (var seg in _modelSegments)
             {
+                if (Hidden(seg.Layers)) continue;
                 var p0 = Project(seg.A);
                 var p1 = Project(seg.B);
                 if (!ClipSegment2D(ref p0, ref p1, minX, minY, maxX, maxY))
@@ -743,8 +800,9 @@ public static class DwgSceneReader
                 list.Add(p1);
             }
 
-            foreach (var (position, color, layer) in _modelPoints)
+            foreach (var (position, color, layer, layers) in _modelPoints)
             {
+                if (Hidden(layers)) continue;
                 var point = Project(position);
                 if (IsFinite(point) && point.X >= minX && point.X <= maxX && point.Y >= minY && point.Y <= maxY)
                     GetBatch(layer, color, SceneTopology.Points).Add(point);
@@ -752,8 +810,9 @@ public static class DwgSceneReader
 
             Span<Vector3d> polygon = stackalloc Vector3d[7];
             var fillOffset = Vector3d.UnitZ * HatchFillOffset;
-            foreach (var (fill, color, layer) in _modelHatchFills)
+            foreach (var (fill, color, layer, layers) in _modelHatchFills)
             {
+                if (Hidden(layers)) continue;
                 List<Vector3d>? list = null;
                 for (int i = 0; i < fill.Indices.Count; i += 3)
                 {
@@ -810,8 +869,9 @@ public static class DwgSceneReader
                 Scene.Instances.Add(new SceneInstance { ElementId = el.Id, GeometryId = geom.Id, Color = color });
             }
 
-            foreach (var ann in _modelAnnotations)
+            foreach (var (ann, layers) in _modelAnnotations)
             {
+                if (Hidden(layers)) continue;
                 var p = Project(ann.Position);
                 if (p.X < minX || p.X > maxX || p.Y < minY || p.Y > maxY)
                 {
@@ -836,12 +896,12 @@ public static class DwgSceneReader
             }
         }
 
-        private void AddAnnotation(DwgSceneAnnotation annotation, bool recordForViewports)
+        private void AddAnnotation(DwgSceneAnnotation annotation, bool recordForViewports, ViewportLayer? layers)
         {
             Annotations.Add(annotation);
             if (recordForViewports)
             {
-                _modelAnnotations.Add(annotation);
+                _modelAnnotations.Add((annotation, layers));
             }
         }
 

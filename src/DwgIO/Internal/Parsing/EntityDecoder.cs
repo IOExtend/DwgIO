@@ -104,6 +104,7 @@ internal static class EntityDecoder
         reader.ReadRawByte(); // lineweight (R2000+)
 
         DwgViewportData? viewportData = null;
+        uint frozenViewportLayerCount = 0;
         DwgAttribData? attribData = null;
         DwgDimensionData? dimensionData = null;
         DwgHatchData? hatchData = null;
@@ -133,7 +134,7 @@ internal static class EntityDecoder
             0x1B => WithNoText(DecodePoint(reader)),
             0x1C => WithNoText(DecodeFace3d(reader, out faceInvisibleEdges)),
             0x1F or 0x20 => WithNoText(DecodeSolidOrTrace(reader, out solidExtrusion)),
-            0x22 => DecodeViewport(reader, year, out viewportData),
+            0x22 => DecodeViewport(reader, year, out viewportData, out frozenViewportLayerCount),
             0x23 => WithNoText(DecodeEllipse(reader)),
             0x24 => WithNoText(DecodeSpline(reader, year)),
             0x28 or 0x29 => WithNoText(DecodeRayOrXLine(reader, info.TypeCode == 0x28 ? DwgEntityKind.Ray : DwgEntityKind.XLine)),
@@ -159,7 +160,7 @@ internal static class EntityDecoder
             hasFullVisualStyle,
             hasFaceVisualStyle,
             hasEdgeVisualStyle,
-            bodyDecoded: body is not null);
+            bodyDecoded: body is not null, viewportData, frozenViewportLayerCount);
         DwgLayerInfo? layer = layerHandle is ulong lh && layersByHandle is not null && layersByHandle.TryGetValue(lh, out var resolved)
             ? resolved
             : null;
@@ -213,7 +214,9 @@ internal static class EntityDecoder
         bool hasFullVisualStyle,
         bool hasFaceVisualStyle,
         bool hasEdgeVisualStyle,
-        bool bodyDecoded)
+        bool bodyDecoded,
+        DwgViewportData? viewport,
+        uint frozenViewportLayerCount)
     {
         if (ObjectRecordPreamble.HasHandleStreamPosition(year))
         {
@@ -339,6 +342,19 @@ internal static class EntityDecoder
                     ulong resolvedBlock = reader.ReadHandle().ResolveTarget(info.Handle);
                     blockHeaderHandle = resolvedBlock == 0 ? null : resolvedBlock;
                 }
+            }
+
+            if (viewport is not null && ObjectRecordPreamble.HasHandleStreamPosition(year)
+                && frozenViewportLayerCount > 0 && frozenViewportLayerCount <= reader.RemainingBits / 8)
+            {
+                // ODA VIEWPORT: the frozen-layer references immediately follow the common entity handles.
+                var layers = new List<ulong>((int)Math.Min(frozenViewportLayerCount, 64));
+                for (uint i = 0; i < frozenViewportLayerCount; i++)
+                {
+                    ulong handle = reader.ReadHandle().ResolveTarget(info.Handle);
+                    if (handle != 0) layers.Add(handle);
+                }
+                viewport.FrozenLayerHandles = layers.AsReadOnly();
             }
 
             return (ownerHandle, layerHandle, blockHeaderHandle, bookColorHandle);
@@ -779,7 +795,8 @@ internal static class EntityDecoder
     private static (DwgEntityKind kind, double[]? geometry, string? text) DecodeViewport(
         BitReaderMsb reader,
         int year,
-        out DwgViewportData data)
+        out DwgViewportData data,
+        out uint frozenLayerCount)
     {
         double cx = reader.ReadPackedDouble();
         double cy = reader.ReadPackedDouble();
@@ -812,8 +829,7 @@ internal static class EntityDecoder
             _ = reader.ReadPackedShort(); // grid major
         }
 
-        uint frozenCount = reader.ReadPackedInt();
-        _ = frozenCount;
+        frozenLayerCount = reader.ReadPackedInt();
         uint statusFlags = reader.ReadPackedInt();
 
         data = new DwgViewportData
