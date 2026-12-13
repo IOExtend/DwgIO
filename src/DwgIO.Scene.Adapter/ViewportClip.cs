@@ -12,18 +12,21 @@ internal sealed class ViewportClip
     private readonly List<int> _triangles;
     private readonly bool _curved;
 
-    private ViewportClip(DwgPoint2D[] boundary, List<DwgPoint2D> vertices, List<int> triangles, bool curved = false)
+    private ViewportClip(DwgPoint2D[] boundary, List<DwgPoint2D> vertices, List<int> triangles,
+        bool curved = false, bool keepFillLocal = false)
     {
         _boundary = boundary;
         _vertices = vertices;
         _triangles = triangles;
         _curved = curved;
+        KeepFillLocal = keepFillLocal;
         Min = new(boundary.Min(p => p.X), boundary.Min(p => p.Y), 0);
         Max = new(boundary.Max(p => p.X), boundary.Max(p => p.Y), 0);
     }
 
     public Vector3d Min { get; }
     public Vector3d Max { get; }
+    public bool KeepFillLocal { get; }
 
     public static ViewportClip? Create(DwgViewportData viewport, DwgEntity entity, double scale)
     {
@@ -94,7 +97,14 @@ internal sealed class ViewportClip
         for (int i = 0; i < points.Count; i++)
         {
             int next = (i + 1) % points.Count;
-            if (!(Turn(center, points[i], points[next]) > 0)) continue;
+            double turn = Turn(center, points[i], points[next]);
+            if (turn < 0)
+            {
+                // Rounding to paper coordinates can dent a narrow curve. Once the
+                // center is outside an edge's interior half-plane, the fan can spill.
+                return TriangulateRoundedOutline(points, paperX, paperY);
+            }
+            if (!(turn > 0)) continue;
             triangles.Add(points.Count);
             triangles.Add(i);
             triangles.Add(next);
@@ -102,6 +112,25 @@ internal sealed class ViewportClip
         if (triangles.Count == 0) return null;
         var vertices = new List<DwgPoint2D>(points) { center };
         return new ViewportClip(points.ToArray(), vertices, triangles, curved: true);
+    }
+
+    private static ViewportClip? TriangulateRoundedOutline(List<DwgPoint2D> points, double paperX, double paperY)
+    {
+        if (!IsSimple(points)) return null;
+
+        // Sweep across the coarser paper axis: the strip boundaries then use the
+        // original coordinates instead of interpolating values that cannot be placed on paper.
+        bool transpose = Math.Abs(paperX) > Math.Abs(paperY);
+        var loop = transpose ? points.Select(p => new DwgPoint2D(p.Y, p.X)).ToArray() : points.ToArray();
+        if (HatchFill.Triangulate([loop]) is not { } fill) return null;
+        if (transpose)
+        {
+            for (int i = 0; i < fill.Vertices.Count; i++)
+                fill.Vertices[i] = new DwgPoint2D(fill.Vertices[i].Y, fill.Vertices[i].X);
+            for (int i = 0; i < fill.Indices.Count; i += 3)
+                (fill.Indices[i + 1], fill.Indices[i + 2]) = (fill.Indices[i + 2], fill.Indices[i + 1]);
+        }
+        return new ViewportClip(points.ToArray(), fill.Vertices, fill.Indices, curved: true, keepFillLocal: true);
     }
 
     public bool Contains(Vector3d p)
@@ -236,18 +265,24 @@ internal sealed class ViewportClip
 
     public void ClipTriangle(Vector3d a, Vector3d b, Vector3d c, List<Vector3d> output)
     {
-        // Intersect the subject triangle with the disjoint triangles of the clip polygon.
-        Span<Vector3d> polygon = stackalloc Vector3d[6];
-        Span<Vector3d> scratch = stackalloc Vector3d[6];
+        ReadOnlySpan<Vector3d> triangle = [a, b, c];
+        ClipConvexPolygon(triangle, output);
+    }
+
+    public void ClipConvexPolygon(ReadOnlySpan<Vector3d> subject, List<Vector3d> output)
+    {
+        if (subject.Length < 3) return;
+
+        // Intersect the convex subject with the disjoint triangles of the clip polygon.
+        Span<Vector3d> polygon = stackalloc Vector3d[subject.Length + 3];
+        Span<Vector3d> scratch = stackalloc Vector3d[subject.Length + 3];
         for (int i = 0; i < _triangles.Count; i += 3)
         {
-            polygon[0] = a;
-            polygon[1] = b;
-            polygon[2] = c;
+            subject.CopyTo(polygon);
             var p = _vertices[_triangles[i]];
             var q = _vertices[_triangles[i + 1]];
             var r = _vertices[_triangles[i + 2]];
-            int n = ClipEdge(polygon[..3], scratch, p, q);
+            int n = ClipEdge(polygon[..subject.Length], scratch, p, q);
             n = ClipEdge(scratch[..n], polygon, q, r);
             n = ClipEdge(polygon[..n], scratch, r, p);
             for (int j = 1; j + 1 < n; j++)
