@@ -185,7 +185,8 @@ public class BlocksAndSheetsTests
     }
 
     private static DwgDocument DrawingWithViewport(
-        bool includePoints = false, bool freezeSurvey = false, bool includeUnfrozenContent = true, bool includeConstruction = false)
+        bool includePoints = false, bool freezeSurvey = false, bool includeUnfrozenContent = true, bool includeConstruction = false,
+        DwgPoint3D? viewDirection = null, double constructionBaseX = 3)
     {
         const ulong modelHandle = 0x1F;
         const ulong paperHandle = 0x20;
@@ -279,7 +280,7 @@ public class BlocksAndSheetsTests
                     Width = 4,
                     Height = 2,
                     ViewTarget = new DwgPoint3D(0, 0, 0),
-                    ViewDirection = new DwgPoint3D(0, 0, 1),
+                    ViewDirection = viewDirection ?? new DwgPoint3D(0, 0, 1),
                     ViewCenter = new DwgPoint2D(0, 0),
                     ViewHeight = 2,
                     StatusFlags = 0,
@@ -319,12 +320,13 @@ public class BlocksAndSheetsTests
 
         if (includeConstruction)
         {
+            var parallel = viewDirection ?? new DwgPoint3D(0, 0, 1);
             entities = [.. entities,
                 Construction(0x107, DwgEntityKind.Ray, "Forward", [0, -0.5, 2, 1, 0, 0]),
-                Construction(0x108, DwgEntityKind.XLine, "Through", [3, 0.5, 2, 1, 0, 0]),
-                Construction(0x109, DwgEntityKind.Ray, "Away", [3, 0, 0, 1, 0, 0]),
-                Construction(0x10A, DwgEntityKind.Ray, "Entering", [3, 0.75, 0, -1, 0, 0]),
-                Construction(0x10B, DwgEntityKind.XLine, "Vertical", [0, 0, 0, 0, 0, 1])];
+                Construction(0x108, DwgEntityKind.XLine, "Through", [constructionBaseX, 0.5, 2, 1, 0, 0]),
+                Construction(0x109, DwgEntityKind.Ray, "Away", [constructionBaseX, 0, 0, 1, 0, 0]),
+                Construction(0x10A, DwgEntityKind.Ray, "Entering", [constructionBaseX, 0.75, 0, -1, 0, 0]),
+                Construction(0x10B, DwgEntityKind.XLine, "ViewParallel", [0, 0, 0, parallel.X, parallel.Y, parallel.Z])];
         }
 
         return new DwgDocument("sheets.dwg", TestHeader, entities, blocks: blocks, layouts: layouts);
@@ -403,10 +405,13 @@ public class BlocksAndSheetsTests
         Assert.Contains("\"initial2DMode\":true", autoHtml, StringComparison.Ordinal);
     }
 
-    [Fact]
-    public void PaperSpaceViewport_ClipsRaysAndConstructionLinesWithoutExtendingModelSpace()
+    [Theory]
+    [InlineData(3)]
+    [InlineData(1e18)]
+    public void PaperSpaceViewport_ClipsRaysAndConstructionLinesWithoutExtendingModelSpace(double constructionBaseX)
     {
-        var result = DwgSceneReader.Read(DrawingWithViewport(includeConstruction: true), new DwgSceneOptions
+        var drawing = DrawingWithViewport(includeConstruction: true, constructionBaseX: constructionBaseX);
+        var result = DwgSceneReader.Read(drawing, new DwgSceneOptions
         {
             ModelKey = "sheets.dwg", LengthUnit = "m", IncludePaperSpace = true,
         });
@@ -420,7 +425,7 @@ public class BlocksAndSheetsTests
         AssertSegment("Through", new(8, 5.5, 0), new(12, 5.5, 0));
         AssertSegment("Entering", new(12, 5.75, 0), new(8, 5.75, 0));
         Assert.DoesNotContain("Away", layers.Keys);
-        Assert.DoesNotContain("Vertical", layers.Keys);
+        Assert.DoesNotContain("ViewParallel", layers.Keys);
 
         void AssertSegment(string layer, Vector3d from, Vector3d to)
         {
@@ -429,6 +434,25 @@ public class BlocksAndSheetsTests
             Assert.Equal(SceneTopology.Lines, geometry.Topology);
             Assert.Collection(geometry.Vertices, p => Assert.Equal(from, p), p => Assert.Equal(to, p));
         }
+    }
+
+    [Theory]
+    [InlineData(1, 2, 3)]
+    [InlineData(2, 3, 6)]
+    public void PaperSpaceViewport_OmitsXLineAlongTiltedViewDirection(double x, double y, double z)
+    {
+        double length = Math.Sqrt(x * x + y * y + z * z);
+        var direction = new DwgPoint3D(x / length, y / length, z / length);
+        var drawing = DrawingWithViewport(includeConstruction: true, viewDirection: direction);
+        var result = DwgSceneReader.Read(drawing, new DwgSceneOptions
+        {
+            ModelKey = "sheets.dwg", LengthUnit = "m", IncludePaperSpace = true,
+        });
+
+        var sheet = Assert.Single(result.Sheets, s => !s.IsModelSpace);
+        var elements = result.Document.Elements.Where(e => sheet.ElementIds.Contains(e.Id));
+        Assert.Contains(elements, e => e.Category == "Through");
+        Assert.DoesNotContain(elements, e => e.Category == "ViewParallel");
     }
 
     [Fact]
