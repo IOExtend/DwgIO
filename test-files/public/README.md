@@ -285,6 +285,17 @@ spanning [-6,6] on both axes. The circle mask clips the crossing line to a
 chord, drops the corner point and turns the hatch into a disk; the third
 viewport retains the rectangle.
 
+### Elliptical paper viewport masks
+
+`ellipse-viewport-ac1032.dwg` is an original MIT-licensed AC1032 drawing
+generated with ACadSharp 3.8.35. SHA-256: `9094db5ac3c6af26014ea889a1a702896273daf3f4b45a7376f66ba94b95f1ab`.
+
+The first two viewport masks are full ellipses with major vector (4,3) and
+ratio 0.5, centered at (5,5) and (20,5). The second has negative extrusion
+and freezes the Frozen layer; the third viewport is rectangular at (35,5).
+A solid hatch, two horizontal lines, and two points demonstrate the smaller,
+rotated mask versus its rectangular window.
+
 ## The fixture search
 
 For optional fixture checks, `TestFiles` looks in `DWGIO_TEST_FILES`, ancestor `test_files` and

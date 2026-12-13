@@ -890,6 +890,7 @@ public static class DwgSceneReader
             Span<Vector3d> polygon = stackalloc Vector3d[7];
             // Put flat fills behind the sheet linework, as with existing solid HATCH output.
             var fillOrigin = centerPaper - Vector3d.UnitZ * HatchFillOffset;
+            bool keepFillLocal = clip?.KeepFillLocal == true;
             var clippedFill = clip is not null ? new List<Vector3d>() : null;
             foreach (var (fill, color, layer, layers, solidNormal) in _modelPlanarFills)
             {
@@ -905,12 +906,16 @@ public static class DwgSceneReader
                     if (clip is not null)
                     {
                         clippedFill!.Clear();
-                        for (int j = 1; j + 1 < count; j++)
-                            clip.ClipTriangle(polygon[0], polygon[j], polygon[j + 1], clippedFill);
+                        if (keepFillLocal)
+                            clip.ClipConvexPolygon(polygon[..count], clippedFill);
+                        else
+                            for (int j = 1; j + 1 < count; j++)
+                                clip.ClipTriangle(polygon[0], polygon[j], polygon[j + 1], clippedFill);
                         if (clippedFill.Count > 0)
                         {
                             list ??= GetBatch(layer, color, SceneTopology.Triangles);
-                            foreach (var vertex in clippedFill) list.Add(fillOrigin + vertex);
+                            foreach (var vertex in clippedFill)
+                                list.Add(keepFillLocal ? vertex : fillOrigin + vertex);
                         }
                         continue;
                     }
@@ -960,7 +965,14 @@ public static class DwgSceneReader
                     Indices = topology == SceneTopology.Triangles ? Enumerable.Range(0, verts.Count).ToArray() : [],
                 };
                 Scene.Geometries.Add(geom);
-                Scene.Instances.Add(new SceneInstance { ElementId = el.Id, GeometryId = geom.Id, Color = color });
+                Scene.Instances.Add(new SceneInstance
+                {
+                    ElementId = el.Id,
+                    GeometryId = geom.Id,
+                    Color = color,
+                    // A translation keeps newly clipped vertices at viewport precision.
+                    Transform = keepFillLocal && topology == SceneTopology.Triangles ? Transform3d.Translate(fillOrigin) : null,
+                });
             }
 
             foreach (var (ann, layers) in _modelAnnotations)
@@ -1579,6 +1591,18 @@ public static class DwgSceneReader
             indices.Add(first + s);
             indices.Add(first + s + 1);
         }
+    }
+
+    internal static Vector3d[]? PaperEllipseOutline(double[] g, double scale)
+    {
+        // A viewport boundary is a full, planar ellipse, not an elliptical arc or a tilted projection.
+        if (g[5] != 0 || g[9] != 0 || g[10] != 0 || !double.IsFinite(g[11]) || g[11] == 0 ||
+            g[3] == 0 && g[4] == 0 || !(g[6] > 0 && g[6] <= 1) ||
+            !double.IsFinite(g[7]) || !double.IsFinite(g[8]))
+            return null;
+        return ArcAngles.PositiveAngle(g[7]) == ArcAngles.PositiveAngle(g[8])
+            ? BuildEllipse(g, Affine3d.Identity, scale)?.Item2
+            : null;
     }
 
     private static (SceneTopology, Vector3d[], IReadOnlyList<int>)? BuildEllipse(double[] g, Affine3d t, double scale)

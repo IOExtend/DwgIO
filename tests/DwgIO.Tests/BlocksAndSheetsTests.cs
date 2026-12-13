@@ -679,6 +679,166 @@ public class BlocksAndSheetsTests
     }
 
     [Fact]
+    public void PaperSpaceViewport_ClipsBothOrientationsOfARotatedEllipse()
+    {
+        var doc = DwgDocument.Open(TestFiles.PublicDrawing("ellipse-viewport-ac1032.dwg"));
+        var viewports = doc.Entities.Where(e => e.Viewport?.ViewHeight == 10)
+            .Select(e => e.Viewport!).OrderBy(v => v.Center.X).ToArray();
+        Assert.Equal(3, viewports.Length);
+        for (int i = 0; i < 2; i++)
+        {
+            var outline = Assert.Single(doc.Entities, e => e.Handle == viewports[i].ClipBoundaryHandle);
+            Assert.Equal(DwgEntityKind.Ellipse, outline.Kind);
+            Assert.Equal(0.5, outline.Geometry![6]);
+            Assert.Equal(i == 0 ? 1 : -1, outline.Geometry[11]);
+        }
+        Assert.Empty(viewports[0].FrozenLayerHandles);
+        Assert.Single(viewports[1].FrozenLayerHandles);
+        Assert.Null(viewports[2].ClipBoundaryHandle);
+
+        var result = DwgSceneReader.Read(doc, new DwgSceneOptions
+        {
+            LengthUnit = "m", ModelKey = "ellipse-viewport", IncludePaperSpace = true,
+        });
+        Assert.DoesNotContain(result.Diagnostics, d => d.Code == "unsupported-viewport-clip");
+        var sheet = Assert.Single(result.Sheets, s => !s.IsModelSpace);
+        var geometry = result.Document.Geometries.ToDictionary(g => g.Id);
+        var elements = result.Document.Elements.ToDictionary(e => e.Id);
+        var projected = result.Document.Instances.Where(i => sheet.ElementIds.Contains(i.ElementId)
+            && elements[i.ElementId].TypeName == "VIEWPORT_CONTENT").ToArray();
+        Vector3d[] Vertices(string layer) => projected.Where(i => elements[i.ElementId].Category == layer)
+            .SelectMany(i => geometry[i.GeometryId].Vertices).ToArray();
+
+        var lines = Vertices("Crossing").OrderBy(p => p.X).ToArray();
+        Assert.Equal(6, lines.Length);
+        Assert.All(lines, p => Assert.Equal(8, p.Y, 10));
+        Assert.Equal(30, lines[4].X);
+        Assert.Equal(40, lines[5].X);
+        Assert.Equal(lines[0].X + 15, lines[2].X, 10);
+        Assert.Equal(lines[1].X + 15, lines[3].X, 10);
+        Assert.Equal(4, Vertices("Frozen").Length);
+        Assert.DoesNotContain(Vertices("Frozen"), p => p.X is > 15 and < 25);
+
+        Assert.Collection(Vertices("Points").Select(p => p.X).Order(),
+            x => Assert.Equal(7.5, x), x => Assert.Equal(22.5, x),
+            x => Assert.Equal(37.5, x), x => Assert.Equal(39.8, x, 10));
+        var area = new double[3];
+        foreach (var face in Vertices("Fill").Chunk(3))
+        {
+            var (a, b, c) = (face[0], face[1], face[2]);
+            int window = (int)(a.X / 15);
+            area[window] += ((b.X - a.X) * (c.Y - a.Y) - (b.Y - a.Y) * (c.X - a.X)) / 2;
+            if (window < 2)
+                Assert.All(face, p => Assert.InRange(EllipseEquation(p, 5 + 15 * window), 0, 1 + 1e-10));
+        }
+        double inscribedArea = 32 * 5 * 2.5 * Math.Sin(Math.Tau / 64);
+        Assert.Equal(inscribedArea, area[0], 9);
+        Assert.Equal(inscribedArea, area[1], 9);
+        Assert.Equal(100, area[2], 9);
+        for (int i = 0; i < 4; i++)
+            Assert.InRange(EllipseEquation(lines[i], i < 2 ? 5 : 20), 0.997, 1 + 1e-10);
+
+        static double EllipseEquation(Vector3d paper, double center)
+        {
+            double x = paper.X - center, y = paper.Y - 5;
+            double u = (4 * x + 3 * y) / 25, v = (-3 * x + 4 * y) / 12.5;
+            return u * u + v * v;
+        }
+    }
+
+    [Theory]
+    [InlineData(0)]
+    [InlineData(0.5)]
+    [InlineData(5e-10)]
+    [InlineData(8.881784197001252e-16)]
+    public void PaperSpaceViewport_OpenEllipticalMaskUsesTheRectangularFallback(double gap)
+    {
+        var point = new DwgEntity
+        {
+            Handle = 0x101, OwnerHandle = 0x1F, Kind = DwgEntityKind.Point, TypeName = "POINT",
+            TypeCode = 0x1B, LayerName = "Probe", Geometry = [4.5, 4.5, 0],
+        };
+        var result = RenderEllipticalViewport(0, 4, 0, 0.75, Math.Tau - gap, point);
+        var sheet = Assert.Single(result.Sheets, s => !s.IsModelSpace);
+        var projected = result.Document.Elements.Any(e => sheet.ElementIds.Contains(e.Id) && e.TypeName == "VIEWPORT_CONTENT");
+        bool fallback = result.Diagnostics.Any(d => d.Code == "unsupported-viewport-clip");
+        Assert.True(projected == (gap > 0) && fallback == (gap > 0),
+            $"Gap {gap:R}; fallback warning={fallback}; point in rectangular corner projected={projected}.");
+    }
+
+    [Theory]
+    [InlineData(0)]
+    [InlineData(1e15)]
+    public void PaperSpaceViewport_HatchMatchesTheVisibleThinEllipticalMask(double paperX)
+    {
+        var hatch = new DwgEntity
+        {
+            Handle = 0x101, OwnerHandle = 0x1F, Kind = DwgEntityKind.Hatch, TypeName = "HATCH", TypeCode = 0x4E,
+            LayerName = "Probe", Hatch = new DwgHatchData
+            {
+                IsSolidFill = true, Loops = [new DwgHatchLoop { Flags = 3, Points = [new(-6, -6), new(6, -6), new(6, 6), new(-6, 6)] }],
+            },
+        };
+        var result = RenderEllipticalViewport(paperX, 4, 3, 0.05, Math.Tau, hatch);
+        Assert.DoesNotContain(result.Diagnostics, d => d.Code == "unsupported-viewport-clip");
+        var sheet = Assert.Single(result.Sheets, s => !s.IsModelSpace);
+        var elems = result.Document.Elements.ToDictionary(e => e.Id);
+        var geoms = result.Document.Geometries.ToDictionary(g => g.Id);
+        var instances = result.Document.Instances.Where(i => sheet.ElementIds.Contains(i.ElementId)).ToArray();
+        var border = Assert.Single(instances, i => elems[i.ElementId].TypeName == "ELLIPSE");
+        var fill = Assert.Single(instances, i => elems[i.ElementId].TypeName == "VIEWPORT_CONTENT"
+            && geoms[i.GeometryId].Topology == SceneTopology.Triangles);
+        var contour = geoms[border.GeometryId].Vertices;
+        var translation = (fill.Transform ?? Transform3d.Identity).Translation - new Vector3d(paperX, 0, 0);
+        var fillVertices = geoms[fill.GeometryId].Vertices.Select(vertex => vertex + translation);
+        double outlineArea = 0;
+        int negativeWedges = 0;
+        for (int i = 0; i < contour.Count; i++)
+        {
+            var a = contour[i];
+            var b = contour[(i + 1) % contour.Count];
+            double wedge = ((a.X - paperX) * b.Y - (b.X - paperX) * a.Y) / 2;
+            outlineArea += wedge;
+            if (wedge < 0) negativeWedges++;
+        }
+        double fillArea = fillVertices.Chunk(3).Sum(t =>
+            ((t[1].X - t[0].X) * (t[2].Y - t[0].Y) - (t[2].X - t[0].X) * (t[1].Y - t[0].Y)) / 2);
+        Assert.True(Math.Abs(fillArea - outlineArea) < 1e-9,
+            $"Visible outline area={outlineArea:R}; projected hatch area={fillArea:R}; reversed wedges={negativeWedges}.");
+    }
+
+    private static DwgSceneResult RenderEllipticalViewport(
+        double paperX, double mx, double my, double ratio, double end, DwgEntity subject)
+    {
+        var fixture = DrawingWithViewport();
+        var blocks = new DwgBlockInfo[]
+        {
+            Assert.Single(fixture.Blocks, b => b.Handle == 0x1F),
+            new() { Handle = 0x20, Name = "*Paper_Space", LayoutHandle = 0x201, OwnedEntityHandles = [0x102, 0x103, 0x111] },
+        };
+        var entities = new DwgEntity[]
+        {
+            Assert.Single(fixture.Entities, e => e.Handle == 0x102),
+            new() { Handle = 0x103, OwnerHandle = 0x20, IsModelSpace = false, Kind = DwgEntityKind.Viewport, TypeName = "VIEWPORT", TypeCode = 0x22,
+                Viewport = new DwgViewportData
+                {
+                    Center = new(paperX, 0, 0), Width = 10, Height = 10, ViewHeight = 10, ViewDirection = new(0, 0, 1),
+                    StatusFlags = 0x10000, ClipBoundaryHandle = 0x111,
+                },
+            },
+            new() { Handle = 0x111, OwnerHandle = 0x20, IsModelSpace = false, Kind = DwgEntityKind.Ellipse, TypeName = "ELLIPSE", TypeCode = 0x23,
+                Geometry = [paperX, 0, 0, mx, my, 0, ratio, 0, end, 0, 0, 1],
+            },
+            subject,
+        };
+        var doc = new DwgDocument("ellipse-clip.dwg", TestHeader, entities, blocks: blocks, layouts: fixture.Layouts);
+        return DwgSceneReader.Read(doc, new DwgSceneOptions
+        {
+            ModelKey = "ellipse-clip", LengthUnit = "m", IncludePaperSpace = true,
+        });
+    }
+
+    [Fact]
     public void PaperSpaceViewport_ClipsCircularMasksInEitherOcsDirection()
     {
         var doc = DwgDocument.Open(TestFiles.PublicDrawing("circle-viewport-ac1032.dwg"));
