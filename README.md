@@ -82,7 +82,7 @@ Draw model space to SVG (X to the right, Y up, supported entity colours; `--scal
 dwgio svg drawing.dwg drawing.svg --scale 2
 ```
 
-Open the drawing in the standalone 3D viewer, or choose the AutoCAD-style top view with `--mode 2d`. Use `--mode auto` to start in 2D when the drawing has paper sheets or flat linework. Paper-space viewports project and clip model-space points, linework, solid hatch fills and planar SOLID/TRACE fills. Simple closed, straight LWPOLYLINE masks on the sheet (up to 128 vertices, parallel to the paper plane) are supported, including concave outlines. Text is filtered by its anchor, not clipped glyph by glyph. Other mask shapes use the rectangular window and emit an `unsupported-viewport-clip` diagnostic:
+Open the drawing in the standalone 3D viewer, or choose the AutoCAD-style top view with `--mode 2d`. Use `--mode auto` to start in 2D when the drawing has paper sheets or flat linework. Paper-space viewports project and clip model-space points, linework, solid hatch fills and planar SOLID/TRACE fills. Simple closed, straight LWPOLYLINE masks on the sheet (up to 128 vertices, parallel to the paper plane) are supported, including concave outlines. Circles parallel to the sheet use the same 64-segment approximation as their visible outlines. Text is filtered by its anchor, not clipped glyph by glyph. Other mask shapes use the rectangular window and emit an `unsupported-viewport-clip` diagnostic:
 
 ```sh
 dwgio drawing.dwg drawing.html
