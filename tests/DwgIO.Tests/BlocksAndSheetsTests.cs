@@ -186,7 +186,7 @@ public class BlocksAndSheetsTests
 
     private static DwgDocument DrawingWithViewport(
         bool includePoints = false, bool freezeSurvey = false, bool includeUnfrozenContent = true, bool includeFaces = false, bool includeConstruction = false,
-        DwgPoint3D? viewDirection = null, double constructionBaseX = 3, double[]? singleFace = null, bool missingClipBoundary = false)
+        DwgPoint3D? viewDirection = null, double constructionBaseX = 3, double[]? singleFace = null, bool missingClipBoundary = false, double paperX = 10)
     {
         const ulong modelHandle = 0x1F;
         const ulong paperHandle = 0x20;
@@ -277,7 +277,7 @@ public class BlocksAndSheetsTests
                 OwnerHandle = paperHandle,
                 Viewport = new DwgViewportData
                 {
-                    Center = new DwgPoint3D(10, 5, 0),
+                    Center = new DwgPoint3D(paperX, 5, 0),
                     FrozenLayerHandles = freezeSurvey ? [0x55UL] : [],
                     Width = 4,
                     Height = 2,
@@ -589,6 +589,69 @@ public class BlocksAndSheetsTests
         var source = Assert.Single(modelPoints, i => geometries[i.GeometryId].Vertices[0].X == 1);
         Assert.NotNull(source.Color);
         Assert.Equal(source.Color, projection.Color);
+    }
+
+    [Theory]
+    [InlineData(1e16)]
+    [InlineData(-1e16)]
+    public void PaperSpaceViewport_ClipsPointsBeforeRoundingLargeSheetCoordinates(double paperX)
+    {
+        var drawing = DrawingWithViewport(includePoints: true, includeUnfrozenContent: false, paperX: paperX);
+        var result = DwgSceneReader.Read(drawing, new DwgSceneOptions
+        {
+            LengthUnit = "m", ModelKey = "sheets.dwg", IncludePaperSpace = true,
+        });
+
+        var sheet = Assert.Single(result.Sheets, s => !s.IsModelSpace);
+        var model = Assert.Single(result.Sheets, s => s.IsModelSpace);
+        var projection = Assert.Single(result.Document.Instances, i => sheet.ElementIds.Contains(i.ElementId));
+        var geometry = Assert.Single(result.Document.Geometries, g => g.Id == projection.GeometryId);
+        Assert.Equal(SceneTopology.Points, geometry.Topology);
+        Assert.Equal(new Vector3d(paperX + 1, 5.5, 0), Assert.Single(geometry.Vertices));
+        Assert.Equal(2, result.Document.Instances.Count(i => model.ElementIds.Contains(i.ElementId)));
+    }
+
+    [Theory]
+    [InlineData(24, 12, true)]
+    [InlineData(25, 12.5, true)]
+    [InlineData(-25, -12.5, true)]
+    [InlineData(0, 12.500000000000002, false)]
+    [InlineData(25.000000000000004, 0, false)]
+    public void PaperSpaceViewport_KeepsPointsOnZoomedRectangleEdges(double x, double y, bool visible)
+    {
+        var fixture = DrawingWithViewport();
+        var entities = new DwgEntity[]
+        {
+            Assert.Single(fixture.Entities, e => e.Handle == 0x102),
+            new() { Handle = 0x103, OwnerHandle = 0x20, IsModelSpace = false,
+                Kind = DwgEntityKind.Viewport, TypeName = "VIEWPORT", TypeCode = 0x22,
+                Viewport = new DwgViewportData
+                {
+                    Center = new(10, 16, 0), Width = 14, Height = 7, ViewHeight = 25,
+                    ViewDirection = new(0, 0, 1),
+                },
+            },
+            new() { Handle = 0x101, OwnerHandle = 0x1F, Kind = DwgEntityKind.Point,
+                TypeName = "POINT", TypeCode = 0x1B, Geometry = [x, y, 0],
+            },
+        };
+        var drawing = new DwgDocument("point-edge.dwg", TestHeader, entities, blocks: fixture.Blocks, layouts: fixture.Layouts);
+        var result = DwgSceneReader.Read(drawing, new DwgSceneOptions
+        {
+            ModelKey = "point-edge", LengthUnit = "m", IncludePaperSpace = true,
+        });
+        if (!visible)
+        {
+            Assert.DoesNotContain(result.Sheets, s => !s.IsModelSpace);
+            return;
+        }
+
+        var paper = Assert.Single(result.Sheets, s => !s.IsModelSpace);
+        var projected = Assert.Single(result.Document.Instances, i => paper.ElementIds.Contains(i.ElementId));
+        var geometry = Assert.Single(result.Document.Geometries, g => g.Id == projected.GeometryId);
+        Assert.Equal(SceneTopology.Points, geometry.Topology);
+        const double zoom = 7.0 / 25.0;
+        Assert.Equal(new Vector3d(10 + x * zoom, 16 + y * zoom, 0), Assert.Single(geometry.Vertices));
     }
 
     [Fact]
