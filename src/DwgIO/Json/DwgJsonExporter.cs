@@ -335,6 +335,12 @@ public static partial class DwgJsonExporter
                 WritePoint3D(writer, "textExtrusion", textNormal);
             }
 
+            if (entity.MTextXAxis is { } mtextXAxis
+                && double.IsFinite(mtextXAxis.X) && double.IsFinite(mtextXAxis.Y) && double.IsFinite(mtextXAxis.Z))
+            {
+                WritePoint3D(writer, "mtextXAxis", mtextXAxis);
+            }
+
             if (entity.Kind == DwgEntityKind.Face3d && entity.FaceInvisibleEdges != 0)
             {
                 writer.WriteNumber("faceInvisibleEdges", entity.FaceInvisibleEdges);
