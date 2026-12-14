@@ -134,6 +134,29 @@ public class DwgSvgExporterTests
             $"line x={lineX:R}, viewBox left={viewBox[0]:R}, width={viewBox[2]:R}, left padding={leftPadding:R}");
     }
 
+    [Theory]
+    [InlineData(0)]
+    [InlineData(1e8)]
+    [InlineData(1e18)]
+    [InlineData(-1e18)]
+    public void Write_KeepsPointMarkerVisibleAtDistantCoordinates(double x)
+    {
+        var point = Entity(1, DwgEntityKind.Point, "POINT", [x, x, 0], colorIndex: 1);
+        var root = System.Xml.Linq.XDocument.Parse(WriteToString(CreateDocument(point))).Root!;
+        var viewBox = root.Attribute("viewBox")!.Value.Split(' ')
+            .Select(s => (double)float.Parse(s, System.Globalization.CultureInfo.InvariantCulture)).ToArray();
+        var marker = Assert.Single(root.Descendants(root.Name.Namespace + "circle"));
+        double cx = (float)(double)marker.Attribute("cx")!;
+        double cy = (float)(double)marker.Attribute("cy")!;
+        double radius = (double)marker.Attribute("r")!;
+
+        // The circle must survive single-precision coordinate rounding during painting.
+        Assert.True((float)(cx - radius) < (float)(cx + radius));
+        Assert.True((float)(cy - radius) < (float)(cy + radius));
+        Assert.InRange(cx - viewBox[0], radius, viewBox[2] - radius);
+        Assert.InRange(cy - viewBox[1], radius, viewBox[3] - radius);
+    }
+
     [Fact]
     public void Write_DrawsLineWithFlippedYAndAciColour()
     {
