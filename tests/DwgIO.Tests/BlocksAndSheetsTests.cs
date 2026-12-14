@@ -826,6 +826,49 @@ public class BlocksAndSheetsTests
         Assert.Equal(new Vector3d(10 + x * zoom, 16 + y * zoom, 0), Assert.Single(geometry.Vertices));
     }
 
+    [Theory]
+    [InlineData(1, true)]
+    [InlineData(3, false)]
+    public void PaperSpaceViewport_KeepsSheetWithOnlyProjectedAnnotations(double x, bool visible)
+    {
+        var fixture = DrawingWithViewport();
+        var label = new DwgEntity
+        {
+            Handle = 0x101, OwnerHandle = 0x1F, Kind = DwgEntityKind.Text,
+            TypeName = "TEXT", TypeCode = 0x01, Text = "Sheet note", Geometry = [x, 0, 0, 0.5, 0],
+        };
+        DwgEntity[] entities = [.. fixture.Entities.Where(e => e.Handle != 0x101), label];
+        var drawing = new DwgDocument("annotation-sheet.dwg", TestHeader, entities, blocks: fixture.Blocks, layouts: fixture.Layouts);
+        var result = DwgSceneReader.Read(drawing, new DwgSceneOptions
+        {
+            LengthUnit = "m", ModelKey = "annotation-sheet", IncludePaperSpace = true,
+        });
+
+        Assert.Contains(result.Annotations, a => a.SheetKey == "model" && a.Text == "Sheet note");
+        if (!visible)
+        {
+            Assert.DoesNotContain(result.Sheets, sheet => !sheet.IsModelSpace);
+            Assert.Single(result.Annotations);
+            return;
+        }
+
+        var paper = Assert.Single(result.Sheets, sheet => !sheet.IsModelSpace);
+        Assert.Equal(paper.Key, result.InitialSheetKey);
+        Assert.Empty(paper.ElementIds);
+        var bounds = Assert.IsType<BoundingBox3d>(paper.PaperBounds);
+        Assert.Equal(new Vector3d(8, 4, 0), bounds.Min);
+        Assert.Equal(new Vector3d(12, 6, 0), bounds.Max);
+        var projected = Assert.Single(result.Annotations, a => a.SheetKey == paper.Key);
+        Assert.Equal("Sheet note", projected.Text);
+        Assert.Equal(new Vector3d(11, 5, 0), projected.Position);
+
+        using var stream = new MemoryStream();
+        Export.DwgViewerExport.ExportToStream(drawing, stream, new DwgViewerOptions { Mode = DwgViewerMode.Auto });
+        string html = Encoding.UTF8.GetString(stream.ToArray());
+        Assert.Contains("\"initialSheet\":\"sheet:201\"", html, StringComparison.Ordinal);
+        Assert.Contains("\"initial2DMode\":true", html, StringComparison.Ordinal);
+    }
+
     [Fact]
     public void PaperSpaceViewport_KeepsSheetWhenAllProjectedGeometryIsFrozen()
     {
