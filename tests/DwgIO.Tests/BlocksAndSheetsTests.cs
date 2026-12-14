@@ -1672,7 +1672,36 @@ public class BlocksAndSheetsTests
         Assert.Equal(3, geometry.Vertices.Count);
     }
 
-    private static DwgDocument DrawingWithTiltedPlanarFill(bool useTrace, bool useInsert, double viewZ)
+    [Theory]
+    [InlineData(false, 1)]
+    [InlineData(true, 1)]
+    [InlineData(false, 1 + 1e-8)]
+    [InlineData(true, 1 + 1e-8)]
+    public void PaperSpaceViewport_ProjectsOnlyHatchFillsThatHaveArea(bool useInsert, double viewZ)
+    {
+        var drawing = DrawingWithTiltedPlanarFill(useTrace: false, useInsert, viewZ, useHatch: true);
+        var result = DwgSceneReader.Read(drawing, new DwgSceneOptions
+        {
+            ModelKey = "sheets", LengthUnit = "m", IncludePaperSpace = true,
+        });
+        // Model space retains the fill. On paper, the outline remains visible even when the fill is edge-on.
+        var sheet = Assert.Single(result.Sheets, s => !s.IsModelSpace);
+        var paperGeometryIds = result.Document.Instances
+            .Where(i => sheet.ElementIds.Contains(i.ElementId)).Select(i => i.GeometryId).ToHashSet();
+        var paperGeometries = result.Document.Geometries.Where(g => paperGeometryIds.Contains(g.Id)).ToArray();
+        Assert.Contains(paperGeometries, g => g.Topology == SceneTopology.Lines);
+        if (viewZ == 1)
+        {
+            Assert.DoesNotContain(paperGeometries, g => g.Topology == SceneTopology.Triangles);
+            Assert.Single(result.Document.Geometries, g => g.Topology == SceneTopology.Triangles);
+        }
+        else
+        {
+            Assert.Single(paperGeometries, g => g.Topology == SceneTopology.Triangles);
+        }
+    }
+
+    private static DwgDocument DrawingWithTiltedPlanarFill(bool useTrace, bool useInsert, double viewZ, bool useHatch = false)
     {
         const ulong modelHandle = 0x1F;
         const ulong blockHandle = 0x50;
@@ -1689,6 +1718,19 @@ public class BlocksAndSheetsTests
             Geometry = [0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 1, 0],
             SolidExtrusion = new DwgPoint3D(1, 0, -1),
         };
+        if (useHatch)
+        {
+            fill = new DwgEntity
+            {
+                Handle = fill.Handle, OwnerHandle = fill.OwnerHandle, IsModelSpace = fill.IsModelSpace,
+                TypeCode = 0x4E, TypeName = "HATCH", Kind = DwgEntityKind.Hatch,
+                Hatch = new DwgHatchData
+                {
+                    IsSolidFill = true, Extrusion = new(1, 0, -1),
+                    Loops = [new DwgHatchLoop { Flags = 1, Points = [new(0, 0), new(1, 0), new(0, 1)] }],
+                },
+            };
+        }
         DwgEntity[] entities = [.. fixture.Entities.Where(e => e.Handle != 0x101), fill];
         var blocks = fixture.Blocks;
         if (useInsert)
@@ -1703,6 +1745,38 @@ public class BlocksAndSheetsTests
         }
 
         return new DwgDocument("planar-fill.dwg", TestHeader, entities, blocks: blocks, layouts: fixture.Layouts);
+    }
+
+    [Fact]
+    public void PaperSpaceViewport_KeepsHatchWhenViewDirectionIsOneStepFromEdgeOn()
+    {
+        var fixture = DrawingWithViewport();
+        double viewZ = Math.BitIncrement(1d);
+        var entities = new DwgEntity[]
+        {
+            Assert.Single(fixture.Entities, e => e.Handle == 0x102),
+            new() { Handle = 0x103, OwnerHandle = 0x20, IsModelSpace = false,
+                Kind = DwgEntityKind.Viewport, TypeName = "VIEWPORT", TypeCode = 0x22,
+                Viewport = new DwgViewportData
+                {
+                    Center = new(0, 0, 0), Width = 4, Height = 4, ViewHeight = 4, ViewDirection = new(1, 0, viewZ),
+                },
+            },
+            new() { Handle = 0x101, OwnerHandle = 0x1F, Kind = DwgEntityKind.Hatch, TypeName = "HATCH", TypeCode = 0x4E,
+                Hatch = new DwgHatchData
+                {
+                    IsSolidFill = true, Extrusion = new(1, 0, -1),
+                    Loops = [new DwgHatchLoop { Flags = 1, Points = [new(0, 0), new(1, 0), new(0, 1)] }],
+                },
+            },
+        };
+        var drawing = new DwgDocument("near-edge-hatch.dwg", TestHeader, entities, blocks: fixture.Blocks, layouts: fixture.Layouts);
+        var scene = DwgSceneReader.Read(drawing, new DwgSceneOptions
+            { LengthUnit = "m", ModelKey = "near-edge-hatch", IncludePaperSpace = true });
+        var paper = Assert.Single(scene.Sheets, s => !s.IsModelSpace);
+        var ids = scene.Document.Instances.Where(i => paper.ElementIds.Contains(i.ElementId)).Select(i => i.GeometryId).ToHashSet();
+        var fill = Assert.Single(scene.Document.Geometries, g => ids.Contains(g.Id) && g.Topology == SceneTopology.Triangles);
+        Assert.True(fill.Vertices.Max(p => p.Y) > fill.Vertices.Min(p => p.Y));
     }
 
     [Fact]

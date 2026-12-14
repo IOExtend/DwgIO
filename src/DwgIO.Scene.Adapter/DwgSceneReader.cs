@@ -133,7 +133,7 @@ public static class DwgSceneReader
         private readonly List<(Vector3d A, Vector3d B, RgbaColor? Color, string? Layer, ViewportLayer? Layers)> _modelSegments = [];
         private readonly List<(Vector3d Origin, Vector3d Direction, bool IsRay, RgbaColor? Color, string? Layer, ViewportLayer? Layers)> _constructionLines = [];
         private readonly List<(Vector3d Position, RgbaColor? Color, string? Layer, ViewportLayer? Layers)> _modelPoints = [];
-        private readonly List<(SceneGeometry Geometry, RgbaColor? Color, string? Layer, ViewportLayer? Layers, Vector3d? SolidNormal)> _modelPlanarFills = [];
+        private readonly List<(SceneGeometry Geometry, RgbaColor? Color, string? Layer, ViewportLayer? Layers, Vector3d PlaneNormal, bool IsHatch)> _modelPlanarFills = [];
         private readonly List<(DwgSceneAnnotation Annotation, Vector3d Baseline, ViewportLayer? Layers)> _modelAnnotations = [];
 
         private sealed record ViewportLayer(ulong Handle, ViewportLayer? Parent);
@@ -729,7 +729,7 @@ public static class DwgSceneReader
             {
                 var extrusion = entity.SolidExtrusion ?? new DwgPoint3D(0, 0, 1);
                 var planeNormal = transform.ApplyAreaNormal(new Vector3d(extrusion.X, extrusion.Y, extrusion.Z));
-                _modelPlanarFills.Add((geometry, instanceColor, entity.LayerName, layers, planeNormal));
+                _modelPlanarFills.Add((geometry, instanceColor, entity.LayerName, layers, planeNormal, false));
             }
 
             if (recordForViewports && built.Value.topology == SceneTopology.Points)
@@ -760,7 +760,11 @@ public static class DwgSceneReader
                     });
                     if (recordForViewports)
                     {
-                        _modelPlanarFills.Add((fillGeom, instanceColor, entity.LayerName, layers, null));
+                        var hatchNormal = new Vector3d(solidHatch.Extrusion.X, solidHatch.Extrusion.Y, solidHatch.Extrusion.Z);
+                        // Match the OCS fallback without normalizing away exact perpendicular directions.
+                        if (!OcsAxes.IsValidNormal(hatchNormal)) hatchNormal = Vector3d.UnitZ;
+                        var planeNormal = transform.ApplyAreaNormal(hatchNormal);
+                        _modelPlanarFills.Add((fillGeom, instanceColor, entity.LayerName, layers, planeNormal, true));
                     }
                 }
             }
@@ -929,9 +933,9 @@ public static class DwgSceneReader
             var fillOrigin = centerPaper - Vector3d.UnitZ * HatchFillOffset;
             bool keepFillLocal = clip?.KeepFillLocal == true;
             var clippedFill = clip is not null ? new List<Vector3d>() : null;
-            foreach (var (fill, color, layer, layers, solidNormal) in _modelPlanarFills)
+            foreach (var (fill, color, layer, layers, planeNormal, isHatch) in _modelPlanarFills)
             {
-                if (Hidden(layers) || (solidNormal is { } normal && IsEdgeOn(normal, viewNormal))) continue;
+                if (Hidden(layers) || IsEdgeOn(planeNormal, viewNormal, preserveSmallAreas: isHatch)) continue;
                 List<Vector3d>? list = null;
                 for (int i = 0; i < fill.Indices.Count; i += 3)
                 {
@@ -1804,17 +1808,26 @@ public static class DwgSceneReader
         return indices;
     }
 
-    private static bool IsEdgeOn(Vector3d normal, Vector3d viewDirection)
+    private static bool IsEdgeOn(Vector3d normal, Vector3d viewDirection, bool preserveSmallAreas)
     {
         double x = normal.X * viewDirection.X;
         double y = normal.Y * viewDirection.Y;
         double z = normal.Z * viewDirection.Z;
         double magnitude = Math.Abs(x) + Math.Abs(y) + Math.Abs(z);
-        // A relative rounding bound for the three-term dot product. Testing the
-        // projected triangle instead can turn roundoff into a visible sheet fill.
+        double xy = x + y;
+        double sum = xy + z;
         const double dotRoundoff = 4.440892098500626e-16;
-        return normal != Vector3d.Zero && double.IsFinite(magnitude)
-            && Math.Abs(x + y + z) <= dotRoundoff * magnitude;
+        if (normal == Vector3d.Zero || !double.IsFinite(magnitude) || Math.Abs(sum) > dotRoundoff * magnitude)
+            return false;
+        if (!preserveSmallAreas) return true;
+
+        // For HATCH, resolve cancellation near zero using the product and
+        // addition errors. A small nonzero dot product still has projected area.
+        double error = SubtractionError(x, -y, xy) + SubtractionError(xy, -z, sum)
+            + Math.FusedMultiplyAdd(normal.X, viewDirection.X, -x)
+            + Math.FusedMultiplyAdd(normal.Y, viewDirection.Y, -y)
+            + Math.FusedMultiplyAdd(normal.Z, viewDirection.Z, -z);
+        return sum + error == 0;
     }
 
     private static bool IsFinite(Vector3d v) => double.IsFinite(v.X) && double.IsFinite(v.Y) && double.IsFinite(v.Z);
