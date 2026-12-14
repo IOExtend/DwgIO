@@ -52,6 +52,10 @@ public static class DwgSvgExporter
         double strokePadding = StrokePadding(shapes, options.StrokeWidth);
         double margin = Margin(width, height, strokePadding);
         var origin = ViewportOrigin(shapes, minX - margin, minY - margin, width + 2 * margin, height + 2 * margin);
+        if (origin == default && strokePadding > 0
+            && (!HasStrokePadding(minX, width, margin, strokePadding) || !HasStrokePadding(minY, height, margin, strokePadding)))
+            origin = (minX, minY);
+
         if (origin != default)
         {
             (minX, minY, width, height) = ViewBox(shapes, origin);
@@ -1075,6 +1079,16 @@ public static class DwgSvgExporter
         // up to four half-widths. Unjoined paths, circles, and round caps need one.
         if (shapes.Any(s => s is SvgPath)) return 2 * strokeWidth;
         return shapes.Any(s => s is SvgLine or SvgCircle or SvgArc) ? 0.5 * strokeWidth : 0;
+    }
+
+    private static bool HasStrokePadding(double min, double size, double margin, double padding)
+    {
+        // Check the serialized coordinates, including the precision available to SVG renderers.
+        double viewMin = ParseSvgFloat(Num(min - margin));
+        double viewSize = ParseSvgFloat(Num(size + 2 * margin));
+        double first = ParseSvgFloat(Num(min)) - viewMin;
+        double last = ParseSvgFloat(Num(min + size)) - viewMin;
+        return first >= padding && viewSize - last >= padding;
     }
 
     private static (double X, double Y) ViewportOrigin(
