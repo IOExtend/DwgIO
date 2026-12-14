@@ -877,13 +877,18 @@ public static class DwgSceneReader
                     AddClippedSegment(from, to, layer, color);
             }
 
+            // Classify points in viewport space before adding the sheet origin;
+            // rounding at a distant origin can put an outside point on the paper edge.
+            double halfWidth = vp.Width * paperScale * 0.5;
+            double halfHeight = vp.Height * paperScale * 0.5;
             foreach (var (position, color, layer, layers) in _modelPoints)
             {
                 if (Hidden(layers)) continue;
                 var offset = ProjectOffset(position);
+                if (!(clip?.Contains(offset)
+                    ?? (Math.Abs(offset.X) <= halfWidth && Math.Abs(offset.Y) <= halfHeight))) continue;
                 var point = centerPaper + offset;
-                if (IsFinite(point) && (clip?.Contains(offset)
-                    ?? (point.X >= minX && point.X <= maxX && point.Y >= minY && point.Y <= maxY)))
+                if (IsFinite(point))
                     GetBatch(layer, color, SceneTopology.Points).Add(point);
             }
 
