@@ -839,6 +839,60 @@ public class BlocksAndSheetsTests
     }
 
     [Fact]
+    public void PaperSpaceViewport_ClipsBulgesOnClosingSegmentsInEitherOcsDirection()
+    {
+        var doc = DwgDocument.Open(TestFiles.PublicDrawing("bulged-viewport-ac1032.dwg"));
+        var viewports = doc.Entities.Where(e => e.Viewport?.ViewHeight == 10)
+            .Select(e => e.Viewport!).OrderBy(v => v.Center.X).ToArray();
+        Assert.Equal(3, viewports.Length);
+        Assert.Null(viewports[2].ClipBoundaryHandle);
+        for (int i = 0; i < 2; i++)
+        {
+            var border = Assert.Single(doc.Entities, e => e.Handle == viewports[i].ClipBoundaryHandle);
+            Assert.Equal(0x4D, border.TypeCode);
+            Assert.Equal(new double[] { 1, 0, (i == 0 ? 5 : -20), 0, 0, (i == 0 ? 5 : -20), 10, 1 }, border.Geometry);
+            Assert.Equal(i == 0 ? 1 : -1, border.PolylineExtrusion?.Z ?? 1);
+        }
+
+        var result = DwgSceneReader.Read(doc, new DwgSceneOptions
+        {
+            LengthUnit = "m", ModelKey = "bulged-viewport", IncludePaperSpace = true,
+        });
+        Assert.DoesNotContain(result.Diagnostics, d => d.Code == "unsupported-viewport-clip");
+        var sheet = Assert.Single(result.Sheets, s => !s.IsModelSpace);
+        var geometries = result.Document.Geometries.ToDictionary(g => g.Id);
+        var elements = result.Document.Elements.ToDictionary(e => e.Id);
+        var projected = result.Document.Instances.Where(i => sheet.ElementIds.Contains(i.ElementId)
+            && elements[i.ElementId].TypeName == "VIEWPORT_CONTENT").ToArray();
+        Vector3d[] Vertices(string layer) => projected.Where(i => elements[i.ElementId].Category == layer)
+            .SelectMany(i => geometries[i.GeometryId].Vertices.Select(v =>
+                v + (i.Transform ?? Transform3d.Identity).Translation)).ToArray();
+
+        var lines = Vertices("Crossing").OrderBy(p => p.X).ToArray();
+        Assert.Equal(6, lines.Length);
+        Assert.All(lines, p => Assert.Equal(8, p.Y, 10));
+        Assert.InRange(lines[0].X, 1 - 1e-9, 1.01);
+        Assert.Equal(5, lines[1].X, 10);
+        Assert.Equal(20, lines[2].X, 10);
+        Assert.InRange(lines[3].X, 23.99, 24 + 1e-9);
+        Assert.Equal(30, lines[4].X, 10);
+        Assert.Equal(40, lines[5].X, 10);
+        Assert.Equal(new double[] { 0, 5, 30, 40 }, Vertices("Frozen").Select(p => p.X).Order());
+        Assert.Equal(new double[] { 3, 22, 33, 37 }, Vertices("Points").Select(p => p.X).Order());
+
+        var area = new double[3];
+        foreach (var t in Vertices("Fill").Chunk(3))
+        {
+            var (a, b, c) = (t[0], t[1], t[2]);
+            area[(int)(a.X / 15)] += ((b.X - a.X) * (c.Y - a.Y) - (b.Y - a.Y) * (c.X - a.X)) / 2;
+        }
+        double semicircle = 18 * 25 * Math.Sin(Math.PI / 36);
+        Assert.Equal(semicircle, area[0], 9);
+        Assert.Equal(semicircle, area[1], 9);
+        Assert.Equal(100, area[2], 9);
+    }
+
+    [Fact]
     public void PaperSpaceViewport_ClipsCircularMasksInEitherOcsDirection()
     {
         var doc = DwgDocument.Open(TestFiles.PublicDrawing("circle-viewport-ac1032.dwg"));
