@@ -1748,6 +1748,38 @@ public class BlocksAndSheetsTests
     }
 
     [Fact]
+    public void PaperSpaceViewport_KeepsHatchWhenViewDirectionIsOneStepFromEdgeOn()
+    {
+        var fixture = DrawingWithViewport();
+        double viewZ = Math.BitIncrement(1d);
+        var entities = new DwgEntity[]
+        {
+            Assert.Single(fixture.Entities, e => e.Handle == 0x102),
+            new() { Handle = 0x103, OwnerHandle = 0x20, IsModelSpace = false,
+                Kind = DwgEntityKind.Viewport, TypeName = "VIEWPORT", TypeCode = 0x22,
+                Viewport = new DwgViewportData
+                {
+                    Center = new(0, 0, 0), Width = 4, Height = 4, ViewHeight = 4, ViewDirection = new(1, 0, viewZ),
+                },
+            },
+            new() { Handle = 0x101, OwnerHandle = 0x1F, Kind = DwgEntityKind.Hatch, TypeName = "HATCH", TypeCode = 0x4E,
+                Hatch = new DwgHatchData
+                {
+                    IsSolidFill = true, Extrusion = new(1, 0, -1),
+                    Loops = [new DwgHatchLoop { Flags = 1, Points = [new(0, 0), new(1, 0), new(0, 1)] }],
+                },
+            },
+        };
+        var drawing = new DwgDocument("near-edge-hatch.dwg", TestHeader, entities, blocks: fixture.Blocks, layouts: fixture.Layouts);
+        var scene = DwgSceneReader.Read(drawing, new DwgSceneOptions
+            { LengthUnit = "m", ModelKey = "near-edge-hatch", IncludePaperSpace = true });
+        var paper = Assert.Single(scene.Sheets, s => !s.IsModelSpace);
+        var ids = scene.Document.Instances.Where(i => paper.ElementIds.Contains(i.ElementId)).Select(i => i.GeometryId).ToHashSet();
+        var fill = Assert.Single(scene.Document.Geometries, g => ids.Contains(g.Id) && g.Topology == SceneTopology.Triangles);
+        Assert.True(fill.Vertices.Max(p => p.Y) > fill.Vertices.Min(p => p.Y));
+    }
+
+    [Fact]
     public void PaperSpaceViewport_WarnsAndUsesRectangleForMissingClipBoundary()
     {
         var result = DwgSceneReader.Read(DrawingWithViewport(missingClipBoundary: true), new DwgSceneOptions
