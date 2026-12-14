@@ -49,6 +49,24 @@ public class DwgSvgExporterTests
         Entity(0x2A, DwgEntityKind.Line, "LINE", [10.0, 20.0, 0.0, 30.0, 20.0, 0.0], colorIndex: 1)));
 
     [Fact]
+    public void Write_KeepsVisibleFaceEdgeWhenOnlyHiddenCornersOverflow()
+    {
+        var face = new DwgEntity
+        {
+            Handle = 1, TypeCode = 0x1C, TypeName = "3DFACE", Kind = DwgEntityKind.Face3d,
+            Geometry = [0, 0, 0, 1, 0, 0, 1e307, 1, 0, 1e307, 0, 0],
+            FaceInvisibleEdges = 14,
+        };
+        var warnings = new List<string>();
+        var root = System.Xml.Linq.XDocument.Parse(WriteToString(CreateDocument(face),
+            new DwgSvgOptions { Scale = 20, ReportDiagnostic = warnings.Add })).Root!;
+        var edge = Assert.Single(root.Descendants(root.Name.Namespace + "path"));
+        Assert.Equal("M 0 0 L 20 0", (string?)edge.Attribute("d"));
+        Assert.Equal("-8 -8 36 16", (string?)root.Attribute("viewBox"));
+        Assert.Empty(warnings);
+    }
+
+    [Fact]
     public void Write_DrawsLineWithFlippedYAndAciColour()
     {
         string svg = SingleLineSvg();
