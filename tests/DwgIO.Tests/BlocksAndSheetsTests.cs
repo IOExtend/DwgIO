@@ -612,6 +612,54 @@ public class BlocksAndSheetsTests
     }
 
     [Theory]
+    [InlineData(0)]
+    [InlineData(1e16)]
+    [InlineData(-1e16)]
+    public void PaperSpaceViewport_ClipsGeometryAndLabelsBeforeRoundingSheetCoordinates(double paperX)
+    {
+        var fixture = DrawingWithViewport();
+        DwgEntity[] entities =
+        [
+            Assert.Single(fixture.Entities, e => e.Handle == 0x102),
+            new() { Handle = 0x103, OwnerHandle = 0x20, IsModelSpace = false,
+                Kind = DwgEntityKind.Viewport, TypeName = "VIEWPORT", TypeCode = 0x22,
+                Viewport = new DwgViewportData
+                {
+                    Center = new(paperX, 5, 0), Width = 14, Height = 8, ViewHeight = 8,
+                    ViewDirection = new(0, 0, 1),
+                },
+            },
+            new() { Handle = 0x101, OwnerHandle = 0x1F, Kind = DwgEntityKind.Line,
+                TypeName = "LINE", TypeCode = 0x13, LayerName = "Edge", Geometry = [7, -1, 0, 7, 1, 0] },
+            new() { Handle = 0x110, OwnerHandle = 0x1F, Kind = DwgEntityKind.Line,
+                TypeName = "LINE", TypeCode = 0x13, LayerName = "Outside line", Geometry = [7.5, -1, 0, 7.5, 1, 0] },
+            new() { Handle = 0x111, OwnerHandle = 0x1F, Kind = DwgEntityKind.XLine,
+                TypeName = "XLINE", TypeCode = 0x29, LayerName = "Outside xline", Geometry = [7.5, 0, 0, 0, 1, 0] },
+            new() { Handle = 0x112, OwnerHandle = 0x1F, Kind = DwgEntityKind.Solid,
+                TypeName = "SOLID", TypeCode = 0x1F, LayerName = "Outside fill",
+                Geometry = [7.25, 0, 0, 7.75, 0, 0, 7.25, 1, 0, 7.25, 1, 0] },
+            new() { Handle = 0x113, OwnerHandle = 0x1F, Kind = DwgEntityKind.Text,
+                TypeName = "TEXT", TypeCode = 0x01, Text = "At the edge", Geometry = [7, 1, 0, 1, 0] },
+            new() { Handle = 0x114, OwnerHandle = 0x1F, Kind = DwgEntityKind.Text,
+                TypeName = "TEXT", TypeCode = 0x01, Text = "Outside", Geometry = [7.5, 1, 0, 1, 0] },
+        ];
+        var drawing = new DwgDocument("rectangle-edge.dwg", TestHeader, entities, blocks: fixture.Blocks, layouts: fixture.Layouts);
+        var result = DwgSceneReader.Read(drawing, new DwgSceneOptions
+        {
+            LengthUnit = "m", ModelKey = "sheets.dwg", IncludePaperSpace = true,
+        });
+
+        var paper = Assert.Single(result.Sheets, s => !s.IsModelSpace);
+        var model = Assert.Single(result.Sheets, s => s.IsModelSpace);
+        var projected = result.Document.Elements.Where(e => paper.ElementIds.Contains(e.Id)).Select(e => e.Category);
+        Assert.Equal("Edge", Assert.Single(projected));
+        Assert.Contains(result.Document.Elements, e => model.ElementIds.Contains(e.Id) && e.Category == "Outside line");
+        Assert.Contains(result.Document.Elements, e => model.ElementIds.Contains(e.Id) && e.Category == "Outside fill");
+        Assert.Equal("At the edge", Assert.Single(result.Annotations, a => a.SheetKey == paper.Key).Text);
+        Assert.Contains(result.Annotations, a => a.SheetKey == model.Key && a.Text == "Outside");
+    }
+
+    [Theory]
     [InlineData(24, 12, true)]
     [InlineData(25, 12.5, true)]
     [InlineData(-25, -12.5, true)]
