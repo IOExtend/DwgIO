@@ -296,6 +296,17 @@ and freezes the Frozen layer; the third viewport is rectangular at (35,5).
 A solid hatch, two horizontal lines, and two points demonstrate the smaller,
 rotated mask versus its rectangular window.
 
+### Bulged polyline paper viewport masks
+
+`bulged-viewport-ac1032.dwg` is an original MIT-licensed AC1032 drawing
+generated with ACadSharp 3.8.35. SHA-256: `4d9285f499b4184f73c9c5790c37472f659cdec3bb3ef448387fbeec2608f596`.
+
+The first two viewports reference closed, two-vertex LWPOLYLINEs with a
+semicircular closing segment. The first mask covers the left half of the
+window; the second uses a negative OCS normal to cover the right half and
+freezes the Frozen layer. A third rectangular viewport is the control.
+The model contains two lines, two points, and a solid hatch.
+
 ## The fixture search
 
 For optional fixture checks, `TestFiles` looks in `DWGIO_TEST_FILES`, ancestor `test_files` and
