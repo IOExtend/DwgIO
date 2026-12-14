@@ -296,6 +296,16 @@ and freezes the Frozen layer; the third viewport is rectangular at (35,5).
 A solid hatch, two horizontal lines, and two points demonstrate the smaller,
 rotated mask versus its rectangular window.
 
+### Text baselines in tilted paper viewports
+
+`tilted-text-viewport-ac1032.dwg` is an original MIT-licensed AC1032 drawing
+generated with ACadSharp 3.8.35. SHA-256: `2fedf44d013db20d2e78cd5a9c0b6479f7eefb9f3f596b01b4cad10c0fb18cea`.
+
+An inclined TEXT baseline follows the model guide with direction (3,0,4).
+The paper sheet shows the same geometry through top (+Z), side (+X), and
+twisted (-Y, 30 degrees) viewports. A second label has a baseline along the
+side view axis, and a third is on a layer frozen only in the twisted view.
+
 ## The fixture search
 
 For optional fixture checks, `TestFiles` looks in `DWGIO_TEST_FILES`, ancestor `test_files` and
