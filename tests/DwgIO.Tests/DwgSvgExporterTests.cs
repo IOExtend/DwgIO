@@ -48,6 +48,37 @@ public class DwgSvgExporterTests
     private static string SingleLineSvg() => WriteToString(CreateDocument(
         Entity(0x2A, DwgEntityKind.Line, "LINE", [10.0, 20.0, 0.0, 30.0, 20.0, 0.0], colorIndex: 1)));
 
+    [Theory]
+    [InlineData(false, 1)]
+    [InlineData(true, 1)]
+    [InlineData(false, 1.1)]
+    [InlineData(true, 1.1)]
+    public void Write_ClipsConstructionDiagonalsFromDistantAnchors(bool ray, double scale)
+    {
+        var border = Entity(1, DwgEntityKind.Line, "LINE", [0, 0, 0, 4, 2, 0]);
+        var construction = Entity(2, ray ? DwgEntityKind.Ray : DwgEntityKind.XLine, ray ? "RAY" : "XLINE",
+            [3e18, 1e18, 0, -3, -1, 0], colorIndex: 1);
+        var root = System.Xml.Linq.XDocument.Parse(WriteToString(CreateDocument(border, construction), new DwgSvgOptions { Scale = scale })).Root!;
+        var segment = Assert.Single(root.Descendants(root.Name.Namespace + "line"), s => (string?)s.Attribute("stroke") == "#FF0000");
+        double right = 4 * scale + 8;
+        Assert.Equal(-8d, (double)segment.Attribute("x1")!);
+        Assert.Equal(8d / 3, (double)segment.Attribute("y1")!, 6);
+        Assert.Equal(right, (double)segment.Attribute("x2")!, 6);
+        Assert.Equal(-right / 3, (double)segment.Attribute("y2")!, 6);
+    }
+
+    [Theory]
+    [InlineData(100)]
+    [InlineData(1e18)]
+    [InlineData(-1e18)]
+    public void Write_DrawsConstructionOnlySheetAtDistantAnchor(double x)
+    {
+        var construction = Entity(1, DwgEntityKind.Ray, "RAY", [x, 20, 0, 1, 0, 0]);
+        var root = System.Xml.Linq.XDocument.Parse(WriteToString(CreateDocument(construction))).Root!;
+        var segment = Assert.Single(root.Descendants(root.Name.Namespace + "line"));
+        Assert.Equal(8d, (double)segment.Attribute("x2")! - (double)segment.Attribute("x1")!);
+    }
+
     [Fact]
     public void Write_DrawsLineWithFlippedYAndAciColour()
     {
@@ -55,6 +86,40 @@ public class DwgSvgExporterTests
 
         // The Y flip puts the line at y = -20, and ACI 1 is pure red.
         Assert.Contains("<line x1=\"10\" y1=\"-20\" x2=\"30\" y2=\"-20\" stroke=\"#FF0000\" />", svg, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void Write_ClipsConstructionGeometryWithoutChangingFiniteBounds()
+    {
+        var line = Entity(1, DwgEntityKind.Line, "LINE", [0, 0, 0, 30, 20, 0]);
+        var ray = Entity(2, DwgEntityKind.Ray, "RAY", [5, 10, 0, -1, 0, 0], colorIndex: 1);
+        var xline = Entity(3, DwgEntityKind.XLine, "XLINE", [20, 10000, 0, 0, 1, 0], colorIndex: 5);
+        var away = Entity(4, DwgEntityKind.Ray, "RAY", [100, 10, 0, 1, 0, 0]);
+        var endOn = Entity(5, DwgEntityKind.XLine, "XLINE", [5, 5, 0, 0, 0, 1]);
+        var diagonal = Entity(6, DwgEntityKind.XLine, "XLINE", [0, 0, 0, 1, 1, 0], colorIndex: 3);
+
+        var root = System.Xml.Linq.XDocument.Parse(WriteToString(CreateDocument(line, ray, xline, away, endOn, diagonal))).Root!;
+        var lines = root.Descendants(root.Name.Namespace + "line").ToArray();
+        Assert.Equal("-8 -28 46 36", (string?)root.Attribute("viewBox"));
+        Assert.Equal(4, lines.Length);
+        Assert.Equal(("-8", "-10", "5", "-10", "#FF0000"), ReadLine(1));
+        Assert.Equal(("20", "-28", "20", "8", "#0000FF"), ReadLine(2));
+        Assert.Equal(("-8", "8", "28", "-28", "#00FF00"), ReadLine(3));
+
+        (string?, string?, string?, string?, string?) ReadLine(int i) =>
+            ((string?)lines[i].Attribute("x1"), (string?)lines[i].Attribute("y1"),
+                (string?)lines[i].Attribute("x2"), (string?)lines[i].Attribute("y2"), (string?)lines[i].Attribute("stroke"));
+    }
+
+    [Fact]
+    public void Write_UsesConstructionAnchorWhenNoFiniteGeometryExists()
+    {
+        var ray = Entity(1, DwgEntityKind.Ray, "RAY", [100, 20, 0, 1, 0, 0]);
+        var root = System.Xml.Linq.XDocument.Parse(WriteToString(CreateDocument(ray))).Root!;
+        var segment = Assert.Single(root.Descendants(root.Name.Namespace + "line"));
+        Assert.Equal("92 -28 16 16", (string?)root.Attribute("viewBox"));
+        Assert.Equal("100", (string?)segment.Attribute("x1"));
+        Assert.Equal("108", (string?)segment.Attribute("x2"));
     }
 
     [Fact]
