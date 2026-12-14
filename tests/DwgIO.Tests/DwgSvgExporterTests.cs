@@ -49,6 +49,25 @@ public class DwgSvgExporterTests
         Entity(0x2A, DwgEntityKind.Line, "LINE", [10.0, 20.0, 0.0, 30.0, 20.0, 0.0], colorIndex: 1)));
 
     [Fact]
+    public void Write_ViewBoxContainsThickStrokeAndRoundCaps()
+    {
+        var line = Entity(1, DwgEntityKind.Line, "LINE", [0, 0, 0, 30, 0, 0]);
+        var svg = System.Xml.Linq.XDocument.Parse(WriteToString(CreateDocument(line), new DwgSvgOptions { StrokeWidth = 40 }));
+
+        Assert.Equal("-20 -20 70 40", (string?)svg.Root!.Attribute("viewBox"));
+    }
+
+    [Fact]
+    public void Write_ViewBoxAllowsMiteredJoinsOnThickPaths()
+    {
+        var polyline = Entity(1, DwgEntityKind.Polyline, "LWPOLYLINE", [0, 0, 30, -10, 0, 0, 0, 0, 30, 10, 0]);
+        var svg = System.Xml.Linq.XDocument.Parse(WriteToString(CreateDocument(polyline), new DwgSvgOptions { StrokeWidth = 12 }));
+
+        // The acute corner at the origin has an outside miter extending 6 * sqrt(10) past the path.
+        Assert.Equal("-24 -34 78 68", (string?)svg.Root!.Attribute("viewBox"));
+    }
+
+    [Fact]
     public void Write_DrawsLineWithFlippedYAndAciColour()
     {
         string svg = SingleLineSvg();
