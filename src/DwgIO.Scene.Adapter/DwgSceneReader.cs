@@ -551,12 +551,10 @@ public static class DwgSceneReader
                     return;
                 }
 
-                var xDir = textTransform.ApplyVector(new Vector3d(Math.Cos(tg[4]), Math.Sin(tg[4]), 0));
-                var spatialMTextAxis = entity.Kind == DwgEntityKind.MText ? entity.MTextXAxis : null;
-                if (spatialMTextAxis is { } axis)
-                {
-                    xDir = transform.ApplyVector(new Vector3d(axis.X, axis.Y, axis.Z));
-                }
+                var spatialBaseline = entity.Kind == DwgEntityKind.MText && entity.MTextXAxis is { } axis
+                    ? TransformMTextBaseline(axis, transform)
+                    : null;
+                var xDir = spatialBaseline ?? textTransform.ApplyVector(new Vector3d(Math.Cos(tg[4]), Math.Sin(tg[4]), 0));
 
                 double rot = Math.Atan2(xDir.Y, xDir.X);
                 double width = entity.Kind == DwgEntityKind.MText && tg.Length >= 6 ? tg[5] * scale * transform.UniformScaleXY : 0;
@@ -569,7 +567,7 @@ public static class DwgSceneReader
                 elementIds.Add(el.Id);
 
                 var ann = new DwgSceneAnnotation(plain, pos, textHeight, rot, width, att, col, el.Id, sheetKey);
-                var baseline = recordForViewports && spatialMTextAxis is null
+                var baseline = recordForViewports && spatialBaseline is null
                     ? ViewportTextBaseline(textTransform, tg[4], xDir)
                     : xDir;
                 AddAnnotation(ann, baseline, recordForViewports, layers);
@@ -1493,6 +1491,19 @@ public static class DwgSceneReader
         const double productRoundoff = 4.440892098500626e-16;
         return Math.Abs(difference) <= productRoundoff * (Math.Abs(a * b) + Math.Abs(c * d))
             ? 0 : difference;
+    }
+
+    private static Vector3d? TransformMTextBaseline(DwgPoint3D axis, Affine3d transform)
+    {
+        double magnitude = Math.Max(Math.Abs(axis.X), Math.Max(Math.Abs(axis.Y), Math.Abs(axis.Z)));
+        if (!(magnitude > 0) || !double.IsFinite(magnitude)) return null;
+
+        // Only the direction matters. Scale by a power of two before the block
+        // transform so a large stored axis cannot overflow while being rotated.
+        int exponent = -Math.ILogB(magnitude) - 1;
+        var direction = new Vector3d(Math.ScaleB(axis.X, exponent), Math.ScaleB(axis.Y, exponent), Math.ScaleB(axis.Z, exponent));
+        var baseline = transform.ApplyVector(direction);
+        return IsFinite(baseline) ? baseline : null;
     }
 
     private static Vector3d ViewportTextBaseline(Affine3d transform, double rotation, Vector3d baseline)

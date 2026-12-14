@@ -1010,6 +1010,73 @@ public class BlocksAndSheetsTests
         Assert.Equal(0d, model.RotationRadians);
     }
 
+    [Theory]
+    [InlineData(1, 0)]
+    [InlineData(1e308, 0)]
+    [InlineData(1e308, Math.PI / 4)]
+    public void PaperSpaceViewport_MTextDirectionMagnitudeDoesNotAffectBlockProjection(double magnitude, double blockRotation)
+    {
+        var fixture = DrawingWithViewport(viewDirection: new(0, -1, 0));
+        const ulong blockHandle = 0x50;
+        double component = 0.8 * magnitude;
+        DwgEntity[] entities =
+        [
+            .. fixture.Entities,
+            new() { Handle = 0x121, OwnerHandle = blockHandle, IsModelSpace = false, Kind = DwgEntityKind.MText,
+                TypeName = "MTEXT", TypeCode = 0x2C, Text = "Block note",
+                Geometry = [0, 0, 0, 0.5, Math.PI / 4, 0, 1], MTextXAxis = new(component, component, component) },
+            new() { Handle = 0x122, OwnerHandle = blockHandle, IsModelSpace = false, Kind = DwgEntityKind.Line,
+                TypeName = "LINE", TypeCode = 0x13, LayerName = "Note guide",
+                Geometry = [0, 0, 0, 1, 1, 1] },
+            new() { Handle = 0x123, OwnerHandle = 0x1F, BlockHeaderHandle = blockHandle, Kind = DwgEntityKind.Insert,
+                TypeName = "INSERT", TypeCode = 0x07,
+                Geometry = [0, 0, 0, 4, 4, 1, blockRotation, 0, 0, 1, 1, 1, 0, 0] },
+        ];
+        DwgBlockInfo[] blocks = [.. fixture.Blocks,
+            new DwgBlockInfo { Handle = blockHandle, Name = "Notes", OwnedEntityHandles = [0x121, 0x122] }];
+        var drawing = new DwgDocument("mtext-block-direction.dwg", TestHeader, entities, blocks: blocks, layouts: fixture.Layouts);
+        var result = DwgSceneReader.Read(drawing, new DwgSceneOptions
+        {
+            ModelKey = "mtext-block-direction", LengthUnit = "m", IncludePaperSpace = true,
+        });
+        var paper = Assert.Single(result.Sheets, s => !s.IsModelSpace);
+        var guide = Assert.Single(result.Document.Elements, e => paper.ElementIds.Contains(e.Id) && e.Category == "Note guide");
+        var instance = Assert.Single(result.Document.Instances, i => i.ElementId == guide.Id);
+        var line = Assert.Single(result.Document.Geometries, g => g.Id == instance.GeometryId);
+        Assert.Equal(2, line.Vertices.Count);
+        var direction = line.Vertices[1] - line.Vertices[0];
+        var projected = Assert.Single(result.Annotations, a => a.SheetKey == paper.Key && a.Text == "Block note");
+        Assert.Equal(line.Vertices[0], projected.Position);
+        Assert.Equal(Math.Atan2(direction.Y, direction.X), projected.RotationRadians, 12);
+
+        using var stream = new MemoryStream();
+        Export.DwgViewerExport.ExportToStream(drawing, stream, new DwgViewerOptions { Mode = DwgViewerMode.Auto });
+        Assert.Contains("Block note", Encoding.UTF8.GetString(stream.ToArray()), StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void PaperSpaceViewport_MTextFallsBackToItsPlanarRotationForANonFiniteAxis()
+    {
+        var fixture = DrawingWithViewport(viewDirection: new(0, -1, 0));
+        DwgEntity[] entities =
+        [
+            .. fixture.Entities,
+            new() { Handle = 0x121, OwnerHandle = 0x1F, Kind = DwgEntityKind.MText, TypeName = "MTEXT",
+                TypeCode = 0x2C, Text = "Planar fallback", Geometry = [0, 0, 0, 0.5, 0, 0, 1],
+                MTextXAxis = new(double.NaN, 0, 0.8) },
+        ];
+        var drawing = new DwgDocument("invalid-mtext-axis.dwg", TestHeader, entities, blocks: fixture.Blocks, layouts: fixture.Layouts);
+        var result = DwgSceneReader.Read(drawing, new DwgSceneOptions
+        {
+            ModelKey = "invalid-mtext-axis", LengthUnit = "m", IncludePaperSpace = true,
+        });
+        var paper = Assert.Single(result.Sheets, s => !s.IsModelSpace);
+        var model = Assert.Single(result.Annotations, a => a.SheetKey == "model" && a.Text == "Planar fallback");
+        var projected = Assert.Single(result.Annotations, a => a.SheetKey == paper.Key && a.Text == "Planar fallback");
+        Assert.Equal(0d, model.RotationRadians);
+        Assert.Equal(0d, projected.RotationRadians);
+    }
+
     [Fact]
     public void PaperSpaceViewport_DimensionLabelUsesItsProjectedOcsXAxis()
     {
