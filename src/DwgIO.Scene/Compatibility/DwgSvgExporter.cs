@@ -49,12 +49,13 @@ public static class DwgSvgExporter
 
         var shapes = Collect(document, options);
         (double minX, double minY, double width, double height) = ViewBox(shapes, default);
-        double margin = Margin(width, height);
+        double strokePadding = StrokePadding(shapes, options.StrokeWidth);
+        double margin = Margin(width, height, strokePadding);
         var origin = ViewportOrigin(shapes, minX - margin, minY - margin, width + 2 * margin, height + 2 * margin);
         if (origin != default)
         {
             (minX, minY, width, height) = ViewBox(shapes, origin);
-            margin = Margin(width, height);
+            margin = Margin(width, height, strokePadding);
         }
 
         if (!IsUsable(minX - margin, minY - margin, width + 2 * margin, height + 2 * margin))
@@ -1064,7 +1065,17 @@ public static class DwgSvgExporter
     private static SvgArc InViewport(SvgArc arc, (double X, double Y) origin) =>
         origin == default ? arc : arc with { Cx = arc.Cx - origin.X, Cy = arc.Cy - origin.Y };
 
-    private static double Margin(double width, double height) => Math.Max(0.02 * Math.Max(width, height), 8.0);
+    private static double Margin(double width, double height, double strokePadding)
+        => Math.Max(Math.Max(0.02 * Math.Max(width, height), 8.0), strokePadding);
+
+    private static double StrokePadding(List<SvgShape> shapes, double strokeWidth)
+    {
+        if (strokeWidth <= 4.0) return 0; // Already covered by the minimum 8 px margin.
+        // SVG defaults to a miter limit of 4. The outside corner can extend by
+        // up to four half-widths. Unjoined paths, circles, and round caps need one.
+        if (shapes.Any(s => s is SvgPath)) return 2 * strokeWidth;
+        return shapes.Any(s => s is SvgLine or SvgCircle or SvgArc) ? 0.5 * strokeWidth : 0;
+    }
 
     private static (double X, double Y) ViewportOrigin(
         List<SvgShape> shapes, double minX, double minY, double width, double height)
