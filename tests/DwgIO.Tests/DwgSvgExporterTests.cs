@@ -98,6 +98,43 @@ public class DwgSvgExporterTests
     }
 
     [Fact]
+    public void Write_ViewBoxContainsThickStrokeAndRoundCaps()
+    {
+        var line = Entity(1, DwgEntityKind.Line, "LINE", [0, 0, 0, 30, 0, 0]);
+        var svg = System.Xml.Linq.XDocument.Parse(WriteToString(CreateDocument(line), new DwgSvgOptions { StrokeWidth = 40 }));
+
+        Assert.Equal("-20 -20 70 40", (string?)svg.Root!.Attribute("viewBox"));
+    }
+
+    [Fact]
+    public void Write_ViewBoxAllowsMiteredJoinsOnThickPaths()
+    {
+        var polyline = Entity(1, DwgEntityKind.Polyline, "LWPOLYLINE", [0, 0, 30, -10, 0, 0, 0, 0, 30, 10, 0]);
+        var svg = System.Xml.Linq.XDocument.Parse(WriteToString(CreateDocument(polyline), new DwgSvgOptions { StrokeWidth = 12 }));
+
+        // The acute corner at the origin has an outside miter extending 6 * sqrt(10) past the path.
+        Assert.Equal("-24 -34 78 68", (string?)svg.Root!.Attribute("viewBox"));
+    }
+
+    [Theory]
+    [InlineData(0)]
+    [InlineData(1e8)]
+    [InlineData(1e18)]
+    [InlineData(-1e18)]
+    public void Write_ViewBoxRetainsThickStrokeAtDistantCoordinates(double x)
+    {
+        var line = Entity(1, DwgEntityKind.Line, "LINE", [x, -5, 0, x, 5, 0]);
+        var root = System.Xml.Linq.XDocument.Parse(WriteToString(CreateDocument(line), new DwgSvgOptions { StrokeWidth = 40 })).Root!;
+        var viewBox = root.Attribute("viewBox")!.Value.Split(' ')
+            .Select(s => double.Parse(s, System.Globalization.CultureInfo.InvariantCulture)).ToArray();
+        var drawn = Assert.Single(root.Descendants(root.Name.Namespace + "line"));
+        double lineX = (double)drawn.Attribute("x1")!;
+        double leftPadding = lineX - viewBox[0];
+        Assert.True(leftPadding >= 20 && viewBox[2] - leftPadding >= 20,
+            $"line x={lineX:R}, viewBox left={viewBox[0]:R}, width={viewBox[2]:R}, left padding={leftPadding:R}");
+    }
+
+    [Fact]
     public void Write_DrawsLineWithFlippedYAndAciColour()
     {
         string svg = SingleLineSvg();
