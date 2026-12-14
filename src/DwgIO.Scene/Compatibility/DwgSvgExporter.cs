@@ -499,6 +499,10 @@ public static class DwgSvgExporter
                     {
                         shapes.Add(strip);
                     }
+                    else
+                    {
+                        Skip(options.ReportDiagnostic, entity, "non-finite or insufficient vertices");
+                    }
 
                     break;
                 case (DwgEntityKind.Hatch, _) when entity.Hatch is { Loops.Count: > 0 } hatch:
@@ -530,6 +534,12 @@ public static class DwgSvgExporter
         {
             double x = g[1 + i * 3] * scale;
             double y = -g[1 + i * 3 + 1] * scale;
+            if (!double.IsFinite(x) || !double.IsFinite(y))
+            {
+                path = null!;
+                return false;
+            }
+
             bounds.Add((x, y));
             sb.Append(FormattableString.Invariant($"{(i == 0 ? 'M' : 'L')} {Num(x)} {Num(y)} "));
         }
@@ -1031,14 +1041,21 @@ public static class DwgSvgExporter
         var (x1, y1) = Project(3);
         var (x2, y2) = Project(bowtie ? 9 : 6);
         var (x3, y3) = Project(bowtie ? 6 : 9);
-        if (projection is not null && !IsUsable(x0, y0, x1, y1, x2, y2, x3, y3))
-        {
-            path = null!;
-            return false;
-        }
-
         (double X, double Y)[] corners = [(x0, y0), (x1, y1), (x2, y2), (x3, y3)];
         int invisibleEdges = bowtie ? 0 : entity.FaceInvisibleEdges & 0x0F;
+        for (int corner = 0; corner < corners.Length; corner++)
+        {
+            // Only vertices incident to a visible edge are written into the path.
+            int incidentEdges = (1 << corner) | (1 << ((corner + 3) % 4));
+            if ((invisibleEdges & incidentEdges) == incidentEdges) continue;
+            var (x, y) = corners[corner];
+            if (!double.IsFinite(x) || !double.IsFinite(y))
+            {
+                path = null!;
+                return false;
+            }
+        }
+
         (string data, IReadOnlyList<(double X, double Y)> bounds) = invisibleEdges == 0
             ? (FormattableString.Invariant($"M {Num(x0)} {Num(y0)} L {Num(x1)} {Num(y1)} L {Num(x2)} {Num(y2)} L {Num(x3)} {Num(y3)} Z"), corners)
             : VisibleFaceEdges(corners, invisibleEdges);

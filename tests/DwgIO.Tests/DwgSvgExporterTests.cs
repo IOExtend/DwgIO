@@ -80,6 +80,24 @@ public class DwgSvgExporterTests
     }
 
     [Fact]
+    public void Write_KeepsVisibleFaceEdgeWhenOnlyHiddenCornersOverflow()
+    {
+        var face = new DwgEntity
+        {
+            Handle = 1, TypeCode = 0x1C, TypeName = "3DFACE", Kind = DwgEntityKind.Face3d,
+            Geometry = [0, 0, 0, 1, 0, 0, 1e307, 1, 0, 1e307, 0, 0],
+            FaceInvisibleEdges = 14,
+        };
+        var warnings = new List<string>();
+        var root = System.Xml.Linq.XDocument.Parse(WriteToString(CreateDocument(face),
+            new DwgSvgOptions { Scale = 20, ReportDiagnostic = warnings.Add })).Root!;
+        var edge = Assert.Single(root.Descendants(root.Name.Namespace + "path"));
+        Assert.Equal("M 0 0 L 20 0", (string?)edge.Attribute("d"));
+        Assert.Equal("-8 -8 36 16", (string?)root.Attribute("viewBox"));
+        Assert.Empty(warnings);
+    }
+
+    [Fact]
     public void Write_DrawsLineWithFlippedYAndAciColour()
     {
         string svg = SingleLineSvg();
@@ -720,6 +738,29 @@ public class DwgSvgExporterTests
         Assert.Empty(document.Diagnostics);
         var diagnostic = Assert.Single(diagnostics);
         Assert.Contains("entity 2A", diagnostic, StringComparison.Ordinal);
+    }
+
+    [Theory]
+    [InlineData(DwgEntityKind.Polyline3d, "POLYLINE_3D")]
+    [InlineData(DwgEntityKind.Spline, "SPLINE")]
+    [InlineData(DwgEntityKind.Leader, "LEADER")]
+    [InlineData(DwgEntityKind.Solid, "SOLID")]
+    [InlineData(DwgEntityKind.Face3d, "3DFACE")]
+    public void Write_SkipsScaledPathOverflowWithoutLosingFiniteLine(DwgEntityKind kind, string typeName)
+    {
+        double[] geometry = kind is DwgEntityKind.Solid or DwgEntityKind.Face3d
+            ? [1e307, 0, 0, 1e307, 1, 0, 1e307, 1, 1, 1e307, 0, 1]
+            : [0, 2, 3, 0, 1e307, 0, 0];
+        var warnings = new List<string>();
+        var document = CreateDocument(
+            Entity(0x2A, kind, typeName, geometry),
+            Entity(0x2B, DwgEntityKind.Line, "LINE", [0, 0, 0, 2, 1, 0]));
+
+        string svg = WriteToString(document, new DwgSvgOptions { Scale = 20, ReportDiagnostic = warnings.Add });
+        var root = System.Xml.Linq.XDocument.Parse(svg);
+        Assert.Single(root.Descendants(XName("line")));
+        Assert.Empty(root.Descendants(XName("path")));
+        Assert.Contains($"entity 2A ({typeName}) skipped", Assert.Single(warnings), StringComparison.Ordinal);
     }
 
     [Fact]
