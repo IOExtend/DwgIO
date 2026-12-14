@@ -679,6 +679,66 @@ public class BlocksAndSheetsTests
     }
 
     [Fact]
+    public void PaperSpaceViewport_TextRotationMatchesTheProjectedSpatialBaseline()
+    {
+        var drawing = DwgDocument.Open(TestFiles.PublicDrawing("tilted-text-viewport-ac1032.dwg"));
+        var authored = Assert.Single(drawing.Entities, e => e.PlainText == "Raised");
+        Assert.Equal(new DwgPoint3D(0, -1, 0), authored.TextExtrusion);
+        Assert.Equal(Math.Atan2(4, 3), authored.Geometry![4], 12);
+
+        var result = DwgSceneReader.Read(drawing, new DwgSceneOptions
+        {
+            ModelKey = "tilted-text-viewport", LengthUnit = "m", IncludePaperSpace = true,
+        });
+        var sheet = Assert.Single(result.Sheets, s => !s.IsModelSpace);
+        var raised = result.Annotations.Where(a => a.SheetKey == sheet.Key && a.Text == "Raised")
+            .OrderBy(a => a.Position.X).ToArray();
+        Assert.Equal(3, raised.Length);
+        Assert.Equal([5d, 20d, 35d], raised.Select(a => a.Position.X));
+        Assert.All(raised, a => Assert.Equal(1d, a.Height));
+
+        var geometries = result.Document.Geometries.ToDictionary(g => g.Id);
+        var guideIds = result.Document.Elements.Where(e => e.Category == "Guides" && sheet.ElementIds.Contains(e.Id))
+            .Select(e => e.Id).ToHashSet();
+        var guides = result.Document.Instances.Where(i => guideIds.Contains(i.ElementId))
+            .Select(i => geometries[i.GeometryId].Vertices).OrderBy(v => v[0].X).ToArray();
+        Assert.Equal(3, guides.Length);
+        for (int i = 0; i < raised.Length; i++)
+        {
+            var d = guides[i][1] - guides[i][0];
+            Assert.Equal(Math.Atan2(d.Y, d.X), raised[i].RotationRadians, 12);
+        }
+
+        var parallel = result.Annotations.Where(a => a.SheetKey == sheet.Key && a.Text == "Along view").ToArray();
+        Assert.Equal(2, parallel.Length);
+        Assert.DoesNotContain(parallel, a => a.Position.X is > 15 and < 25);
+        var frozen = result.Annotations.Where(a => a.SheetKey == sheet.Key && a.Text == "Frozen").ToArray();
+        Assert.Equal(2, frozen.Length);
+        Assert.DoesNotContain(frozen, a => a.Position.X > 30);
+        Assert.Contains(result.Annotations, a => a.Text == "Raised" && a.SheetKey != sheet.Key && a.RotationRadians == 0);
+    }
+
+    [Fact]
+    public void PaperSpaceViewport_DimensionLabelUsesItsProjectedOcsXAxis()
+    {
+        var fixture = DrawingWithViewport(viewDirection: new(1, 1, 1));
+        var entities = fixture.Entities.Append(new DwgEntity
+        {
+            Handle = 0x121, OwnerHandle = 0x1F, IsModelSpace = true, Kind = DwgEntityKind.Dimension,
+            TypeName = "DIMENSION_LINEAR", TypeCode = 0x15,
+            Dimension = new DwgDimensionData { UserText = "Projected dimension" },
+        }).ToArray();
+        var drawing = new DwgDocument("dimension-orientation.dwg", TestHeader, entities,
+            blocks: fixture.Blocks, layouts: fixture.Layouts);
+
+        var result = DwgSceneReader.Read(drawing, new DwgSceneOptions { ModelKey = "dimension-orientation", LengthUnit = "m", IncludePaperSpace = true });
+        var sheet = Assert.Single(result.Sheets, s => !s.IsModelSpace);
+        var annotation = Assert.Single(result.Annotations, a => a.SheetKey == sheet.Key);
+        Assert.Equal("Projected dimension", annotation.Text);
+        Assert.Equal(-5 * Math.PI / 6, annotation.RotationRadians, 12);
+    }
+
+    [Fact]
     public void PaperSpaceViewport_ClipsBothOrientationsOfARotatedEllipse()
     {
         var doc = DwgDocument.Open(TestFiles.PublicDrawing("ellipse-viewport-ac1032.dwg"));
