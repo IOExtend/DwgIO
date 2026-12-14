@@ -1593,6 +1593,19 @@ public static class DwgSceneReader
         }
     }
 
+    internal static Vector3d[]? PaperBulgedPolylineOutline(double[] geometry, DwgPoint3D? extrusion, double scale)
+    {
+        if (geometry.Any(value => !double.IsFinite(value))) return null;
+        for (int i = 2; i < geometry.Length; i += 3)
+        {
+            int next = i + 3 < geometry.Length ? i + 3 : 2;
+            if (Math.Abs(geometry[i + 2]) >= 1e-12 &&
+                double.Hypot(geometry[next] - geometry[i], geometry[next + 1] - geometry[i + 1]) <= 1e-15)
+                return null;
+        }
+        return BuildPolyline(geometry, extrusion, Affine3d.Identity, scale)?.Item2;
+    }
+
     internal static Vector3d[]? PaperEllipseOutline(double[] g, double scale)
     {
         // A viewport boundary is a full, planar ellipse, not an elliptical arc or a tilted projection.
