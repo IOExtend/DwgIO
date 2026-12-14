@@ -49,6 +49,40 @@ public class DwgSvgExporterTests
         Entity(0x2A, DwgEntityKind.Line, "LINE", [10.0, 20.0, 0.0, 30.0, 20.0, 0.0], colorIndex: 1)));
 
     [Fact]
+    public void Write_ClipsConstructionGeometryWithoutChangingFiniteBounds()
+    {
+        var line = Entity(1, DwgEntityKind.Line, "LINE", [0, 0, 0, 30, 20, 0]);
+        var ray = Entity(2, DwgEntityKind.Ray, "RAY", [5, 10, 0, -1, 0, 0], colorIndex: 1);
+        var xline = Entity(3, DwgEntityKind.XLine, "XLINE", [20, 10000, 0, 0, 1, 0], colorIndex: 5);
+        var away = Entity(4, DwgEntityKind.Ray, "RAY", [100, 10, 0, 1, 0, 0]);
+        var endOn = Entity(5, DwgEntityKind.XLine, "XLINE", [5, 5, 0, 0, 0, 1]);
+        var diagonal = Entity(6, DwgEntityKind.XLine, "XLINE", [0, 0, 0, 1, 1, 0], colorIndex: 3);
+
+        var root = System.Xml.Linq.XDocument.Parse(WriteToString(CreateDocument(line, ray, xline, away, endOn, diagonal))).Root!;
+        var lines = root.Descendants(root.Name.Namespace + "line").ToArray();
+        Assert.Equal("-8 -28 46 36", (string?)root.Attribute("viewBox"));
+        Assert.Equal(4, lines.Length);
+        Assert.Equal(("-8", "-10", "5", "-10", "#FF0000"), ReadLine(1));
+        Assert.Equal(("20", "-28", "20", "8", "#0000FF"), ReadLine(2));
+        Assert.Equal(("-8", "8", "28", "-28", "#00FF00"), ReadLine(3));
+
+        (string?, string?, string?, string?, string?) ReadLine(int i) =>
+            ((string?)lines[i].Attribute("x1"), (string?)lines[i].Attribute("y1"),
+                (string?)lines[i].Attribute("x2"), (string?)lines[i].Attribute("y2"), (string?)lines[i].Attribute("stroke"));
+    }
+
+    [Fact]
+    public void Write_UsesConstructionAnchorWhenNoFiniteGeometryExists()
+    {
+        var ray = Entity(1, DwgEntityKind.Ray, "RAY", [100, 20, 0, 1, 0, 0]);
+        var root = System.Xml.Linq.XDocument.Parse(WriteToString(CreateDocument(ray))).Root!;
+        var segment = Assert.Single(root.Descendants(root.Name.Namespace + "line"));
+        Assert.Equal("92 -28 16 16", (string?)root.Attribute("viewBox"));
+        Assert.Equal("100", (string?)segment.Attribute("x1"));
+        Assert.Equal("108", (string?)segment.Attribute("x2"));
+    }
+
+    [Fact]
     public void Write_DrawsLineWithFlippedYAndAciColour()
     {
         string svg = SingleLineSvg();
