@@ -40,7 +40,8 @@ internal sealed class ViewportClip
                 : null;
         }
 
-        if (entity.TypeCode != 0x4D || entity.Geometry is not { Length: >= 8 } g || g[0] != 1
+        // The reader assembles legacy POLYLINE_2D into the same OCS triples as LWPOLYLINE.
+        if (entity.TypeCode is not (0x4D or 0x0F) || entity.Geometry is not { Length: >= 8 } g || g[0] != 1
             || (g.Length - 2) % 3 != 0)
             return null;
 
