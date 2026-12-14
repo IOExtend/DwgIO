@@ -767,11 +767,11 @@ public static class DwgSceneReader
             return new ViewportLayer(handle, parent);
         }
 
-        private (Vector3d Center, Vector3d Min, Vector3d Max) ViewportWindow(DwgViewportData viewport)
+        private (Vector3d Center, Vector3d HalfSize) ViewportFrame(DwgViewportData viewport)
         {
             var center = new Vector3d(viewport.Center.X, viewport.Center.Y, viewport.Center.Z) * _rootScale;
             var halfSize = new Vector3d(viewport.Width * _rootScale * 0.5, viewport.Height * _rootScale * 0.5, 0);
-            return (center, center - halfSize, center + halfSize);
+            return (center, halfSize);
         }
 
         private BoundingBox3d? ComputeViewportBounds(IReadOnlyList<DwgViewportData> viewports)
@@ -779,7 +779,9 @@ public static class DwgSceneReader
             var bounds = BoundingBox3d.Empty;
             foreach (var viewport in viewports)
             {
-                var (_, min, max) = ViewportWindow(viewport);
+                var (center, halfSize) = ViewportFrame(viewport);
+                var min = center - halfSize;
+                var max = center + halfSize;
                 if (IsFinite(min) && IsFinite(max) && min.X < max.X && min.Y < max.Y)
                 {
                     bounds = bounds.Encapsulate(min).Encapsulate(max);
@@ -792,9 +794,7 @@ public static class DwgSceneReader
         private void EmitViewportContent(DwgViewportData vp, string sheetKey, List<long> sheetElementIds, ViewportClip? clip)
         {
             double paperScale = _rootScale;
-            var (centerPaper, min, max) = ViewportWindow(vp);
-            double minX = min.X, maxX = max.X;
-            double minY = min.Y, maxY = max.Y;
+            var (centerPaper, halfSize) = ViewportFrame(vp);
             double vpScale = vp.Height / vp.ViewHeight;
 
             var dir = new Vector3d(vp.ViewDirection.X, vp.ViewDirection.Y, vp.ViewDirection.Z);
@@ -841,8 +841,10 @@ public static class DwgSceneReader
                 list.Add(to);
             }
 
-            var localMin = clip?.Min ?? min - centerPaper;
-            var localMax = clip?.Max ?? max - centerPaper;
+            // A large sheet origin can round the translated bounds in either direction.
+            // Clip against nominal local half sizes, not translated bounds minus the origin.
+            var localMin = clip?.Min ?? halfSize * -1;
+            var localMax = clip?.Max ?? halfSize;
             var cuts = clip is not null ? new List<double>() : null;
 
             void AddClippedSegment(Vector3d from, Vector3d to, string? layer, RgbaColor? color)
@@ -887,13 +889,15 @@ public static class DwgSceneReader
             int aspectExponent = -Math.ILogB(Math.Max(vp.Width, vp.Height)) - 1;
             double aspectWidth = Math.ScaleB(vp.Width, aspectExponent);
             double aspectHeight = Math.ScaleB(vp.Height, aspectExponent);
+            bool ContainsAnchor(Vector3d viewOffset, Vector3d offset) =>
+                clip?.Contains(offset) ?? (Math.Abs(viewOffset.Y) <= halfViewHeight
+                    && DifferenceOfProducts(Math.Abs(viewOffset.X), aspectHeight, halfViewHeight, aspectWidth) <= 0);
             foreach (var (position, color, layer, layers) in _modelPoints)
             {
                 if (Hidden(layers)) continue;
                 var viewOffset = ProjectViewOffset(position);
                 var offset = viewOffset * vpScale;
-                if (!(clip?.Contains(offset) ?? (Math.Abs(viewOffset.Y) <= halfViewHeight
-                    && DifferenceOfProducts(Math.Abs(viewOffset.X), aspectHeight, halfViewHeight, aspectWidth) <= 0))) continue;
+                if (!ContainsAnchor(viewOffset, offset)) continue;
                 var point = centerPaper + offset;
                 if (IsFinite(point))
                     GetBatch(layer, color, SceneTopology.Points).Add(point);
@@ -990,12 +994,11 @@ public static class DwgSceneReader
             foreach (var (ann, baseline, layers) in _modelAnnotations)
             {
                 if (Hidden(layers)) continue;
-                var offset = ProjectOffset(ann.Position);
+                var viewOffset = ProjectViewOffset(ann.Position);
+                var offset = viewOffset * vpScale;
+                if (!ContainsAnchor(viewOffset, offset)) continue;
                 var p = centerPaper + offset;
-                if (!(clip?.Contains(offset) ?? (p.X >= minX && p.X <= maxX && p.Y >= minY && p.Y <= maxY)))
-                {
-                    continue;
-                }
+                if (!IsFinite(p)) continue;
 
                 double h = ann.Height * vpScale;
                 if (h <= 0 || !double.IsFinite(h))
