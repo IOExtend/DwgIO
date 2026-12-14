@@ -48,6 +48,37 @@ public class DwgSvgExporterTests
     private static string SingleLineSvg() => WriteToString(CreateDocument(
         Entity(0x2A, DwgEntityKind.Line, "LINE", [10.0, 20.0, 0.0, 30.0, 20.0, 0.0], colorIndex: 1)));
 
+    [Theory]
+    [InlineData(false, 1)]
+    [InlineData(true, 1)]
+    [InlineData(false, 1.1)]
+    [InlineData(true, 1.1)]
+    public void Write_ClipsConstructionDiagonalsFromDistantAnchors(bool ray, double scale)
+    {
+        var border = Entity(1, DwgEntityKind.Line, "LINE", [0, 0, 0, 4, 2, 0]);
+        var construction = Entity(2, ray ? DwgEntityKind.Ray : DwgEntityKind.XLine, ray ? "RAY" : "XLINE",
+            [3e18, 1e18, 0, -3, -1, 0], colorIndex: 1);
+        var root = System.Xml.Linq.XDocument.Parse(WriteToString(CreateDocument(border, construction), new DwgSvgOptions { Scale = scale })).Root!;
+        var segment = Assert.Single(root.Descendants(root.Name.Namespace + "line"), s => (string?)s.Attribute("stroke") == "#FF0000");
+        double right = 4 * scale + 8;
+        Assert.Equal(-8d, (double)segment.Attribute("x1")!);
+        Assert.Equal(8d / 3, (double)segment.Attribute("y1")!, 6);
+        Assert.Equal(right, (double)segment.Attribute("x2")!, 6);
+        Assert.Equal(-right / 3, (double)segment.Attribute("y2")!, 6);
+    }
+
+    [Theory]
+    [InlineData(100)]
+    [InlineData(1e18)]
+    [InlineData(-1e18)]
+    public void Write_DrawsConstructionOnlySheetAtDistantAnchor(double x)
+    {
+        var construction = Entity(1, DwgEntityKind.Ray, "RAY", [x, 20, 0, 1, 0, 0]);
+        var root = System.Xml.Linq.XDocument.Parse(WriteToString(CreateDocument(construction))).Root!;
+        var segment = Assert.Single(root.Descendants(root.Name.Namespace + "line"));
+        Assert.Equal(8d, (double)segment.Attribute("x2")! - (double)segment.Attribute("x1")!);
+    }
+
     [Fact]
     public void Write_DrawsLineWithFlippedYAndAciColour()
     {

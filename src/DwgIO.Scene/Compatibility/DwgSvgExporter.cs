@@ -51,6 +51,10 @@ public static class DwgSvgExporter
         (double minX, double minY, double width, double height) = ViewBox(shapes, default);
         double margin = Margin(width, height);
         var origin = ViewportOrigin(shapes, minX - margin, minY - margin, width + 2 * margin, height + 2 * margin);
+        if (origin == default && shapes.Any(s => s is SvgConstructionLine)
+            && (LosesConstructionPadding(minX, width, margin) || LosesConstructionPadding(minY, height, margin)))
+            origin = (minX, minY);
+
         if (origin != default)
         {
             (minX, minY, width, height) = ViewBox(shapes, origin);
@@ -269,7 +273,8 @@ public static class DwgSvgExporter
         : SvgShape(ColorIndex, TrueColorRgb);
 
     private sealed record SvgConstructionLine(
-        double X, double Y, double Dx, double Dy, bool IsRay, int ColorIndex, uint? TrueColorRgb)
+        double X, double Y, double Dx, double Dy, double ScaleErrorX, double ScaleErrorY,
+        bool IsRay, int ColorIndex, uint? TrueColorRgb)
         : SvgShape(ColorIndex, TrueColorRgb);
 
     private sealed record SvgCircle(double Cx, double Cy, double Radius, int ColorIndex, uint? TrueColorRgb)
@@ -354,9 +359,12 @@ public static class DwgSvgExporter
 
                     break;
                 case (DwgEntityKind.Ray or DwgEntityKind.XLine, [var x, var y, _, var dx, var dy, _]):
-                    if (IsUsable(x * scale, y * scale, dx, dy) && (dx != 0 || dy != 0))
+                    double screenX = x * scale, screenY = -y * scale;
+                    if (IsUsable(screenX, screenY, dx, dy) && (dx != 0 || dy != 0))
                     {
-                        shapes.Add(new SvgConstructionLine(x * scale, -y * scale, dx, -dy,
+                        double scaleErrorX = Math.FusedMultiplyAdd(x, scale, -screenX);
+                        double scaleErrorY = Math.FusedMultiplyAdd(-y, scale, -screenY);
+                        shapes.Add(new SvgConstructionLine(screenX, screenY, dx, -dy, scaleErrorX, scaleErrorY,
                             entity.Kind == DwgEntityKind.Ray, entity.EffectiveColorIndex, entity.EffectiveTrueColorRgb));
                     }
 
@@ -1232,6 +1240,14 @@ public static class DwgSvgExporter
         }
     }
 
+    private static bool LosesConstructionPadding(double min, double size, double margin)
+    {
+        // Use a local frame if the margin would round away around the construction anchor or geometry.
+        double start = ParseSvgFloat(Num(min - margin));
+        double span = ParseSvgFloat(Num(size + 2 * margin));
+        return !(start < ParseSvgFloat(Num(min)) && ParseSvgFloat(Num(min + size)) - start < span);
+    }
+
     private static (double X1, double Y1, double X2, double Y2)? ClipConstructionLine(
         SvgConstructionLine line, (double X, double Y) origin, double left, double top, double right, double bottom)
     {
@@ -1254,8 +1270,26 @@ public static class DwgSvgExporter
             else right = Math.Min(right, x);
         }
 
+        // Compute y*dx - x*dy before dividing. Rounding the slope first can
+        // otherwise move a distant line completely outside a small viewport.
+        int exponent = -Math.ILogB(Math.Abs(dx)) - 1;
+        dx = Math.ScaleB(dx, exponent);
+        dy = Math.ScaleB(dy, exponent);
+        double product = x * dy;
+        double error = Math.FusedMultiplyAdd(x, dy, -product);
+        double numerator = Math.FusedMultiplyAdd(y, dx, -product) - error;
+        if (origin == default)
+        {
+            // Restore the zoom rounding error in world coordinates. A rebased
+            // viewport instead uses the same rounded anchors as its own bounds.
+            double xError = swap ? line.ScaleErrorY : line.ScaleErrorX;
+            double yError = swap ? line.ScaleErrorX : line.ScaleErrorY;
+            numerator += Math.FusedMultiplyAdd(yError, dx, -xError * dy);
+        }
+
+        double intercept = numerator / dx;
+        if (!double.IsFinite(intercept)) return null;
         double slope = dy / dx;
-        double intercept = Math.FusedMultiplyAdd(-slope, x, y);
         if (slope == 0)
         {
             if (intercept < top || intercept > bottom) return null;
