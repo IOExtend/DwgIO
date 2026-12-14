@@ -246,6 +246,85 @@ public class CoreStandardTests : IDisposable
         Assert.Equal(original, File.ReadAllBytes(copy));
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void Cli_RejectsInputOutputAliasesInParentDirectories(bool aliasAsInput)
+    {
+        // Creating a symbolic link on Windows may require Developer Mode or elevation.
+        if (OperatingSystem.IsWindows())
+        {
+            return;
+        }
+
+        string originalDirectory = Path.Combine(_directory, "original");
+        Directory.CreateDirectory(Path.Combine(originalDirectory, "drawings"));
+        Directory.CreateSymbolicLink(Path.Combine(_directory, "relative"), "original");
+        Directory.CreateSymbolicLink(Path.Combine(_directory, "linked"), Path.Combine(_directory, "relative"));
+        string original = Path.Combine(originalDirectory, "drawings", "sample.dwg");
+        string alias = Path.Combine(_directory, "linked", "drawings", "sample.dwg");
+        byte[] drawing = File.ReadAllBytes(TestFiles.PublicDrawing("primitives-ac1032.dwg"));
+        File.WriteAllBytes(original, drawing);
+
+        using var output = new StringWriter();
+        using var error = new StringWriter();
+        string input = aliasAsInput ? alias : original;
+        string target = aliasAsInput ? original : alias;
+        int exit = Program.Run([input, target], output, error);
+
+        Assert.Equal(DwgExitCodes.Usage, exit);
+        Assert.Contains("must differ", error.ToString(), StringComparison.Ordinal);
+        Assert.Equal(drawing, File.ReadAllBytes(original));
+
+        string sibling = Path.Combine(_directory, "linked", "drawings", "sample.json");
+        Assert.Equal(DwgExitCodes.Ok, Program.Run([input, sibling], output, error));
+        Assert.True(File.Exists(Path.Combine(originalDirectory, "drawings", "sample.json")));
+        Assert.Equal(drawing, File.ReadAllBytes(original));
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void Cli_UsesFileSystemCaseSensitivityForExportPaths(bool existingOutput)
+    {
+        string real = Path.Combine(_directory, "drawings");
+        Directory.CreateDirectory(real);
+        string original = Path.Combine(real, "Source.dwg");
+        string target = Path.Combine(real, "source.dwg");
+        byte[] drawing = File.ReadAllBytes(TestFiles.PublicDrawing("primitives-ac1032.dwg"));
+        File.WriteAllBytes(original, drawing);
+        bool sameEntry = File.Exists(target);
+        if (existingOutput && !sameEntry)
+        {
+            File.WriteAllText(target, "existing output");
+        }
+
+        string input = original;
+        if (!OperatingSystem.IsWindows())
+        {
+            string linked = Path.Combine(_directory, "linked");
+            Directory.CreateSymbolicLink(linked, real);
+            input = Path.Combine(linked, Path.GetFileName(original));
+        }
+
+        using var output = new StringWriter();
+        using var error = new StringWriter();
+        int exit = Program.Run([input, target], output, error);
+
+        if (sameEntry)
+        {
+            Assert.Equal(DwgExitCodes.Usage, exit);
+            Assert.Contains("must differ", error.ToString(), StringComparison.Ordinal);
+        }
+        else
+        {
+            Assert.Equal(DwgExitCodes.Ok, exit);
+            using var json = JsonDocument.Parse(File.ReadAllBytes(target));
+            Assert.Equal(JsonValueKind.Object, json.RootElement.ValueKind);
+        }
+        Assert.Equal(drawing, File.ReadAllBytes(original));
+    }
+
     private sealed class SyncProgress<T>(Action<T> onReport) : IProgress<T>
     {
         public void Report(T value) => onReport(value);
