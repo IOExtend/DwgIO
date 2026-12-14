@@ -38,6 +38,34 @@ public class DwgSvgExporterTests
             PolylineExtrusion = normal,
         };
 
+    [Fact]
+    public void Write_HidesGloballyInvisibleLayersWithoutChangingTheViewBox()
+    {
+        DwgEntity Line(ulong handle, ulong layer, double x) => new()
+        {
+            Handle = handle,
+            Kind = DwgEntityKind.Line,
+            TypeCode = 0x13,
+            TypeName = "LINE",
+            Geometry = [x, 0, 0, x + 10, 5, 0],
+            LayerHandle = layer,
+        };
+
+        var visible = Line(1, 10, 0);
+        var unknown = Line(2, 99, 20);
+        var control = CreateDocument(visible, unknown);
+        var drawing = new DwgDocument(control.Path, control.FileHeader,
+            [visible, unknown, Line(3, 11, 1000), Line(4, 12, -1000)],
+            layers:
+            [
+                new() { Handle = 10, Name = "Visible", IsLocked = true, IsPlottable = false, IsFrozenInNewViewports = true },
+                new() { Handle = 11, Name = "Off", IsOff = true },
+                new() { Handle = 12, Name = "Frozen", IsFrozen = true },
+            ]);
+
+        Assert.Equal(WriteToString(control), WriteToString(drawing));
+    }
+
     private static string WriteToString(DwgDocument document, DwgSvgOptions? options = null)
     {
         using var stream = new MemoryStream();
