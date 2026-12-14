@@ -612,6 +612,50 @@ public class BlocksAndSheetsTests
     }
 
     [Theory]
+    [InlineData(-1e-20, 0)]
+    [InlineData(1, double.NaN)]
+    public void PaperSpaceViewport_FallsBackForLegacyMasksWithInvalidPlanes(double normalZ, double elevation)
+    {
+        var fixture = DrawingWithViewport();
+        var blocks = new DwgBlockInfo[]
+        {
+            Assert.Single(fixture.Blocks, b => b.Handle == 0x1F),
+            new() { Handle = 0x20, Name = "*Paper_Space", LayoutHandle = 0x201, OwnedEntityHandles = [0x102, 0x103, 0x111] },
+        };
+        var entities = new DwgEntity[]
+        {
+            Assert.Single(fixture.Entities, e => e.Handle == 0x102),
+            new() { Handle = 0x103, OwnerHandle = 0x20, IsModelSpace = false, Kind = DwgEntityKind.Viewport, TypeName = "VIEWPORT", TypeCode = 0x22,
+                Viewport = new DwgViewportData
+                {
+                    Center = new(0, 0, 0), Width = 10, Height = 10, ViewHeight = 10, ViewDirection = new(0, 0, 1),
+                    StatusFlags = 0x10000, ClipBoundaryHandle = 0x111,
+                },
+            },
+            new() { Handle = 0x111, OwnerHandle = 0x20, IsModelSpace = false,
+                Kind = DwgEntityKind.Polyline, TypeName = "POLYLINE_2D", TypeCode = 0x0F,
+                Geometry = [1, elevation, 1, -2, 0, 4, -2, 0, 4, 2, 0, 1, 2, 0], PolylineExtrusion = new(0, 0, normalZ),
+            },
+            new() { Handle = 0x101, OwnerHandle = 0x1F, Kind = DwgEntityKind.Line,
+                TypeName = "LINE", TypeCode = 0x13, LayerName = "Positive X", Geometry = [2, -1, 0, 2, 1, 0] },
+            new() { Handle = 0x112, OwnerHandle = 0x1F, Kind = DwgEntityKind.Line,
+                TypeName = "LINE", TypeCode = 0x13, LayerName = "Negative X", Geometry = [-2, -1, 0, -2, 1, 0] },
+        };
+        var drawing = new DwgDocument("invalid-legacy-mask.dwg", TestHeader, entities, blocks: blocks, layouts: fixture.Layouts);
+        var result = DwgSceneReader.Read(drawing, new DwgSceneOptions
+        {
+            ModelKey = "invalid-legacy-mask", LengthUnit = "m", IncludePaperSpace = true,
+        });
+        var paper = Assert.Single(result.Sheets, s => !s.IsModelSpace);
+        var projected = result.Document.Elements.Where(e => paper.ElementIds.Contains(e.Id)
+            && e.TypeName == "VIEWPORT_CONTENT").Select(e => e.Category).Order(StringComparer.Ordinal).ToArray();
+        Assert.Single(result.Diagnostics, d => d.Code == "unsupported-viewport-clip");
+        Assert.Collection(projected,
+            layer => Assert.Equal("Negative X", layer),
+            layer => Assert.Equal("Positive X", layer));
+    }
+
+    [Theory]
     [InlineData(24, 12, true)]
     [InlineData(25, 12.5, true)]
     [InlineData(-25, -12.5, true)]

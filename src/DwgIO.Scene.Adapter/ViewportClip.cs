@@ -42,17 +42,16 @@ internal sealed class ViewportClip
 
         // The reader assembles legacy POLYLINE_2D into the same OCS triples as LWPOLYLINE.
         if (entity.TypeCode is not (0x4D or 0x0F) || entity.Geometry is not { Length: >= 8 } g || g[0] != 1
-            || (g.Length - 2) % 3 != 0)
+            || (g.Length - 2) % 3 != 0 || !double.IsFinite(g[1] * scale))
             return null;
 
         var normal = entity.PolylineExtrusion ?? new DwgPoint3D(0, 0, 1);
-        if (normal.X != 0 || normal.Y != 0 || !double.IsFinite(normal.Z) || normal.Z == 0)
+        if (normal.X != 0 || normal.Y != 0 || !OcsAxes.IsValidNormal(new Vector3d(normal.X, normal.Y, normal.Z)))
             return null;
 
         for (int i = 4; i < g.Length; i += 3)
             if (g[i] != 0)
-                return OcsAxes.IsValidNormal(new Vector3d(normal.X, normal.Y, normal.Z))
-                    ? CreateBulgedPolyline(viewport, entity, g, scale) : null;
+                return CreateBulgedPolyline(viewport, entity, g, scale);
 
         if (g.Length > 2 + 3 * (MaxBoundaryVertices + 1)) return null;
 
