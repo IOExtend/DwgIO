@@ -134,7 +134,7 @@ public static class DwgSceneReader
         private readonly List<(Vector3d Origin, Vector3d Direction, bool IsRay, RgbaColor? Color, string? Layer, ViewportLayer? Layers)> _constructionLines = [];
         private readonly List<(Vector3d Position, RgbaColor? Color, string? Layer, ViewportLayer? Layers)> _modelPoints = [];
         private readonly List<(SceneGeometry Geometry, RgbaColor? Color, string? Layer, ViewportLayer? Layers, Vector3d? SolidNormal)> _modelPlanarFills = [];
-        private readonly List<(DwgSceneAnnotation Annotation, ViewportLayer? Layers)> _modelAnnotations = [];
+        private readonly List<(DwgSceneAnnotation Annotation, Vector3d Baseline, ViewportLayer? Layers)> _modelAnnotations = [];
 
         private sealed record ViewportLayer(ulong Handle, ViewportLayer? Parent);
 
@@ -563,7 +563,7 @@ public static class DwgSceneReader
                 elementIds.Add(el.Id);
 
                 var ann = new DwgSceneAnnotation(plain, pos, textHeight, rot, width, att, col, el.Id, sheetKey);
-                AddAnnotation(ann, recordForViewports, layers);
+                AddAnnotation(ann, xDir, recordForViewports, layers);
 
                 return;
             }
@@ -606,12 +606,13 @@ public static class DwgSceneReader
                     _constructionLines.Add((start, direction, entity.Kind == DwgEntityKind.Ray, instanceColor, entity.LayerName, layers));
             }
 
+            var dimensionBaseline = Vector3d.Zero;
             var dimensionLabel = entity.Dimension is { } dimension
-                ? DimensionLabel(ownerDoc, entity, dimension, element.Id, sheetKey, transform, scale, instanceColor)
+                ? DimensionLabel(ownerDoc, entity, dimension, element.Id, sheetKey, transform, scale, instanceColor, out dimensionBaseline)
                 : null;
             if (dimensionLabel is not null)
             {
-                AddAnnotation(dimensionLabel, recordForViewports, layers);
+                AddAnnotation(dimensionLabel, dimensionBaseline, recordForViewports, layers);
             }
 
             (SceneTopology topology, Vector3d[] vertices, IReadOnlyList<int> indices)? built = entity.Kind switch
@@ -975,7 +976,7 @@ public static class DwgSceneReader
                 });
             }
 
-            foreach (var (ann, layers) in _modelAnnotations)
+            foreach (var (ann, baseline, layers) in _modelAnnotations)
             {
                 if (Hidden(layers)) continue;
                 var offset = ProjectOffset(ann.Position);
@@ -991,11 +992,22 @@ public static class DwgSceneReader
                     continue;
                 }
 
+                // Project the 3D baseline into the same paper axes used for linework.
+                // Scale out its magnitude before taking dot products: only the direction matters here.
+                double magnitude = Math.Max(Math.Abs(baseline.X), Math.Max(Math.Abs(baseline.Y), Math.Abs(baseline.Z)));
+                if (!(magnitude > 0) || !double.IsFinite(magnitude)) continue;
+                var direction = baseline / magnitude;
+                double px = Vector3d.Dot(direction, vx), py = Vector3d.Dot(direction, vy);
+                if (!(double.Hypot(px, py) > 1e-14)) continue; // No visible baseline when it points into the view.
+
+                double rotation = vz == Vector3d.UnitZ
+                    ? ann.RotationRadians - vp.TwistAngleRadians // Retain the existing top-view angles.
+                    : Math.Atan2(py, px);
                 Annotations.Add(ann with
                 {
                     Position = p,
                     Height = h,
-                    RotationRadians = ann.RotationRadians - vp.TwistAngleRadians,
+                    RotationRadians = rotation,
                     Width = ann.Width * vpScale,
                     ElementId = null,
                     SheetKey = sheetKey,
@@ -1003,12 +1015,12 @@ public static class DwgSceneReader
             }
         }
 
-        private void AddAnnotation(DwgSceneAnnotation annotation, bool recordForViewports, ViewportLayer? layers)
+        private void AddAnnotation(DwgSceneAnnotation annotation, Vector3d baseline, bool recordForViewports, ViewportLayer? layers)
         {
             Annotations.Add(annotation);
             if (recordForViewports)
             {
-                _modelAnnotations.Add((annotation, layers));
+                _modelAnnotations.Add((annotation, baseline, layers));
             }
         }
 
@@ -1165,8 +1177,9 @@ public static class DwgSceneReader
                 ? owner : null;
 
     private static DwgSceneAnnotation? DimensionLabel(DwgDocument doc, DwgEntity entity, DwgDimensionData dim,
-        long elementId, string? sheetKey, Affine3d transform, double scale, RgbaColor? color)
+        long elementId, string? sheetKey, Affine3d transform, double scale, RgbaColor? color, out Vector3d baseline)
     {
+        baseline = Vector3d.Zero;
         string text = entity.PlainText ?? dim.UserText;
         if (text.Length > 0 && string.IsNullOrWhiteSpace(text))
         {
@@ -1195,7 +1208,7 @@ public static class DwgSceneReader
         }
 
         textHeight *= scale * transform.UniformScaleXY;
-        var baseline = transform.ApplyVector(x);
+        baseline = transform.ApplyVector(x);
         double rotation = Math.Atan2(baseline.Y, baseline.X);
         return IsFinite(pos) && double.IsFinite(textHeight) && textHeight > 0 && double.IsFinite(rotation)
             ? new DwgSceneAnnotation(text, pos, textHeight, rotation, 0, 5, color, elementId, sheetKey)
