@@ -137,6 +137,42 @@ public class JsonExporterTests
     }
 
     [Fact]
+    public void Write_NonFiniteHeaderVariables_WritesNullAndRecordsDiagnostic()
+    {
+        // A header double is stored as raw bits, so a damaged or unusual drawing can hold NaN or infinity there.
+        var header = new DwgFileHeader
+        {
+            Version = DwgVersionInfo.FromMagic("AC1032"u8.ToArray()),
+            Codepage = 30, MaintenanceVersion = 0, PreviewOffset = 0,
+        };
+        var variables = new DwgHeaderVariables
+        {
+            LtScale = double.NaN,
+            TextSize = 2.5,
+            DimScale = double.PositiveInfinity,
+            ExtMin = new DwgPoint3D(1, double.NegativeInfinity, 3),
+            LimMax = new DwgPoint2D(double.NaN, 297),
+        };
+        var document = new DwgDocument("synthetic.dwg", header, [], headerVariables: variables);
+
+        var diagnostics = new List<string>();
+        using var stream = new MemoryStream();
+        DwgJsonExporter.Write(document, stream, new DwgJsonExportOptions { ReportDiagnostic = diagnostics.Add });
+
+        using var json = JsonDocument.Parse(stream.ToArray());
+        var written = json.RootElement.GetProperty("headerVariables");
+        Assert.Equal(JsonValueKind.Null, written.GetProperty("ltScale").ValueKind);
+        Assert.Equal(2.5, written.GetProperty("textSize").GetDouble());
+        Assert.Equal(JsonValueKind.Null, written.GetProperty("dimScale").ValueKind);
+        Assert.Equal(1, written.GetProperty("extMin").GetProperty("x").GetDouble());
+        Assert.Equal(JsonValueKind.Null, written.GetProperty("extMin").GetProperty("y").ValueKind);
+        Assert.Equal(3, written.GetProperty("extMin").GetProperty("z").GetDouble());
+        Assert.Equal(JsonValueKind.Null, written.GetProperty("limMax").GetProperty("x").ValueKind);
+        Assert.Equal(297, written.GetProperty("limMax").GetProperty("y").GetDouble());
+        Assert.Equal("headerVariables: 4 non-finite value(s) written as null", Assert.Single(diagnostics));
+    }
+
+    [Fact]
     public void Write_FiniteGeometry_RoundsWithoutDiagnostics()
     {
         var document = CreateDocument(CreateEntity([1.12345678, 2.0, 3.0, 4.0, 5.0, 6.0]));

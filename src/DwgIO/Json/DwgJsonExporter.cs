@@ -147,23 +147,31 @@ public static partial class DwgJsonExporter
             writer.WriteNumber("aUnits", headerVariables.AUnits);
             writer.WriteNumber("aUprec", headerVariables.AUprec);
             writer.WriteNumber("pdMode", headerVariables.PdMode);
-            writer.WriteNumber("pdSize", headerVariables.PdSize);
-            writer.WriteNumber("ltScale", headerVariables.LtScale);
-            writer.WriteNumber("textSize", headerVariables.TextSize);
-            writer.WriteNumber("ceLtScale", headerVariables.CeLtScale);
-            writer.WriteNumber("dimScale", headerVariables.DimScale);
+            // Header doubles are stored as raw bits, so NaN or infinity, which JSON cannot hold, is written as null.
+            int nonFiniteHeaderValues = 0;
+            nonFiniteHeaderValues += WriteNumberOrNull(writer, "pdSize", headerVariables.PdSize);
+            nonFiniteHeaderValues += WriteNumberOrNull(writer, "ltScale", headerVariables.LtScale);
+            nonFiniteHeaderValues += WriteNumberOrNull(writer, "textSize", headerVariables.TextSize);
+            nonFiniteHeaderValues += WriteNumberOrNull(writer, "ceLtScale", headerVariables.CeLtScale);
+            nonFiniteHeaderValues += WriteNumberOrNull(writer, "dimScale", headerVariables.DimScale);
             writer.WriteNumber("ceColorIndex", headerVariables.CeColorIndex);
             writer.WriteNumber("ceLWeight", headerVariables.CeLWeight);
-            WritePoint3D(writer, "insBase", headerVariables.InsBase);
-            WritePoint3D(writer, "extMin", headerVariables.ExtMin);
-            WritePoint3D(writer, "extMax", headerVariables.ExtMax);
-            WritePoint2D(writer, "limMin", headerVariables.LimMin);
-            WritePoint2D(writer, "limMax", headerVariables.LimMax);
-            WritePoint3D(writer, "pInsBase", headerVariables.PInsBase);
-            WritePoint3D(writer, "pExtMin", headerVariables.PExtMin);
-            WritePoint3D(writer, "pExtMax", headerVariables.PExtMax);
-            WritePoint2D(writer, "pLimMin", headerVariables.PLimMin);
-            WritePoint2D(writer, "pLimMax", headerVariables.PLimMax);
+            nonFiniteHeaderValues += WritePoint3D(writer, "insBase", headerVariables.InsBase);
+            nonFiniteHeaderValues += WritePoint3D(writer, "extMin", headerVariables.ExtMin);
+            nonFiniteHeaderValues += WritePoint3D(writer, "extMax", headerVariables.ExtMax);
+            nonFiniteHeaderValues += WritePoint2D(writer, "limMin", headerVariables.LimMin);
+            nonFiniteHeaderValues += WritePoint2D(writer, "limMax", headerVariables.LimMax);
+            nonFiniteHeaderValues += WritePoint3D(writer, "pInsBase", headerVariables.PInsBase);
+            nonFiniteHeaderValues += WritePoint3D(writer, "pExtMin", headerVariables.PExtMin);
+            nonFiniteHeaderValues += WritePoint3D(writer, "pExtMax", headerVariables.PExtMax);
+            nonFiniteHeaderValues += WritePoint2D(writer, "pLimMin", headerVariables.PLimMin);
+            nonFiniteHeaderValues += WritePoint2D(writer, "pLimMax", headerVariables.PLimMax);
+            if (nonFiniteHeaderValues > 0)
+            {
+                options.ReportDiagnostic?.Invoke(
+                    $"headerVariables: {nonFiniteHeaderValues} non-finite value(s) written as null");
+            }
+
             writer.WriteString("createdUtc", headerVariables.CreatedUtc?.ToString("O"));
             writer.WriteString("modifiedUtc", headerVariables.ModifiedUtc?.ToString("O"));
             writer.WriteNumber("handseed", headerVariables.Handseed);
@@ -551,20 +559,35 @@ public static partial class DwgJsonExporter
         }
     }
 
-    private static void WritePoint2D(Utf8JsonWriter writer, string propertyName, DwgPoint2D point)
+    // Writes the point; a non-finite component is written as null. Returns the number of such components.
+    private static int WritePoint2D(Utf8JsonWriter writer, string propertyName, DwgPoint2D point)
     {
         writer.WriteStartObject(propertyName);
-        writer.WriteNumber("x", point.X);
-        writer.WriteNumber("y", point.Y);
+        int nonFinite = WriteNumberOrNull(writer, "x", point.X) + WriteNumberOrNull(writer, "y", point.Y);
         writer.WriteEndObject();
+        return nonFinite;
     }
 
-    private static void WritePoint3D(Utf8JsonWriter writer, string propertyName, DwgPoint3D point)
+    // Writes the point; a non-finite component is written as null. Returns the number of such components.
+    private static int WritePoint3D(Utf8JsonWriter writer, string propertyName, DwgPoint3D point)
     {
         writer.WriteStartObject(propertyName);
-        writer.WriteNumber("x", point.X);
-        writer.WriteNumber("y", point.Y);
-        writer.WriteNumber("z", point.Z);
+        int nonFinite = WriteNumberOrNull(writer, "x", point.X) + WriteNumberOrNull(writer, "y", point.Y)
+            + WriteNumberOrNull(writer, "z", point.Z);
         writer.WriteEndObject();
+        return nonFinite;
+    }
+
+    // Writes a finite value unchanged and anything else as null; returns 1 when the value was not finite.
+    private static int WriteNumberOrNull(Utf8JsonWriter writer, string propertyName, double value)
+    {
+        if (double.IsFinite(value))
+        {
+            writer.WriteNumber(propertyName, value);
+            return 0;
+        }
+
+        writer.WriteNull(propertyName);
+        return 1;
     }
 }
