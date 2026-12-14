@@ -303,6 +303,7 @@ public static class DwgSvgExporter
     {
         double scale = options.Scale;
         var shapes = new List<SvgShape>();
+        var hiddenLayers = document.Layers.Where(layer => !layer.IsVisible).Select(layer => layer.Handle).ToHashSet();
         var inserts = new Dictionary<ulong, DwgEntity>();
         foreach (var entity in document.Entities)
         {
@@ -317,7 +318,8 @@ public static class DwgSvgExporter
             var insert = entity.Kind == DwgEntityKind.Attrib && entity.OwnerHandle is ulong owner
                 ? inserts.GetValueOrDefault(owner)
                 : null;
-            if (!(insert?.IsModelSpace ?? entity.IsModelSpace))
+            if (!(insert?.IsModelSpace ?? entity.IsModelSpace)
+                || (entity.LayerHandle is ulong layer && hiddenLayers.Contains(layer)))
             {
                 continue;
             }
