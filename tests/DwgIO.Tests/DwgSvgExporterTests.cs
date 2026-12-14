@@ -49,6 +49,15 @@ public class DwgSvgExporterTests
         Entity(0x2A, DwgEntityKind.Line, "LINE", [10.0, 20.0, 0.0, 30.0, 20.0, 0.0], colorIndex: 1)));
 
     [Fact]
+    public void Write_DrawsLineWithFlippedYAndAciColour()
+    {
+        string svg = SingleLineSvg();
+
+        // The Y flip puts the line at y = -20, and ACI 1 is pure red.
+        Assert.Contains("<line x1=\"10\" y1=\"-20\" x2=\"30\" y2=\"-20\" stroke=\"#FF0000\" />", svg, StringComparison.Ordinal);
+    }
+
+    [Fact]
     public void Write_ClipsConstructionGeometryWithoutChangingFiniteBounds()
     {
         var line = Entity(1, DwgEntityKind.Line, "LINE", [0, 0, 0, 30, 20, 0]);
@@ -80,15 +89,6 @@ public class DwgSvgExporterTests
         Assert.Equal("92 -28 16 16", (string?)root.Attribute("viewBox"));
         Assert.Equal("100", (string?)segment.Attribute("x1"));
         Assert.Equal("108", (string?)segment.Attribute("x2"));
-    }
-
-    [Fact]
-    public void Write_DrawsLineWithFlippedYAndAciColour()
-    {
-        string svg = SingleLineSvg();
-
-        // The Y flip puts the line at y = -20, and ACI 1 is pure red.
-        Assert.Contains("<line x1=\"10\" y1=\"-20\" x2=\"30\" y2=\"-20\" stroke=\"#FF0000\" />", svg, StringComparison.Ordinal);
     }
 
     [Fact]
