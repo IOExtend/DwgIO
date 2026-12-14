@@ -1011,10 +1011,12 @@ public class BlocksAndSheetsTests
     }
 
     [Theory]
-    [InlineData(1, 0)]
-    [InlineData(1e308, 0)]
-    [InlineData(1e308, Math.PI / 4)]
-    public void PaperSpaceViewport_MTextDirectionMagnitudeDoesNotAffectBlockProjection(double magnitude, double blockRotation)
+    [InlineData(1, 0, 1)]
+    [InlineData(1e308, 0, 1)]
+    [InlineData(1e308, Math.PI / 4, 1)]
+    [InlineData(double.Epsilon, 0, 0.25)]
+    public void PaperSpaceViewport_MTextDirectionMagnitudeDoesNotAffectBlockProjection(
+        double magnitude, double blockRotation, double blockZScale)
     {
         var fixture = DrawingWithViewport(viewDirection: new(0, -1, 0));
         const ulong blockHandle = 0x50;
@@ -1030,7 +1032,7 @@ public class BlocksAndSheetsTests
                 Geometry = [0, 0, 0, 1, 1, 1] },
             new() { Handle = 0x123, OwnerHandle = 0x1F, BlockHeaderHandle = blockHandle, Kind = DwgEntityKind.Insert,
                 TypeName = "INSERT", TypeCode = 0x07,
-                Geometry = [0, 0, 0, 4, 4, 1, blockRotation, 0, 0, 1, 1, 1, 0, 0] },
+                Geometry = [0, 0, 0, 4, 4, blockZScale, blockRotation, 0, 0, 1, 1, 1, 0, 0] },
         ];
         DwgBlockInfo[] blocks = [.. fixture.Blocks,
             new DwgBlockInfo { Handle = blockHandle, Name = "Notes", OwnedEntityHandles = [0x121, 0x122] }];
