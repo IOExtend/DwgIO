@@ -134,6 +134,10 @@ public sealed class DwgEntity
     /// <summary>TEXT/ATTRIB/ATTDEF extrusion normal. Null indicates default (0, 0, 1); stored anchor remains in OCS.</summary>
     public DwgPoint3D? TextExtrusion { get; init; }
 
+    /// <summary>Stored MTEXT baseline direction in drawing coordinates when it has a nonzero Z component.
+    /// The MTEXT anchor is already in drawing coordinates, not OCS.</summary>
+    public DwgPoint3D? MTextXAxis { get; init; }
+
     /// <summary>Whether the entity belongs directly to model space.</summary>
     public bool IsModelSpace { get; init; } = true;
 

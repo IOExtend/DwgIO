@@ -183,8 +183,10 @@ public class TextEntitiesTests
         Assert.Equal(0, values[1] * x + values[3] * y + values[5], 6);
     }
 
-    [Fact]
-    public void DecodeMText_R2018_StripsFormattingAndExportsJsonSvgAndHtml()
+    [Theory]
+    [InlineData(0)]
+    [InlineData(0.5)]
+    public void DecodeMText_R2018_StripsFormattingAndExportsJsonSvgAndHtml(double xAxisZ)
     {
         const string formatted = @"{\fArial|b0|i0;Room 101\P\C1;Area 42\~m\S1^2;}";
         byte[] stream = BuildSyntheticMTextStream(
@@ -197,7 +199,7 @@ public class TextEntitiesTests
             rectWidth: 30.0,
             textHeight: 2.0,
             attachment: 5,
-            textValue: formatted);
+            textValue: formatted, xAxisZ: xAxisZ);
 
         var info = new DwgObjectInfo
         {
@@ -243,6 +245,17 @@ public class TextEntitiesTests
         var entJson = jsonDoc.RootElement.GetProperty("entities")[0];
         Assert.Equal(formatted, entJson.GetProperty("text").GetString());
         Assert.Equal("Room 101\nArea 42 m1/2", entJson.GetProperty("plainText").GetString());
+
+        if (xAxisZ == 0)
+        {
+            Assert.Null(mtext.MTextXAxis);
+            Assert.False(entJson.TryGetProperty("mtextXAxis", out _));
+        }
+        else
+        {
+            Assert.Equal(new DwgPoint3D(0, 1, xAxisZ), mtext.MTextXAxis);
+            Assert.Equal(xAxisZ, entJson.GetProperty("mtextXAxis").GetProperty("z").GetDouble());
+        }
 
         using var svgStream = new MemoryStream();
         DwgSvgExporter.Write(doc, svgStream);
@@ -347,7 +360,8 @@ public class TextEntitiesTests
         double rectWidth,
         double textHeight,
         ushort attachment,
-        string textValue)
+        string textValue,
+        double xAxisZ = 0)
     {
         var data = new RecordBitWriter();
         WriteCommonEntityHeader(data, 2018, 0x2C, handle, isModelSpace: true);
@@ -360,7 +374,7 @@ public class TextEntitiesTests
         WritePackedDouble(data, 1);
         WritePackedDouble(data, xAxisX);
         WritePackedDouble(data, xAxisY);
-        WritePackedDouble(data, 0);
+        WritePackedDouble(data, xAxisZ);
         WritePackedDouble(data, rectWidth);
         WritePackedDouble(data, 0); // RectHeight (R2007+)
         WritePackedDouble(data, textHeight);
