@@ -827,9 +827,10 @@ public class BlocksAndSheetsTests
     }
 
     [Theory]
-    [InlineData(1, true)]
-    [InlineData(3, false)]
-    public void PaperSpaceViewport_KeepsSheetWithOnlyProjectedAnnotations(double x, bool visible)
+    [InlineData(1, true, false)]
+    [InlineData(1, true, true)]
+    [InlineData(3, false, false)]
+    public void PaperSpaceViewport_KeepsSheetWithOnlyProjectedAnnotations(double x, bool visible, bool hasRegion)
     {
         var fixture = DrawingWithViewport();
         var label = new DwgEntity
@@ -838,6 +839,15 @@ public class BlocksAndSheetsTests
             TypeName = "TEXT", TypeCode = 0x01, Text = "Sheet note", Geometry = [x, 0, 0, 0.5, 0],
         };
         DwgEntity[] entities = [.. fixture.Entities.Where(e => e.Handle != 0x101), label];
+        if (hasRegion)
+        {
+            entities = [.. entities, new DwgEntity
+            {
+                Handle = 0x121, OwnerHandle = 0x20, IsModelSpace = false,
+                Kind = DwgEntityKind.Unknown, TypeName = "REGION", TypeCode = 0x25,
+            }];
+        }
+
         var drawing = new DwgDocument("annotation-sheet.dwg", TestHeader, entities, blocks: fixture.Blocks, layouts: fixture.Layouts);
         var result = DwgSceneReader.Read(drawing, new DwgSceneOptions
         {
@@ -854,7 +864,17 @@ public class BlocksAndSheetsTests
 
         var paper = Assert.Single(result.Sheets, sheet => !sheet.IsModelSpace);
         Assert.Equal(paper.Key, result.InitialSheetKey);
-        Assert.Empty(paper.ElementIds);
+        Assert.Empty(result.Document.Instances);
+        if (hasRegion)
+        {
+            var region = Assert.Single(result.Document.Elements, e => e.TypeName == "REGION");
+            Assert.Equal(region.Id, Assert.Single(paper.ElementIds));
+        }
+        else
+        {
+            Assert.Empty(paper.ElementIds);
+        }
+
         var bounds = Assert.IsType<BoundingBox3d>(paper.PaperBounds);
         Assert.Equal(new Vector3d(8, 4, 0), bounds.Min);
         Assert.Equal(new Vector3d(12, 6, 0), bounds.Max);

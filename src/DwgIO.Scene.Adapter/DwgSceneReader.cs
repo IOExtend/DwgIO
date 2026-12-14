@@ -284,9 +284,10 @@ public static class DwgSceneReader
                     bool hasProjectedAnnotations = Annotations.Count > annotationsBeforeViewports;
                     if (hasElements || hasProjectedAnnotations || hasSupportedClip || layout.Viewports.Any(vp => vp.FrozenLayerHandles.Count > 0))
                     {
-                        var bounds = hasElements
-                            ? ComputeElementBounds(sheetElementIds)
-                            : ComputeViewportBounds(layout.Viewports);
+                        var bounds = hasElements ? ComputeElementBounds(sheetElementIds) : null;
+                        // A sheet element can exist without contributing any geometry to its bounds.
+                        if (bounds is null && (!hasElements || hasProjectedAnnotations))
+                            bounds = ComputeViewportBounds(layout.Viewports);
                         paperSheets.Add(new DwgSceneSheet(sheetKey, sheetName, IsModelSpace: false, bounds, sheetElementIds));
                     }
                 }
