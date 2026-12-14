@@ -1173,7 +1173,22 @@ public static class DwgSvgExporter
                 return path.Translation;
         }
 
+        // Lines are serialized as individual endpoints, so a short run can lose
+        // one or both components before the renderer applies the viewport offset.
+        foreach (var line in shapes.OfType<SvgLine>())
+        {
+            if (LosesLineAxis(line.X1, line.X2, width) || LosesLineAxis(line.Y1, line.Y2, height))
+                return (line.X1, line.Y1);
+        }
+
         return default;
+    }
+
+    private static bool LosesLineAxis(double from, double to, double span)
+    {
+        double delta = Math.Abs(to - from);
+        // Do not move a wide drawing for a detail too small to resolve in that viewport.
+        return delta >= 1e-6 && (float)from == (float)to && (float)span != (float)(span + delta);
     }
 
     private static bool HasCollapsedWorldBounds(SvgPath path)
