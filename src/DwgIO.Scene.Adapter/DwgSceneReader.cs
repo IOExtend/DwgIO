@@ -552,6 +552,12 @@ public static class DwgSceneReader
                 }
 
                 var xDir = textTransform.ApplyVector(new Vector3d(Math.Cos(tg[4]), Math.Sin(tg[4]), 0));
+                var spatialMTextAxis = entity.Kind == DwgEntityKind.MText ? entity.MTextXAxis : null;
+                if (spatialMTextAxis is { } axis)
+                {
+                    xDir = transform.ApplyVector(new Vector3d(axis.X, axis.Y, axis.Z));
+                }
+
                 double rot = Math.Atan2(xDir.Y, xDir.X);
                 double width = entity.Kind == DwgEntityKind.MText && tg.Length >= 6 ? tg[5] * scale * transform.UniformScaleXY : 0;
                 int att = MapAttachment(entity, tg);
@@ -563,7 +569,9 @@ public static class DwgSceneReader
                 elementIds.Add(el.Id);
 
                 var ann = new DwgSceneAnnotation(plain, pos, textHeight, rot, width, att, col, el.Id, sheetKey);
-                var baseline = recordForViewports ? ViewportTextBaseline(textTransform, tg[4], xDir) : xDir;
+                var baseline = recordForViewports && spatialMTextAxis is null
+                    ? ViewportTextBaseline(textTransform, tg[4], xDir)
+                    : xDir;
                 AddAnnotation(ann, baseline, recordForViewports, layers);
 
                 return;
