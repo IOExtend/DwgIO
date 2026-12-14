@@ -49,22 +49,6 @@ public class DwgSvgExporterTests
         Entity(0x2A, DwgEntityKind.Line, "LINE", [10.0, 20.0, 0.0, 30.0, 20.0, 0.0], colorIndex: 1)));
 
     [Theory]
-    [InlineData(0, 2, 1)]
-    [InlineData(1e8, 2, 1)]
-    [InlineData(1e18, 512, 256)]
-    [InlineData(-1e18, 512, 256)]
-    public void Write_PreservesShortLineSlopeAtDistantCoordinates(double offset, double dx, double dy)
-    {
-        var line = Entity(1, DwgEntityKind.Line, "LINE", [offset, offset, 0, offset + dx, offset + dy, 0]);
-        var root = System.Xml.Linq.XDocument.Parse(WriteToString(CreateDocument(line))).Root!;
-        var segment = Assert.Single(root.Descendants(root.Name.Namespace + "line"));
-        Assert.Equal(dx, (double)ScreenCoordinate("x2") - ScreenCoordinate("x1"));
-        Assert.Equal(-dy, (double)ScreenCoordinate("y2") - ScreenCoordinate("y1"));
-
-        float ScreenCoordinate(string name) => (float)(double)segment.Attribute(name)!;
-    }
-
-    [Theory]
     [InlineData(false, 1)]
     [InlineData(true, 1)]
     [InlineData(false, 1.1)]
@@ -877,6 +861,22 @@ public class DwgSvgExporterTests
         {
             Directory.Delete(directory, recursive: true);
         }
+    }
+
+    [Theory]
+    [InlineData(0, 2, 1)]
+    [InlineData(1e8, 2, 1)]
+    [InlineData(1e18, 512, 256)]
+    [InlineData(-1e18, 512, 256)]
+    public void Write_PreservesShortLineSlopeAtDistantCoordinates(double offset, double dx, double dy)
+    {
+        var line = Entity(1, DwgEntityKind.Line, "LINE", [offset, offset, 0, offset + dx, offset + dy, 0]);
+        var root = System.Xml.Linq.XDocument.Parse(WriteToString(CreateDocument(line))).Root!;
+        var segment = Assert.Single(root.Descendants(root.Name.Namespace + "line"));
+        Assert.Equal(dx, (double)ScreenCoordinate("x2") - ScreenCoordinate("x1"));
+        Assert.Equal(-dy, (double)ScreenCoordinate("y2") - ScreenCoordinate("y1"));
+
+        float ScreenCoordinate(string name) => (float)(double)segment.Attribute(name)!;
     }
 
     private static DwgDocument SingleLineSvgDocument() => CreateDocument(
