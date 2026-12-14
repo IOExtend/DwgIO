@@ -798,13 +798,54 @@ internal static class Program
 
     private static bool PathsReferToSameFile(string a, string b)
     {
-        StringComparison comparison = OperatingSystem.IsWindows() || OperatingSystem.IsMacOS()
-            ? StringComparison.OrdinalIgnoreCase
-            : StringComparison.Ordinal;
         string fullA = Path.GetFullPath(a);
         string fullB = Path.GetFullPath(b);
-        return string.Equals(fullA, fullB, comparison)
-            || string.Equals(ResolvePath(fullA), ResolvePath(fullB), comparison);
+        return PathsMatch(fullA, fullB) || PathsMatch(ResolvePath(fullA), ResolvePath(fullB));
+    }
+
+    private static bool PathsMatch(string a, string b)
+    {
+        if (a == b) return true;
+        if (!string.Equals(a, b, StringComparison.OrdinalIgnoreCase)) return false;
+
+        try
+        {
+            // Case sensitivity belongs to the directory. If either spelling does
+            // not exist, the two spellings cannot address the same existing entry.
+            _ = File.GetAttributes(a);
+            _ = File.GetAttributes(b);
+
+            while (a != b && Path.GetDirectoryName(a) is { } parentA && Path.GetDirectoryName(b) is { } parentB)
+            {
+                string nameA = Path.GetFileName(a);
+                string nameB = Path.GetFileName(b);
+                if (nameA != nameB)
+                {
+                    bool foundA = false, foundB = false;
+                    foreach (string entry in Directory.EnumerateFileSystemEntries(parentA))
+                    {
+                        string name = Path.GetFileName(entry);
+                        foundA |= name == nameA;
+                        foundB |= name == nameB;
+                        if (foundA && foundB) return false;
+                    }
+                }
+
+                a = parentA;
+                b = parentB;
+            }
+
+            return true;
+        }
+        catch (Exception ex) when (ex is FileNotFoundException or DirectoryNotFoundException)
+        {
+            return false;
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            // Retain the existing comparison for paths whose entries cannot be inspected.
+            return OperatingSystem.IsWindows() || OperatingSystem.IsMacOS();
+        }
     }
 
     private static string ResolvePath(string full)
