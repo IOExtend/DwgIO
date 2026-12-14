@@ -40,7 +40,7 @@ internal sealed class ViewportClip
                 : null;
         }
 
-        if (entity.TypeCode != 0x4D || entity.Geometry is not { Length: >= 8 and <= 2 + 3 * (MaxBoundaryVertices + 1) } g || g[0] != 1
+        if (entity.TypeCode != 0x4D || entity.Geometry is not { Length: >= 8 } g || g[0] != 1
             || (g.Length - 2) % 3 != 0)
             return null;
 
@@ -52,6 +52,8 @@ internal sealed class ViewportClip
             if (g[i] != 0)
                 return OcsAxes.IsValidNormal(new Vector3d(normal.X, normal.Y, normal.Z))
                     ? CreateBulgedPolyline(viewport, entity, g, scale) : null;
+
+        if (g.Length > 2 + 3 * (MaxBoundaryVertices + 1)) return null;
 
         var points = new List<DwgPoint2D>();
         for (int i = 2; i < g.Length; i += 3)
@@ -81,6 +83,8 @@ internal sealed class ViewportClip
             var p = new DwgPoint2D(vertex.X - paperX, vertex.Y - paperY);
             if (!double.IsFinite(p.X) || !double.IsFinite(p.Y) || !double.IsFinite(vertex.Z)) return null;
             if (points.Count == 0 || points[^1] != p) points.Add(p);
+            // Allow the final sample to close the outline without using another vertex.
+            if (points.Count > MaxBoundaryVertices + 1) return null;
         }
         if (points.Count > 1 && points[0] == points[^1]) points.RemoveAt(points.Count - 1);
         return points.Count is >= 3 and <= MaxBoundaryVertices

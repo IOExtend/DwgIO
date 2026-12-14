@@ -838,8 +838,10 @@ public class BlocksAndSheetsTests
         });
     }
 
-    [Fact]
-    public void PaperSpaceViewport_ClipsBulgesOnClosingSegmentsInEitherOcsDirection()
+    [Theory]
+    [InlineData(1)]
+    [InlineData(129)]
+    public void PaperSpaceViewport_ClipsBulgesOnClosingSegmentsInEitherOcsDirection(int startVertexCopies)
     {
         var doc = DwgDocument.Open(TestFiles.PublicDrawing("bulged-viewport-ac1032.dwg"));
         var viewports = doc.Entities.Where(e => e.Viewport?.ViewHeight == 10)
@@ -852,6 +854,25 @@ public class BlocksAndSheetsTests
             Assert.Equal(0x4D, border.TypeCode);
             Assert.Equal(new double[] { 1, 0, (i == 0 ? 5 : -20), 0, 0, (i == 0 ? 5 : -20), 10, 1 }, border.Geometry);
             Assert.Equal(i == 0 ? 1 : -1, border.PolylineExtrusion?.Z ?? 1);
+        }
+
+        if (startVertexCopies > 1)
+        {
+            // Repeated start vertices leave the rendered semicircle unchanged.
+            var border = Assert.Single(doc.Entities, e => e.Handle == viewports[0].ClipBoundaryHandle);
+            var g = border.Geometry!;
+            var start = g[2..5];
+            var repeated = new DwgEntity
+            {
+                Handle = border.Handle, OwnerHandle = border.OwnerHandle, IsModelSpace = false,
+                LayerName = border.LayerName, LayerHandle = border.LayerHandle, ColorIndex = border.ColorIndex,
+                TypeCode = border.TypeCode, TypeName = border.TypeName, Kind = border.Kind,
+                PolylineExtrusion = border.PolylineExtrusion,
+                Geometry = [.. g[..2], .. Enumerable.Range(0, startVertexCopies).SelectMany(_ => start), .. g[5..]],
+            };
+            doc = new DwgDocument("repeated-vertex-mask.dwg", doc.FileHeader,
+                doc.Entities.Select(e => e.Handle == repeated.Handle ? repeated : e).ToArray(),
+                layers: doc.Layers, blocks: doc.Blocks, layouts: doc.Layouts);
         }
 
         var result = DwgSceneReader.Read(doc, new DwgSceneOptions
