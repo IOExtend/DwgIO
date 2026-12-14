@@ -801,20 +801,48 @@ internal static class Program
         StringComparison comparison = OperatingSystem.IsWindows() || OperatingSystem.IsMacOS()
             ? StringComparison.OrdinalIgnoreCase
             : StringComparison.Ordinal;
-        string fullA = ResolvePath(a);
-        string fullB = ResolvePath(b);
-        return string.Equals(fullA, fullB, comparison);
+        string fullA = Path.GetFullPath(a);
+        string fullB = Path.GetFullPath(b);
+        return string.Equals(fullA, fullB, comparison)
+            || string.Equals(ResolvePath(fullA), ResolvePath(fullB), comparison);
     }
 
-    private static string ResolvePath(string path)
+    private static string ResolvePath(string full)
     {
-        string full = Path.GetFullPath(path);
         try
         {
-            var info = new FileInfo(full);
-            if (info.LinkTarget is not null && info.ResolveLinkTarget(returnFinalTarget: true) is { } target)
+            string candidate = full;
+            // Resolve each ancestor as well as the leaf: replacing a file through a
+            // linked directory replaces the same directory entry as its real path.
+            for (int linkCount = 0; linkCount < 64; linkCount++)
             {
-                return target.FullName;
+                string prefix = Path.GetPathRoot(candidate)!;
+                var names = candidate[prefix.Length..].Split(Path.DirectorySeparatorChar, StringSplitOptions.RemoveEmptyEntries);
+                bool followedLink = false;
+                for (int i = 0; i < names.Length; i++)
+                {
+                    prefix = Path.Join(prefix, names[i]);
+                    FileSystemInfo info = i == names.Length - 1 ? new FileInfo(prefix) : new DirectoryInfo(prefix);
+                    if (info.LinkTarget is null || info.ResolveLinkTarget(returnFinalTarget: false) is not { } target)
+                    {
+                        continue;
+                    }
+
+                    // Restart from the target's root; it may itself contain linked directories.
+                    candidate = target.FullName;
+                    for (int j = i + 1; j < names.Length; j++)
+                    {
+                        candidate = Path.Join(candidate, names[j]);
+                    }
+
+                    followedLink = true;
+                    break;
+                }
+
+                if (!followedLink)
+                {
+                    return candidate;
+                }
             }
         }
         catch (IOException)
