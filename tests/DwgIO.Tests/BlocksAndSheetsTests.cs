@@ -983,6 +983,34 @@ public class BlocksAndSheetsTests
     }
 
     [Fact]
+    public void PaperSpaceViewport_MTextProjectsItsStoredBaselineWithoutMovingItsAnchor()
+    {
+        var fixture = DrawingWithViewport(viewDirection: new(0, -1, 0));
+        var entities = fixture.Entities.Concat(new DwgEntity[]
+        {
+            new()
+            {
+                Handle = 0x121, OwnerHandle = 0x1F, Kind = DwgEntityKind.MText,
+                TypeName = "MTEXT", TypeCode = 0x2C, Text = "Tilted",
+                Geometry = [1, 0.75, -0.5, 1, 0, 0, 1], MTextXAxis = new(0.6, 0, 0.8),
+            },
+        }).ToArray();
+        var drawing = new DwgDocument("mtext-orientation.dwg", TestHeader, entities,
+            blocks: fixture.Blocks, layouts: fixture.Layouts);
+        var result = DwgSceneReader.Read(drawing, new DwgSceneOptions
+        {
+            ModelKey = "mtext-orientation", LengthUnit = "m", IncludePaperSpace = true,
+        });
+        var sheet = Assert.Single(result.Sheets, s => !s.IsModelSpace);
+        var projected = Assert.Single(result.Annotations, a => a.SheetKey == sheet.Key && a.Text == "Tilted");
+        Assert.Equal(new Vector3d(11, 4.5, 0), projected.Position);
+        Assert.Equal(Math.Atan2(4, 3), projected.RotationRadians, 12);
+        var model = Assert.Single(result.Annotations, a => a.SheetKey != sheet.Key && a.Text == "Tilted");
+        Assert.Equal(new Vector3d(1, 0.75, -0.5), model.Position);
+        Assert.Equal(0d, model.RotationRadians);
+    }
+
+    [Fact]
     public void PaperSpaceViewport_DimensionLabelUsesItsProjectedOcsXAxis()
     {
         var fixture = DrawingWithViewport(viewDirection: new(1, 1, 1));
