@@ -133,7 +133,7 @@ public static class DwgSceneReader
         private readonly List<(Vector3d A, Vector3d B, RgbaColor? Color, string? Layer, ViewportLayer? Layers)> _modelSegments = [];
         private readonly List<(Vector3d Origin, Vector3d Direction, bool IsRay, RgbaColor? Color, string? Layer, ViewportLayer? Layers)> _constructionLines = [];
         private readonly List<(Vector3d Position, RgbaColor? Color, string? Layer, ViewportLayer? Layers)> _modelPoints = [];
-        private readonly List<(SceneGeometry Geometry, RgbaColor? Color, string? Layer, ViewportLayer? Layers, Vector3d? SolidNormal)> _modelPlanarFills = [];
+        private readonly List<(SceneGeometry Geometry, RgbaColor? Color, string? Layer, ViewportLayer? Layers, Vector3d PlaneNormal)> _modelPlanarFills = [];
         private readonly List<(DwgSceneAnnotation Annotation, Vector3d Baseline, ViewportLayer? Layers)> _modelAnnotations = [];
 
         private sealed record ViewportLayer(ulong Handle, ViewportLayer? Parent);
@@ -760,7 +760,11 @@ public static class DwgSceneReader
                     });
                     if (recordForViewports)
                     {
-                        _modelPlanarFills.Add((fillGeom, instanceColor, entity.LayerName, layers, null));
+                        var hatchNormal = new Vector3d(solidHatch.Extrusion.X, solidHatch.Extrusion.Y, solidHatch.Extrusion.Z);
+                        // Match the OCS fallback without normalizing away exact perpendicular directions.
+                        if (!OcsAxes.IsValidNormal(hatchNormal)) hatchNormal = Vector3d.UnitZ;
+                        var planeNormal = transform.ApplyAreaNormal(hatchNormal);
+                        _modelPlanarFills.Add((fillGeom, instanceColor, entity.LayerName, layers, planeNormal));
                     }
                 }
             }
@@ -929,9 +933,9 @@ public static class DwgSceneReader
             var fillOrigin = centerPaper - Vector3d.UnitZ * HatchFillOffset;
             bool keepFillLocal = clip?.KeepFillLocal == true;
             var clippedFill = clip is not null ? new List<Vector3d>() : null;
-            foreach (var (fill, color, layer, layers, solidNormal) in _modelPlanarFills)
+            foreach (var (fill, color, layer, layers, planeNormal) in _modelPlanarFills)
             {
-                if (Hidden(layers) || (solidNormal is { } normal && IsEdgeOn(normal, viewNormal))) continue;
+                if (Hidden(layers) || IsEdgeOn(planeNormal, viewNormal)) continue;
                 List<Vector3d>? list = null;
                 for (int i = 0; i < fill.Indices.Count; i += 3)
                 {
