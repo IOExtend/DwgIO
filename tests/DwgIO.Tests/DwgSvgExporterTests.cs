@@ -657,6 +657,29 @@ public class DwgSvgExporterTests
         Assert.Contains("entity 2A", diagnostic, StringComparison.Ordinal);
     }
 
+    [Theory]
+    [InlineData(DwgEntityKind.Polyline3d, "POLYLINE_3D")]
+    [InlineData(DwgEntityKind.Spline, "SPLINE")]
+    [InlineData(DwgEntityKind.Leader, "LEADER")]
+    [InlineData(DwgEntityKind.Solid, "SOLID")]
+    [InlineData(DwgEntityKind.Face3d, "3DFACE")]
+    public void Write_SkipsScaledPathOverflowWithoutLosingFiniteLine(DwgEntityKind kind, string typeName)
+    {
+        double[] geometry = kind is DwgEntityKind.Solid or DwgEntityKind.Face3d
+            ? [1e307, 0, 0, 1e307, 1, 0, 1e307, 1, 1, 1e307, 0, 1]
+            : [0, 2, 3, 0, 1e307, 0, 0];
+        var warnings = new List<string>();
+        var document = CreateDocument(
+            Entity(0x2A, kind, typeName, geometry),
+            Entity(0x2B, DwgEntityKind.Line, "LINE", [0, 0, 0, 2, 1, 0]));
+
+        string svg = WriteToString(document, new DwgSvgOptions { Scale = 20, ReportDiagnostic = warnings.Add });
+        var root = System.Xml.Linq.XDocument.Parse(svg);
+        Assert.Single(root.Descendants(XName("line")));
+        Assert.Empty(root.Descendants(XName("path")));
+        Assert.Contains($"entity 2A ({typeName}) skipped", Assert.Single(warnings), StringComparison.Ordinal);
+    }
+
     [Fact]
     public void Write_Color7AndByLayerRenderBlackOnLightBackground()
     {
