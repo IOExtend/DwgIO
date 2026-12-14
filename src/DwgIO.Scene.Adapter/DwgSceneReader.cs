@@ -801,11 +801,13 @@ public static class DwgSceneReader
             double vcX = vp.ViewCenter.X * paperScale;
             double vcY = vp.ViewCenter.Y * paperScale;
 
-            Vector3d ProjectOffset(Vector3d worldM)
+            Vector3d ProjectViewOffset(Vector3d worldM)
             {
                 var d = worldM - targetM;
-                return new Vector3d((Vector3d.Dot(d, vx) - vcX) * vpScale, (Vector3d.Dot(d, vy) - vcY) * vpScale, 0);
+                return new Vector3d(Vector3d.Dot(d, vx) - vcX, Vector3d.Dot(d, vy) - vcY, 0);
             }
+
+            Vector3d ProjectOffset(Vector3d worldM) => ProjectViewOffset(worldM) * vpScale;
 
             var batches = new Dictionary<(string Layer, RgbaColor? Color, SceneTopology Topology), List<Vector3d>>();
             List<Vector3d> GetBatch(string? layer, RgbaColor? color, SceneTopology topology)
@@ -877,16 +879,19 @@ public static class DwgSceneReader
                     AddClippedSegment(from, to, layer, color);
             }
 
-            // Classify points in viewport space before adding the sheet origin;
-            // rounding at a distant origin can put an outside point on the paper edge.
-            double halfWidth = vp.Width * paperScale * 0.5;
-            double halfHeight = vp.Height * paperScale * 0.5;
+            // Rectangular edges are exact in view space before applying the rounded zoom.
+            // Compare the horizontal bound by cross multiplication to avoid rounding the aspect ratio.
+            double halfViewHeight = vp.ViewHeight * 0.5 * paperScale;
+            int aspectExponent = -Math.ILogB(Math.Max(vp.Width, vp.Height)) - 1;
+            double aspectWidth = Math.ScaleB(vp.Width, aspectExponent);
+            double aspectHeight = Math.ScaleB(vp.Height, aspectExponent);
             foreach (var (position, color, layer, layers) in _modelPoints)
             {
                 if (Hidden(layers)) continue;
-                var offset = ProjectOffset(position);
-                if (!(clip?.Contains(offset)
-                    ?? (Math.Abs(offset.X) <= halfWidth && Math.Abs(offset.Y) <= halfHeight))) continue;
+                var viewOffset = ProjectViewOffset(position);
+                var offset = viewOffset * vpScale;
+                if (!(clip?.Contains(offset) ?? (Math.Abs(viewOffset.Y) <= halfViewHeight
+                    && DifferenceOfProducts(Math.Abs(viewOffset.X), aspectHeight, halfViewHeight, aspectWidth) <= 0))) continue;
                 var point = centerPaper + offset;
                 if (IsFinite(point))
                     GetBatch(layer, color, SceneTopology.Points).Add(point);
