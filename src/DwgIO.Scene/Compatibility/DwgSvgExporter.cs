@@ -333,6 +333,17 @@ public static class DwgSvgExporter
     {
         double scale = options.Scale;
         var shapes = new List<SvgShape>();
+        var hiddenLayers = new Dictionary<ulong, DwgLayerInfo>();
+        ulong? layerZeroHandle = null;
+        foreach (var layer in document.Layers)
+        {
+            if (layer.Name == "0")
+                layerZeroHandle ??= layer.Handle;
+
+            if (!layer.IsVisible)
+                hiddenLayers.TryAdd(layer.Handle, layer);
+        }
+
         var inserts = new Dictionary<ulong, DwgEntity>();
         foreach (var entity in document.Entities)
         {
@@ -347,7 +358,14 @@ public static class DwgSvgExporter
             var insert = entity.Kind == DwgEntityKind.Attrib && entity.OwnerHandle is ulong owner
                 ? inserts.GetValueOrDefault(owner)
                 : null;
-            if (!(insert?.IsModelSpace ?? entity.IsModelSpace))
+            ulong? insertLayerHandle = insert?.LayerHandle;
+            // An owned attribute on layer 0 follows its INSERT. Freezing the INSERT hides every owned attribute.
+            ulong? effectiveLayerHandle = insert is not null && layerZeroHandle is ulong zero && entity.LayerHandle == zero
+                ? insertLayerHandle
+                : entity.LayerHandle;
+            if (!(insert?.IsModelSpace ?? entity.IsModelSpace)
+                || (effectiveLayerHandle is ulong layer && hiddenLayers.ContainsKey(layer))
+                || (insertLayerHandle is ulong insertLayer && hiddenLayers.GetValueOrDefault(insertLayer)?.IsFrozen == true))
             {
                 continue;
             }
