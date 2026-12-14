@@ -258,6 +258,7 @@ public static class DwgSceneReader
                         visitedBlocks: [],
                         elementIds: sheetElementIds);
 
+                    int annotationsBeforeViewports = Annotations.Count;
                     bool hasSupportedClip = false;
                     foreach (var vp in layout.Viewports)
                     {
@@ -279,7 +280,9 @@ public static class DwgSceneReader
                     }
 
                     bool hasElements = sheetElementIds.Count > 0;
-                    if (hasElements || hasSupportedClip || layout.Viewports.Any(vp => vp.FrozenLayerHandles.Count > 0))
+                    // Projected labels are sheet content even when there are no geometry instances.
+                    bool hasProjectedAnnotations = Annotations.Count > annotationsBeforeViewports;
+                    if (hasElements || hasProjectedAnnotations || hasSupportedClip || layout.Viewports.Any(vp => vp.FrozenLayerHandles.Count > 0))
                     {
                         var bounds = hasElements
                             ? ComputeElementBounds(sheetElementIds)
