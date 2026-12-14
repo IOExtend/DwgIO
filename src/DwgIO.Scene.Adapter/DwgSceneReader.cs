@@ -134,7 +134,7 @@ public static class DwgSceneReader
         private readonly List<(Vector3d Origin, Vector3d Direction, bool IsRay, RgbaColor? Color, string? Layer, ViewportLayer? Layers)> _constructionLines = [];
         private readonly List<(Vector3d Position, RgbaColor? Color, string? Layer, ViewportLayer? Layers)> _modelPoints = [];
         private readonly List<(SceneGeometry Geometry, RgbaColor? Color, string? Layer, ViewportLayer? Layers, Vector3d? SolidNormal)> _modelPlanarFills = [];
-        private readonly List<(DwgSceneAnnotation Annotation, ViewportLayer? Layers)> _modelAnnotations = [];
+        private readonly List<(DwgSceneAnnotation Annotation, Vector3d Baseline, ViewportLayer? Layers)> _modelAnnotations = [];
 
         private sealed record ViewportLayer(ulong Handle, ViewportLayer? Parent);
 
@@ -563,7 +563,8 @@ public static class DwgSceneReader
                 elementIds.Add(el.Id);
 
                 var ann = new DwgSceneAnnotation(plain, pos, textHeight, rot, width, att, col, el.Id, sheetKey);
-                AddAnnotation(ann, recordForViewports, layers);
+                var baseline = recordForViewports ? ViewportTextBaseline(textTransform, tg[4], xDir) : xDir;
+                AddAnnotation(ann, baseline, recordForViewports, layers);
 
                 return;
             }
@@ -606,12 +607,13 @@ public static class DwgSceneReader
                     _constructionLines.Add((start, direction, entity.Kind == DwgEntityKind.Ray, instanceColor, entity.LayerName, layers));
             }
 
+            var dimensionBaseline = Vector3d.Zero;
             var dimensionLabel = entity.Dimension is { } dimension
-                ? DimensionLabel(ownerDoc, entity, dimension, element.Id, sheetKey, transform, scale, instanceColor)
+                ? DimensionLabel(ownerDoc, entity, dimension, element.Id, sheetKey, transform, scale, instanceColor, out dimensionBaseline)
                 : null;
             if (dimensionLabel is not null)
             {
-                AddAnnotation(dimensionLabel, recordForViewports, layers);
+                AddAnnotation(dimensionLabel, dimensionBaseline, recordForViewports, layers);
             }
 
             (SceneTopology topology, Vector3d[] vertices, IReadOnlyList<int> indices)? built = entity.Kind switch
@@ -975,7 +977,7 @@ public static class DwgSceneReader
                 });
             }
 
-            foreach (var (ann, layers) in _modelAnnotations)
+            foreach (var (ann, baseline, layers) in _modelAnnotations)
             {
                 if (Hidden(layers)) continue;
                 var offset = ProjectOffset(ann.Position);
@@ -991,11 +993,26 @@ public static class DwgSceneReader
                     continue;
                 }
 
+                double magnitude = Math.Max(Math.Abs(baseline.X), Math.Max(Math.Abs(baseline.Y), Math.Abs(baseline.Z)));
+                if (!(magnitude > 0) || !double.IsFinite(magnitude)) continue;
+                var direction = baseline / magnitude;
+                // As for construction lines, project through the cross product so that
+                // roundoff in the paper axes cannot give a parallel baseline a direction.
+                var transverse = new Vector3d(
+                    BaselineCrossComponent(viewNormal.Y, direction.Z, viewNormal.Z, direction.Y),
+                    BaselineCrossComponent(viewNormal.Z, direction.X, viewNormal.X, direction.Z),
+                    BaselineCrossComponent(viewNormal.X, direction.Y, viewNormal.Y, direction.X));
+                if (transverse == Vector3d.Zero) continue;
+                double px = Vector3d.Dot(transverse, vy), py = -Vector3d.Dot(transverse, vx);
+
+                double rotation = vz == Vector3d.UnitZ
+                    ? ann.RotationRadians - vp.TwistAngleRadians // Retain the existing top-view angles.
+                    : Math.Atan2(py, px);
                 Annotations.Add(ann with
                 {
                     Position = p,
                     Height = h,
-                    RotationRadians = ann.RotationRadians - vp.TwistAngleRadians,
+                    RotationRadians = rotation,
                     Width = ann.Width * vpScale,
                     ElementId = null,
                     SheetKey = sheetKey,
@@ -1003,12 +1020,12 @@ public static class DwgSceneReader
             }
         }
 
-        private void AddAnnotation(DwgSceneAnnotation annotation, bool recordForViewports, ViewportLayer? layers)
+        private void AddAnnotation(DwgSceneAnnotation annotation, Vector3d baseline, bool recordForViewports, ViewportLayer? layers)
         {
             Annotations.Add(annotation);
             if (recordForViewports)
             {
-                _modelAnnotations.Add((annotation, layers));
+                _modelAnnotations.Add((annotation, baseline, layers));
             }
         }
 
@@ -1165,8 +1182,9 @@ public static class DwgSceneReader
                 ? owner : null;
 
     private static DwgSceneAnnotation? DimensionLabel(DwgDocument doc, DwgEntity entity, DwgDimensionData dim,
-        long elementId, string? sheetKey, Affine3d transform, double scale, RgbaColor? color)
+        long elementId, string? sheetKey, Affine3d transform, double scale, RgbaColor? color, out Vector3d baseline)
     {
+        baseline = Vector3d.Zero;
         string text = entity.PlainText ?? dim.UserText;
         if (text.Length > 0 && string.IsNullOrWhiteSpace(text))
         {
@@ -1195,7 +1213,7 @@ public static class DwgSceneReader
         }
 
         textHeight *= scale * transform.UniformScaleXY;
-        var baseline = transform.ApplyVector(x);
+        baseline = transform.ApplyVector(x);
         double rotation = Math.Atan2(baseline.Y, baseline.X);
         return IsFinite(pos) && double.IsFinite(textHeight) && textHeight > 0 && double.IsFinite(rotation)
             ? new DwgSceneAnnotation(text, pos, textHeight, rotation, 0, 5, color, elementId, sheetKey)
@@ -1432,6 +1450,34 @@ public static class DwgSceneReader
         double product = c * d;
         double error = Math.FusedMultiplyAdd(c, d, -product);
         return Math.FusedMultiplyAdd(a, b, -product) - error;
+    }
+
+    private static double BaselineCrossComponent(double a, double b, double c, double d)
+    {
+        double difference = DifferenceOfProducts(a, b, c, d);
+        // Bound the cancellation error relative to the products, allowing a tiny
+        // component to survive when it is supported by the input directions.
+        const double productRoundoff = 4.440892098500626e-16;
+        return Math.Abs(difference) <= productRoundoff * (Math.Abs(a * b) + Math.Abs(c * d))
+            ? 0 : difference;
+    }
+
+    private static Vector3d ViewportTextBaseline(Affine3d transform, double rotation, Vector3d baseline)
+    {
+        // Exact quarter turns keep trig residuals out of the viewport parallelism test.
+        const double quarterTurn = Math.PI / 2;
+        const double threeQuarterTurns = 3 * quarterTurn;
+        const double negativeQuarterTurn = -quarterTurn;
+        const double negativeHalfTurn = -Math.PI;
+        const double negativeThreeQuarterTurns = -threeQuarterTurns;
+        return (rotation % Math.Tau) switch
+        {
+            0 => transform.XAxis,
+            quarterTurn or negativeThreeQuarterTurns => transform.YAxis,
+            Math.PI or negativeHalfTurn => -transform.XAxis,
+            negativeQuarterTurn or threeQuarterTurns => -transform.YAxis,
+            _ => baseline,
+        };
     }
 
     private static Vector3d[] TransformVertices(Vector3d[] local, Affine3d transform, double scale)

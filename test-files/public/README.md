@@ -285,6 +285,16 @@ spanning [-6,6] on both axes. The circle mask clips the crossing line to a
 chord, drops the corner point and turns the hatch into a disk; the third
 viewport retains the rectangle.
 
+### Text baselines in tilted paper viewports
+
+`tilted-text-viewport-ac1032.dwg` is an original MIT-licensed AC1032 drawing
+generated with ACadSharp 3.8.35. SHA-256: `2fedf44d013db20d2e78cd5a9c0b6479f7eefb9f3f596b01b4cad10c0fb18cea`.
+
+An inclined TEXT baseline follows the model guide with direction (3,0,4).
+The paper sheet shows the same geometry through top (+Z), side (+X), and
+twisted (-Y, 30 degrees) viewports. A second label has a baseline along the
+side view axis, and a third is on a layer frozen only in the twisted view.
+
 ### Elliptical paper viewport masks
 
 `ellipse-viewport-ac1032.dwg` is an original MIT-licensed AC1032 drawing
