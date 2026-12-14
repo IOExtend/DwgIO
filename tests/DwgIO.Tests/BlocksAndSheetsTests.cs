@@ -660,6 +660,86 @@ public class BlocksAndSheetsTests
     }
 
     [Theory]
+    [InlineData(1e16, 7, 12.5)]
+    [InlineData(-1e16, 7, -12.5)]
+    [InlineData(1e16, 5, 8.928571428571427)] // Largest double below the exact half-width, 125/14.
+    public void PaperSpaceViewport_KeepsLinesAndAnchorsOnZoomedRectangleEdge(double paperX, double width, double modelX)
+    {
+        var fixture = DrawingWithViewport();
+        double outsideX = Math.CopySign(Math.BitIncrement(Math.Abs(modelX)), modelX);
+        var entities = new DwgEntity[]
+        {
+            Assert.Single(fixture.Entities, e => e.Handle == 0x102),
+            new() { Handle = 0x103, OwnerHandle = 0x20, IsModelSpace = false, Kind = DwgEntityKind.Viewport, TypeName = "VIEWPORT", TypeCode = 0x22,
+                Viewport = new DwgViewportData
+                {
+                    Center = new(paperX, 5, 0), Width = width, Height = 7, ViewHeight = 25, ViewDirection = new(0, 0, 1),
+                },
+            },
+            new() { Handle = 0x101, OwnerHandle = 0x1F, Kind = DwgEntityKind.Line,
+                TypeName = "LINE", TypeCode = 0x13, LayerName = "Edge line", Geometry = [modelX, -1, 0, modelX, 1, 0] },
+            new() { Handle = 0x110, OwnerHandle = 0x1F, Kind = DwgEntityKind.XLine,
+                TypeName = "XLINE", TypeCode = 0x29, LayerName = "Edge xline", Geometry = [modelX, 0, 0, 0, 1, 0] },
+            new() { Handle = 0x111, OwnerHandle = 0x1F, Kind = DwgEntityKind.Point,
+                TypeName = "POINT", TypeCode = 0x1B, LayerName = "Edge point", Geometry = [modelX, 1, 0] },
+            new() { Handle = 0x113, OwnerHandle = 0x1F, Kind = DwgEntityKind.Line,
+                TypeName = "LINE", TypeCode = 0x13, LayerName = "Outside line", Geometry = [outsideX, -1, 0, outsideX, 1, 0] },
+            new() { Handle = 0x112, OwnerHandle = 0x1F, Kind = DwgEntityKind.Text,
+                TypeName = "TEXT", TypeCode = 0x01, Text = "Edge label", Geometry = [modelX, -1, 0, 1, 0] },
+        };
+        var drawing = new DwgDocument("zoomed-line-edge.dwg", TestHeader, entities, blocks: fixture.Blocks, layouts: fixture.Layouts);
+        var result = DwgSceneReader.Read(drawing, new DwgSceneOptions
+        {
+            ModelKey = "zoomed-line-edge", LengthUnit = "m", IncludePaperSpace = true,
+        });
+        var paper = Assert.Single(result.Sheets, s => !s.IsModelSpace);
+        Assert.Contains(result.Annotations, a => a.SheetKey == paper.Key && a.Text == "Edge label");
+        var layers = result.Document.Elements.Where(e => paper.ElementIds.Contains(e.Id))
+            .Select(e => e.Category).Order(StringComparer.Ordinal);
+        Assert.Equal<string?>(["Edge line", "Edge point", "Edge xline"], layers);
+    }
+
+    [Theory]
+    [InlineData(0, true)]
+    [InlineData(1e16, false)]
+    [InlineData(-1e16, false)]
+    public void PaperSpaceViewport_SelectsTheSheetOnlyForARepresentableFill(double paperX, bool visible)
+    {
+        var fixture = DrawingWithViewport();
+        var entities = new DwgEntity[]
+        {
+            Assert.Single(fixture.Entities, e => e.Handle == 0x102),
+            new() { Handle = 0x103, OwnerHandle = 0x20, IsModelSpace = false, Kind = DwgEntityKind.Viewport, TypeName = "VIEWPORT", TypeCode = 0x22,
+                Viewport = new DwgViewportData
+                {
+                    Center = new(paperX, 0, 0), Width = 1, Height = 8, ViewHeight = 8, ViewDirection = new(0, 0, 1),
+                },
+            },
+            new() { Handle = 0x101, OwnerHandle = 0x1F, Kind = DwgEntityKind.Solid,
+                TypeName = "SOLID", TypeCode = 0x1F,
+                Geometry = [-0.4, -1, 0, 0.4, -1, 0, -0.4, 1, 0, -0.4, 1, 0] },
+        };
+        var drawing = new DwgDocument("collapsed-paper-fill.dwg", TestHeader, entities, blocks: fixture.Blocks, layouts: fixture.Layouts);
+        var result = DwgSceneReader.Read(drawing, new DwgSceneOptions
+        {
+            ModelKey = "collapsed-paper-fill", LengthUnit = "m", IncludePaperSpace = true,
+        });
+        if (!visible)
+        {
+            Assert.DoesNotContain(result.Sheets, s => !s.IsModelSpace);
+            Assert.Null(result.InitialSheetKey);
+            return;
+        }
+
+        var paper = Assert.Single(result.Sheets, s => !s.IsModelSpace);
+        Assert.Equal(paper.Key, result.InitialSheetKey);
+        var fill = Assert.Single(result.Document.Instances, i => paper.ElementIds.Contains(i.ElementId));
+        var geom = Assert.Single(result.Document.Geometries, g => g.Id == fill.GeometryId);
+        Assert.Equal(SceneTopology.Triangles, geom.Topology);
+        Assert.Equal<double>([-0.4, 0.4], geom.Vertices.Select(v => v.X).Distinct().Order());
+    }
+
+    [Theory]
     [InlineData(24, 12, true)]
     [InlineData(25, 12.5, true)]
     [InlineData(-25, -12.5, true)]

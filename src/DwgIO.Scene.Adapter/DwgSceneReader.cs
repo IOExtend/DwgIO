@@ -794,8 +794,26 @@ public static class DwgSceneReader
         private void EmitViewportContent(DwgViewportData vp, string sheetKey, List<long> sheetElementIds, ViewportClip? clip)
         {
             double paperScale = _rootScale;
-            var (centerPaper, halfSize) = ViewportFrame(vp);
+            var (centerPaper, _) = ViewportFrame(vp);
             double vpScale = vp.Height / vp.ViewHeight;
+
+            // A rectangular window is defined in view space. Applying the zoom
+            // before clipping can round points on its boundary out of the window.
+            double halfViewHeight = vp.ViewHeight * 0.5 * paperScale;
+            int aspectExponent = -Math.ILogB(Math.Max(vp.Width, vp.Height)) - 1;
+            double aspectWidth = Math.ScaleB(vp.Width, aspectExponent);
+            double aspectHeight = Math.ScaleB(vp.Height, aspectExponent);
+            double halfViewWidth = halfViewHeight * aspectWidth / aspectHeight;
+            if (halfViewWidth > 0 && double.IsFinite(halfViewWidth))
+            {
+                // Keep the largest representable offset inside the exact aspect-ratio bound.
+                double error = DifferenceOfProducts(halfViewHeight, aspectWidth, halfViewWidth, aspectHeight);
+                halfViewWidth += error / aspectHeight;
+                if (DifferenceOfProducts(halfViewWidth, aspectHeight, halfViewHeight, aspectWidth) > 0)
+                    halfViewWidth = Math.BitDecrement(halfViewWidth);
+            }
+            var halfViewSize = new Vector3d(halfViewWidth, halfViewHeight, 0);
+            double clipScale = clip is null ? 1 : vpScale;
 
             var dir = new Vector3d(vp.ViewDirection.X, vp.ViewDirection.Y, vp.ViewDirection.Z);
             var (vx, vy, vz) = OcsAxes.Basis(dir, vp.TwistAngleRadians);
@@ -809,7 +827,7 @@ public static class DwgSceneReader
                 return new Vector3d(Vector3d.Dot(d, vx) - vcX, Vector3d.Dot(d, vy) - vcY, 0);
             }
 
-            Vector3d ProjectOffset(Vector3d worldM) => ProjectViewOffset(worldM) * vpScale;
+            Vector3d ProjectClipOffset(Vector3d worldM) => ProjectViewOffset(worldM) * clipScale;
 
             var batches = new Dictionary<(string Layer, RgbaColor? Color, SceneTopology Topology), List<Vector3d>>();
             List<Vector3d> GetBatch(string? layer, RgbaColor? color, SceneTopology topology)
@@ -835,23 +853,21 @@ public static class DwgSceneReader
 
             void AddPaperSegment(Vector3d from, Vector3d to, string? layer, RgbaColor? color)
             {
-                if (from == to) return;
+                if (from == to || !IsFinite(from) || !IsFinite(to)) return;
                 var list = GetBatch(layer, color, SceneTopology.Lines);
                 list.Add(from);
                 list.Add(to);
             }
 
-            // A large sheet origin can round the translated bounds in either direction.
-            // Clip against nominal local half sizes, not translated bounds minus the origin.
-            var localMin = clip?.Min ?? halfSize * -1;
-            var localMax = clip?.Max ?? halfSize;
+            var localMin = clip?.Min ?? -halfViewSize;
+            var localMax = clip?.Max ?? halfViewSize;
             var cuts = clip is not null ? new List<double>() : null;
 
             void AddClippedSegment(Vector3d from, Vector3d to, string? layer, RgbaColor? color)
             {
                 if (clip is null)
                 {
-                    AddPaperSegment(centerPaper + from, centerPaper + to, layer, color);
+                    AddPaperSegment(centerPaper + from * vpScale, centerPaper + to * vpScale, layer, color);
                     return;
                 }
                 clip.ClipSegment(from, to, cuts!, (a, b) =>
@@ -863,8 +879,8 @@ public static class DwgSceneReader
             foreach (var seg in _modelSegments)
             {
                 if (Hidden(seg.Layers)) continue;
-                var start = ProjectOffset(seg.A);
-                var end = ProjectOffset(seg.B);
+                var start = ProjectClipOffset(seg.A);
+                var end = ProjectClipOffset(seg.B);
                 var direction = end - start;
                 if (!IsFinite(direction)) direction = end * 0.5 - start * 0.5;
                 if (TryClipViewportLine(start, direction, localMin, localMax, out var from, out var to, segmentEnd: end))
@@ -879,16 +895,11 @@ public static class DwgSceneReader
                 // dotting that direction with the rounded viewport axes would leave a residual.
                 var transverse = Vector3d.Cross(viewNormal, direction);
                 var projectedDirection = new Vector3d(Vector3d.Dot(transverse, vy), -Vector3d.Dot(transverse, vx), 0);
-                if (TryClipViewportLine(ProjectOffset(origin), projectedDirection, localMin, localMax, out var from, out var to, isRay: isRay))
+                if (TryClipViewportLine(ProjectClipOffset(origin), projectedDirection, localMin, localMax, out var from, out var to, isRay: isRay))
                     AddClippedSegment(from, to, layer, color);
             }
 
-            // Rectangular edges are exact in view space before applying the rounded zoom.
-            // Compare the horizontal bound by cross multiplication to avoid rounding the aspect ratio.
-            double halfViewHeight = vp.ViewHeight * 0.5 * paperScale;
-            int aspectExponent = -Math.ILogB(Math.Max(vp.Width, vp.Height)) - 1;
-            double aspectWidth = Math.ScaleB(vp.Width, aspectExponent);
-            double aspectHeight = Math.ScaleB(vp.Height, aspectExponent);
+            // Compare the horizontal anchor bound without rounding the aspect ratio.
             bool ContainsAnchor(Vector3d viewOffset, Vector3d offset) =>
                 clip?.Contains(offset) ?? (Math.Abs(viewOffset.Y) <= halfViewHeight
                     && DifferenceOfProducts(Math.Abs(viewOffset.X), aspectHeight, halfViewHeight, aspectWidth) <= 0);
@@ -914,9 +925,9 @@ public static class DwgSceneReader
                 List<Vector3d>? list = null;
                 for (int i = 0; i < fill.Indices.Count; i += 3)
                 {
-                    polygon[0] = ProjectOffset(fill.Vertices[fill.Indices[i]]);
-                    polygon[1] = ProjectOffset(fill.Vertices[fill.Indices[i + 1]]);
-                    polygon[2] = ProjectOffset(fill.Vertices[fill.Indices[i + 2]]);
+                    polygon[0] = ProjectClipOffset(fill.Vertices[fill.Indices[i]]);
+                    polygon[1] = ProjectClipOffset(fill.Vertices[fill.Indices[i + 1]]);
+                    polygon[2] = ProjectClipOffset(fill.Vertices[fill.Indices[i + 2]]);
                     if (!IsFinite(polygon[0]) || !IsFinite(polygon[1]) || !IsFinite(polygon[2])) continue;
                     int count = ClipTriangleToViewport(polygon, localMin.X, localMin.Y, localMax.X, localMax.Y);
                     if (clip is not null)
@@ -937,16 +948,17 @@ public static class DwgSceneReader
                     }
                     for (int j = 1; j + 1 < count; j++)
                     {
-                        var a = polygon[0];
-                        var b = polygon[j];
-                        var c = polygon[j + 1];
+                        var a = fillOrigin + polygon[0] * vpScale;
+                        var b = fillOrigin + polygon[j] * vpScale;
+                        var c = fillOrigin + polygon[j + 1] * vpScale;
+                        // Test the emitted vertices: translating to a distant sheet can collapse a clipped triangle.
                         double area = (b.X - a.X) * (c.Y - a.Y) - (b.Y - a.Y) * (c.X - a.X);
                         if (area == 0 || !double.IsFinite(area)) continue;
 
                         list ??= GetBatch(layer, color, SceneTopology.Triangles);
-                        list.Add(fillOrigin + a);
-                        list.Add(fillOrigin + (area > 0 ? b : c));
-                        list.Add(fillOrigin + (area > 0 ? c : b));
+                        list.Add(a);
+                        list.Add(area > 0 ? b : c);
+                        list.Add(area > 0 ? c : b);
                     }
                 }
             }
