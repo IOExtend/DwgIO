@@ -66,6 +66,56 @@ public class DwgSvgExporterTests
         Assert.Equal(WriteToString(control), WriteToString(drawing));
     }
 
+    [Theory]
+    [InlineData("0", true, false, false, true)]
+    [InlineData("0", false, true, false, false)]
+    [InlineData("0", false, false, true, false)]
+    [InlineData("Labels", false, true, false, true)]
+    [InlineData("Labels", false, false, true, false)]
+    public void Write_ResolvesLayerVisibilityOfOwnedAttributes(
+        string attributeLayer, bool zeroOff, bool insertOff, bool insertFrozen, bool expectedVisible)
+    {
+        var line = Entity(1, DwgEntityKind.Line, "LINE", [0, 0, 0, 10, 5, 0]);
+        var insert = new DwgEntity
+        {
+            Handle = 2,
+            Kind = DwgEntityKind.Insert,
+            TypeCode = 0x07,
+            TypeName = "INSERT",
+            LayerHandle = 10,
+        };
+        var attribute = new DwgEntity
+        {
+            Handle = 3,
+            Kind = DwgEntityKind.Attrib,
+            TypeCode = 0x02,
+            TypeName = "ATTRIB",
+            IsModelSpace = false,
+            OwnerHandle = insert.Handle,
+            LayerHandle = attributeLayer == "0" ? 11UL : 12UL,
+            Geometry = [1000, 0, 0, 2, 0],
+            Text = "BLOCK_LABEL",
+        };
+        var control = CreateDocument(line);
+        var drawing = new DwgDocument(control.Path, control.FileHeader, [line, insert, attribute], layers:
+        [
+            new() { Handle = 10, Name = "Placement", IsOff = insertOff, IsFrozen = insertFrozen },
+            new() { Handle = 11, Name = "0", IsOff = zeroOff },
+            new() { Handle = 12, Name = "Labels" },
+        ]);
+
+        var svg = WriteToString(drawing);
+        if (expectedVisible)
+        {
+            var root = System.Xml.Linq.XDocument.Parse(svg).Root!;
+            Assert.Equal("BLOCK_LABEL", Assert.Single(root.Descendants(root.Name.Namespace + "text")).Value);
+        }
+        else
+        {
+            Assert.Equal(WriteToString(control), svg);
+        }
+    }
+
     private static string WriteToString(DwgDocument document, DwgSvgOptions? options = null)
     {
         using var stream = new MemoryStream();
