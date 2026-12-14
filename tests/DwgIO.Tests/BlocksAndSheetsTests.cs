@@ -618,6 +618,35 @@ public class BlocksAndSheetsTests
         Assert.Contains("\"initialSheet\":\"sheet:201\"", html, StringComparison.Ordinal);
     }
 
+    [Theory]
+    [InlineData(1e-12)]
+    [InlineData(1e-15)]
+    public void PaperSpaceViewport_PreservesTextWithANonzeroSideViewBaseline(double angle)
+    {
+        var fixture = DrawingWithViewport(viewDirection: new DwgPoint3D(1, 0, 0));
+        var entities = fixture.Entities.Where(e => e.Handle != 0x101).Concat(new DwgEntity[]
+        {
+            new() { Handle = 0x101, OwnerHandle = 0x1F, Kind = DwgEntityKind.Line, TypeName = "LINE",
+                TypeCode = 0x13, LayerName = "Guide", Geometry = [0, -1, 0, 1 / Math.Tan(angle), 0, 0] },
+            new() { Handle = 0x111, OwnerHandle = 0x1F, Kind = DwgEntityKind.Text, TypeName = "TEXT",
+                TypeCode = 0x01, Text = "Guide label", Geometry = [0, -1, 0, 1, angle] },
+        }).ToArray();
+        var drawing = new DwgDocument("small-annotation-angle.dwg", TestHeader, entities,
+            blocks: fixture.Blocks, layouts: fixture.Layouts);
+        var scene = DwgSceneReader.Read(drawing, new DwgSceneOptions
+        {
+            ModelKey = "small-annotation-angle", LengthUnit = "m", IncludePaperSpace = true
+        });
+        var paper = Assert.Single(scene.Sheets, s => !s.IsModelSpace);
+        var line = Assert.Single(scene.Document.Instances, i => paper.ElementIds.Contains(i.ElementId));
+        var geometry = Assert.Single(scene.Document.Geometries, g => g.Id == line.GeometryId);
+        Assert.Equal([new(9, 5, 0), new(10, 5, 0)], geometry.Vertices);
+        Assert.Contains(scene.Annotations, a => a.SheetKey == "model" && a.Text == "Guide label");
+        var label = Assert.Single(scene.Annotations, a => a.SheetKey == paper.Key && a.Text == "Guide label");
+        Assert.Equal(geometry.Vertices[0], label.Position);
+        Assert.Equal(0, label.RotationRadians, 12);
+    }
+
     [Fact]
     public void PaperSpaceViewport_ClipsNativeConcaveMasksWithOrWithoutFrozenLayers()
     {

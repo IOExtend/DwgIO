@@ -563,7 +563,8 @@ public static class DwgSceneReader
                 elementIds.Add(el.Id);
 
                 var ann = new DwgSceneAnnotation(plain, pos, textHeight, rot, width, att, col, el.Id, sheetKey);
-                AddAnnotation(ann, xDir, recordForViewports, layers);
+                var baseline = recordForViewports ? ViewportTextBaseline(textTransform, tg[4], xDir) : xDir;
+                AddAnnotation(ann, baseline, recordForViewports, layers);
 
                 return;
             }
@@ -992,13 +993,17 @@ public static class DwgSceneReader
                     continue;
                 }
 
-                // Project the 3D baseline into the same paper axes used for linework.
-                // Scale out its magnitude before taking dot products: only the direction matters here.
                 double magnitude = Math.Max(Math.Abs(baseline.X), Math.Max(Math.Abs(baseline.Y), Math.Abs(baseline.Z)));
                 if (!(magnitude > 0) || !double.IsFinite(magnitude)) continue;
                 var direction = baseline / magnitude;
-                double px = Vector3d.Dot(direction, vx), py = Vector3d.Dot(direction, vy);
-                if (!(double.Hypot(px, py) > 1e-14)) continue; // No visible baseline when it points into the view.
+                // As for construction lines, project through the cross product so that
+                // roundoff in the paper axes cannot give a parallel baseline a direction.
+                var transverse = new Vector3d(
+                    BaselineCrossComponent(viewNormal.Y, direction.Z, viewNormal.Z, direction.Y),
+                    BaselineCrossComponent(viewNormal.Z, direction.X, viewNormal.X, direction.Z),
+                    BaselineCrossComponent(viewNormal.X, direction.Y, viewNormal.Y, direction.X));
+                if (transverse == Vector3d.Zero) continue;
+                double px = Vector3d.Dot(transverse, vy), py = -Vector3d.Dot(transverse, vx);
 
                 double rotation = vz == Vector3d.UnitZ
                     ? ann.RotationRadians - vp.TwistAngleRadians // Retain the existing top-view angles.
@@ -1445,6 +1450,34 @@ public static class DwgSceneReader
         double product = c * d;
         double error = Math.FusedMultiplyAdd(c, d, -product);
         return Math.FusedMultiplyAdd(a, b, -product) - error;
+    }
+
+    private static double BaselineCrossComponent(double a, double b, double c, double d)
+    {
+        double difference = DifferenceOfProducts(a, b, c, d);
+        // Bound the cancellation error relative to the products, allowing a tiny
+        // component to survive when it is supported by the input directions.
+        const double productRoundoff = 4.440892098500626e-16;
+        return Math.Abs(difference) <= productRoundoff * (Math.Abs(a * b) + Math.Abs(c * d))
+            ? 0 : difference;
+    }
+
+    private static Vector3d ViewportTextBaseline(Affine3d transform, double rotation, Vector3d baseline)
+    {
+        // Exact quarter turns keep trig residuals out of the viewport parallelism test.
+        const double quarterTurn = Math.PI / 2;
+        const double threeQuarterTurns = 3 * quarterTurn;
+        const double negativeQuarterTurn = -quarterTurn;
+        const double negativeHalfTurn = -Math.PI;
+        const double negativeThreeQuarterTurns = -threeQuarterTurns;
+        return (rotation % Math.Tau) switch
+        {
+            0 => transform.XAxis,
+            quarterTurn or negativeThreeQuarterTurns => transform.YAxis,
+            Math.PI or negativeHalfTurn => -transform.XAxis,
+            negativeQuarterTurn or threeQuarterTurns => -transform.YAxis,
+            _ => baseline,
+        };
     }
 
     private static Vector3d[] TransformVertices(Vector3d[] local, Affine3d transform, double scale)
