@@ -612,6 +612,50 @@ public class BlocksAndSheetsTests
     }
 
     [Theory]
+    [InlineData(-1e-20, 0)]
+    [InlineData(1, double.NaN)]
+    public void PaperSpaceViewport_FallsBackForLegacyMasksWithInvalidPlanes(double normalZ, double elevation)
+    {
+        var fixture = DrawingWithViewport();
+        var blocks = new DwgBlockInfo[]
+        {
+            Assert.Single(fixture.Blocks, b => b.Handle == 0x1F),
+            new() { Handle = 0x20, Name = "*Paper_Space", LayoutHandle = 0x201, OwnedEntityHandles = [0x102, 0x103, 0x111] },
+        };
+        var entities = new DwgEntity[]
+        {
+            Assert.Single(fixture.Entities, e => e.Handle == 0x102),
+            new() { Handle = 0x103, OwnerHandle = 0x20, IsModelSpace = false, Kind = DwgEntityKind.Viewport, TypeName = "VIEWPORT", TypeCode = 0x22,
+                Viewport = new DwgViewportData
+                {
+                    Center = new(0, 0, 0), Width = 10, Height = 10, ViewHeight = 10, ViewDirection = new(0, 0, 1),
+                    StatusFlags = 0x10000, ClipBoundaryHandle = 0x111,
+                },
+            },
+            new() { Handle = 0x111, OwnerHandle = 0x20, IsModelSpace = false,
+                Kind = DwgEntityKind.Polyline, TypeName = "POLYLINE_2D", TypeCode = 0x0F,
+                Geometry = [1, elevation, 1, -2, 0, 4, -2, 0, 4, 2, 0, 1, 2, 0], PolylineExtrusion = new(0, 0, normalZ),
+            },
+            new() { Handle = 0x101, OwnerHandle = 0x1F, Kind = DwgEntityKind.Line,
+                TypeName = "LINE", TypeCode = 0x13, LayerName = "Positive X", Geometry = [2, -1, 0, 2, 1, 0] },
+            new() { Handle = 0x112, OwnerHandle = 0x1F, Kind = DwgEntityKind.Line,
+                TypeName = "LINE", TypeCode = 0x13, LayerName = "Negative X", Geometry = [-2, -1, 0, -2, 1, 0] },
+        };
+        var drawing = new DwgDocument("invalid-legacy-mask.dwg", TestHeader, entities, blocks: blocks, layouts: fixture.Layouts);
+        var result = DwgSceneReader.Read(drawing, new DwgSceneOptions
+        {
+            ModelKey = "invalid-legacy-mask", LengthUnit = "m", IncludePaperSpace = true,
+        });
+        var paper = Assert.Single(result.Sheets, s => !s.IsModelSpace);
+        var projected = result.Document.Elements.Where(e => paper.ElementIds.Contains(e.Id)
+            && e.TypeName == "VIEWPORT_CONTENT").Select(e => e.Category).Order(StringComparer.Ordinal).ToArray();
+        Assert.Single(result.Diagnostics, d => d.Code == "unsupported-viewport-clip");
+        Assert.Collection(projected,
+            layer => Assert.Equal("Negative X", layer),
+            layer => Assert.Equal("Positive X", layer));
+    }
+
+    [Theory]
     [InlineData(24, 12, true)]
     [InlineData(25, 12.5, true)]
     [InlineData(-25, -12.5, true)]
@@ -991,9 +1035,10 @@ public class BlocksAndSheetsTests
     }
 
     [Theory]
-    [InlineData(1)]
-    [InlineData(129)]
-    public void PaperSpaceViewport_ClipsBulgesOnClosingSegmentsInEitherOcsDirection(int startVertexCopies)
+    [InlineData(1, false)]
+    [InlineData(129, false)]
+    [InlineData(1, true)]
+    public void PaperSpaceViewport_ClipsBulgesOnClosingSegmentsInEitherOcsDirection(int startVertexCopies, bool legacy)
     {
         var doc = DwgDocument.Open(TestFiles.PublicDrawing("bulged-viewport-ac1032.dwg"));
         var viewports = doc.Entities.Where(e => e.Viewport?.ViewHeight == 10)
@@ -1008,23 +1053,25 @@ public class BlocksAndSheetsTests
             Assert.Equal(i == 0 ? 1 : -1, border.PolylineExtrusion?.Z ?? 1);
         }
 
-        if (startVertexCopies > 1)
+        if (startVertexCopies > 1 || legacy)
         {
-            // Repeated start vertices leave the rendered semicircle unchanged.
-            var border = Assert.Single(doc.Entities, e => e.Handle == viewports[0].ClipBoundaryHandle);
-            var g = border.Geometry!;
-            var start = g[2..5];
-            var repeated = new DwgEntity
+            // Legacy POLYLINE_2D has the same assembled OCS vertex/bulge payload.
+            var borders = viewports[..2].Select(viewport => viewport.ClipBoundaryHandle!.Value).ToHashSet();
+            doc = new DwgDocument("variant-bulge-mask.dwg", doc.FileHeader, doc.Entities.Select(entity =>
             {
-                Handle = border.Handle, OwnerHandle = border.OwnerHandle, IsModelSpace = false,
-                LayerName = border.LayerName, LayerHandle = border.LayerHandle, ColorIndex = border.ColorIndex,
-                TypeCode = border.TypeCode, TypeName = border.TypeName, Kind = border.Kind,
-                PolylineExtrusion = border.PolylineExtrusion,
-                Geometry = [.. g[..2], .. Enumerable.Range(0, startVertexCopies).SelectMany(_ => start), .. g[5..]],
-            };
-            doc = new DwgDocument("repeated-vertex-mask.dwg", doc.FileHeader,
-                doc.Entities.Select(e => e.Handle == repeated.Handle ? repeated : e).ToArray(),
-                layers: doc.Layers, blocks: doc.Blocks, layouts: doc.Layouts);
+                if (!borders.Contains(entity.Handle)) return entity;
+                var g = entity.Geometry!;
+                var start = g[2..5];
+                return new DwgEntity
+                {
+                    Handle = entity.Handle, OwnerHandle = entity.OwnerHandle, IsModelSpace = false,
+                    LayerName = entity.LayerName, LayerHandle = entity.LayerHandle, ColorIndex = entity.ColorIndex,
+                    TypeCode = legacy ? (ushort)0x0F : entity.TypeCode, TypeName = legacy ? "POLYLINE_2D" : entity.TypeName,
+                    Kind = entity.Kind, PolylineExtrusion = entity.PolylineExtrusion,
+                    // Repeated start vertices leave the rendered semicircle unchanged.
+                    Geometry = [.. g[..2], .. Enumerable.Range(0, startVertexCopies).SelectMany(_ => start), .. g[5..]],
+                };
+            }).ToArray(), layers: doc.Layers, blocks: doc.Blocks, layouts: doc.Layouts);
         }
 
         var result = DwgSceneReader.Read(doc, new DwgSceneOptions
