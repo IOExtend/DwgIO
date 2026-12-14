@@ -465,6 +465,10 @@ public static class DwgSvgExporter
                     {
                         shapes.Add(strip);
                     }
+                    else
+                    {
+                        Skip(options.ReportDiagnostic, entity, "non-finite or insufficient vertices");
+                    }
 
                     break;
                 case (DwgEntityKind.Hatch, _) when entity.Hatch is { Loops.Count: > 0 } hatch:
@@ -496,6 +500,12 @@ public static class DwgSvgExporter
         {
             double x = g[1 + i * 3] * scale;
             double y = -g[1 + i * 3 + 1] * scale;
+            if (!double.IsFinite(x) || !double.IsFinite(y))
+            {
+                path = null!;
+                return false;
+            }
+
             bounds.Add((x, y));
             sb.Append(FormattableString.Invariant($"{(i == 0 ? 'M' : 'L')} {Num(x)} {Num(y)} "));
         }
@@ -997,7 +1007,7 @@ public static class DwgSvgExporter
         var (x1, y1) = Project(3);
         var (x2, y2) = Project(bowtie ? 9 : 6);
         var (x3, y3) = Project(bowtie ? 6 : 9);
-        if (projection is not null && !IsUsable(x0, y0, x1, y1, x2, y2, x3, y3))
+        if (!IsUsable(x0, y0, x1, y1, x2, y2, x3, y3))
         {
             path = null!;
             return false;
