@@ -91,13 +91,15 @@ public static class DwgSvgExporter
             switch (shape)
             {
                 case SvgLine line:
-                    writer.WriteStartElement("line");
-                    writer.WriteAttributeString("x1", Num(line.X1 - origin.X));
-                    writer.WriteAttributeString("y1", Num(line.Y1 - origin.Y));
-                    writer.WriteAttributeString("x2", Num(line.X2 - origin.X));
-                    writer.WriteAttributeString("y2", Num(line.Y2 - origin.Y));
-                    writer.WriteAttributeString("stroke", stroke);
-                    writer.WriteEndElement();
+                    WriteLine(line.X1 - origin.X, line.Y1 - origin.Y, line.X2 - origin.X, line.Y2 - origin.Y, stroke);
+                    break;
+                case SvgConstructionLine construction:
+                    if (ClipConstructionLine(construction, origin, minX - margin, minY - margin,
+                        minX + width + margin, minY + height + margin) is { } clipped)
+                    {
+                        WriteLine(clipped.X1, clipped.Y1, clipped.X2, clipped.Y2, stroke);
+                    }
+
                     break;
                 case SvgCircle circle:
                     writer.WriteStartElement("circle");
@@ -220,6 +222,17 @@ public static class DwgSvgExporter
         writer.WriteEndElement();
         writer.WriteEndElement();
         writer.WriteEndDocument();
+
+        void WriteLine(double x1, double y1, double x2, double y2, string stroke)
+        {
+            writer.WriteStartElement("line");
+            writer.WriteAttributeString("x1", Num(x1));
+            writer.WriteAttributeString("y1", Num(y1));
+            writer.WriteAttributeString("x2", Num(x2));
+            writer.WriteAttributeString("y2", Num(y2));
+            writer.WriteAttributeString("stroke", stroke);
+            writer.WriteEndElement();
+        }
     }
 
     private static void WriteHatchGradient(XmlWriter writer, string id, SvgGradient gradient)
@@ -245,6 +258,7 @@ public static class DwgSvgExporter
             writer.WriteAttributeString("stop-color", ColourOf(0, rgb));
             writer.WriteEndElement();
         }
+
     }
 
     private sealed record SvgGradient(double Start, double End, uint StartRgb, uint EndRgb, string Transform);
@@ -252,6 +266,10 @@ public static class DwgSvgExporter
     private abstract record SvgShape(int ColorIndex, uint? TrueColorRgb);
 
     private sealed record SvgLine(double X1, double Y1, double X2, double Y2, int ColorIndex, uint? TrueColorRgb)
+        : SvgShape(ColorIndex, TrueColorRgb);
+
+    private sealed record SvgConstructionLine(
+        double X, double Y, double Dx, double Dy, bool IsRay, int ColorIndex, uint? TrueColorRgb)
         : SvgShape(ColorIndex, TrueColorRgb);
 
     private sealed record SvgCircle(double Cx, double Cy, double Radius, int ColorIndex, uint? TrueColorRgb)
@@ -332,6 +350,14 @@ public static class DwgSvgExporter
                     else
                     {
                         Skip(options.ReportDiagnostic, entity, "non-finite coordinates");
+                    }
+
+                    break;
+                case (DwgEntityKind.Ray or DwgEntityKind.XLine, [var x, var y, _, var dx, var dy, _]):
+                    if (IsUsable(x * scale, y * scale, dx, dy) && (dx != 0 || dy != 0))
+                    {
+                        shapes.Add(new SvgConstructionLine(x * scale, -y * scale, dx, -dy,
+                            entity.Kind == DwgEntityKind.Ray, entity.EffectiveColorIndex, entity.EffectiveTrueColorRgb));
                     }
 
                     break;
@@ -1184,6 +1210,14 @@ public static class DwgSvgExporter
 
         if (minX > maxX)
         {
+            foreach (var line in shapes.OfType<SvgConstructionLine>())
+            {
+                Expand(line.X - origin.X, line.Y - origin.Y);
+            }
+        }
+
+        if (minX > maxX)
+        {
             return (0, 0, 0, 0);
         }
 
@@ -1196,6 +1230,48 @@ public static class DwgSvgExporter
             maxX = Math.Max(maxX, x);
             maxY = Math.Max(maxY, y);
         }
+    }
+
+    private static (double X1, double Y1, double X2, double Y2)? ClipConstructionLine(
+        SvgConstructionLine line, (double X, double Y) origin, double left, double top, double right, double bottom)
+    {
+        // Parameterize by the dominant screen coordinate, rather than by distance
+        // from the entity's anchor, to retain the clip span for distant anchors.
+        bool swap = Math.Abs(line.Dy) > Math.Abs(line.Dx);
+        double x = line.X - origin.X, y = line.Y - origin.Y;
+        double dx = line.Dx, dy = line.Dy;
+        if (swap)
+        {
+            (x, y) = (y, x);
+            (dx, dy) = (dy, dx);
+            (left, top) = (top, left);
+            (right, bottom) = (bottom, right);
+        }
+
+        if (line.IsRay)
+        {
+            if (dx > 0) left = Math.Max(left, x);
+            else right = Math.Min(right, x);
+        }
+
+        double slope = dy / dx;
+        double intercept = Math.FusedMultiplyAdd(-slope, x, y);
+        if (slope == 0)
+        {
+            if (intercept < top || intercept > bottom) return null;
+        }
+        else
+        {
+            double t0 = (top - intercept) / slope, t1 = (bottom - intercept) / slope;
+            left = Math.Max(left, Math.Min(t0, t1));
+            right = Math.Min(right, Math.Max(t0, t1));
+        }
+
+        if (!(left < right)) return null;
+        double y0 = Math.Clamp(Math.FusedMultiplyAdd(slope, left, intercept), top, bottom);
+        double y1 = Math.Clamp(Math.FusedMultiplyAdd(slope, right, intercept), top, bottom);
+        if (!IsUsable(left, right, y0, y1)) return null;
+        return swap ? (y0, left, y1, right) : (left, y0, right, y1);
     }
 
     private static string ColourOf(int colorIndex, uint? trueColorRgb)
