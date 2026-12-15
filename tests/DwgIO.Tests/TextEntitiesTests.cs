@@ -184,11 +184,25 @@ public class TextEntitiesTests
     }
 
     [Theory]
+    [InlineData(@"Hole \S3#8; in", "Hole 3/8 in")]
+    [InlineData(@"\S3/8; \S+1^-2; #7", "3/8 +1/-2 #7")]
+    [InlineData(@"\S\#1#2#3;", "#1/2#3")]
+    [InlineData(@"\S1#2\;3; tail", "1/2;3 tail")]
+    [InlineData(@"\S3#8", "3#8")]
+    [InlineData(@"{\S3#8\P\C1;NEXT}", "3#8\nNEXT")]
+    public void MText_PlainTextFlattensStackSeparators(string raw, string plain)
+    {
+        var text = new DwgEntity { Handle = 1, TypeCode = 0x2C, TypeName = "MTEXT", Kind = DwgEntityKind.MText, Text = raw };
+        Assert.Equal(raw, text.Text);
+        Assert.Equal(plain, text.PlainText);
+    }
+
+    [Theory]
     [InlineData(0)]
     [InlineData(0.5)]
     public void DecodeMText_R2018_StripsFormattingAndExportsJsonSvgAndHtml(double xAxisZ)
     {
-        const string formatted = @"{\fArial|b0|i0;Room 101\P\C1;Area 42\~m\S1^2;}";
+        const string formatted = @"{\fArial|b0|i0;Room 101\P\C1;Area 42\~m\S1^2; and \S3#4;}";
         byte[] stream = BuildSyntheticMTextStream(
             handle: 0x60,
             x: 10.0,
@@ -216,7 +230,7 @@ public class TextEntitiesTests
         Assert.NotNull(mtext);
         Assert.Equal(DwgEntityKind.MText, mtext!.Kind);
         Assert.Equal(formatted, mtext.Text);
-        Assert.Equal("Room 101\nArea 42 m1/2", mtext.PlainText);
+        Assert.Equal("Room 101\nArea 42 m1/2 and 3/4", mtext.PlainText);
         Assert.Equal(10.0, mtext.Geometry![0]);
         Assert.Equal(20.0, mtext.Geometry![1]);
         Assert.Equal(2.0, mtext.Geometry![3]);
@@ -244,7 +258,7 @@ public class TextEntitiesTests
         using var jsonDoc = JsonDocument.Parse(doc.ToJson());
         var entJson = jsonDoc.RootElement.GetProperty("entities")[0];
         Assert.Equal(formatted, entJson.GetProperty("text").GetString());
-        Assert.Equal("Room 101\nArea 42 m1/2", entJson.GetProperty("plainText").GetString());
+        Assert.Equal("Room 101\nArea 42 m1/2 and 3/4", entJson.GetProperty("plainText").GetString());
 
         if (xAxisZ == 0)
         {
@@ -263,14 +277,14 @@ public class TextEntitiesTests
         Assert.Contains("<text", svg, StringComparison.Ordinal);
         Assert.Contains("rotate(-90 ", svg, StringComparison.Ordinal);
         Assert.Contains("Room 101", svg, StringComparison.Ordinal);
-        Assert.Contains("Area 42 m1/2", svg, StringComparison.Ordinal);
+        Assert.Contains("Area 42 m1/2 and 3/4", svg, StringComparison.Ordinal);
 
         using var htmlStream = new MemoryStream();
         DwgIO.Export.DwgViewerExport.ExportToStream(doc, htmlStream, new DwgViewerOptions { Mode = DwgViewerMode.Cad2D }, "m");
         string html = Encoding.UTF8.GetString(htmlStream.ToArray());
         Assert.Contains("id=\"ioviewer-meta\"", html, StringComparison.Ordinal);
         Assert.Contains("\"annotations\":[", html, StringComparison.Ordinal);
-        Assert.Contains("Room 101\\nArea 42 m1/2", html, StringComparison.Ordinal);
+        Assert.Contains("Room 101\\nArea 42 m1/2 and 3/4", html, StringComparison.Ordinal);
     }
 
     private static byte[] BuildSyntheticTextStream(
