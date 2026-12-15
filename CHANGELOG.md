@@ -7,6 +7,7 @@ API between minor releases.
 ## [Unreleased]
 
 ### Fixed
+- Diagonal MTEXT fractions now use a slash in plain text and exports instead of exposing the formatting separator `#`. The original formatted text is unchanged.
 - Sheet viewports no longer emit zero-area solid HATCH fills when the hatch is viewed edge-on. The hatch outline remains visible, and model-space fills are unchanged.
 - JSON export: a header variable that holds NaN or infinity (`ltScale`, `textSize`, `pdSize`, `ceLtScale`, `dimScale` and the components of the insertion base, extents and limits) is written as `null` and reported once through `DwgJsonExportOptions.ReportDiagnostic`, as entity geometry already was. Before, `Utf8JsonWriter` threw on the value and the whole export failed. Finite values are written unchanged.
 - SVG export leaves room for thick custom strokes, including round end caps and mitered corners, instead of cutting them off at the viewport edges.
