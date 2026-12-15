@@ -533,6 +533,18 @@ public class DwgSvgExporterTests
     }
 
     [Fact]
+    public void Write_KeepsSmallDistantTextVisibleWhenTheMarginSurvivesRounding()
+    {
+        string WriteText(double x) => WriteToString(CreateDocument(new DwgEntity
+        {
+            Handle = 1, TypeCode = 1, TypeName = "TEXT", Kind = DwgEntityKind.Text,
+            Geometry = [x, 0, 0, 2, 0], Text = "A",
+        }));
+
+        Assert.Equal(WriteText(0), WriteText(100_000_000));
+    }
+
+    [Fact]
     public void Write_FullTurnArcUsesACircle()
     {
         var document = CreateDocument(Entity(1, DwgEntityKind.Arc, "ARC", [0, 0, 0, 5, 0, 0]));

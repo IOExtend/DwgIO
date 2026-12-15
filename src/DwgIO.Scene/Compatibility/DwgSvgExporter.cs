@@ -62,13 +62,16 @@ public static class DwgSvgExporter
                 origin = (minX, minY);
         }
 
-        if (origin == default
-            && (LosesConstructionPadding(minX, width, margin) || LosesConstructionPadding(minY, height, margin))
-            && shapes.OfType<SvgText>().FirstOrDefault() is { } labelAnchor)
+        if (origin == default)
         {
-            // Recompute the label bounds around its anchor before adding glyph offsets
-            // that can round away in world coordinates.
-            origin = (labelAnchor.X, labelAnchor.Y);
+            bool losesTextPadding = LosesConstructionPadding(minX, width, margin) || LosesConstructionPadding(minY, height, margin);
+            var label = shapes.OfType<SvgText>().FirstOrDefault(text =>
+                losesTextPadding || TextAnchorLosesPixel(text.X) || TextAnchorLosesPixel(text.Y));
+            if (label is not null)
+            {
+                // Recompute glyph bounds in the same local frame used to write the text.
+                origin = (label.X, label.Y);
+            }
         }
 
         if (origin != default)
@@ -1309,6 +1312,12 @@ public static class DwgSvgExporter
             maxX = Math.Max(maxX, x);
             maxY = Math.Max(maxY, y);
         }
+    }
+
+    private static bool TextAnchorLosesPixel(double anchor)
+    {
+        float coordinate = MathF.Abs(ParseSvgFloat(Num(anchor)));
+        return MathF.BitIncrement(coordinate) - coordinate > 1;
     }
 
     private static bool LosesConstructionPadding(double min, double size, double margin)
