@@ -218,9 +218,12 @@ public static class DwgSvgExporter
                     }
 
                     string[] lines = label.Text.Split('\n');
-                    if (label.Row > 0 && lines.Length > 1)
+                    bool hasBlankRows = lines.Length > 1 && lines.Any(string.IsNullOrWhiteSpace);
+                    double firstRowShift = label.Row > 0 && lines.Length > 1
+                        ? -(lines.Length - 1) * label.Height * 1.25 * label.Row / 2 : 0;
+                    if (!hasBlankRows && label.Row > 0 && lines.Length > 1)
                     {
-                        writer.WriteAttributeString("dy", Num(-(lines.Length - 1) * label.Height * 1.25 * label.Row / 2));
+                        writer.WriteAttributeString("dy", Num(firstRowShift));
                     }
 
                     if (lines.Length == 1)
@@ -231,9 +234,17 @@ public static class DwgSvgExporter
                     {
                         for (int li = 0; li < lines.Length; li++)
                         {
+                            if (hasBlankRows && string.IsNullOrWhiteSpace(lines[li])) continue;
+
                             writer.WriteStartElement("tspan");
                             writer.WriteAttributeString("x", textX);
-                            if (li > 0)
+                            // Empty tspans do not advance the current text position in SVG renderers.
+                            if (hasBlankRows)
+                            {
+                                double textY = label.Projection is null ? labelY : 0;
+                                writer.WriteAttributeString("y", Num(textY + firstRowShift + li * label.Height * 1.25));
+                            }
+                            else if (li > 0)
                             {
                                 writer.WriteAttributeString("dy", Num(label.Height * 1.25));
                             }

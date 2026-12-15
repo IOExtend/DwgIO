@@ -910,6 +910,28 @@ public class DwgSvgExporterTests
         },
     };
 
+    [Theory]
+    [InlineData(1, @"AAA\P\PAAA", -20, 30)]
+    [InlineData(4, @"AAA\P \PAAA", -45, 5)]
+    [InlineData(7, @"\PAAA\P\PAAA\P", -95, -45)]
+    public void Write_KeepsBlankMTextRows(int attachment, string value, double firstY, double lastY)
+    {
+        var text = new DwgEntity
+        {
+            Handle = 1,
+            Kind = DwgEntityKind.MText,
+            TypeCode = 0x2C,
+            TypeName = "MTEXT",
+            Text = value,
+            Geometry = [10, 20, 0, 20, 0, 100, attachment],
+        };
+        var root = System.Xml.Linq.XDocument.Parse(WriteToString(CreateDocument(text))).Root!;
+        var spans = root.Descendants(root.Name.Namespace + "tspan").Where(s => s.Value == "AAA").ToArray();
+        Assert.Equal(2, spans.Length);
+        Assert.Equal(firstY, (double?)spans[0].Attribute("y"));
+        Assert.Equal(lastY, (double?)spans[1].Attribute("y"));
+    }
+
     [Fact]
     public void Write_IgnoresGeometryOutsideModelSpace()
     {
