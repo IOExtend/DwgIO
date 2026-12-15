@@ -1211,7 +1211,25 @@ public static class DwgSvgExporter
                 return path.Translation;
         }
 
+        // Lines are serialized as individual endpoints, so a short run can lose
+        // one or both components before the renderer applies the viewport offset.
+        foreach (var line in shapes.OfType<SvgLine>())
+        {
+            if (LosesLineAxis(line.X1, line.X2, width) || LosesLineAxis(line.Y1, line.Y2, height))
+                return (line.X1, line.Y1);
+        }
+
         return default;
+    }
+
+    private static bool LosesLineAxis(double from, double to, double span)
+    {
+        double delta = Math.Abs(to - from);
+        float coordinate = MathF.Max(MathF.Abs(ParseSvgFloat(Num(from))), MathF.Abs(ParseSvgFloat(Num(to))));
+        // Preserve a device pixel even when rounding distorts the run instead of collapsing it.
+        bool losesPixel = MathF.BitIncrement(coordinate) - coordinate > 1 && (float)span != (float)(span + 1);
+        // A wide viewport may not resolve a subpixel run even after rebasing.
+        return losesPixel || (delta >= 1e-6 && (float)from == (float)to && (float)span != (float)(span + delta));
     }
 
     private static bool HasCollapsedWorldBounds(SvgPath path)
