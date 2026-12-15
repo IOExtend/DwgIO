@@ -51,7 +51,8 @@ public static class DwgSvgExporter
         (double minX, double minY, double width, double height) = ViewBox(shapes, default);
         double strokePadding = StrokePadding(shapes, options.StrokeWidth);
         double margin = Margin(width, height, strokePadding);
-        var origin = ViewportOrigin(shapes, minX - margin, minY - margin, width + 2 * margin, height + 2 * margin);
+        var frame = ViewportOrigin(shapes, minX - margin, minY - margin, width + 2 * margin, height + 2 * margin);
+        var origin = frame.Scaled;
         if (origin == default)
             origin = CircleOrigin(shapes, width, height);
         if (origin == default)
@@ -82,7 +83,8 @@ public static class DwgSvgExporter
 
         if (origin != default)
         {
-            (minX, minY, width, height) = ViewBox(shapes, origin);
+            if (frame.Scaled == default) frame = new(origin.X, origin.Y);
+            (minX, minY, width, height) = ViewBox(shapes, frame);
             margin = Margin(width, height, strokePadding);
         }
 
@@ -120,7 +122,9 @@ public static class DwgSvgExporter
             switch (shape)
             {
                 case SvgLine line:
-                    WriteLine(line.X1 - origin.X, line.Y1 - origin.Y, line.X2 - origin.X, line.Y2 - origin.Y, stroke);
+                    var start = line.Start.RelativeTo(frame);
+                    var end = line.End.RelativeTo(frame);
+                    WriteLine(start.X, start.Y, end.X, end.Y, stroke);
                     break;
                 case SvgConstructionLine construction:
                     if (ClipConstructionLine(construction, origin, minX - margin, minY - margin,
@@ -159,7 +163,7 @@ public static class DwgSvgExporter
                     }
                     writer.WriteStartElement("path");
                     writer.WriteAttributeString("d", path.Data);
-                    double tx = path.Translation.X - origin.X, ty = path.Translation.Y - origin.Y;
+                    var (tx, ty) = path.Position.RelativeTo(frame);
                     if (tx != 0 || ty != 0)
                     {
                         // Compose the offsets here to avoid cancellation in the renderer.
@@ -305,7 +309,17 @@ public static class DwgSvgExporter
 
     private abstract record SvgShape(int ColorIndex, uint? TrueColorRgb);
 
-    private sealed record SvgLine(double X1, double Y1, double X2, double Y2, int ColorIndex, uint? TrueColorRgb)
+    private readonly record struct SvgPosition(double X, double Y, double Scale = 1)
+    {
+        public (double X, double Y) Scaled => (X * Scale, Y * Scale);
+
+        // Subtract in drawing units when both positions still have their original coordinates.
+        public (double X, double Y) RelativeTo(SvgPosition origin) => Scale == origin.Scale
+            ? ((X - origin.X) * Scale, (Y - origin.Y) * Scale)
+            : (Scaled.X - origin.Scaled.X, Scaled.Y - origin.Scaled.Y);
+    }
+
+    private sealed record SvgLine(SvgPosition Start, SvgPosition End, int ColorIndex, uint? TrueColorRgb)
         : SvgShape(ColorIndex, TrueColorRgb);
 
     private sealed record SvgConstructionLine(
@@ -328,7 +342,8 @@ public static class DwgSvgExporter
         public bool PreferLocalOrigin { get; init; }
         public bool EvenOdd { get; init; }
         public SvgGradient? Gradient { get; init; }
-        public (double X, double Y) Translation { get; init; }
+        public SvgPosition Position { get; init; }
+        public (double X, double Y) Translation => Position.Scaled;
     }
 
     private sealed record SvgText(
@@ -352,11 +367,13 @@ public static class DwgSvgExporter
             return new OcsProjection(x, y, z * elevation, scale);
         }
 
-        public (double X, double Y) Project(DwgPoint2D point)
+        public SvgPosition Position(DwgPoint2D point)
         {
             var world = X * point.X + Y * point.Y + Offset;
-            return (world.X * Scale, -world.Y * Scale);
+            return new(world.X, -world.Y, Scale);
         }
+
+        public (double X, double Y) Project(DwgPoint2D point) => Position(point).Scaled;
     }
 
     private static List<SvgShape> Collect(DwgDocument document, DwgSvgOptions options)
@@ -410,7 +427,7 @@ public static class DwgSvgExporter
                 case (DwgEntityKind.Line, [var x1, var y1, _, var x2, var y2, _]):
                     if (IsUsable(x1 * scale, y1 * scale, x2 * scale, y2 * scale))
                     {
-                        shapes.Add(new SvgLine(x1 * scale, -y1 * scale, x2 * scale, -y2 * scale, entity.EffectiveColorIndex, entity.EffectiveTrueColorRgb));
+                        shapes.Add(new SvgLine(new(x1, -y1, scale), new(x2, -y2, scale), entity.EffectiveColorIndex, entity.EffectiveTrueColorRgb));
                     }
                     else
                     {
@@ -633,14 +650,15 @@ public static class DwgSvgExporter
             return false;
         }
 
-        var plane = projection;
+        // Elevation along the view direction does not change the projected plane.
+        var plane = projection with { Offset = new(projection.Offset.X, projection.Offset.Y, 0) };
         var sb = new System.Text.StringBuilder();
         var bounds = new List<(double X, double Y)>();
         bool wantsFill = hatch.IsSolidFill || hatch.IsGradient;
         var firstFill = wantsFill ? hatch.Loops.FirstOrDefault(loop => HatchBoundaries.Fills(hatch, loop)) : null;
         var first = firstFill ?? hatch.Loops.FirstOrDefault(loop => loop.Points.Count >= 2);
         DwgPoint2D? anchor = null;
-        (double X, double Y) translation = default;
+        SvgPosition translation = default;
         if (first is not null)
         {
             var point = first.Points[0];
@@ -658,7 +676,7 @@ public static class DwgSvgExporter
                 }
 
                 anchor = point;
-                translation = plane.Project(point);
+                translation = plane.Position(point);
             }
         }
 
@@ -696,7 +714,7 @@ public static class DwgSvgExporter
         {
             EvenOdd = fill,
             Gradient = gradient,
-            Translation = translation,
+            Position = translation,
             PreferLocalOrigin = anchor is not null,
         };
         return true;
@@ -916,7 +934,7 @@ public static class DwgSvgExporter
 
         path = new SvgPath(data.ToString(), bounds, Fill: false, entity.EffectiveColorIndex, entity.EffectiveTrueColorRgb)
         {
-            Translation = translation,
+            Position = new(translation.X, translation.Y),
         };
         return true;
 
@@ -1016,7 +1034,7 @@ public static class DwgSvgExporter
         if (bounds.Any(p => !IsUsable(p.X + center.X, p.Y + center.Y))) return false;
         path = new SvgPath(data.ToString(), bounds, Fill: false, entity.EffectiveColorIndex, entity.EffectiveTrueColorRgb)
         {
-            Translation = center,
+            Position = new(center.X, center.Y),
         };
         return true;
     }
@@ -1254,7 +1272,7 @@ public static class DwgSvgExporter
         return first >= padding && viewSize - last >= padding;
     }
 
-    private static (double X, double Y) ViewportOrigin(
+    private static SvgPosition ViewportOrigin(
         List<SvgShape> shapes, double minX, double minY, double width, double height)
     {
         double svgMinX = ParseSvgFloat(Num(minX)), svgMinY = ParseSvgFloat(Num(minY));
@@ -1267,7 +1285,7 @@ public static class DwgSvgExporter
                 && ((LosesSvgPixel(tx) && (float)width != (float)(width + 1))
                     || (LosesSvgPixel(ty) && (float)height != (float)(height + 1)));
             if (needsLocalOrigin || HasCollapsedWorldBounds(path))
-                return path.Translation;
+                return path.Position;
 
             // Compare in the path's frame, with room for rounding of the serialized viewport
             // and translation. Adding the translation to the bounds here can erase the curve.
@@ -1283,15 +1301,17 @@ public static class DwgSvgExporter
             if (path.BoundsPoints.Any(p =>
                 p.X < left || p.Y < top || p.X > right || p.Y > bottom ||
                 p.X < svgLeft || p.Y < svgTop || p.X > svgRight || p.Y > svgBottom))
-                return path.Translation;
+                return path.Position;
         }
 
         // Lines are serialized as individual endpoints, so a short run can lose
         // one or both components before the renderer applies the viewport offset.
         foreach (var line in shapes.OfType<SvgLine>())
         {
-            if (LosesLineAxis(line.X1, line.X2, width) || LosesLineAxis(line.Y1, line.Y2, height))
-                return (line.X1, line.Y1);
+            var start = line.Start.Scaled;
+            var end = line.End.Scaled;
+            if (LosesLineAxis(start.X, end.X, width) || LosesLineAxis(start.Y, end.Y, height))
+                return line.Start;
         }
 
         return default;
@@ -1348,8 +1368,9 @@ public static class DwgSvgExporter
     }
 
     private static (double MinX, double MinY, double Width, double Height) ViewBox(
-        List<SvgShape> shapes, (double X, double Y) origin)
+        List<SvgShape> shapes, SvgPosition frame)
     {
+        var origin = frame.Scaled;
         double minX = double.PositiveInfinity, minY = double.PositiveInfinity;
         double maxX = double.NegativeInfinity, maxY = double.NegativeInfinity;
         foreach (var shape in shapes)
@@ -1357,8 +1378,10 @@ public static class DwgSvgExporter
             switch (shape)
             {
                 case SvgLine line:
-                    Expand(line.X1 - origin.X, line.Y1 - origin.Y);
-                    Expand(line.X2 - origin.X, line.Y2 - origin.Y);
+                    var start = line.Start.RelativeTo(frame);
+                    var end = line.End.RelativeTo(frame);
+                    Expand(start.X, start.Y);
+                    Expand(end.X, end.Y);
                     break;
                 case SvgCircle circle:
                     double cx = circle.Cx - origin.X, cy = circle.Cy - origin.Y;
@@ -1381,7 +1404,7 @@ public static class DwgSvgExporter
 
                     break;
                 case SvgPath path:
-                    double tx = path.Translation.X - origin.X, ty = path.Translation.Y - origin.Y;
+                    var (tx, ty) = path.Position.RelativeTo(frame);
                     foreach ((double px, double py) in path.BoundsPoints)
                     {
                         Expand(px + tx, py + ty);

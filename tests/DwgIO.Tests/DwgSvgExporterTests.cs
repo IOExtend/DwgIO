@@ -948,6 +948,37 @@ public class DwgSvgExporterTests
         Assert.Equal(control, Draw(1e18));
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void Write_DistantHatchSharesItsScaledEdgeWithOtherGeometry(bool line)
+    {
+        string Draw(double x)
+        {
+            DwgEntity Square(ulong handle, double left, double elevation) => new()
+            {
+                Handle = handle, TypeCode = 0x4E, TypeName = "HATCH", Kind = DwgEntityKind.Hatch,
+                Hatch = new DwgHatchData
+                {
+                    IsSolidFill = true, Elevation = elevation, Extrusion = new(0, 0, 1),
+                    Loops = [new DwgHatchLoop
+                    {
+                        Flags = 1,
+                        Points = [new(left, 0), new(left + 128, 0), new(left + 128, 128), new(left, 128)],
+                    }],
+                },
+            };
+            var adjacent = line
+                ? Entity(2, DwgEntityKind.Line, "LINE", [x + 128, 0, 0, x + 128, 128, 0])
+                : Square(2, x + 128, 1);
+            return WriteToString(CreateDocument(Square(1, x, 0), adjacent), new DwgSvgOptions { Scale = 1.5 });
+        }
+
+        string control = Draw(0);
+        Assert.Contains(line ? "x1=\"192\"" : "M 192 0 ", control, StringComparison.Ordinal);
+        Assert.Equal(control, Draw(1e18));
+    }
+
     [Fact]
     public void Write_LinearHatchGradientUsesOcsAngleAndKeepsTheIslandOpen()
     {
