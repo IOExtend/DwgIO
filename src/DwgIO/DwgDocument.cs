@@ -928,6 +928,7 @@ public sealed partial class DwgDocument
         Geometry = geometry,
         PolylineExtrusion = source.PolylineExtrusion,
         Text = source.Text,
+        IsInvisible = source.IsInvisible,
         IsModelSpace = source.IsModelSpace,
         OwnerHandle = source.OwnerHandle,
         BlockHeaderHandle = source.BlockHeaderHandle,
