@@ -400,20 +400,8 @@ public sealed class DwgEntity
                     break;
                 case 'S':
                 case 's':
-                {
-                    int semi = raw.IndexOf(';', i + 2);
-                    if (semi > i + 2)
-                    {
-                        sb.Append(raw.AsSpan(i + 2, semi - i - 2).ToString().Replace('^', '/'));
-                        i = semi;
-                    }
-                    else
-                    {
-                        i++;
-                    }
-
+                    i = AppendMTextStack(raw, i + 2, sb) - 1;
                     break;
-                }
                 default:
                 {
                     int semi = raw.IndexOf(';', i + 2);
@@ -432,5 +420,42 @@ public sealed class DwgEntity
         }
 
         return sb.ToString();
+    }
+
+    private static int AppendMTextStack(string raw, int start, System.Text.StringBuilder output)
+    {
+        int initialLength = output.Length;
+        bool hasSeparator = false;
+        for (int i = start; i < raw.Length; i++)
+        {
+            char c = raw[i];
+            if (c == ';' && i > start)
+            {
+                return i + 1;
+            }
+
+            if (c == '\\' && i + 1 < raw.Length && raw[i + 1] is ';' or '#' or '/' or '^' or '\\')
+            {
+                output.Append(raw[++i]);
+            }
+            else if (c is '\\' or '{' or '}' or '\r' or '\n')
+            {
+                break;
+            }
+            else if (!hasSeparator && c is '/' or '#' or '^')
+            {
+                // Both fraction layouts share the same plain-text representation.
+                output.Append('/');
+                hasSeparator = true;
+            }
+            else
+            {
+                output.Append(c);
+            }
+        }
+
+        // No terminator: let the ordinary parser handle the remainder of the label.
+        output.Length = initialLength;
+        return start;
     }
 }
