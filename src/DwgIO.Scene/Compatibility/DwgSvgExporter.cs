@@ -378,9 +378,8 @@ public static class DwgSvgExporter
                 : null;
             ulong? insertLayerHandle = insert?.LayerHandle;
             // An owned attribute on layer 0 follows its INSERT. Freezing the INSERT hides every owned attribute.
-            ulong? effectiveLayerHandle = insert is not null && layerZeroHandle is ulong zero && entity.LayerHandle == zero
-                ? insertLayerHandle
-                : entity.LayerHandle;
+            bool followsInsertLayer = insert is not null && layerZeroHandle is ulong zero && entity.LayerHandle == zero;
+            ulong? effectiveLayerHandle = followsInsertLayer ? insertLayerHandle : entity.LayerHandle;
             if (!(insert?.IsModelSpace ?? entity.IsModelSpace)
                 || (effectiveLayerHandle is ulong layer && hiddenLayers.ContainsKey(layer))
                 || (insertLayerHandle is ulong insertLayer && hiddenLayers.GetValueOrDefault(insertLayer)?.IsFrozen == true))
@@ -502,7 +501,20 @@ public static class DwgSvgExporter
                     if (IsUsable(g[0] * scale, g[1] * scale, g[3] * scale, g[4]) && g[3] > 0 && entity.PlainText is { Length: > 0 } plain)
                     {
                         var (column, row) = TextPlacement.Alignment(entity.Kind, g);
-                        bool byBlock = insert is not null && entity.EffectiveColorIndex == 0 && entity.EffectiveTrueColorRgb is null;
+                        int colorIndex = entity.EffectiveColorIndex;
+                        uint? trueColor = entity.EffectiveTrueColorRgb;
+                        if (insert is not null && entity.TrueColorRgb is null)
+                        {
+                            if (entity.ColorIndex == 0)
+                            {
+                                (colorIndex, trueColor) = (insert.EffectiveColorIndex, insert.EffectiveTrueColorRgb);
+                            }
+                            else if (entity.ColorIndex == 256 && followsInsertLayer && insert.LayerColorIndex is int layerColor)
+                            {
+                                // BYLAYER uses the owning INSERT's layer, not the INSERT's own colour.
+                                (colorIndex, trueColor) = (layerColor, insert.LayerTrueColorRgb);
+                            }
+                        }
                         double x = g[0] * scale, y = -g[1] * scale;
                         (double A, double B, double C, double D)? projection = null;
                         if (entity.TextExtrusion is { } textNormal)
@@ -536,8 +548,8 @@ public static class DwgSvgExporter
                             plain,
                             column,
                             row,
-                            byBlock ? insert!.EffectiveColorIndex : entity.EffectiveColorIndex,
-                            byBlock ? insert!.EffectiveTrueColorRgb : entity.EffectiveTrueColorRgb)
+                            colorIndex,
+                            trueColor)
                         { Projection = projection });
                     }
 
