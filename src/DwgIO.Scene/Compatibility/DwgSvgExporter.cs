@@ -58,7 +58,11 @@ public static class DwgSvgExporter
                 && (!HasStrokePadding(minX, width, margin, strokePadding) || !HasStrokePadding(minY, height, margin, strokePadding));
             bool losesConstructionPadding = shapes.Any(s => s is SvgConstructionLine)
                 && (LosesConstructionPadding(minX, width, margin) || LosesConstructionPadding(minY, height, margin));
-            if (losesStrokePadding || losesConstructionPadding)
+            // A renderer can round both edges of a small point marker to its center.
+            double radius = PointMarkerRadius(width, height);
+            bool losesPointMarker = shapes.OfType<SvgPoint>().Any(p =>
+                CollapsesMarkerAxis(p.X, radius) || CollapsesMarkerAxis(p.Y, radius));
+            if (losesStrokePadding || losesConstructionPadding || losesPointMarker)
                 origin = (minX, minY);
         }
 
@@ -73,7 +77,7 @@ public static class DwgSvgExporter
             throw new ArgumentException("Drawing extents at this scale exceed the SVG coordinate range.", nameof(options));
         }
 
-        double markerRadius = Math.Max(0.015 * Math.Max(width, height), 3.0);
+        double markerRadius = PointMarkerRadius(width, height);
 
         writer.WriteStartDocument();
         writer.WriteStartElement("svg", "http://www.w3.org/2000/svg");
@@ -1144,6 +1148,17 @@ public static class DwgSvgExporter
 
     private static SvgArc InViewport(SvgArc arc, (double X, double Y) origin) =>
         origin == default ? arc : arc with { Cx = arc.Cx - origin.X, Cy = arc.Cy - origin.Y };
+
+    private static double PointMarkerRadius(double width, double height)
+        => Math.Max(0.015 * Math.Max(width, height), 3.0);
+
+    private static bool CollapsesMarkerAxis(double center, double radius)
+    {
+        float svgCenter = MathF.Abs(ParseSvgFloat(Num(center)));
+        // The marker can be clipped even when its rounded diameter is nonzero.
+        return MathF.BitIncrement(svgCenter) - svgCenter > 1
+            || (float)(svgCenter - radius) == (float)(svgCenter + radius);
+    }
 
     private static double Margin(double width, double height, double strokePadding)
         => Math.Max(Math.Max(0.02 * Math.Max(width, height), 8.0), strokePadding);
