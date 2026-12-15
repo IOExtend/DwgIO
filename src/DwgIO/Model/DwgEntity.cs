@@ -138,6 +138,9 @@ public sealed class DwgEntity
     /// The MTEXT anchor is already in drawing coordinates, not OCS.</summary>
     public DwgPoint3D? MTextXAxis { get; init; }
 
+    /// <summary>Whether the common DWG entity visibility flag hides this entity.</summary>
+    public bool IsInvisible { get; init; }
+
     /// <summary>Whether the entity belongs directly to model space.</summary>
     public bool IsModelSpace { get; init; } = true;
 
