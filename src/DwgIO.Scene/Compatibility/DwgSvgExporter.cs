@@ -72,7 +72,7 @@ public static class DwgSvgExporter
         {
             bool losesTextPadding = LosesConstructionPadding(minX, width, margin) || LosesConstructionPadding(minY, height, margin);
             var label = shapes.OfType<SvgText>().FirstOrDefault(text =>
-                losesTextPadding || TextAnchorLosesPixel(text.X) || TextAnchorLosesPixel(text.Y));
+                losesTextPadding || LosesSvgPixel(text.X) || LosesSvgPixel(text.Y));
             if (label is not null)
             {
                 // Recompute glyph bounds in the same local frame used to write the text.
@@ -325,6 +325,7 @@ public static class DwgSvgExporter
     private sealed record SvgPath(string Data, IReadOnlyList<(double X, double Y)> BoundsPoints, bool Fill, int ColorIndex, uint? TrueColorRgb)
         : SvgShape(ColorIndex, TrueColorRgb)
     {
+        public bool PreferLocalOrigin { get; init; }
         public bool EvenOdd { get; init; }
         public SvgGradient? Gradient { get; init; }
         public (double X, double Y) Translation { get; init; }
@@ -632,15 +633,35 @@ public static class DwgSvgExporter
 
         var sb = new System.Text.StringBuilder();
         var bounds = new List<(double X, double Y)>();
-        var gradient = hatch.IsGradient ? TryBuildLinearGradient(hatch, projection) : null;
-        bool fill = gradient is not null ||
-            (hatch.IsSolidFill && !hatch.IsGradient && hatch.Loops.Any(loop => HatchBoundaries.Fills(hatch, loop)));
+        bool wantsFill = hatch.IsSolidFill || hatch.IsGradient;
+        var firstFill = wantsFill ? hatch.Loops.FirstOrDefault(loop => HatchBoundaries.Fills(hatch, loop)) : null;
+        var first = firstFill ?? hatch.Loops.FirstOrDefault(loop => loop.Points.Count >= 2);
+        DwgPoint2D? anchor = null;
+        (double X, double Y) translation = default;
+        if (first is not null)
+        {
+            var point = first.Points[0];
+            var (x, y) = projection.Project(point);
+            if (IsUsable(x, y) && (LosesSvgPixel(x) || LosesSvgPixel(y)))
+            {
+                // Keep the contours and gradient in the same local frame. Adding the
+                // OCS elevation offset before subtracting the anchor can erase small loops.
+                anchor = point;
+                translation = (x, y);
+                projection = projection with { Offset = default };
+            }
+        }
+
+        var gradient = hatch.IsGradient ? TryBuildLinearGradient(hatch, projection, anchor) : null;
+        bool fill = gradient is not null || (hatch.IsSolidFill && !hatch.IsGradient && firstFill is not null);
         foreach (var loop in hatch.Loops)
         {
             if (loop.Points.Count < 2 || (fill && !HatchBoundaries.Fills(hatch, loop))) continue;
             for (int i = 0; i < loop.Points.Count; i++)
             {
-                var (x, y) = projection.Project(loop.Points[i]);
+                var point = loop.Points[i];
+                var (x, y) = projection.Project(anchor is { } local
+                    ? new DwgPoint2D(point.X - local.X, point.Y - local.Y) : point);
                 if (!IsUsable(x, y))
                 {
                     Skip(reportDiagnostic, entity, "non-finite coordinates");
@@ -664,11 +685,14 @@ public static class DwgSvgExporter
         {
             EvenOdd = fill,
             Gradient = gradient,
+            Translation = translation,
+            PreferLocalOrigin = anchor is not null,
         };
         return true;
     }
 
-    private static SvgGradient? TryBuildLinearGradient(DwgHatchData hatch, OcsProjection projection)
+    private static SvgGradient? TryBuildLinearGradient(
+        DwgHatchData hatch, OcsProjection projection, DwgPoint2D? anchor)
     {
         if (hatch.Gradient is not { IsSingleColor: false, Shift: 0, Stops: [var start, var end] } data ||
             !data.Name.Equals("LINEAR", StringComparison.OrdinalIgnoreCase) || !double.IsFinite(data.AngleRadians) ||
@@ -685,7 +709,7 @@ public static class DwgSvgExporter
             if (!HatchBoundaries.Fills(hatch, loop)) continue;
             foreach (var point in loop.Points)
             {
-                double along = cos * point.X + sin * point.Y;
+                double along = cos * (point.X - (anchor?.X ?? 0)) + sin * (point.Y - (anchor?.Y ?? 0));
                 min = Math.Min(min, along);
                 max = Math.Max(max, along);
             }
@@ -1228,7 +1252,10 @@ public static class DwgSvgExporter
         {
             if (path.Translation == default) continue;
             var (tx, ty) = path.Translation;
-            if (HasCollapsedWorldBounds(path))
+            bool needsLocalOrigin = path.PreferLocalOrigin
+                && ((LosesSvgPixel(tx) && (float)width != (float)(width + 1))
+                    || (LosesSvgPixel(ty) && (float)height != (float)(height + 1)));
+            if (needsLocalOrigin || HasCollapsedWorldBounds(path))
                 return path.Translation;
 
             // Compare in the path's frame, with room for rounding of the serialized viewport
@@ -1399,7 +1426,7 @@ public static class DwgSvgExporter
         }
     }
 
-    private static bool TextAnchorLosesPixel(double anchor)
+    private static bool LosesSvgPixel(double anchor)
     {
         float coordinate = MathF.Abs(ParseSvgFloat(Num(anchor)));
         return MathF.BitIncrement(coordinate) - coordinate > 1;
