@@ -1187,8 +1187,11 @@ public static class DwgSvgExporter
     private static bool LosesLineAxis(double from, double to, double span)
     {
         double delta = Math.Abs(to - from);
-        // Do not move a wide drawing for a detail too small to resolve in that viewport.
-        return delta >= 1e-6 && (float)from == (float)to && (float)span != (float)(span + delta);
+        float coordinate = MathF.Max(MathF.Abs(ParseSvgFloat(Num(from))), MathF.Abs(ParseSvgFloat(Num(to))));
+        // Preserve a device pixel even when rounding distorts the run instead of collapsing it.
+        bool losesPixel = MathF.BitIncrement(coordinate) - coordinate > 1 && (float)span != (float)(span + 1);
+        // A wide viewport may not resolve a subpixel run even after rebasing.
+        return losesPixel || (delta >= 1e-6 && (float)from == (float)to && (float)span != (float)(span + delta));
     }
 
     private static bool HasCollapsedWorldBounds(SvgPath path)

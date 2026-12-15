@@ -879,6 +879,15 @@ public class DwgSvgExporterTests
         float ScreenCoordinate(string name) => (float)(double)segment.Attribute(name)!;
     }
 
+    [Fact]
+    public void Write_PreservesLineAcrossTheRendererRoundingBoundary()
+    {
+        string WriteLine(double x) => WriteToString(CreateDocument(
+            Entity(1, DwgEntityKind.Line, "LINE", [x, 0, 0, x + 2, 2, 0])));
+
+        Assert.Equal(WriteLine(0), WriteLine(100_000_004));
+    }
+
     private static DwgDocument SingleLineSvgDocument() => CreateDocument(
         Entity(0x2A, DwgEntityKind.Line, "LINE", [0.0, 0.0, 0.0, 10.0, 0.0, 0.0]));
 
