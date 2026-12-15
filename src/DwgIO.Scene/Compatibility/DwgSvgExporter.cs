@@ -655,33 +655,41 @@ public static class DwgSvgExporter
         var sb = new System.Text.StringBuilder();
         var bounds = new List<(double X, double Y)>();
         bool wantsFill = hatch.IsSolidFill || hatch.IsGradient;
-        var firstFill = wantsFill ? hatch.Loops.FirstOrDefault(loop => HatchBoundaries.Fills(hatch, loop)) : null;
-        var first = firstFill ?? hatch.Loops.FirstOrDefault(loop => loop.Points.Count >= 2);
-        DwgPoint2D? anchor = null;
-        SvgPosition translation = default;
-        if (first is not null)
-        {
-            var point = first.Points[0];
-            var (x, y) = projection.Project(point);
-            if (IsUsable(x, y) && (LosesSvgPixel(x) || LosesSvgPixel(y)))
-            {
-                // Share a local frame so projection and scaling cannot round away the
-                // distance between hatches. Start a new frame if the offset is itself distant.
-                projection = projection with { Offset = default };
-                if (hatchAnchors.TryGetValue(plane, out var shared))
-                {
-                    var (dx, dy) = projection.Project(new(point.X - shared.X, point.Y - shared.Y));
-                    if (IsUsable(dx, dy) && !LosesSvgPixel(dx) && !LosesSvgPixel(dy))
-                        point = shared;
-                }
+        bool hasFill = wantsFill && hatch.Loops.Any(loop => HatchBoundaries.Fills(hatch, loop));
+        var localProjection = plane with { Offset = default };
 
-                anchor = point;
-                translation = plane.Position(point);
+        DwgPoint2D? FindAnchor(bool fillOnly)
+        {
+            foreach (var loop in hatch.Loops)
+            {
+                if (loop.Points.Count < 2 || (fillOnly && !HatchBoundaries.Fills(hatch, loop))) continue;
+                foreach (var point in loop.Points)
+                {
+                    var (x, y) = plane.Project(point);
+                    if (!double.IsFinite(x) || !double.IsFinite(y) || (!LosesSvgPixel(x) && !LosesSvgPixel(y))) continue;
+
+                    // Share a local frame unless the offset is itself distant.
+                    if (hatchAnchors.TryGetValue(plane, out var shared))
+                    {
+                        var (dx, dy) = localProjection.Project(new(point.X - shared.X, point.Y - shared.Y));
+                        if (IsUsable(dx, dy) && !LosesSvgPixel(dx) && !LosesSvgPixel(dy))
+                            return shared;
+                    }
+
+                    return point;
+                }
             }
+
+            return null;
         }
 
-        var gradient = hatch.IsGradient ? TryBuildLinearGradient(hatch, projection, anchor) : null;
-        bool fill = gradient is not null || (hatch.IsSolidFill && !hatch.IsGradient && firstFill is not null);
+        var anchor = FindAnchor(hasFill);
+        var gradient = hatch.IsGradient ? TryBuildLinearGradient(hatch, anchor is null ? plane : localProjection, anchor) : null;
+        bool fill = gradient is not null || (hatch.IsSolidFill && !hatch.IsGradient && hasFill);
+        // Unsupported gradients draw outlines, including loops excluded from the fill.
+        if (!fill && hasFill) anchor ??= FindAnchor(false);
+        if (anchor is not null) projection = localProjection;
+        SvgPosition translation = anchor is { } start ? plane.Position(start) : default;
         foreach (var loop in hatch.Loops)
         {
             if (loop.Points.Count < 2 || (fill && !HatchBoundaries.Fills(hatch, loop))) continue;
@@ -1462,6 +1470,8 @@ public static class DwgSvgExporter
 
     private static bool LosesSvgPixel(double anchor)
     {
+        // Skip formatting and parsing vertices safely below the single-precision boundary.
+        if (Math.Abs(anchor) <= 16_777_215) return false;
         float coordinate = MathF.Abs(ParseSvgFloat(Num(anchor)));
         return MathF.BitIncrement(coordinate) - coordinate > 1;
     }

@@ -980,6 +980,30 @@ public class DwgSvgExporterTests
     }
 
     [Fact]
+    public void Write_HatchCrossingFloatBoundaryKeepsTwoPixelHole()
+    {
+        const double x = 16_777_215;
+        var hatch = new DwgEntity
+        {
+            Handle = 1, TypeCode = 0x4E, TypeName = "HATCH", Kind = DwgEntityKind.Hatch,
+            Hatch = new DwgHatchData
+            {
+                IsSolidFill = true, Extrusion = new(0, 0, 1),
+                Loops =
+                [
+                    new DwgHatchLoop { Flags = 1, Points = [new(x, 0), new(x + 10, 0), new(x + 10, 10), new(x, 10)] },
+                    new DwgHatchLoop { Points = [new(x + 4, 4), new(x + 6, 4), new(x + 6, 6), new(x + 4, 6)] },
+                ],
+            },
+        };
+        var svg = System.Xml.Linq.XDocument.Parse(WriteToString(CreateDocument(hatch)));
+        var path = Assert.Single(svg.Descendants(XName("path")));
+        Assert.Equal("evenodd", (string?)path.Attribute("fill-rule"));
+        string[] hole = ((string)path.Attribute("d")!).Split('M')[2].Split(' ', StringSplitOptions.RemoveEmptyEntries);
+        Assert.Equal(2f, (float)Parse(hole[3]) - (float)Parse(hole[0]));
+    }
+
+    [Fact]
     public void Write_LinearHatchGradientUsesOcsAngleAndKeepsTheIslandOpen()
     {
         var hatch = GradientHatch("LINEAR", 0);
