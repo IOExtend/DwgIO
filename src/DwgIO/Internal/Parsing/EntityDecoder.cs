@@ -100,7 +100,7 @@ internal static class EntityDecoder
             hasEdgeVisualStyle = reader.ReadBit();
         }
 
-        reader.ReadPackedShort(); // invisibility
+        bool isInvisible = (reader.ReadPackedShort() & 1) != 0;
         reader.ReadRawByte(); // lineweight (R2000+)
 
         DwgViewportData? viewportData = null;
@@ -184,6 +184,7 @@ internal static class EntityDecoder
             TrueColorRgb = trueColorRgb,
             ColorBookHandle = bookColorHandle,
             LineTypeScale = lineTypeScale,
+            IsInvisible = isInvisible,
             IsModelSpace = isModelSpace,
             OwnerHandle = ownerHandle,
             BlockHeaderHandle = blockHeaderHandle,
