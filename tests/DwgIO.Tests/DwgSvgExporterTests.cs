@@ -879,6 +879,40 @@ public class DwgSvgExporterTests
         Assert.Equal(WriteCircle(0), WriteCircle(100_000_004));
     }
 
+    [Theory]
+    [InlineData(1e8, 4, false, false)]
+    [InlineData(1e18, 256, false, false)]
+    [InlineData(-1e18, 256, true, false)]
+    [InlineData(1e18, 4, true, true)]
+    public void Write_DistantHatchMatchesTheSameHatchAtTheOrigin(double world, double step, bool gradient, bool tilted)
+    {
+        string Draw(double offset)
+        {
+            double xy = tilted ? 0 : offset;
+            DwgHatchLoop Square(double near, double far, uint flags) => new()
+            {
+                Flags = flags,
+                Points = [new(xy + near, xy + near), new(xy + far, xy + near),
+                    new(xy + far, xy + far), new(xy + near, xy + far)],
+            };
+            var hatch = new DwgEntity
+            {
+                Handle = 1, TypeCode = 0x4E, TypeName = "HATCH", Kind = DwgEntityKind.Hatch,
+                Hatch = new DwgHatchData
+                {
+                    IsSolidFill = true, IsGradient = gradient,
+                    Gradient = gradient ? GradientHatch("LINEAR", 0).Hatch!.Gradient : null,
+                    Elevation = tilted ? offset : 0,
+                    Extrusion = tilted ? new DwgPoint3D(0, 0.6, 0.8) : new DwgPoint3D(0, 0, 1),
+                    Loops = [Square(0, 4 * step, 1), Square(step, 3 * step, 0)],
+                },
+            };
+            return WriteToString(CreateDocument(hatch));
+        }
+
+        Assert.Equal(Draw(0), Draw(world));
+    }
+
     [Fact]
     public void Write_LinearHatchGradientUsesOcsAngleAndKeepsTheIslandOpen()
     {
