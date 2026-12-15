@@ -158,6 +158,29 @@ public class DwgSvgExporterTests
     }
 
     [Fact]
+    public void Write_KeepsDistantPointMarkersInsideTheViewport()
+    {
+        string WriteMarkers(double x) => WriteToString(CreateDocument(
+            Entity(1, DwgEntityKind.Point, "POINT", [x, 0, 0], colorIndex: 1),
+            Entity(2, DwgEntityKind.Point, "POINT", [x, 300, 0], colorIndex: 1)));
+
+        var root = System.Xml.Linq.XDocument.Parse(WriteMarkers(100_000_004)).Root!;
+        var viewBox = root.Attribute("viewBox")!.Value.Split(' ').Select(Parse).ToArray();
+        Assert.Equal(16d, viewBox[2]);
+        Assert.Equal(316d, viewBox[3]);
+
+        var markers = root.Descendants(root.Name.Namespace + "circle").ToArray();
+        Assert.Equal(2, markers.Length);
+        Assert.Equal(308d, (float)(double)markers[0].Attribute("cy")! - viewBox[1]);
+        Assert.Equal(8d, (float)(double)markers[1].Attribute("cy")! - viewBox[1]);
+        Assert.All(markers, marker =>
+        {
+            Assert.Equal(8d, (float)(double)marker.Attribute("cx")! - (float)viewBox[0]);
+            Assert.Equal(4.5, (double)marker.Attribute("r")!);
+        });
+    }
+
+    [Fact]
     public void Write_DrawsLineWithFlippedYAndAciColour()
     {
         string svg = SingleLineSvg();

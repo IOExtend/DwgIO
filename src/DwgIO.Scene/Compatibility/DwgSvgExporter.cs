@@ -1131,8 +1131,10 @@ public static class DwgSvgExporter
 
     private static bool CollapsesMarkerAxis(double center, double radius)
     {
-        double svgCenter = ParseSvgFloat(Num(center));
-        return (float)(svgCenter - radius) == (float)(svgCenter + radius);
+        float svgCenter = MathF.Abs(ParseSvgFloat(Num(center)));
+        // The marker can be clipped even when its rounded diameter is nonzero.
+        return MathF.BitIncrement(svgCenter) - svgCenter > 1
+            || (float)(svgCenter - radius) == (float)(svgCenter + radius);
     }
 
     private static double Margin(double width, double height, double strokePadding)
