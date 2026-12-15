@@ -1227,8 +1227,13 @@ public static class DwgSvgExporter
         return default;
 
         static bool LosesRadius(double center, double radius, double span)
-            => (float)span != (float)(span + radius)
-                && (float)(center - radius) == (float)(center + radius);
+        {
+            float svgCenter = MathF.Abs(ParseSvgFloat(Num(center)));
+            // Renderers read the center separately before applying the radius.
+            return (float)span != (float)(span + radius)
+                && (MathF.BitIncrement(svgCenter) - svgCenter > 1
+                    || (float)(svgCenter - radius) == (float)(svgCenter + radius));
+        }
     }
 
     private static (double MinX, double MinY, double Width, double Height) ViewBox(

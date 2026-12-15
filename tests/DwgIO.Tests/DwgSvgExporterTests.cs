@@ -734,6 +734,15 @@ public class DwgSvgExporterTests
     }
 
     [Fact]
+    public void Write_PreservesCircleWhenItsCenterRoundsBeforeTheRadiusIsApplied()
+    {
+        string WriteCircle(double x) => WriteToString(CreateDocument(
+            Entity(1, DwgEntityKind.Circle, "CIRCLE", [x, 0, 0, 1])));
+
+        Assert.Equal(WriteCircle(0), WriteCircle(100_000_004));
+    }
+
+    [Fact]
     public void Write_LinearHatchGradientUsesOcsAngleAndKeepsTheIslandOpen()
     {
         var hatch = GradientHatch("LINEAR", 0);
