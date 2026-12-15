@@ -438,7 +438,7 @@ public sealed class DwgEntity
             {
                 output.Append(raw[++i]);
             }
-            else if (c is '\\' or '{' or '}' or '\r' or '\n')
+            else if (c is '\\' or '\r' or '\n')
             {
                 break;
             }
@@ -450,6 +450,7 @@ public sealed class DwgEntity
             }
             else
             {
+                // Braces within a terminated stack are literal text.
                 output.Append(c);
             }
         }

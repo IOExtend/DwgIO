@@ -187,6 +187,8 @@ public class TextEntitiesTests
     [InlineData(@"Hole \S3#8; in", "Hole 3/8 in")]
     [InlineData(@"\S3/8; \S+1^-2; #7", "3/8 +1/-2 #7")]
     [InlineData(@"\S\#1#2#3;", "#1/2#3")]
+    [InlineData(@"Part \S{1}#2; end", "Part {1}/2 end")]
+    [InlineData(@"\S1/{2};", "1/{2}")]
     [InlineData(@"\S1#2\;3; tail", "1/2;3 tail")]
     [InlineData(@"\S3#8", "3#8")]
     [InlineData(@"{\S3#8\P\C1;NEXT}", "3#8\nNEXT")]
