@@ -777,6 +777,38 @@ public class DwgSvgExporterTests
         Assert.Equal(5e-9, Parse(tokens[5]), 15);
     }
 
+    [Theory]
+    [InlineData(0)]
+    [InlineData(1e8)]
+    [InlineData(1e18)]
+    [InlineData(-1e18)]
+    public void Write_PreservesCircleDiameterAndFramingAtDistantCoordinates(double offset)
+    {
+        var circle = Entity(1, DwgEntityKind.Circle, "CIRCLE", [offset, offset, 0, 3]);
+        var root = System.Xml.Linq.XDocument.Parse(WriteToString(CreateDocument(circle))).Root!;
+        var shape = Assert.Single(root.Descendants(root.Name.Namespace + "circle"));
+        var view = root.Attribute("viewBox")!.Value.Split(' ').Select(Parse).ToArray();
+        double cx = (float)(double)shape.Attribute("cx")!;
+        double cy = (float)(double)shape.Attribute("cy")!;
+        double r = (double)shape.Attribute("r")!;
+
+        Assert.Equal(6d, (double)(float)(cx + r) - (float)(cx - r));
+        Assert.Equal(6d, (double)(float)(cy + r) - (float)(cy - r));
+        Assert.Equal(22d, view[2]);
+        Assert.Equal(22d, view[3]);
+        Assert.Equal(11d, cx - (float)view[0]);
+        Assert.Equal(11d, cy - (float)view[1]);
+    }
+
+    [Fact]
+    public void Write_PreservesCircleWhenItsCenterRoundsBeforeTheRadiusIsApplied()
+    {
+        string WriteCircle(double x) => WriteToString(CreateDocument(
+            Entity(1, DwgEntityKind.Circle, "CIRCLE", [x, 0, 0, 1])));
+
+        Assert.Equal(WriteCircle(0), WriteCircle(100_000_004));
+    }
+
     [Fact]
     public void Write_LinearHatchGradientUsesOcsAngleAndKeepsTheIslandOpen()
     {
