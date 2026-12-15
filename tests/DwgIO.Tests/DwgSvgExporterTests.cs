@@ -116,6 +116,42 @@ public class DwgSvgExporterTests
         }
     }
 
+    [Theory]
+    [InlineData(0, 256, 1, null, null, "#FF0000")]
+    [InlineData(0, 256, 5, 0x2D71CB, null, "#2D71CB")]
+    [InlineData(0, 256, null, null, null, "#00FF00")]
+    [InlineData(0, 0, 1, null, null, "#FF00FF")]
+    [InlineData(1, 256, 1, null, null, "#00FFFF")]
+    [InlineData(0, 256, 1, null, 0xE8A02F, "#E8A02F")]
+    [InlineData(0, 2, 1, null, null, "#FFFF00")]
+    public void Write_ResolvesColorsOfOwnedAttributes(
+        int attributeLayer, int color, int? insertLayerColor, int? insertLayerRgb, int? trueColor, string expected)
+    {
+        var insert = new DwgEntity
+        {
+            Handle = 1, Kind = DwgEntityKind.Insert, TypeCode = 0x07, TypeName = "INSERT",
+            LayerHandle = 10, LayerColorIndex = insertLayerColor, LayerTrueColorRgb = (uint?)insertLayerRgb,
+            ColorIndex = 6,
+        };
+        var attribute = new DwgEntity
+        {
+            Handle = 2, Kind = DwgEntityKind.Attrib, TypeCode = 0x02, TypeName = "ATTRIB",
+            OwnerHandle = insert.Handle, IsModelSpace = false,
+            LayerHandle = attributeLayer == 0 ? 11UL : 12UL, LayerColorIndex = attributeLayer == 0 ? 3 : 4,
+            ColorIndex = color, TrueColorRgb = (uint?)trueColor, Geometry = [0, 0, 0, 2, 0], Text = "Label",
+        };
+        var control = CreateDocument();
+        var drawing = new DwgDocument(control.Path, control.FileHeader, [insert, attribute], layers:
+        [
+            new() { Handle = 10, Name = "Placement", ColorIndex = insertLayerColor ?? 7, TrueColorRgb = (uint?)insertLayerRgb },
+            new() { Handle = 11, Name = "0", ColorIndex = 3 },
+            new() { Handle = 12, Name = "Labels", ColorIndex = 4 },
+        ]);
+
+        var svg = System.Xml.Linq.XDocument.Parse(WriteToString(drawing));
+        Assert.Equal(expected, (string?)Assert.Single(svg.Descendants(XName("text"))).Attribute("fill"));
+    }
+
     private static string WriteToString(DwgDocument document, DwgSvgOptions? options = null)
     {
         using var stream = new MemoryStream();
