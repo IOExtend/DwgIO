@@ -913,6 +913,41 @@ public class DwgSvgExporterTests
         Assert.Equal(Draw(0), Draw(world));
     }
 
+    [Theory]
+    [InlineData(true, 16, 0, 32, 1, "M 0 25.6 ")]
+    [InlineData(false, 128, 128, 0, 1.5, "M 192 0 ")]
+    public void Write_DistantCoplanarHatchesKeepTheirSpacing(
+        bool tilted, double size, double dx, double dy, double scale, string secondStart)
+    {
+        string Draw(double offset)
+        {
+            DwgEntity Square(ulong handle, double x, double y) => new()
+            {
+                Handle = handle, TypeCode = 0x4E, TypeName = "HATCH", Kind = DwgEntityKind.Hatch,
+                Hatch = new DwgHatchData
+                {
+                    IsSolidFill = true,
+                    Elevation = tilted ? offset : 0,
+                    Extrusion = tilted ? new(0, 0.6, 0.8) : new(0, 0, 1),
+                    Loops = [new DwgHatchLoop
+                    {
+                        Flags = 1,
+                        Points = [new(x, y), new(x + size, y), new(x + size, y + size), new(x, y + size)],
+                    }],
+                },
+            };
+            double start = tilted ? 0 : offset;
+            return WriteToString(CreateDocument(Square(1, start, 0), Square(2, start + dx, dy)),
+                new DwgSvgOptions { Scale = scale });
+        }
+
+        string control = Draw(0);
+        var paths = System.Xml.Linq.XDocument.Parse(control).Descendants(XName("path")).ToArray();
+        Assert.Equal(2, paths.Length);
+        Assert.StartsWith(secondStart, (string)paths[1].Attribute("d")!, StringComparison.Ordinal);
+        Assert.Equal(control, Draw(1e18));
+    }
+
     [Fact]
     public void Write_LinearHatchGradientUsesOcsAngleAndKeepsTheIslandOpen()
     {

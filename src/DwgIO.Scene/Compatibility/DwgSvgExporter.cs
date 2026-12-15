@@ -363,6 +363,7 @@ public static class DwgSvgExporter
     {
         double scale = options.Scale;
         var shapes = new List<SvgShape>();
+        var hatchAnchors = new Dictionary<OcsProjection, DwgPoint2D>();
         var hiddenLayers = new Dictionary<ulong, DwgLayerInfo>();
         ulong? layerZeroHandle = null;
         foreach (var layer in document.Layers)
@@ -578,7 +579,7 @@ public static class DwgSvgExporter
 
                     break;
                 case (DwgEntityKind.Hatch, _) when entity.Hatch is { Loops.Count: > 0 } hatch:
-                    if (TryBuildHatch(hatch, scale, entity, options.ReportDiagnostic, out var hatchPath))
+                    if (TryBuildHatch(hatch, scale, entity, hatchAnchors, options.ReportDiagnostic, out var hatchPath))
                     {
                         shapes.Add(hatchPath);
                     }
@@ -622,7 +623,8 @@ public static class DwgSvgExporter
     }
 
     private static bool TryBuildHatch(
-        DwgHatchData hatch, double scale, DwgEntity entity, Action<string>? reportDiagnostic, out SvgPath path)
+        DwgHatchData hatch, double scale, DwgEntity entity, Dictionary<OcsProjection, DwgPoint2D> hatchAnchors,
+        Action<string>? reportDiagnostic, out SvgPath path)
     {
         path = null!;
         if (OcsProjection.Create(hatch.Extrusion, hatch.Elevation, scale) is not { } projection)
@@ -631,6 +633,7 @@ public static class DwgSvgExporter
             return false;
         }
 
+        var plane = projection;
         var sb = new System.Text.StringBuilder();
         var bounds = new List<(double X, double Y)>();
         bool wantsFill = hatch.IsSolidFill || hatch.IsGradient;
@@ -644,11 +647,18 @@ public static class DwgSvgExporter
             var (x, y) = projection.Project(point);
             if (IsUsable(x, y) && (LosesSvgPixel(x) || LosesSvgPixel(y)))
             {
-                // Keep the contours and gradient in the same local frame. Adding the
-                // OCS elevation offset before subtracting the anchor can erase small loops.
-                anchor = point;
-                translation = (x, y);
+                // Share a local frame so projection and scaling cannot round away the
+                // distance between hatches. Start a new frame if the offset is itself distant.
                 projection = projection with { Offset = default };
+                if (hatchAnchors.TryGetValue(plane, out var shared))
+                {
+                    var (dx, dy) = projection.Project(new(point.X - shared.X, point.Y - shared.Y));
+                    if (IsUsable(dx, dy) && !LosesSvgPixel(dx) && !LosesSvgPixel(dy))
+                        point = shared;
+                }
+
+                anchor = point;
+                translation = plane.Project(point);
             }
         }
 
@@ -681,6 +691,7 @@ public static class DwgSvgExporter
             return false;
         }
 
+        if (anchor is { } origin) hatchAnchors[plane] = origin;
         path = new SvgPath(sb.ToString().TrimEnd(), bounds, fill, entity.EffectiveColorIndex, entity.EffectiveTrueColorRgb)
         {
             EvenOdd = fill,
