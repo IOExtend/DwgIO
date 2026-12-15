@@ -53,6 +53,8 @@ public static class DwgSvgExporter
         double margin = Margin(width, height, strokePadding);
         var origin = ViewportOrigin(shapes, minX - margin, minY - margin, width + 2 * margin, height + 2 * margin);
         if (origin == default)
+            origin = CircleOrigin(shapes, width, height);
+        if (origin == default)
         {
             bool losesStrokePadding = strokePadding > 0
                 && (!HasStrokePadding(minX, width, margin, strokePadding) || !HasStrokePadding(minY, height, margin, strokePadding));
@@ -1210,6 +1212,23 @@ public static class DwgSvgExporter
         }
 
         return hasLocalExtent;
+    }
+
+    private static (double X, double Y) CircleOrigin(List<SvgShape> shapes, double width, double height)
+    {
+        foreach (var circle in shapes.OfType<SvgCircle>())
+        {
+            // The radius is stored independently, but a renderer can round both
+            // painted edges to the center before applying the viewport offset.
+            if (LosesRadius(circle.Cx, circle.Radius, width) || LosesRadius(circle.Cy, circle.Radius, height))
+                return (circle.Cx, circle.Cy);
+        }
+
+        return default;
+
+        static bool LosesRadius(double center, double radius, double span)
+            => (float)span != (float)(span + radius)
+                && (float)(center - radius) == (float)(center + radius);
     }
 
     private static (double MinX, double MinY, double Width, double Height) ViewBox(
