@@ -68,6 +68,18 @@ public static class DwgSvgExporter
                 origin = (minX, minY);
         }
 
+        if (origin == default)
+        {
+            bool losesTextPadding = LosesConstructionPadding(minX, width, margin) || LosesConstructionPadding(minY, height, margin);
+            var label = shapes.OfType<SvgText>().FirstOrDefault(text =>
+                losesTextPadding || TextAnchorLosesPixel(text.X) || TextAnchorLosesPixel(text.Y));
+            if (label is not null)
+            {
+                // Recompute glyph bounds in the same local frame used to write the text.
+                origin = (label.X, label.Y);
+            }
+        }
+
         if (origin != default)
         {
             (minX, minY, width, height) = ViewBox(shapes, origin);
@@ -1364,9 +1376,15 @@ public static class DwgSvgExporter
         }
     }
 
+    private static bool TextAnchorLosesPixel(double anchor)
+    {
+        float coordinate = MathF.Abs(ParseSvgFloat(Num(anchor)));
+        return MathF.BitIncrement(coordinate) - coordinate > 1;
+    }
+
     private static bool LosesConstructionPadding(double min, double size, double margin)
     {
-        // Use a local frame if the margin would round away around the construction anchor or geometry.
+        // Test whether the renderer can still distinguish the framing margin from the geometry.
         double start = ParseSvgFloat(Num(min - margin));
         double span = ParseSvgFloat(Num(size + 2 * margin));
         return !(start < ParseSvgFloat(Num(min)) && ParseSvgFloat(Num(min + size)) - start < span);

@@ -577,6 +577,40 @@ public class DwgSvgExporterTests
         Assert.Equal(-2e-7, Parse(tokens[^2]), 1e-14);
     }
 
+    [Theory]
+    [InlineData(1e10, false)]
+    [InlineData(-1e18, false)]
+    [InlineData(1e18, true)]
+    public void Write_KeepsDistantTextFramedLikeTextAtOrigin(double offset, bool projected)
+    {
+        System.Xml.Linq.XElement WriteText(double x) => System.Xml.Linq.XDocument.Parse(
+            WriteToString(CreateDocument(new DwgEntity
+            {
+                Handle = 1, TypeCode = 1, TypeName = "TEXT", Kind = DwgEntityKind.Text,
+                Geometry = [x, -x, 0, 24, 0], Text = "North wing",
+                TextExtrusion = projected ? new DwgPoint3D(0, 0, 1) : null,
+            }))).Root!;
+
+        var local = WriteText(0);
+        var distant = WriteText(offset);
+        foreach (var name in new[] { "viewBox", "width", "height" })
+            Assert.Equal((string?)local.Attribute(name), (string?)distant.Attribute(name));
+        Assert.Equal(Assert.Single(local.Descendants(local.Name.Namespace + "text")).ToString(),
+            Assert.Single(distant.Descendants(distant.Name.Namespace + "text")).ToString());
+    }
+
+    [Fact]
+    public void Write_KeepsSmallDistantTextVisibleWhenTheMarginSurvivesRounding()
+    {
+        string WriteText(double x) => WriteToString(CreateDocument(new DwgEntity
+        {
+            Handle = 1, TypeCode = 1, TypeName = "TEXT", Kind = DwgEntityKind.Text,
+            Geometry = [x, 0, 0, 2, 0], Text = "A",
+        }));
+
+        Assert.Equal(WriteText(0), WriteText(100_000_000));
+    }
+
     [Fact]
     public void Write_FullTurnArcUsesACircle()
     {
