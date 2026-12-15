@@ -9,7 +9,7 @@ namespace DwgIO.Scene;
 /// <summary>
 /// Draws the model space of a drawing as SVG: LINE, CIRCLE, ARC and POINT entities in the top view, with the
 /// drawing's X to the right and Y up, in the entities' ACI colours. The <c>viewBox</c> is the bounding box of
-/// everything drawn plus a margin, in drawing units with y flipped, so the output contains every exported entity.
+/// everything drawn plus a margin, in drawing units with y flipped. Hidden entities do not affect the bounds.
 /// </summary>
 public static class DwgSvgExporter
 {
@@ -366,6 +366,11 @@ public static class DwgSvgExporter
             if (!(insert?.IsModelSpace ?? entity.IsModelSpace)
                 || (effectiveLayerHandle is ulong layer && hiddenLayers.ContainsKey(layer))
                 || (insertLayerHandle is ulong insertLayer && hiddenLayers.GetValueOrDefault(insertLayer)?.IsFrozen == true))
+            {
+                continue;
+            }
+
+            if (entity.IsInvisible || insert?.IsInvisible == true)
             {
                 continue;
             }
