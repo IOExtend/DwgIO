@@ -363,10 +363,14 @@ public static class DwgSvgExporter
             ulong? effectiveLayerHandle = insert is not null && layerZeroHandle is ulong zero && entity.LayerHandle == zero
                 ? insertLayerHandle
                 : entity.LayerHandle;
-            if (entity.IsInvisible || insert?.IsInvisible == true
-                || !(insert?.IsModelSpace ?? entity.IsModelSpace)
+            if (!(insert?.IsModelSpace ?? entity.IsModelSpace)
                 || (effectiveLayerHandle is ulong layer && hiddenLayers.ContainsKey(layer))
                 || (insertLayerHandle is ulong insertLayer && hiddenLayers.GetValueOrDefault(insertLayer)?.IsFrozen == true))
+            {
+                continue;
+            }
+
+            if (entity.IsInvisible || insert?.IsInvisible == true)
             {
                 continue;
             }
