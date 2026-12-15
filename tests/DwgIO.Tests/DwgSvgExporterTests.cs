@@ -39,27 +39,6 @@ public class DwgSvgExporterTests
         };
 
     [Fact]
-    public void Write_OmitsInvisibleEntitiesAndLabelsOwnedByInvisibleInserts()
-    {
-        var visible = Entity(1, DwgEntityKind.Line, "LINE", [0, 0, 0, 10, 5, 0]);
-        var hidden = new DwgEntity
-        {
-            Handle = 2, Kind = DwgEntityKind.Line, TypeCode = 0x13, TypeName = "LINE",
-            Geometry = [1000, 500, 0, 1050, 550, 0], IsInvisible = true,
-        };
-        var insert = new DwgEntity { Handle = 3, Kind = DwgEntityKind.Insert, TypeCode = 0x07, TypeName = "INSERT", IsInvisible = true };
-        var attribute = new DwgEntity
-        {
-            Handle = 4, Kind = DwgEntityKind.Attrib, TypeCode = 0x02, TypeName = "ATTRIB",
-            OwnerHandle = insert.Handle, IsModelSpace = false,
-            Geometry = [2000, 0, 0, 2, 0], Text = "HIDDEN_LABEL",
-        };
-
-        Assert.Equal(WriteToString(CreateDocument(visible)),
-            WriteToString(CreateDocument(visible, hidden, insert, attribute)));
-    }
-
-    [Fact]
     public void Write_HidesGloballyInvisibleLayersWithoutChangingTheViewBox()
     {
         DwgEntity Line(ulong handle, ulong layer, double x) => new()
@@ -960,6 +939,27 @@ public class DwgSvgExporterTests
         {
             Directory.Delete(directory, recursive: true);
         }
+    }
+
+    [Fact]
+    public void Write_OmitsInvisibleEntitiesAndLabelsOwnedByInvisibleInserts()
+    {
+        var visible = Entity(1, DwgEntityKind.Line, "LINE", [0, 0, 0, 10, 5, 0]);
+        var hidden = new DwgEntity
+        {
+            Handle = 2, Kind = DwgEntityKind.Line, TypeCode = 0x13, TypeName = "LINE",
+            Geometry = [1000, 500, 0, 1050, 550, 0], IsInvisible = true,
+        };
+        var insert = new DwgEntity { Handle = 3, Kind = DwgEntityKind.Insert, TypeCode = 0x07, TypeName = "INSERT", IsInvisible = true };
+        var attribute = new DwgEntity
+        {
+            Handle = 4, Kind = DwgEntityKind.Attrib, TypeCode = 0x02, TypeName = "ATTRIB",
+            OwnerHandle = insert.Handle, IsModelSpace = false,
+            Geometry = [2000, 0, 0, 2, 0], Text = "HIDDEN_LABEL",
+        };
+
+        Assert.Equal(WriteToString(CreateDocument(visible)),
+            WriteToString(CreateDocument(visible, hidden, insert, attribute)));
     }
 
     private static DwgDocument SingleLineSvgDocument() => CreateDocument(
