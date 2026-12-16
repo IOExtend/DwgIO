@@ -1091,6 +1091,14 @@ public class DwgSvgExporterTests
         Assert.Equal(1e-7f, FlatArcChordX([0, 0, -10, y, 0, 0, y, 8e8, 1e-7, y, 0]));
     }
 
+    [Fact]
+    public void Write_FlatPolylinePreservesArcAcrossFloatBoundaryInBothDirections()
+    {
+        const double x = 16_777_216;
+        Assert.Equal(1f, FlatArcChordX([0, 0, x - 1, 0, 0, x, 0, 80, x + 1, 0, 0]));
+        Assert.Equal(-1f, FlatArcChordX([0, 0, x + 1, 0, -80, x, 0, 0, x - 1, 0, 0]));
+    }
+
     private static float FlatArcChordX(double[] geometry)
     {
         var polyline = Entity(1, DwgEntityKind.Polyline, "LWPOLYLINE", geometry);

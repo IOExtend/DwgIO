@@ -801,8 +801,14 @@ public static class DwgSvgExporter
         }
 
         // Shifting an already precise axis can round a short arc chord to zero.
-        double x = LosesSvgPixel(g[2] * scale) ? g[2] : 0;
-        double y = LosesSvgPixel(-g[3] * scale) ? -g[3] : 0;
+        double x = 0, y = 0;
+        for (int i = 0; i < count && (x == 0 || y == 0); i++)
+        {
+            double vx = g[2 + i * 3], vy = -g[3 + i * 3];
+            if (x == 0 && LosesSvgPixel(vx * scale)) x = vx;
+            if (y == 0 && LosesSvgPixel(vy * scale)) y = vy;
+        }
+
         var origin = new SvgPosition(x, y, scale);
         var (worldX, worldY) = origin.Scaled;
         // Subtract the origin before scaling so compact paths retain their chords at large
