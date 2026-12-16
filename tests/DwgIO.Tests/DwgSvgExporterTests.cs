@@ -1333,6 +1333,20 @@ public class DwgSvgExporterTests
     }
 
     [Fact]
+    public void Write_WideMajorArcBesideCollapsedEllipseStaysInsideViewport()
+    {
+        const double x = 100_000_000, radius = 10_000_000;
+        double angle = Math.Asin(1 / Math.Sqrt(2) / radius);
+        var ellipse = Entity(1, DwgEntityKind.Ellipse, "ELLIPSE",
+            [x, 0, 0, 2, 0, 0, 0.5, 0, Math.Tau, 0, 1, 0]);
+        var arc = Entity(2, DwgEntityKind.Arc, "ARC",
+            [x, 0, 0, radius, Math.PI / 4 + angle, Math.PI / 4 - angle]);
+        var svg = System.Xml.Linq.XDocument.Parse(WriteToString(CreateDocument(ellipse, arc)));
+        var path = svg.Descendants(XName("path")).Last();
+        AssertMajorArcInsideViewport(svg, path.Attribute("d")!.Value.Split(' ')[1..], 1);
+    }
+
+    [Fact]
     public void Write_OffsetEdgeOnEllipseKeepsNearbyMajorArcInsideViewport()
     {
         var ellipse = Entity(1, DwgEntityKind.Ellipse, "ELLIPSE",
@@ -1349,13 +1363,18 @@ public class DwgSvgExporterTests
         Assert.Equal("A", tokens[2]);
         Assert.Equal("1", tokens[6]);
         Assert.Equal("0", tokens[7]);
-        double dx = (float)Parse(tokens[8]) - (float)Parse(tokens[0]);
+        double x1 = (float)Parse(tokens[0]), x2 = (float)Parse(tokens[8]);
+        double dx = x2 - x1;
         double y1 = (float)Parse(tokens[1]), y2 = (float)Parse(tokens[9]);
         double radius = (float)Parse(tokens[3]);
         double chord = double.Hypot(dx, y2 - y1);
         // For this large, counterclockwise arc the center lies below the chord.
-        double centerY = (y1 + y2) / 2 + dx / chord * Math.Sqrt(radius * radius - chord * chord / 4);
+        double offset = Math.Sqrt(radius * radius - chord * chord / 4) / chord;
+        double centerX = (x1 + x2) / 2 - (y2 - y1) * offset;
+        double centerY = (y1 + y2) / 2 + dx * offset;
         string[] view = svg.Root!.Attribute("viewBox")!.Value.Split(' ');
+        Assert.InRange(centerX - radius, Parse(view[0]), Parse(view[0]) + Parse(view[2]));
+        Assert.InRange(centerX + radius, Parse(view[0]), Parse(view[0]) + Parse(view[2]));
         Assert.InRange(centerY - radius, Parse(view[1]), Parse(view[1]) + Parse(view[3]));
         Assert.InRange(centerY + radius, Parse(view[1]), Parse(view[1]) + Parse(view[3]));
         Assert.Equal(1, dx, tolerance);

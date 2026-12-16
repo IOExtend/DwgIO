@@ -1448,7 +1448,8 @@ public static class DwgSvgExporter
             bool needsLocalOrigin = path.PreferLocalOrigin
                 && ((LosesSvgPixel(tx) && (float)width != (float)(width + 1))
                     || (LosesSvgPixel(ty) && (float)height != (float)(height + 1)));
-            if (!wide && (needsLocalOrigin || HasCollapsedWorldBounds(path)))
+            // A wide viewport can still contain a short arc chord that needs this origin.
+            if ((!wide && needsLocalOrigin) || HasCollapsedWorldBounds(path))
                 return PathOrigin(path);
 
             // Compare in the path's frame, with room for rounding of the serialized viewport
