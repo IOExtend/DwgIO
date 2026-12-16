@@ -1117,6 +1117,7 @@ public static class DwgSvgExporter
         path = new SvgPath(data.ToString(), bounds, Fill: false, entity.EffectiveColorIndex, entity.EffectiveTrueColorRgb)
         {
             Position = position,
+            GuardViewportOrigin = true,
         };
         return true;
     }
