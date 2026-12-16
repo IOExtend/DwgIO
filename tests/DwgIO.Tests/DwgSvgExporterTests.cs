@@ -1083,6 +1083,25 @@ public class DwgSvgExporterTests
         Assert.StartsWith("matrix(1 0 0 1 1E+18 ", (string?)path.Attribute("transform"), StringComparison.Ordinal);
     }
 
+    [Theory]
+    [InlineData(0)]
+    [InlineData(1e8)]
+    public void Write_FlatPolylineKeepsShortArcChordOnPreciseAxis(double y)
+    {
+        Assert.Equal(1e-7f, FlatArcChordX([0, 0, -10, y, 0, 0, y, 8e8, 1e-7, y, 0]));
+    }
+
+    private static float FlatArcChordX(double[] geometry)
+    {
+        var polyline = Entity(1, DwgEntityKind.Polyline, "LWPOLYLINE", geometry);
+        var svg = System.Xml.Linq.XDocument.Parse(WriteToString(CreateDocument(polyline)));
+        var path = Assert.Single(svg.Descendants(XName("path")));
+        string[] tokens = path.Attribute("d")!.Value.Split(' ');
+        int arc = Array.IndexOf(tokens, "A");
+        Assert.True(arc >= 3);
+        return (float)Parse(tokens[arc + 6]) - (float)Parse(tokens[arc - 2]);
+    }
+
     [Fact]
     public void Write_WideFlatPolylineKeepsSmallWorldCoordinates()
     {

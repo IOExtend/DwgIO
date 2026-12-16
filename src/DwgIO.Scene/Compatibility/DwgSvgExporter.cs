@@ -800,11 +800,14 @@ public static class DwgSvgExporter
             return TryBuildProjectedPolyline(g, count, scale, normal, entity, out path);
         }
 
-        var origin = new SvgPosition(g[2], -g[3], scale);
+        // Shifting an already precise axis can round a short arc chord to zero.
+        double x = LosesSvgPixel(g[2] * scale) ? g[2] : 0;
+        double y = LosesSvgPixel(-g[3] * scale) ? -g[3] : 0;
+        var origin = new SvgPosition(x, y, scale);
         var (worldX, worldY) = origin.Scaled;
         // Subtract the origin before scaling so compact paths retain their chords at large
         // offsets. Keep wide paths in world coordinates if the local frame would lose detail.
-        if (IsUsable(worldX, worldY) && (LosesSvgPixel(worldX) || LosesSvgPixel(worldY))
+        if ((x != 0 || y != 0) && IsUsable(worldX, worldY)
             && TryBuildFlatPolyline(g, count, scale, entity, origin, out path))
             return true;
 
