@@ -799,6 +799,20 @@ public static class DwgSvgExporter
             return TryBuildProjectedPolyline(g, count, scale, normal, entity, out path);
         }
 
+        var origin = new SvgPosition(g[2], -g[3], scale);
+        var (worldX, worldY) = origin.Scaled;
+        // Subtract the origin before scaling so compact paths retain their chords at large
+        // offsets. Keep wide paths in world coordinates if the local frame would lose detail.
+        if (IsUsable(worldX, worldY) && (LosesSvgPixel(worldX) || LosesSvgPixel(worldY))
+            && TryBuildFlatPolyline(g, count, scale, entity, origin, out path))
+            return true;
+
+        return TryBuildFlatPolyline(g, count, scale, entity, default, out path);
+    }
+
+    private static bool TryBuildFlatPolyline(
+        double[] g, int count, double scale, DwgEntity entity, SvgPosition origin, out SvgPath path)
+    {
         const double minimumBulge = 1e-12;
         bool closed = g[0] != 0.0;
         int segments = closed ? count : count - 1;
@@ -820,8 +834,8 @@ public static class DwgSvgExporter
 
         var sb = new System.Text.StringBuilder();
         var bounds = new List<(double X, double Y)>(count);
-        double x0 = g[2] * scale;
-        double y0 = -g[3] * scale;
+        double x0 = X(0);
+        double y0 = Y(0);
         path = null!;
         if (!IsUsable(x0, y0)) return false;
         sb.Append(FormattableString.Invariant($"M {PathNumber(x0)} {PathNumber(y0)}"));
@@ -830,11 +844,11 @@ public static class DwgSvgExporter
         for (int i = 0; i < segments; i++)
         {
             int next = (i + 1) % count;
-            double x1 = g[2 + i * 3] * scale;
-            double y1 = -g[2 + i * 3 + 1] * scale;
+            double x1 = X(i);
+            double y1 = Y(i);
             double bulge = g[2 + i * 3 + 2];
-            double x2 = g[2 + next * 3] * scale;
-            double y2 = -g[2 + next * 3 + 1] * scale;
+            double x2 = X(next);
+            double y2 = Y(next);
             if (!IsUsable(x2, y2)) return false;
             bounds.Add((x2, y2));
 
@@ -886,8 +900,22 @@ public static class DwgSvgExporter
             sb.Append(" Z");
         }
 
-        path = new SvgPath(sb.ToString(), bounds, Fill: false, entity.EffectiveColorIndex, entity.EffectiveTrueColorRgb);
+        if (origin != default)
+        {
+            var (tx, ty) = origin.Scaled;
+            if (bounds.Any(p => LosesSvgPixel(p.X) || LosesSvgPixel(p.Y) || !IsUsable(p.X + tx, p.Y + ty)))
+                return false;
+        }
+
+        path = new SvgPath(sb.ToString(), bounds, Fill: false, entity.EffectiveColorIndex, entity.EffectiveTrueColorRgb)
+        {
+            Position = origin,
+            PreferLocalOrigin = origin != default,
+        };
         return true;
+
+        double X(int index) => (g[2 + index * 3] - origin.X) * scale;
+        double Y(int index) => (-g[3 + index * 3] - origin.Y) * scale;
     }
 
     private static bool TryBuildProjectedPolyline(
