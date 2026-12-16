@@ -1294,6 +1294,10 @@ public static class DwgSvgExporter
                 fits = !LosesExtent(corners[edge], corners[next], local[edge], local[next]);
             }
 
+            // All edges can survive even when the SOLID doubles back on itself.
+            if (fits && bowtie && !HasSvgArea(local) && HasSvgArea(corners))
+                fits = false;
+
             if (fits)
             {
                 corners = local;
@@ -1315,6 +1319,17 @@ public static class DwgSvgExporter
             GuardViewportOrigin = true,
         };
         return true;
+    }
+
+    private static bool HasSvgArea((double X, double Y)[] corners)
+    {
+        // The cross product of the two diagonals gives twice the signed area.
+        static double Rounded(double value) => ParseSvgFloat(Num(value));
+        double dx1 = Rounded(corners[2].X) - Rounded(corners[0].X);
+        double dy1 = Rounded(corners[2].Y) - Rounded(corners[0].Y);
+        double dx2 = Rounded(corners[3].X) - Rounded(corners[1].X);
+        double dy2 = Rounded(corners[3].Y) - Rounded(corners[1].Y);
+        return dx1 * dy2 != dy1 * dx2;
     }
 
     private static (string Data, IReadOnlyList<(double X, double Y)> Bounds) VisibleFaceEdges(

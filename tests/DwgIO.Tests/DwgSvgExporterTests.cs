@@ -1127,6 +1127,27 @@ public class DwgSvgExporterTests
     }
 
     [Fact]
+    public void Write_WideSolidKeepsFilledAreaAfterFloatConversion()
+    {
+        var solid = Entity(1, DwgEntityKind.Solid, "SOLID",
+            [17000000, 0, 0, 8000000.5, 9000000, 0, 7999999.5, 9000000, 0, 1000000, 16000000, 0]);
+        var svg = System.Xml.Linq.XDocument.Parse(WriteToString(CreateDocument(solid), new DwgSvgOptions { Scale = 1 }));
+
+        var vertices = Assert.Single(svg.Descendants(XName("path"))).Attribute("d")!.Value
+            .Split(['M', 'L', 'Z', ' '], StringSplitOptions.RemoveEmptyEntries)
+            .Select(value => (double)(float)Parse(value)).Chunk(2).ToArray();
+        Assert.Equal(4, vertices.Length);
+        double twiceArea = 0;
+        for (int i = 0; i < vertices.Length; i++)
+        {
+            var a = vertices[i];
+            var b = vertices[(i + 1) % vertices.Length];
+            twiceArea += a[0] * b[1] - a[1] * b[0];
+        }
+        Assert.Equal(8000000, Math.Abs(twiceArea) / 2);
+    }
+
+    [Fact]
     public void Write_WideFaceKeepsOnePixelVisibleEdgeAfterFloatConversion()
     {
         var face = Entity(1, DwgEntityKind.Face3d, "3DFACE",
