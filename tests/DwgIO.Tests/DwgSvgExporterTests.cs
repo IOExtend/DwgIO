@@ -1174,6 +1174,36 @@ public class DwgSvgExporterTests
         Assert.Equal(1, dx);
     }
 
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void Write_FlatPolylineDoesNotCollapseNearbyCircleOrArc(bool isCircle)
+    {
+        var polyline = Entity(1, DwgEntityKind.Polyline, "LWPOLYLINE",
+            [0, 0, 16_777_216, 0, 0, 16_777_248, 0, 0]);
+        var other = isCircle
+            ? Entity(2, DwgEntityKind.Circle, "CIRCLE", [1_000_000.25, 0, 0, 0.25])
+            : Entity(2, DwgEntityKind.Arc, "ARC", [1_000_000, 0, 0, 10_000,
+                Math.PI / 2 + 0.00005, Math.PI / 2 - 0.00005]);
+
+        var svg = System.Xml.Linq.XDocument.Parse(WriteToString(CreateDocument(polyline, other)));
+        if (isCircle)
+        {
+            var disk = Assert.Single(svg.Descendants(XName("circle")));
+            float x = (float)disk.Attribute("cx")!, r = (float)disk.Attribute("r")!;
+            Assert.Equal(0.5f, (x + r) - (x - r));
+        }
+        else
+        {
+            string[] tokens = Assert.Single(svg.Descendants(XName("path")),
+                p => p.Attribute("d")!.Value.Contains(" A ", StringComparison.Ordinal))
+                .Attribute("d")!.Value.Split(' ');
+            Assert.Equal(1f, (float)Parse(tokens[9]) - (float)Parse(tokens[1]));
+        }
+
+        Assert.Contains(svg.Descendants(XName("path")), p => p.Attribute("transform") is not null);
+    }
+
     [Fact]
     public void Write_FlatPolylinePreservesArcAcrossFloatBoundaryInBothDirections()
     {
