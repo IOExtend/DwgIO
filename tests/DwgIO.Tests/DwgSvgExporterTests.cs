@@ -1098,6 +1098,20 @@ public class DwgSvgExporterTests
     }
 
     [Fact]
+    public void Write_FlatPolylineSharesViewportAxesWithCircle()
+    {
+        var polyline = Entity(1, DwgEntityKind.Polyline, "LWPOLYLINE",
+            [0, 0, 100_000_000, 16_777_215, 0, 100_000_032, 16_777_215, 0]);
+        var circle = Entity(2, DwgEntityKind.Circle, "CIRCLE", [100_000_032, 16_777_220, 0, 1]);
+        var svg = System.Xml.Linq.XDocument.Parse(WriteToString(CreateDocument(polyline, circle)));
+
+        var disk = Assert.Single(svg.Descendants(XName("circle")));
+        float y = (float)disk.Attribute("cy")!, radius = (float)disk.Attribute("r")!;
+        Assert.Equal(2f, (y + radius) - (y - radius));
+        Assert.Equal(32f, (float)disk.Attribute("cx")!);
+    }
+
+    [Fact]
     public void Write_FlatPolylineSharesViewportAxesWithVerticalLine()
     {
         var polyline = Entity(1, DwgEntityKind.Polyline, "LWPOLYLINE",

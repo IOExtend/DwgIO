@@ -51,7 +51,7 @@ public static class DwgSvgExporter
         (double minX, double minY, double width, double height) = ViewBox(shapes, default);
         double strokePadding = StrokePadding(shapes, options.StrokeWidth);
         double margin = Margin(width, height, strokePadding);
-        var frame = ViewportOrigin(shapes, minX - margin, minY - margin, width + 2 * margin, height + 2 * margin);
+        var frame = ViewportOrigin(shapes, minX - margin, minY - margin, width, height, margin);
         if (frame.Scaled == default)
             frame = CircleOrigin(shapes, width, height);
         if (frame.Scaled == default)
@@ -1358,8 +1358,9 @@ public static class DwgSvgExporter
     }
 
     private static SvgPosition ViewportOrigin(
-        List<SvgShape> shapes, double minX, double minY, double width, double height)
+        List<SvgShape> shapes, double minX, double minY, double drawingWidth, double drawingHeight, double margin)
     {
+        double width = drawingWidth + 2 * margin, height = drawingHeight + 2 * margin;
         double svgMinX = ParseSvgFloat(Num(minX)), svgMinY = ParseSvgFloat(Num(minY));
         double svgWidth = ParseSvgFloat(Num(width)), svgHeight = ParseSvgFloat(Num(height));
         foreach (var path in shapes.OfType<SvgPath>())
@@ -1399,6 +1400,8 @@ public static class DwgSvgExporter
         {
             if (!path.IsFlatPolyline) return path.Position;
             var frame = WithLineOrigin(path.Position);
+            if (frame.X == 0 || frame.Y == 0)
+                frame = CircleOrigin(shapes, drawingWidth, drawingHeight, frame);
             // A one-pixel run can straddle two rounding ties even below the span limit.
             foreach (var line in shapes.OfType<SvgLine>())
             {
@@ -1463,17 +1466,19 @@ public static class DwgSvgExporter
         return hasLocalExtent;
     }
 
-    private static SvgPosition CircleOrigin(List<SvgShape> shapes, double width, double height)
+    private static SvgPosition CircleOrigin(List<SvgShape> shapes, double width, double height, SvgPosition frame = default)
     {
         foreach (var circle in shapes.OfType<SvgCircle>())
         {
             // The radius is stored independently, but a renderer can round both
             // painted edges to the center before applying the viewport offset.
-            if (LosesRadius(circle.Center.Scaled.X, circle.Radius, width) || LosesRadius(circle.Center.Scaled.Y, circle.Radius, height))
-                return circle.Center;
+            if ((frame.X == 0 && LosesRadius(circle.Center.Scaled.X, circle.Radius, width)) ||
+                (frame.Y == 0 && LosesRadius(circle.Center.Scaled.Y, circle.Radius, height)))
+                return new(frame.X == 0 ? circle.Center.X : frame.X,
+                    frame.Y == 0 ? circle.Center.Y : frame.Y, circle.Center.Scale);
         }
 
-        return default;
+        return frame;
 
         static bool LosesRadius(double center, double radius, double span)
         {
