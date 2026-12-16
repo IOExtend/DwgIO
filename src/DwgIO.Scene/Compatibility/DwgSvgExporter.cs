@@ -1647,6 +1647,18 @@ public static class DwgSvgExporter
     // in any shape, so a gain in one kind never pays for a loss in another.
     private const int Lost = 0, Distorted = 1, Grown = 2, Clipped = 3, Moved = 4, Merged = 5, Kinds = 6;
 
+    private readonly record struct SupportLine(bool Steep, double Slope, double Intercept)
+    {
+        public static SupportLine Through((double X, double Y) a, (double X, double Y) b)
+        {
+            bool steep = Math.Abs(b.Y - a.Y) > Math.Abs(b.X - a.X);
+            if (steep) (a, b) = ((a.Y, a.X), (b.Y, b.X));
+            if (a.X > b.X) (a, b) = (b, a);
+            double slope = (b.Y - a.Y) / (b.X - a.X);
+            return new(steep, slope, a.Y - slope * a.X);
+        }
+    }
+
     // Counts, for each shape and kind, what a renderer would get wrong from the single-precision
     // numbers written in this frame: geometry that collapses, stretches, drifts, leaves the rounded
     // viewBox or lands on another shape. Null when any count is above the one in `limits`.
@@ -1680,13 +1692,41 @@ public static class DwgSvgExporter
         // Shapes that were apart in the drawing must not land on one written position. Every end
         // counts, so the result does not depend on which way a line was drawn.
         var byWritten = new Dictionary<(double, double), List<(int Index, (double X, double Y) Original)>>();
+        var runs = new Dictionary<SupportLine, List<(double Start, double End, SupportLine Baseline)>>();
         for (int i = 0; i < shapes.Count; i++)
         {
+            ((double X, double Y) Original, (double X, double Y) Written)? first = null;
             foreach (var (original, moved) in Anchors(shapes[i], i))
             {
                 var written = (Rounded(moved.X), Rounded(moved.Y));
                 if (!byWritten.TryGetValue(written, out var members)) byWritten[written] = members = [];
                 members.Add((i, original));
+
+                if (limits is null || shapes[i] is not (SvgLine or SvgConstructionLine)) continue;
+                if (first is not { } start) { first = (original, written); continue; }
+                if (start.Written == written) continue;
+                var a = (Rounded(start.Original.X), Rounded(start.Original.Y));
+                var b = (Rounded(original.X), Rounded(original.Y));
+                if (a == b) continue;
+                var support = SupportLine.Through(start.Written, written);
+                double from = support.Steep ? start.Written.Y : start.Written.X;
+                double to = support.Steep ? written.Item2 : written.Item1;
+                if (!runs.TryGetValue(support, out var group)) runs[support] = group = [];
+                group.Add((Math.Min(from, to), Math.Max(from, to), SupportLine.Through(a, b)));
+            }
+        }
+
+        // Different endpoints can still hide a shorter stroke. Every connected set of
+        // overlapping intervals must already have shared a supporting line in the baseline.
+        foreach (var group in runs.Values)
+        {
+            if (group.Count < 2) continue;
+            group.Sort((a, b) => a.Start.CompareTo(b.Start));
+            var active = group[0];
+            foreach (var run in group)
+            {
+                if (run.Start < active.End && run.Baseline != active.Baseline) return null;
+                if (run.End > active.End) active = run;
             }
         }
 

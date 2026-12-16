@@ -1581,22 +1581,24 @@ public class DwgSvgExporterTests
     }
 
     [Theory]
-    [InlineData(19, false)]
-    [InlineData(19, true)]
-    [InlineData(1, false)]
-    [InlineData(1, true)]
-    public void Write_ParallelLinesStayApartWhicheverWayTheyAreDrawn(double gap, bool reversed)
+    [InlineData(19, false, 0)]
+    [InlineData(19, true, 0)]
+    [InlineData(1, false, 0)]
+    [InlineData(1, true, 0)]
+    [InlineData(19, false, 1)]
+    [InlineData(19, true, 1)]
+    public void Write_ParallelLinesStayApartWhicheverWayTheyAreDrawn(double gap, bool reversed, double inset)
     {
         var ellipse = Entity(1, DwgEntityKind.Ellipse, "ELLIPSE", [1e9, 0, 0, 1000, 0, 0, 0.5, 0, Math.Tau, 0, 0, 1]);
         var circle = Entity(2, DwgEntityKind.Circle, "CIRCLE", [1e9, 0, 0, 1]);
         var first = Entity(3, DwgEntityKind.Line, "LINE", [1, 0, 0, 1, 30, 0]);
         var second = Entity(4, DwgEntityKind.Line, "LINE",
-            reversed ? [1 + gap, 30, 0, 1 + gap, 0, 0] : [1 + gap, 0, 0, 1 + gap, 30, 0]);
+            reversed ? [1 + gap, 30 - inset, 0, 1 + gap, inset, 0] : [1 + gap, inset, 0, 1 + gap, 30 - inset, 0]);
         var svg = System.Xml.Linq.XDocument.Parse(WriteToString(CreateDocument(ellipse, circle, first, second)));
         var lines = svg.Descendants(XName("line")).ToArray();
         Assert.Equal(2, lines.Length);
-        Assert.True(Math.Abs((float)Parse(lines[1].Attribute("x1")!.Value) - (float)Parse(lines[0].Attribute("x1")!.Value)) >= 1);
-        Assert.True(Math.Abs((float)Parse(lines[1].Attribute("x2")!.Value) - (float)Parse(lines[0].Attribute("x2")!.Value)) >= 1);
+        Assert.Equal(gap, (float)Parse(lines[1].Attribute("x1")!.Value) - (float)Parse(lines[0].Attribute("x1")!.Value));
+        Assert.Equal(gap, (float)Parse(lines[1].Attribute("x2")!.Value) - (float)Parse(lines[0].Attribute("x2")!.Value));
     }
 
     [Theory]
