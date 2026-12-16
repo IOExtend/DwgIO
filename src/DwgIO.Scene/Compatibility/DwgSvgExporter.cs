@@ -1409,7 +1409,8 @@ public static class DwgSvgExporter
                 if (ReferenceEquals(shape, path)) continue;
                 bool losesPrecision = shape switch
                 {
-                    SvgLine line => Coarsens(line.Start) || Coarsens(line.End),
+                    SvgLine line => Coarsens(line.Start) || Coarsens(line.End)
+                        || LosesExtent(line.Start.Scaled, line.End.Scaled, line.Start.RelativeTo(frame), line.End.RelativeTo(frame)),
                     SvgConstructionLine line => Coarsens(line.Anchor),
                     SvgCircle circle => Coarsens(circle.Center),
                     SvgArc arc => CoarsensArc(arc),
@@ -1431,7 +1432,8 @@ public static class DwgSvgExporter
                 var a = ArcEndpoints(arc);
                 var b = ArcEndpoints(InViewport(arc, frame));
                 return CoarsensPair((a.X1, a.Y1), (b.X1, b.Y1))
-                    || CoarsensPair((a.X2, a.Y2), (b.X2, b.Y2));
+                    || CoarsensPair((a.X2, a.Y2), (b.X2, b.Y2))
+                    || LosesExtent((a.X1, a.Y1), (a.X2, a.Y2), (b.X1, b.Y1), (b.X2, b.Y2));
             }
 
             bool CoarsensPath(SvgPath other)
@@ -1443,6 +1445,18 @@ public static class DwgSvgExporter
 
             static bool CoarsensPair((double X, double Y) original, (double X, double Y) moved) =>
                 Spacing(moved.X) > Spacing(original.X) || Spacing(moved.Y) > Spacing(original.Y);
+
+            // Even at a finer spacing, moving a pair can put both coordinates
+            // on the same side of a rounding boundary.
+            static bool LosesExtent(
+                (double X, double Y) start, (double X, double Y) end,
+                (double X, double Y) movedStart, (double X, double Y) movedEnd) =>
+                Merges(start.X, end.X, movedStart.X, movedEnd.X)
+                || Merges(start.Y, end.Y, movedStart.Y, movedEnd.Y);
+
+            static bool Merges(double from, double to, double movedFrom, double movedTo) =>
+                from != to && ParseSvgFloat(Num(movedFrom)) == ParseSvgFloat(Num(movedTo))
+                && ParseSvgFloat(Num(from)) != ParseSvgFloat(Num(to));
 
             static float Spacing(double value)
             {
