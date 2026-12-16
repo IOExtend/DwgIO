@@ -1487,8 +1487,8 @@ public static class DwgSvgExporter
             {
                 var xOnly = frame with { Y = 0 };
                 var yOnly = frame with { X = 0 };
-                if (LosesSvgPixel(frame.Scaled.X) && PreservesPrecision(path, xOnly, fallback)) return xOnly;
-                if (LosesSvgPixel(frame.Scaled.Y) && PreservesPrecision(path, yOnly, fallback)) return yOnly;
+                if (PreservesPrecision(path, xOnly, fallback)) return xOnly;
+                if (PreservesPrecision(path, yOnly, fallback)) return yOnly;
             }
             return fallback;
         }

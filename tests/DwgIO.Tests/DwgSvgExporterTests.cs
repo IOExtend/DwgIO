@@ -1354,6 +1354,22 @@ public class DwgSvgExporterTests
     }
 
     [Fact]
+    public void Write_UnitSpacingKeepsMajorArcChordAcrossHalfPixelTies()
+    {
+        const double x = 9_000_000, radius = 100;
+        double angle = Math.Asin(1 / (Math.Sqrt(2) * radius));
+        // The world endpoints round in opposite directions at X + 70.5 and X + 71.5.
+        double center = x + 71 - Math.Sqrt(4999.75);
+        var ellipse = Entity(1, DwgEntityKind.Ellipse, "ELLIPSE",
+            [x, 1, 0, 0.25, 0, 0, 0.5, 0, Math.Tau, 0, 1, 0]);
+        var arc = Entity(2, DwgEntityKind.Arc, "ARC",
+            [center, 0, 0, radius, Math.PI / 4 + angle, Math.PI / 4 - angle]);
+        var svg = System.Xml.Linq.XDocument.Parse(WriteToString(CreateDocument(ellipse, arc)));
+        var path = svg.Descendants(XName("path")).Last();
+        AssertMajorArcInsideViewport(svg, path.Attribute("d")!.Value.Split(' ')[1..], 1);
+    }
+
+    [Fact]
     public void Write_OffsetEdgeOnEllipseKeepsNearbyMajorArcInsideViewport()
     {
         var ellipse = Entity(1, DwgEntityKind.Ellipse, "ELLIPSE",
