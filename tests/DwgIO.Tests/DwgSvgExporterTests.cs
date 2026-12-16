@@ -996,6 +996,68 @@ public class DwgSvgExporterTests
         Assert.Equal(control, Draw(1e18));
     }
 
+    [Theory]
+    [InlineData(1e8)]
+    [InlineData(1e18)]
+    public void Write_WideHatchDoesNotLoseAHoleNearItsOriginalOrigin(double width)
+    {
+        var hatch = SolidTestHatch([new(0, 0), new(width, 0), new(width, 10), new(0, 10)],
+            [new(1, 4), new(3, 4), new(3, 6), new(1, 6)]);
+        var svg = System.Xml.Linq.XDocument.Parse(WriteToString(CreateDocument(hatch)));
+        var path = Assert.Single(svg.Descendants(XName("path")));
+        string[] hole = path.Attribute("d")!.Value.Split('M')[2].Split(' ', StringSplitOptions.RemoveEmptyEntries);
+        Assert.Equal(2f, (float)Parse(hole[3]) - (float)Parse(hole[0]));
+    }
+
+    [Fact]
+    public void Write_DistantConstructionAnchorDoesNotMoveLineAcrossHatch()
+    {
+        const double x = 100_000_000, y = 100_000_048;
+        var hatch = SolidTestHatch([new(x, y), new(x + 16, y), new(x + 16, y + 16), new(x, y + 16)]);
+        string Draw(double a) => WriteToString(CreateDocument(hatch,
+            Entity(2, DwgEntityKind.XLine, "XLINE", [a, a, 0, 1, 1, 0])));
+        string control = Draw(0);
+        Assert.DoesNotContain("<line ", control, StringComparison.Ordinal);
+        Assert.Equal(control, Draw(1e18));
+    }
+
+    [Fact]
+    public void Write_ScaledDistantLineEndpointMatchesCircleAndTextAnchors()
+    {
+        string Draw(double x) => WriteToString(CreateDocument(
+            Entity(1, DwgEntityKind.Line, "LINE", [x, 0, 0, x + 128, 0, 0]),
+            Entity(2, DwgEntityKind.Circle, "CIRCLE", [x + 128, 0, 0, 8]),
+            new DwgEntity { Handle = 3, TypeCode = 1, TypeName = "TEXT", Kind = DwgEntityKind.Text,
+                Geometry = [x + 128, 0, 0, 2, 0], Text = "A" }), new DwgSvgOptions { Scale = 1.5 });
+        Assert.Equal(Draw(0), Draw(1e18));
+    }
+
+    [Fact]
+    public void Write_ScaledDistantArcKeepsItsCenterAtTheLineEndpoint()
+    {
+        string Draw(double x) => WriteToString(CreateDocument(
+            Entity(1, DwgEntityKind.Line, "LINE", [x, 0, 0, x + 128, 0, 0]),
+            Entity(2, DwgEntityKind.Arc, "ARC", [x + 128, 0, 0, 8, 0, Math.PI / 2])),
+            new DwgSvgOptions { Scale = 1.5 });
+        // The far arc may use a translated path, but its extents must be identical.
+        var near = System.Xml.Linq.XDocument.Parse(Draw(0));
+        var far = System.Xml.Linq.XDocument.Parse(Draw(1e18));
+        Assert.Equal(near.Root!.Attribute("viewBox")!.Value, far.Root!.Attribute("viewBox")!.Value);
+        var path = Assert.Single(far.Descendants(XName("path")));
+        Assert.StartsWith("M 204 0 ", path.Attribute("d")!.Value, StringComparison.Ordinal);
+    }
+
+    private static DwgEntity SolidTestHatch(DwgPoint2D[] outer, DwgPoint2D[]? hole = null) => new()
+    {
+        Handle = 1, TypeCode = 0x4E, TypeName = "HATCH", Kind = DwgEntityKind.Hatch,
+        Hatch = new DwgHatchData
+        {
+            IsSolidFill = true,
+            Loops = hole is null ? [new() { Flags = 1, Points = outer }]
+                : [new() { Flags = 1, Points = outer }, new() { Points = hole }],
+        },
+    };
+
     [Fact]
     public void Write_HatchCrossingFloatBoundaryKeepsTwoPixelHole()
     {
