@@ -1286,6 +1286,22 @@ public class DwgSvgExporterTests
         Assert.NotNull(Assert.Single(paths, p => p != data).Attribute("transform"));
     }
 
+    [Theory]
+    [InlineData(0, 1, 0)]
+    [InlineData(10000000, 0, 1)]
+    public void Write_DistantEllipseKeepsReconstructedMajorArcInsideViewport(double y, double normalY, double normalZ)
+    {
+        var ellipse = Entity(1, DwgEntityKind.Ellipse, "ELLIPSE",
+            [20000000.5, y, 0, 0.4, 0, 0, 0.5, 0, Math.Tau, 0, normalY, normalZ]);
+        var arc = Entity(2, DwgEntityKind.Arc, "ARC",
+            [9585787.937626993, 0, 0, 2000000, 0.7853985169508388, 0.7853978098440577]);
+        var svg = System.Xml.Linq.XDocument.Parse(WriteToString(CreateDocument(ellipse, arc)));
+        var paths = svg.Descendants(XName("path")).ToArray();
+        Assert.Equal(2, paths.Length);
+        AssertMajorArcInsideViewport(svg, paths[1].Attribute("d")!.Value.Split(' ')[1..], 1);
+        Assert.NotNull(paths[0].Attribute("transform"));
+    }
+
     private static void AssertMajorArcInsideViewport(System.Xml.Linq.XDocument svg, string[] tokens, double expectedDy)
     {
         Assert.Equal("A", tokens[2]);
