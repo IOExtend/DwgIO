@@ -1586,14 +1586,15 @@ public static class DwgSvgExporter
         double margin, double strokePadding)
     {
         if (shapes.Count > ScoredShapeLimit) return baseline;
-        var baselineScore = ScoreFrame(shapes, baseline, strokePadding, null);
+        var referenceClips = new (double X1, double Y1, double X2, double Y2)?[shapes.Count];
+        var baselineScore = ScoreFrame(shapes, baseline, strokePadding, baseline, referenceClips, null);
         if (baselineScore is null || baselineScore.Sum() == 0) return baseline;
 
         var best = baseline;
         int bestTotal = baselineScore.Sum();
         foreach (var candidate in CandidateOrigins(shapes, baseline, drawingWidth, drawingHeight, margin))
         {
-            if (ScoreFrame(shapes, candidate, strokePadding, baselineScore) is not { } score) continue;
+            if (ScoreFrame(shapes, candidate, strokePadding, baseline, referenceClips, baselineScore) is not { } score) continue;
             int total = score.Sum();
             if (total >= bestTotal) continue;
             best = candidate;
@@ -1649,7 +1650,8 @@ public static class DwgSvgExporter
     // Counts, for each shape and kind, what a renderer would get wrong from the single-precision
     // numbers written in this frame: geometry that collapses, stretches, drifts, leaves the rounded
     // viewBox or lands on another shape. Null when any count is above the one in `limits`.
-    private static int[]? ScoreFrame(List<SvgShape> shapes, SvgPosition frame, double strokePadding, int[]? limits)
+    private static int[]? ScoreFrame(List<SvgShape> shapes, SvgPosition frame, double strokePadding,
+        SvgPosition baseline, (double X1, double Y1, double X2, double Y2)?[] referenceClips, int[]? limits)
     {
         var (minX, minY, width, height) = ViewBox(shapes, frame);
         double margin = Margin(width, height, strokePadding);
@@ -1658,7 +1660,8 @@ public static class DwgSvgExporter
         double right = left + Rounded(width + 2 * margin), bottom = top + Rounded(height + 2 * margin);
         double markerRadius = PointMarkerRadius(width, height);
         var scores = new int[shapes.Count * Kinds];
-        var clips = new (double X1, double Y1, double X2, double Y2)?[shapes.Count];
+        // Keep the first clipping pass: adding a distant offset back cannot restore lost low bits.
+        var clips = limits is null ? referenceClips : new (double X1, double Y1, double X2, double Y2)?[shapes.Count];
         for (int i = 0; i < shapes.Count; i++)
         {
             if (shapes[i] is SvgConstructionLine construction)
@@ -1712,28 +1715,27 @@ public static class DwgSvgExporter
             switch (shape)
             {
                 case SvgLine line:
-                    yield return (line.Start.Scaled, line.Start.RelativeTo(frame));
-                    yield return (line.End.Scaled, line.End.RelativeTo(frame));
+                    yield return (line.Start.RelativeTo(baseline), line.Start.RelativeTo(frame));
+                    yield return (line.End.RelativeTo(baseline), line.End.RelativeTo(frame));
                     break;
-                case SvgConstructionLine when clips[index] is { } clipped:
-                    var (frameX, frameY) = frame.Scaled;
-                    yield return ((clipped.X1 + frameX, clipped.Y1 + frameY), (clipped.X1, clipped.Y1));
-                    yield return ((clipped.X2 + frameX, clipped.Y2 + frameY), (clipped.X2, clipped.Y2));
+                case SvgConstructionLine when clips[index] is { } clipped && referenceClips[index] is { } reference:
+                    yield return ((reference.X1, reference.Y1), (clipped.X1, clipped.Y1));
+                    yield return ((reference.X2, reference.Y2), (clipped.X2, clipped.Y2));
                     break;
                 case SvgCircle circle:
-                    yield return (circle.Center.Scaled, circle.Center.RelativeTo(frame));
+                    yield return (circle.Center.RelativeTo(baseline), circle.Center.RelativeTo(frame));
                     break;
                 case SvgPoint point:
-                    yield return (point.Position.Scaled, point.Position.RelativeTo(frame));
+                    yield return (point.Position.RelativeTo(baseline), point.Position.RelativeTo(frame));
                     break;
                 case SvgText label:
-                    yield return (label.Position.Scaled, label.Position.RelativeTo(frame));
+                    yield return (label.Position.RelativeTo(baseline), label.Position.RelativeTo(frame));
                     break;
                 case SvgPath path:
-                    yield return (path.Translation, path.Position.RelativeTo(frame));
+                    yield return (path.Position.RelativeTo(baseline), path.Position.RelativeTo(frame));
                     break;
                 case SvgArc arc:
-                    var (ox1, oy1, ox2, oy2) = ArcEndpoints(arc);
+                    var (ox1, oy1, ox2, oy2) = ArcEndpoints(InViewport(arc, baseline));
                     var (mx1, my1, mx2, my2) = ArcEndpoints(InViewport(arc, frame));
                     yield return ((ox1, oy1), (mx1, my1));
                     yield return ((ox2, oy2), (mx2, my2));
