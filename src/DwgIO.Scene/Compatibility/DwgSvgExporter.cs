@@ -1287,6 +1287,13 @@ public static class DwgSvgExporter
                     fits = false;
             }
 
+            for (int edge = 0; fits && edge < corners.Length; edge++)
+            {
+                if ((invisibleEdges & (1 << edge)) != 0) continue;
+                int next = (edge + 1) % corners.Length;
+                fits = !LosesExtent(corners[edge], corners[next], local[edge], local[next]);
+            }
+
             if (fits)
             {
                 corners = local;
@@ -1488,18 +1495,6 @@ public static class DwgSvgExporter
             static bool CoarsensPair((double X, double Y) original, (double X, double Y) moved) =>
                 Spacing(moved.X) > Spacing(original.X) || Spacing(moved.Y) > Spacing(original.Y);
 
-            // Even at a finer spacing, moving a pair can put both coordinates
-            // on the same side of a rounding boundary.
-            static bool LosesExtent(
-                (double X, double Y) start, (double X, double Y) end,
-                (double X, double Y) movedStart, (double X, double Y) movedEnd) =>
-                Merges(start.X, end.X, movedStart.X, movedEnd.X)
-                || Merges(start.Y, end.Y, movedStart.Y, movedEnd.Y);
-
-            static bool Merges(double from, double to, double movedFrom, double movedTo) =>
-                from != to && ParseSvgFloat(Num(movedFrom)) == ParseSvgFloat(Num(movedTo))
-                && ParseSvgFloat(Num(from)) != ParseSvgFloat(Num(to));
-
             static float Spacing(double value)
             {
                 float coordinate = MathF.Abs(ParseSvgFloat(Num(value)));
@@ -1524,6 +1519,20 @@ public static class DwgSvgExporter
 
             return frame;
         }
+    }
+
+    // Even at a finer spacing, moving a pair can put both coordinates
+    // on the same side of a rounding boundary.
+    private static bool LosesExtent(
+        (double X, double Y) start, (double X, double Y) end,
+        (double X, double Y) movedStart, (double X, double Y) movedEnd)
+    {
+        return Merges(start.X, end.X, movedStart.X, movedEnd.X)
+            || Merges(start.Y, end.Y, movedStart.Y, movedEnd.Y);
+
+        static bool Merges(double from, double to, double movedFrom, double movedTo) =>
+            from != to && ParseSvgFloat(Num(movedFrom)) == ParseSvgFloat(Num(movedTo))
+            && ParseSvgFloat(Num(from)) != ParseSvgFloat(Num(to));
     }
 
     private static bool LosesLineAxis(double from, double to, double span)

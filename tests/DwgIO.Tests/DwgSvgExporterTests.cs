@@ -1106,6 +1106,18 @@ public class DwgSvgExporterTests
     }
 
     [Fact]
+    public void Write_WideFaceKeepsOnePixelVisibleEdgeAfterFloatConversion()
+    {
+        var face = Entity(1, DwgEntityKind.Face3d, "3DFACE",
+            [16777216, 0, 0, 16777248, 0, 0, 1000000.5, 100, 0, 999999.5, 100, 0], hidden: 10);
+        var svg = System.Xml.Linq.XDocument.Parse(WriteToString(CreateDocument(face), new DwgSvgOptions { Scale = 1 }));
+
+        string[] edge = Assert.Single(svg.Descendants(XName("path"))).Attribute("d")!.Value.Split('M')[1]
+            .Split(' ', StringSplitOptions.RemoveEmptyEntries);
+        Assert.Equal(1f, (float)Parse(edge[0]) - (float)Parse(edge[3]));
+    }
+
+    [Fact]
     public void Write_DistantFlatPolylineKeepsNearbyLineLength()
     {
         var polyline = Entity(1, DwgEntityKind.Polyline, "LWPOLYLINE",
