@@ -69,6 +69,8 @@ public static class DwgSvgExporter
         }
 
         double markerRadius = PointMarkerRadius(width, height);
+        var roundedView = (X: Rounded(minX - margin), Y: Rounded(minY - margin),
+            Width: Rounded(width + 2 * margin), Height: Rounded(height + 2 * margin));
 
         writer.WriteStartDocument();
         writer.WriteStartElement("svg", "http://www.w3.org/2000/svg");
@@ -122,9 +124,9 @@ public static class DwgSvgExporter
                     var arc = InViewport(worldArc, frame);
                     (double x1, double y1, double x2, double y2) = ArcEndpoints(arc);
                     writer.WriteStartElement("path");
-                    writer.WriteAttributeString(
-                        "d",
-                        FormattableString.Invariant(
+                    writer.WriteAttributeString("d",
+                        SplitNearFullArc(arc, x1, y1, x2, y2, roundedView)
+                        ?? FormattableString.Invariant(
                             $"M {Num(x1)} {Num(y1)} A {Num(arc.Radius)} {Num(arc.Radius)} 0 {(arc.Span > Math.PI ? 1 : 0):D} 0 {Num(x2)} {Num(y2)}"));
                     writer.WriteAttributeString("stroke", stroke);
                     writer.WriteEndElement();
@@ -1370,6 +1372,53 @@ public static class DwgSvgExporter
             arc.Center.Scaled.X + arc.Radius * Math.Cos(arc.Start + arc.Span),
             arc.Center.Scaled.Y - arc.Radius * Math.Sin(arc.Start + arc.Span)
         );
+
+    // Preserve the viewport and exact path endpoints chosen above. A nearly closed arc can
+    // have a well-separated rounded chord yet reconstruct around a substantially wrong center.
+    // Three shorter spans avoid that sensitivity without using two near-semicircles.
+    private static string? SplitNearFullArc(SvgArc arc, double x1, double y1, double x2, double y2,
+        (double X, double Y, double Width, double Height) view)
+    {
+        if (Math.Tau - arc.Span > 0.01) return null;
+        var (cx, cy) = arc.Center.Scaled;
+        double r = Rounded(arc.Radius), a = Rounded(x1), b = Rounded(y1), c = Rounded(x2), d = Rounded(y2);
+        if (!(r > 0) || !double.IsFinite(r) || !IsUsable(a, b, c, d, view.X, view.Y, view.Width, view.Height))
+            return null;
+
+        double chord = double.Hypot(c - a, d - b);
+        // The renderer can lose more precision transforming the endpoints when it solves
+        // the arc, even if the serialized chord itself still points in the right direction.
+        double spacing = Math.Max(Math.Max(FloatSpacing(a), FloatSpacing(b)),
+            Math.Max(FloatSpacing(c), FloatSpacing(d)));
+        if (chord > 8 * spacing || r <= Math.Max(view.Width, view.Height) / 1024)
+            return null;
+
+        var first = Point(1);
+        var second = Point(2);
+        var p = (X: a, Y: b);
+        foreach (var q in new[] { (Rounded(first.X), Rounded(first.Y)), (Rounded(second.X), Rounded(second.Y)), (c, d) })
+        {
+            if (p == q) return null;
+            var segment = ReconstructedArc(p.X, p.Y, q.Item1, q.Item2, r, large: false);
+            if (!IsUsable(segment.MinX, segment.MinY, segment.MaxX, segment.MaxY, segment.CenterX, segment.CenterY)
+                || segment.MinX < view.X || segment.MinY < view.Y
+                || segment.MaxX > view.X + view.Width || segment.MaxY > view.Y + view.Height
+                || segment.Radius != r
+                || double.Hypot(segment.CenterX - cx, segment.CenterY - cy) > r / 100)
+                return null;
+            p = q;
+        }
+
+        string radius = Num(arc.Radius);
+        return $"M {Num(x1)} {Num(y1)} A {radius} {radius} 0 0 0 {Num(first.X)} {Num(first.Y)}"
+            + $" A {radius} {radius} 0 0 0 {Num(second.X)} {Num(second.Y)} A {radius} {radius} 0 0 0 {Num(x2)} {Num(y2)}";
+
+        (double X, double Y) Point(int part)
+        {
+            var (sin, cos) = Math.SinCos(arc.Start + part * (arc.Span / 3));
+            return (cx + arc.Radius * cos, cy - arc.Radius * sin);
+        }
+    }
 
     private static SvgArc InViewport(SvgArc arc, SvgPosition frame)
     {
