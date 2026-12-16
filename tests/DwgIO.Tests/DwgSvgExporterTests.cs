@@ -1621,6 +1621,20 @@ public class DwgSvgExporterTests
         }
     }
 
+    [Fact]
+    public void Write_LineStaysJoinedToTranslatedEllipseTip()
+    {
+        var edge = Entity(1, DwgEntityKind.Ellipse, "ELLIPSE", [1000000031, 0, 0, 0.4, 0, 0, 0.5, 0, Math.Tau, 0, 1, 0]);
+        var outer = Entity(2, DwgEntityKind.Ellipse, "ELLIPSE", [1000000031, 0, 0, 20, 0, 0, 0.5, 0, Math.Tau, 0, 0, 1]);
+        var near = Entity(3, DwgEntityKind.Line, "LINE", [0, 0, 0, 66, 0, 0]);
+        var joined = Entity(4, DwgEntityKind.Line, "LINE", [1000000051, 0, 0, 1000000051, 10, 0]);
+        var svg = System.Xml.Linq.XDocument.Parse(WriteToString(CreateDocument(edge, outer, near, joined)));
+        var path = svg.Descendants(XName("path")).Last();
+        double offset = path.Attribute("transform") is { } matrix ? (float)Parse(matrix.Value.Split(' ')[4]) : 0;
+        double tip = offset + (float)Parse(path.Attribute("d")!.Value.Split(' ')[1]);
+        Assert.Equal(tip, (float)Parse(svg.Descendants(XName("line")).Last().Attribute("x1")!.Value));
+    }
+
     private static void AssertMajorArcInsideViewport(System.Xml.Linq.XDocument svg, string[] tokens, double expectedDy, double tolerance = 0)
     {
         AssertArcInsideViewport(svg, tokens);

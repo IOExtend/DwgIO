@@ -319,6 +319,7 @@ public static class DwgSvgExporter
         public bool PreferLocalOrigin { get; init; }
         public bool GuardViewportOrigin { get; init; }
         public bool ScoreViewportOrigin { get; init; }
+        public IReadOnlyList<(double X, double Y)> Endpoints { get; init; } = BoundsPoints;
         public bool EvenOdd { get; init; }
         public SvgGradient? Gradient { get; init; }
         public SvgPosition Position { get; init; }
@@ -1090,12 +1091,14 @@ public static class DwgSvgExporter
         var bounds = new List<(double X, double Y)>(6);
         // Let the SVG renderer reconstruct the curve before adding the world offset.
         // Otherwise a thin ellipse can acquire coincident endpoints after that addition.
-        if (!TryAppendProjectedConic(data, bounds, (0, 0), cosineAxis, sineAxis, start, span)) return false;
+        var endpoints = new List<(double X, double Y)>(5);
+        if (!TryAppendProjectedConic(data, bounds, (0, 0), cosineAxis, sineAxis, start, span, endpoints: endpoints)) return false;
         if (bounds.Any(p => !IsUsable(p.X + center.X, p.Y + center.Y))) return false;
         path = new SvgPath(data.ToString(), bounds, Fill: false, entity.EffectiveColorIndex, entity.EffectiveTrueColorRgb)
         {
             Position = position,
             ScoreViewportOrigin = true,
+            Endpoints = endpoints,
         };
         return true;
     }
@@ -1103,7 +1106,8 @@ public static class DwgSvgExporter
     private static bool TryAppendProjectedConic(
         System.Text.StringBuilder data, List<(double X, double Y)> bounds,
         (double X, double Y) center, (double X, double Y) cosineAxis, (double X, double Y) sineAxis,
-        double start, double span, ((double X, double Y) Start, (double X, double Y) End)? vertices = null)
+        double start, double span, ((double X, double Y) Start, (double X, double Y) End)? vertices = null,
+        List<(double X, double Y)>? endpoints = null)
     {
         var (cx, cy) = center;
         var (ux, uy) = cosineAxis;
@@ -1128,6 +1132,7 @@ public static class DwgSvgExporter
         }
         bounds.Add(first);
         bounds.Add(last);
+        endpoints?.Add(first);
         if (vertices is null) data.Append(CultureInfo.InvariantCulture, $"M {first.X:R} {first.Y:R}");
 
         // The projected basis need not be orthogonal. The eigenvalues of M*M^T are
@@ -1170,6 +1175,7 @@ public static class DwgSvgExporter
                 }
                 else
                 {
+                    endpoints?.Add(end);
                     data.Append(CultureInfo.InvariantCulture, $" A {radius1:R} {radius2:R} {rotation:R} 0 {sweep} {end.X:R} {end.Y:R}");
                 }
 
@@ -1193,6 +1199,7 @@ public static class DwgSvgExporter
             foreach (var point in extrema.Where(t => t > from && t < to).Select(Project).Append(end))
             {
                 if (vertices is not null && point == previous) continue;
+                endpoints?.Add(point);
                 data.Append(CultureInfo.InvariantCulture, $" L {point.X:R} {point.Y:R}");
                 previous = point;
             }
@@ -1693,8 +1700,24 @@ public static class DwgSvgExporter
         // counts, so the result does not depend on which way a line was drawn.
         var byWritten = new Dictionary<(double, double), List<(int Index, (double X, double Y) Original)>>();
         var runs = new Dictionary<SupportLine, List<(double Start, double End, SupportLine Baseline)>>();
+        var joins = new Dictionary<((double, double) Original, (double, double) Baseline), (double, double)>();
         for (int i = 0; i < shapes.Count; i++)
         {
+            if (limits is not null && shapes[i] is SvgPath path)
+            {
+                // The renderer reads the matrix and the local vertex separately. Rounding
+                // their sum again would conceal a gap between the path and a line.
+                var origin = path.Position.RelativeTo(baseline);
+                var offset = path.Position.RelativeTo(frame);
+                foreach (var (x, y) in path.Endpoints)
+                {
+                    var original = (origin.X + x, origin.Y + y);
+                    var before = ((double)(float)origin.X + (float)x, (double)(float)origin.Y + (float)y);
+                    var after = ((double)(float)offset.X + (float)x, (double)(float)offset.Y + (float)y);
+                    if (SplitsJoin(original, before, after)) return null;
+                }
+            }
+
             ((double X, double Y) Original, (double X, double Y) Written)? first = null;
             foreach (var (original, moved) in Anchors(shapes[i], i))
             {
@@ -1702,11 +1725,13 @@ public static class DwgSvgExporter
                 if (!byWritten.TryGetValue(written, out var members)) byWritten[written] = members = [];
                 members.Add((i, original));
 
-                if (limits is null || shapes[i] is not (SvgLine or SvgConstructionLine)) continue;
+                if (limits is null || shapes[i] is not (SvgLine or SvgConstructionLine or SvgArc)) continue;
+                var b = (Rounded(original.X), Rounded(original.Y));
+                if (SplitsJoin(original, b, written)) return null;
+                if (shapes[i] is SvgArc) continue;
                 if (first is not { } start) { first = (original, written); continue; }
                 if (start.Written == written) continue;
                 var a = (Rounded(start.Original.X), Rounded(start.Original.Y));
-                var b = (Rounded(original.X), Rounded(original.Y));
                 if (a == b) continue;
                 var support = SupportLine.Through(start.Written, written);
                 double from = support.Steep ? start.Written.Y : start.Written.X;
@@ -1749,6 +1774,12 @@ public static class DwgSvgExporter
         }
 
         return scores;
+
+        bool SplitsJoin((double, double) original, (double, double) before, (double, double) after)
+        {
+            var key = (original, before);
+            return !joins.TryAdd(key, after) && joins[key] != after;
+        }
 
         IEnumerable<((double X, double Y) Original, (double X, double Y) Moved)> Anchors(SvgShape shape, int index)
         {
