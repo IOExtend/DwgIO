@@ -1660,9 +1660,61 @@ public static class DwgSvgExporter
             if (limits is not null && scores[i] > limits[i]) return null;
         }
 
+        // Shapes that were apart in the drawing must not land on one written position.
+        var byWritten = new Dictionary<(double, double), List<(int Index, (double X, double Y) Original)>>();
+        for (int i = 0; i < shapes.Count; i++)
+        {
+            if (Anchor(shapes[i]) is not { } anchor) continue;
+            var written = (Rounded(anchor.Moved.X), Rounded(anchor.Moved.Y));
+            if (!byWritten.TryGetValue(written, out var members)) byWritten[written] = members = [];
+            members.Add((i, anchor.Original));
+        }
+
+        foreach (var members in byWritten.Values)
+        {
+            if (members.Count < 2) continue;
+            if (members.Max(m => m.Original.X) - members.Min(m => m.Original.X) <= 1
+                && members.Max(m => m.Original.Y) - members.Min(m => m.Original.Y) <= 1) continue;
+            foreach (var (index, _) in members)
+            {
+                scores[index]++;
+                if (limits is not null && scores[index] > limits[index]) return null;
+            }
+        }
+
         return scores;
 
+        ((double X, double Y) Original, (double X, double Y) Moved)? Anchor(SvgShape shape) => shape switch
+        {
+            SvgLine line => (line.Start.Scaled, line.Start.RelativeTo(frame)),
+            SvgCircle circle => (circle.Center.Scaled, circle.Center.RelativeTo(frame)),
+            SvgPoint point => (point.Position.Scaled, point.Position.RelativeTo(frame)),
+            SvgText label => (label.Position.Scaled, label.Position.RelativeTo(frame)),
+            SvgPath path => (path.Translation, path.Position.RelativeTo(frame)),
+            SvgArc arc => (Start(ArcEndpoints(arc)), Start(ArcEndpoints(InViewport(arc, frame)))),
+            _ => null,
+        };
+
+        static (double X, double Y) Start((double X1, double Y1, double X2, double Y2) endpoints) => (endpoints.X1, endpoints.Y1);
+
         bool Outside(double x, double y) => x < left || x > right || y < top || y > bottom;
+
+        // Length of the part of a segment inside the rounded viewBox (Liang-Barsky).
+        double VisibleLength(double x1, double y1, double x2, double y2)
+        {
+            double dx = x2 - x1, dy = y2 - y1, t0 = 0, t1 = 1;
+            return Clip(-dx, x1 - left) && Clip(dx, right - x1) && Clip(-dy, y1 - top) && Clip(dy, bottom - y1)
+                ? (t1 - t0) * double.Hypot(dx, dy) : 0;
+
+            bool Clip(double p, double q)
+            {
+                if (p == 0) return q >= 0;
+                double t = q / p;
+                if (p < 0) { if (t > t1) return false; t0 = Math.Max(t0, t); }
+                else { if (t < t0) return false; t1 = Math.Min(t1, t); }
+                return true;
+            }
+        }
 
         // Counts each axis that loses its extent, the whole segment when both do and, when strict,
         // each axis whose run grows or shrinks by more than a pixel and an end outside the viewBox.
@@ -1688,11 +1740,14 @@ public static class DwgSvgExporter
                     return SegmentDefects(lx1, ly1, lx2, ly2, ldx, ldy, strict: true);
                 case SvgConstructionLine construction:
                     // Judge the segment that is written, after clipping.
-                    return ClipConstructionLine(construction, frame, minX - margin, minY - margin,
-                        minX + width + margin, minY + height + margin) is { } clipped
-                        ? SegmentDefects(clipped.X1, clipped.Y1, clipped.X2, clipped.Y2,
-                            clipped.X2 - clipped.X1, clipped.Y2 - clipped.Y1, strict: false)
-                        : 1;
+                    if (ClipConstructionLine(construction, frame, minX - margin, minY - margin,
+                        minX + width + margin, minY + height + margin) is not { } clipped) return 1;
+                    double runX = clipped.X2 - clipped.X1, runY = clipped.Y2 - clipped.Y1;
+                    // Rounding can also move the whole segment out of the rounded viewBox.
+                    bool hidden = double.Hypot(runX, runY) >= 1
+                        && VisibleLength(Rounded(clipped.X1), Rounded(clipped.Y1), Rounded(clipped.X2), Rounded(clipped.Y2)) < 1;
+                    return SegmentDefects(clipped.X1, clipped.Y1, clipped.X2, clipped.Y2, runX, runY, strict: false)
+                        + (hidden ? Vanished : 0);
                 case SvgCircle circle:
                     var (cx, cy) = circle.Center.RelativeTo(frame);
                     double centerX = Rounded(cx), centerY = Rounded(cy), radius = Rounded(circle.Radius);
@@ -1731,16 +1786,20 @@ public static class DwgSvgExporter
             if (rx1 == rx2 && ry1 == ry2) return ox1 != ox2 || oy1 != oy2 ? Vanished : 0;
             // An SVG renderer rebuilds the center from the rounded chord, so a rotated chord moves the
             // whole arc. Grade how far it moved, by decades of pixels, and whether it left the viewBox.
-            var (bx1, by1, bx2, by2, cx, cy) = ReconstructedArc(rx1, ry1, rx2, ry2, Rounded(arc.Radius), arc.Span > Math.PI);
+            double radius = Rounded(arc.Radius);
+            var (bx1, by1, bx2, by2, cx, cy, effective) = ReconstructedArc(rx1, ry1, rx2, ry2, radius, arc.Span > Math.PI);
             double moved = double.Hypot(cx - arc.Center.Scaled.X, cy - arc.Center.Scaled.Y);
-            return (moved <= 1 ? 0 : 1 + (int)Math.Floor(Math.Log10(moved)))
-                + (Outside(bx1, by1) || Outside(bx2, by2) ? 1 : 0);
+            // A chord longer than the diameter makes the renderer enlarge the radius.
+            double grown = effective - radius;
+            return Grade(moved) + Grade(grown) + (Outside(bx1, by1) || Outside(bx2, by2) ? 1 : 0);
+
+            static int Grade(double pixels) => pixels <= 1 ? 0 : 1 + (int)Math.Floor(Math.Log10(pixels));
         }
     }
 
     // Bounding box and center of the arc a renderer draws from the endpoints and radius written for a
-    // counterclockwise ARC (sweep flag 0). Returns the minimum and maximum corners, then the center.
-    private static (double MinX, double MinY, double MaxX, double MaxY, double CenterX, double CenterY) ReconstructedArc(
+    // counterclockwise ARC (sweep flag 0). Returns the minimum and maximum corners, the center and the radius.
+    private static (double MinX, double MinY, double MaxX, double MaxY, double CenterX, double CenterY, double Radius) ReconstructedArc(
         double x1, double y1, double x2, double y2, double radius, bool large)
     {
         double dx = x2 - x1, dy = y2 - y1;
@@ -1764,7 +1823,7 @@ public static class DwgSvgExporter
             maxY = Math.Max(maxY, y);
         }
 
-        return (minX, minY, maxX, maxY, cx, cy);
+        return (minX, minY, maxX, maxY, cx, cy, r);
     }
 
     private static double Rounded(double value) => ParseSvgFloat(Num(value));
