@@ -272,6 +272,19 @@ public class DwgSvgExporterTests
     }
 
     [Fact]
+    public void Write_KeepsPointMarkerOnScaledDistantLineEndpoint()
+    {
+        string Draw(double x) => WriteToString(CreateDocument(
+            Entity(1, DwgEntityKind.Line, "LINE", [x, 0, 0, x + 128, 0, 0]),
+            Entity(2, DwgEntityKind.Point, "POINT", [x + 128, 0, 0])), new DwgSvgOptions { Scale = 1.5 });
+
+        string distant = Draw(1e18);
+        Assert.Contains("x2=\"192\"", distant, StringComparison.Ordinal);
+        Assert.Contains("cx=\"192\"", distant, StringComparison.Ordinal);
+        Assert.Equal(Draw(0), distant);
+    }
+
+    [Fact]
     public void Write_KeepsDistantPointMarkersInsideTheViewport()
     {
         string WriteMarkers(double x) => WriteToString(CreateDocument(

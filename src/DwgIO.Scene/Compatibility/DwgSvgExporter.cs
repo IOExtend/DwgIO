@@ -64,7 +64,7 @@ public static class DwgSvgExporter
             // A renderer can round both edges of a small point marker to its center.
             double radius = PointMarkerRadius(width, height);
             bool losesPointMarker = shapes.OfType<SvgPoint>().Any(p =>
-                CollapsesMarkerAxis(p.X, radius) || CollapsesMarkerAxis(p.Y, radius));
+                CollapsesMarkerAxis(p.Position.Scaled.X, radius) || CollapsesMarkerAxis(p.Position.Scaled.Y, radius));
             if (losesStrokePadding || losesConstructionPadding || losesPointMarker)
                 origin = (minX, minY);
         }
@@ -184,9 +184,10 @@ public static class DwgSvgExporter
                     writer.WriteEndElement();
                     break;
                 case SvgPoint point:
+                    var marker = point.Position.RelativeTo(frame);
                     writer.WriteStartElement("circle");
-                    writer.WriteAttributeString("cx", Num(point.X - origin.X));
-                    writer.WriteAttributeString("cy", Num(point.Y - origin.Y));
+                    writer.WriteAttributeString("cx", Num(marker.X));
+                    writer.WriteAttributeString("cy", Num(marker.Y));
                     writer.WriteAttributeString("r", Num(markerRadius));
                     writer.WriteAttributeString("fill", stroke);
                     writer.WriteAttributeString("stroke", "none");
@@ -333,7 +334,7 @@ public static class DwgSvgExporter
     private sealed record SvgArc(double Cx, double Cy, double Radius, double Start, double Span, int ColorIndex, uint? TrueColorRgb)
         : SvgShape(ColorIndex, TrueColorRgb);
 
-    private sealed record SvgPoint(double X, double Y, int ColorIndex, uint? TrueColorRgb)
+    private sealed record SvgPoint(SvgPosition Position, int ColorIndex, uint? TrueColorRgb)
         : SvgShape(ColorIndex, TrueColorRgb);
 
     private sealed record SvgPath(string Data, IReadOnlyList<(double X, double Y)> BoundsPoints, bool Fill, int ColorIndex, uint? TrueColorRgb)
@@ -485,7 +486,7 @@ public static class DwgSvgExporter
                 case (DwgEntityKind.Point, [var x, var y, _]):
                     if (IsUsable(x * scale, y * scale))
                     {
-                        shapes.Add(new SvgPoint(x * scale, -y * scale, entity.EffectiveColorIndex, entity.EffectiveTrueColorRgb));
+                        shapes.Add(new SvgPoint(new(x, -y, scale), entity.EffectiveColorIndex, entity.EffectiveTrueColorRgb));
                     }
                     else
                     {
@@ -1420,7 +1421,8 @@ public static class DwgSvgExporter
 
                     break;
                 case SvgPoint point:
-                    Expand(point.X - origin.X, point.Y - origin.Y);
+                    var marker = point.Position.RelativeTo(frame);
+                    Expand(marker.X, marker.Y);
                     break;
                 case SvgText label:
                     double labelX = label.X - origin.X, labelY = label.Y - origin.Y;
