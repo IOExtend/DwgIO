@@ -1083,6 +1083,25 @@ public class DwgSvgExporterTests
         Assert.StartsWith("matrix(1 0 0 1 1E+18 ", (string?)path.Attribute("transform"), StringComparison.Ordinal);
     }
 
+    [Fact]
+    public void Write_FlatPolylineSharesViewportAxesWithVerticalLine()
+    {
+        var polyline = Entity(1, DwgEntityKind.Polyline, "LWPOLYLINE",
+            [0, 0, 100_000_000, 16_777_215, 0, 100_000_032, 16_777_215, 0]);
+        var line = Entity(2, DwgEntityKind.Line, "LINE", [100_000_032, 16_777_216, 0, 100_000_032, 16_777_217, 0]);
+        var svg = System.Xml.Linq.XDocument.Parse(WriteToString(CreateDocument(polyline, line)));
+
+        var segment = Assert.Single(svg.Descendants(XName("line")));
+        float y = (float)segment.Attribute("y1")!;
+        Assert.Equal(1f, y - (float)segment.Attribute("y2")!);
+        var path = Assert.Single(svg.Descendants(XName("path")));
+        string[] points = path.Attribute("d")!.Value.Split(' ');
+        string[] matrix = path.Attribute("transform")!.Value.TrimEnd(')').Split(' ');
+        Assert.Equal(32f, (float)Parse(points[4]) - (float)Parse(points[1]));
+        Assert.Equal((float)segment.Attribute("x1")!, (float)Parse(points[4]) + (float)Parse(matrix[4]));
+        Assert.Equal(y + 1, (float)Parse(points[5]) + (float)Parse(matrix[5]));
+    }
+
     [Theory]
     [InlineData(0)]
     [InlineData(1e8)]

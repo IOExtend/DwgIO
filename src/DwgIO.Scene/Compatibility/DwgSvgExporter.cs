@@ -1370,7 +1370,7 @@ public static class DwgSvgExporter
                 && ((LosesSvgPixel(tx) && (float)width != (float)(width + 1))
                     || (LosesSvgPixel(ty) && (float)height != (float)(height + 1)));
             if (needsLocalOrigin || HasCollapsedWorldBounds(path))
-                return path.Position;
+                return path.IsFlatPolyline ? WithLineOrigin(path.Position) : path.Position;
 
             // Compare in the path's frame, with room for rounding of the serialized viewport
             // and translation. Adding the translation to the bounds here can erase the curve.
@@ -1386,20 +1386,28 @@ public static class DwgSvgExporter
             if (path.BoundsPoints.Any(p =>
                 p.X < left || p.Y < top || p.X > right || p.Y > bottom ||
                 p.X < svgLeft || p.Y < svgTop || p.X > svgRight || p.Y > svgBottom))
-                return path.Position;
+                return path.IsFlatPolyline ? WithLineOrigin(path.Position) : path.Position;
         }
 
-        // Lines are serialized as individual endpoints, so a short run can lose
-        // one or both components before the renderer applies the viewport offset.
-        foreach (var line in shapes.OfType<SvgLine>())
+        return WithLineOrigin(default);
+
+        // A flat path may need only one axis. Leave the other available for
+        // line endpoints that would round together before viewport translation.
+        SvgPosition WithLineOrigin(SvgPosition frame)
         {
-            var start = line.Start.Scaled;
-            var end = line.End.Scaled;
-            if (LosesLineAxis(start.X, end.X, width) || LosesLineAxis(start.Y, end.Y, height))
-                return line.Start;
-        }
+            if (frame.X != 0 && frame.Y != 0) return frame;
+            foreach (var line in shapes.OfType<SvgLine>())
+            {
+                var start = line.Start.Scaled;
+                var end = line.End.Scaled;
+                if ((frame.X == 0 && LosesLineAxis(start.X, end.X, width)) ||
+                    (frame.Y == 0 && LosesLineAxis(start.Y, end.Y, height)))
+                    return new(frame.X == 0 ? line.Start.X : frame.X,
+                        frame.Y == 0 ? line.Start.Y : frame.Y, line.Start.Scale);
+            }
 
-        return default;
+            return frame;
+        }
     }
 
     private static bool LosesLineAxis(double from, double to, double span)
