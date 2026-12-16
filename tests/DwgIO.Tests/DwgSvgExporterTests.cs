@@ -949,9 +949,10 @@ public class DwgSvgExporterTests
     }
 
     [Theory]
-    [InlineData(false)]
-    [InlineData(true)]
-    public void Write_DistantHatchSharesItsScaledEdgeWithOtherGeometry(bool line)
+    [InlineData(DwgEntityKind.Hatch)]
+    [InlineData(DwgEntityKind.Line)]
+    [InlineData(DwgEntityKind.XLine)]
+    public void Write_DistantHatchSharesItsScaledEdgeWithOtherGeometry(DwgEntityKind kind)
     {
         string Draw(double x)
         {
@@ -968,14 +969,17 @@ public class DwgSvgExporterTests
                     }],
                 },
             };
-            var adjacent = line
-                ? Entity(2, DwgEntityKind.Line, "LINE", [x + 128, 0, 0, x + 128, 128, 0])
-                : Square(2, x + 128, 1);
+            var adjacent = kind switch
+            {
+                DwgEntityKind.Line => Entity(2, kind, "LINE", [x + 128, 0, 0, x + 128, 128, 0]),
+                DwgEntityKind.XLine => Entity(2, kind, "XLINE", [x + 128, 0, 0, 0, 1, 0]),
+                _ => Square(2, x + 128, 1),
+            };
             return WriteToString(CreateDocument(Square(1, x, 0), adjacent), new DwgSvgOptions { Scale = 1.5 });
         }
 
         string control = Draw(0);
-        Assert.Contains(line ? "x1=\"192\"" : "M 192 0 ", control, StringComparison.Ordinal);
+        Assert.Contains(kind == DwgEntityKind.Hatch ? "M 192 0 " : "x1=\"192\"", control, StringComparison.Ordinal);
         Assert.Equal(control, Draw(1e18));
     }
 

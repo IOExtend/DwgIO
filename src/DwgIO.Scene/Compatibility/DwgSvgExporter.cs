@@ -127,7 +127,7 @@ public static class DwgSvgExporter
                     WriteLine(start.X, start.Y, end.X, end.Y, stroke);
                     break;
                 case SvgConstructionLine construction:
-                    if (ClipConstructionLine(construction, origin, minX - margin, minY - margin,
+                    if (ClipConstructionLine(construction, frame, minX - margin, minY - margin,
                         minX + width + margin, minY + height + margin) is { } clipped)
                     {
                         WriteLine(clipped.X1, clipped.Y1, clipped.X2, clipped.Y2, stroke);
@@ -323,7 +323,7 @@ public static class DwgSvgExporter
         : SvgShape(ColorIndex, TrueColorRgb);
 
     private sealed record SvgConstructionLine(
-        double X, double Y, double Dx, double Dy, double ScaleErrorX, double ScaleErrorY,
+        SvgPosition Anchor, double Dx, double Dy, double ScaleErrorX, double ScaleErrorY,
         bool IsRay, int ColorIndex, uint? TrueColorRgb)
         : SvgShape(ColorIndex, TrueColorRgb);
 
@@ -441,7 +441,7 @@ public static class DwgSvgExporter
                     {
                         double scaleErrorX = Math.FusedMultiplyAdd(x, scale, -screenX);
                         double scaleErrorY = Math.FusedMultiplyAdd(-y, scale, -screenY);
-                        shapes.Add(new SvgConstructionLine(screenX, screenY, dx, -dy, scaleErrorX, scaleErrorY,
+                        shapes.Add(new SvgConstructionLine(new(x, -y, scale), dx, -dy, scaleErrorX, scaleErrorY,
                             entity.Kind == DwgEntityKind.Ray, entity.EffectiveColorIndex, entity.EffectiveTrueColorRgb));
                     }
 
@@ -1448,7 +1448,8 @@ public static class DwgSvgExporter
         {
             foreach (var line in shapes.OfType<SvgConstructionLine>())
             {
-                Expand(line.X - origin.X, line.Y - origin.Y);
+                var anchor = line.Anchor.RelativeTo(frame);
+                Expand(anchor.X, anchor.Y);
             }
         }
 
@@ -1485,12 +1486,12 @@ public static class DwgSvgExporter
     }
 
     private static (double X1, double Y1, double X2, double Y2)? ClipConstructionLine(
-        SvgConstructionLine line, (double X, double Y) origin, double left, double top, double right, double bottom)
+        SvgConstructionLine line, SvgPosition frame, double left, double top, double right, double bottom)
     {
         // Parameterize by the dominant screen coordinate, rather than by distance
         // from the entity's anchor, to retain the clip span for distant anchors.
         bool swap = Math.Abs(line.Dy) > Math.Abs(line.Dx);
-        double x = line.X - origin.X, y = line.Y - origin.Y;
+        var (x, y) = line.Anchor.RelativeTo(frame);
         double dx = line.Dx, dy = line.Dy;
         if (swap)
         {
@@ -1514,10 +1515,9 @@ public static class DwgSvgExporter
         double product = x * dy;
         double error = Math.FusedMultiplyAdd(x, dy, -product);
         double numerator = Math.FusedMultiplyAdd(y, dx, -product) - error;
-        if (origin == default)
+        if (frame.Scaled == default)
         {
-            // Restore the zoom rounding error in world coordinates. A rebased
-            // viewport instead uses the same rounded anchors as its own bounds.
+            // The world-space zoom correction does not apply to local coordinates.
             double xError = swap ? line.ScaleErrorY : line.ScaleErrorX;
             double yError = swap ? line.ScaleErrorX : line.ScaleErrorY;
             numerator += Math.FusedMultiplyAdd(yError, dx, -xError * dy);
