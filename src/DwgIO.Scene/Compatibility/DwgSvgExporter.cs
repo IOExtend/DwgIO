@@ -1480,6 +1480,11 @@ public static class DwgSvgExporter
             if (frame.X == 0 || frame.Y == 0)
                 frame = CircleOrigin(shapes, drawingWidth, drawingHeight, frame);
             var fallback = ResolveFallback(WithLineOrigin(default));
+            // A line or circle can fill the free axis in both frames. Keep the
+            // original path origin as a baseline if it also protects the fallback.
+            if (frame != path.Position && PreservesPrecision(path, path.Position, fallback))
+                return PreservesPrecision(path, frame, path.Position) && PreservesPrecision(path, frame, fallback)
+                    ? frame : path.Position;
             if (PreservesPrecision(path, frame, fallback)) return frame;
 
             // An offset on one axis can veto a useful shift on the other.

@@ -1351,16 +1351,21 @@ public class DwgSvgExporterTests
         Assert.Equal(20800000f, (float)Parse(view[2]));
     }
 
-    [Fact]
-    public void Write_WideMajorArcBesideCollapsedEllipseStaysInsideViewport()
+    [Theory]
+    [InlineData(10_000_000, false)]
+    [InlineData(2_000_000, true)]
+    public void Write_WideMajorArcBesideCollapsedEllipseStaysInsideViewport(double radius, bool withCircle)
     {
-        const double x = 100_000_000, radius = 10_000_000;
+        const double x = 100_000_000;
         double angle = Math.Asin(1 / Math.Sqrt(2) / radius);
         var ellipse = Entity(1, DwgEntityKind.Ellipse, "ELLIPSE",
             [x, 0, 0, 2, 0, 0, 0.5, 0, Math.Tau, 0, 1, 0]);
         var arc = Entity(2, DwgEntityKind.Arc, "ARC",
             [x, 0, 0, radius, Math.PI / 4 + angle, Math.PI / 4 - angle]);
-        var svg = System.Xml.Linq.XDocument.Parse(WriteToString(CreateDocument(ellipse, arc)));
+        var document = withCircle
+            ? CreateDocument(ellipse, arc, Entity(3, DwgEntityKind.Circle, "CIRCLE", [x, 20_000_000, 0, 10]))
+            : CreateDocument(ellipse, arc);
+        var svg = System.Xml.Linq.XDocument.Parse(WriteToString(document));
         var path = svg.Descendants(XName("path")).Last();
         AssertMajorArcInsideViewport(svg, path.Attribute("d")!.Value.Split(' ')[1..], 1);
     }
