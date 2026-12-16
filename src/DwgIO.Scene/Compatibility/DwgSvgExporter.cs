@@ -1291,12 +1291,24 @@ public static class DwgSvgExporter
             {
                 if ((invisibleEdges & (1 << edge)) != 0) continue;
                 int next = (edge + 1) % corners.Length;
-                fits = !LosesExtent(corners[edge], corners[next], local[edge], local[next]);
+                var expected = DrawingDelta(offsets[edge], offsets[next]);
+                fits = !Worsens(expected.X, SvgDelta(corners[edge].X, corners[next].X), SvgDelta(local[edge].X, local[next].X))
+                    && !Worsens(expected.Y, SvgDelta(corners[edge].Y, corners[next].Y), SvgDelta(local[edge].Y, local[next].Y));
             }
 
-            // All edges can survive even when the SOLID doubles back on itself.
-            if (fits && bowtie && !HasSvgArea(local) && HasSvgArea(corners))
-                fits = false;
+            // Edge errors can cancel differently in the two diagonals of a thin SOLID.
+            if (fits && bowtie)
+            {
+                var a = DrawingDelta(offsets[0], offsets[2]);
+                var b = DrawingDelta(offsets[1], offsets[3]);
+                fits = !Worsens(a.X * b.Y - a.Y * b.X, TwiceSvgArea(corners), TwiceSvgArea(local));
+            }
+
+            (double X, double Y) DrawingDelta(int from, int to) =>
+                ((g[to] - g[from]) * scale, (g[from + 1] - g[to + 1]) * scale);
+
+            static bool Worsens(double expected, double world, double moved) =>
+                (expected != 0 && world != 0 && moved == 0) || Math.Abs(moved - expected) > Math.Abs(world - expected);
 
             if (fits)
             {
@@ -1321,15 +1333,14 @@ public static class DwgSvgExporter
         return true;
     }
 
-    private static bool HasSvgArea((double X, double Y)[] corners)
+    private static double TwiceSvgArea((double X, double Y)[] corners)
     {
         // The cross product of the two diagonals gives twice the signed area.
-        static double Rounded(double value) => ParseSvgFloat(Num(value));
-        double dx1 = Rounded(corners[2].X) - Rounded(corners[0].X);
-        double dy1 = Rounded(corners[2].Y) - Rounded(corners[0].Y);
-        double dx2 = Rounded(corners[3].X) - Rounded(corners[1].X);
-        double dy2 = Rounded(corners[3].Y) - Rounded(corners[1].Y);
-        return dx1 * dy2 != dy1 * dx2;
+        double dx1 = SvgDelta(corners[0].X, corners[2].X);
+        double dy1 = SvgDelta(corners[0].Y, corners[2].Y);
+        double dx2 = SvgDelta(corners[1].X, corners[3].X);
+        double dy2 = SvgDelta(corners[1].Y, corners[3].Y);
+        return dx1 * dy2 - dy1 * dx2;
     }
 
     private static (string Data, IReadOnlyList<(double X, double Y)> Bounds) VisibleFaceEdges(

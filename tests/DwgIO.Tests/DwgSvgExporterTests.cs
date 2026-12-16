@@ -1126,11 +1126,13 @@ public class DwgSvgExporterTests
         Assert.Equal(8, (double)line.Attribute("y2")!);
     }
 
-    [Fact]
-    public void Write_WideSolidKeepsFilledAreaAfterFloatConversion()
+    [Theory]
+    [InlineData(8000000.5, 9000000)]
+    [InlineData(8000001.5, 8999999)]
+    public void Write_WideSolidKeepsFilledAreaAfterFloatConversion(double x, double y)
     {
         var solid = Entity(1, DwgEntityKind.Solid, "SOLID",
-            [17000000, 0, 0, 8000000.5, 9000000, 0, 7999999.5, 9000000, 0, 1000000, 16000000, 0]);
+            [17000000, 0, 0, x, y, 0, x - 1, y, 0, 1000000, 16000000, 0]);
         var svg = System.Xml.Linq.XDocument.Parse(WriteToString(CreateDocument(solid), new DwgSvgOptions { Scale = 1 }));
 
         var vertices = Assert.Single(svg.Descendants(XName("path"))).Attribute("d")!.Value
@@ -1147,11 +1149,13 @@ public class DwgSvgExporterTests
         Assert.Equal(8000000, Math.Abs(twiceArea) / 2);
     }
 
-    [Fact]
-    public void Write_WideFaceKeepsOnePixelVisibleEdgeAfterFloatConversion()
+    [Theory]
+    [InlineData(1000000.5)]
+    [InlineData(1000001.5)]
+    public void Write_WideFaceKeepsOnePixelVisibleEdgeAfterFloatConversion(double x)
     {
         var face = Entity(1, DwgEntityKind.Face3d, "3DFACE",
-            [16777216, 0, 0, 16777248, 0, 0, 1000000.5, 100, 0, 999999.5, 100, 0], hidden: 10);
+            [16777216, 0, 0, 16777248, 0, 0, x, 100, 0, x - 1, 100, 0], hidden: 10);
         var svg = System.Xml.Linq.XDocument.Parse(WriteToString(CreateDocument(face), new DwgSvgOptions { Scale = 1 }));
 
         string[] edge = Assert.Single(svg.Descendants(XName("path"))).Attribute("d")!.Value.Split('M')[1]
