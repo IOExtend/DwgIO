@@ -51,7 +51,7 @@ public static class DwgSvgExporter
         (double minX, double minY, double width, double height) = ViewBox(shapes, default);
         double strokePadding = StrokePadding(shapes, options.StrokeWidth);
         double margin = Margin(width, height, strokePadding);
-        var frame = ViewportOrigin(shapes, minX - margin, minY - margin, width, height, margin);
+        var frame = ViewportOrigin(shapes, minX - margin, minY - margin, width, height, margin, strokePadding);
         if (frame.Scaled == default)
             frame = CircleOrigin(shapes, width, height);
         if (frame.Scaled == default)
@@ -1406,7 +1406,7 @@ public static class DwgSvgExporter
     }
 
     private static SvgPosition ViewportOrigin(
-        List<SvgShape> shapes, double minX, double minY, double drawingWidth, double drawingHeight, double margin)
+        List<SvgShape> shapes, double minX, double minY, double drawingWidth, double drawingHeight, double margin, double strokePadding)
     {
         double width = drawingWidth + 2 * margin, height = drawingHeight + 2 * margin;
         double svgMinX = ParseSvgFloat(Num(minX)), svgMinY = ParseSvgFloat(Num(minY));
@@ -1450,6 +1450,7 @@ public static class DwgSvgExporter
             var frame = WithLineOrigin(path.Position);
             if (frame.X == 0 || frame.Y == 0)
                 frame = CircleOrigin(shapes, drawingWidth, drawingHeight, frame);
+            (double MinX, double MinY, double Width, double Height)? localBounds = null;
             // A flat path can keep its own matrix. Do not move the shared viewport
             // if that would coarsen the float coordinates of any other shape.
             foreach (var shape in shapes)
@@ -1459,8 +1460,7 @@ public static class DwgSvgExporter
                 {
                     SvgLine line => Coarsens(line.Start) || Coarsens(line.End)
                         || LosesExtent(line.Start.Scaled, line.End.Scaled, line.Start.RelativeTo(frame), line.End.RelativeTo(frame)),
-                    // Only a ray has a fixed endpoint; an XLINE anchor can slide along the line.
-                    SvgConstructionLine line => line.IsRay && Coarsens(line.Anchor),
+                    SvgConstructionLine line => line.IsRay && Coarsens(line.Anchor) && KeepsEndpoint(line),
                     SvgCircle circle => Coarsens(circle.Center),
                     SvgArc arc => CoarsensArc(arc),
                     SvgPoint point => Coarsens(point.Position),
@@ -1474,6 +1474,16 @@ public static class DwgSvgExporter
             return frame;
 
             bool Coarsens(SvgPosition position) => CoarsensPair(position.Scaled, position.RelativeTo(frame));
+
+            bool KeepsEndpoint(SvgConstructionLine line)
+            {
+                // An off-screen anchor is replaced by the clip boundary in the candidate frame.
+                var (x, y, w, h) = localBounds ??= ViewBox(shapes, frame);
+                double pad = Margin(w, h, strokePadding);
+                var (ax, ay) = line.Anchor.RelativeTo(frame);
+                return ax >= x - pad && ax <= x + w + pad && ay >= y - pad && ay <= y + h + pad
+                    && ClipConstructionLine(line, frame, x - pad, y - pad, x + w + pad, y + h + pad) is not null;
+            }
 
             bool CoarsensArc(SvgArc arc)
             {

@@ -1105,6 +1105,27 @@ public class DwgSvgExporterTests
         Assert.Equal(192, (double)line.Attribute("x2")!);
     }
 
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void Write_ClippedRayAnchorDoesNotMoveDistantSolidEdge(bool incoming)
+    {
+        const double x = 1e18;
+        var solid = Entity(1, DwgEntityKind.Solid, "SOLID",
+            [x, x, 0, x + 128, x, 0, x, x + 128, 0, x + 128, x + 128, 0]);
+        var document = incoming
+            ? CreateDocument(solid, Entity(2, DwgEntityKind.Ray, "RAY", [x + 128, 0, 0, 0, 1, 0]))
+            : CreateDocument(solid, Entity(2, DwgEntityKind.XLine, "XLINE", [x + 128, 0, 0, 0, 1, 0]),
+                Entity(3, DwgEntityKind.Ray, "RAY", [0, 0, 0, 0, -1, 0]));
+        var svg = System.Xml.Linq.XDocument.Parse(WriteToString(document, new DwgSvgOptions { Scale = 1.5 }));
+
+        var line = Assert.Single(svg.Descendants(XName("line")));
+        Assert.Equal(192, (double)line.Attribute("x1")!);
+        Assert.Equal(192, (double)line.Attribute("x2")!);
+        Assert.Equal(-200, (double)line.Attribute("y1")!);
+        Assert.Equal(8, (double)line.Attribute("y2")!);
+    }
+
     [Fact]
     public void Write_WideFaceKeepsOnePixelVisibleEdgeAfterFloatConversion()
     {
