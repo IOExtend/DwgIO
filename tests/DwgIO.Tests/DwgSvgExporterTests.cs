@@ -272,6 +272,19 @@ public class DwgSvgExporterTests
     }
 
     [Fact]
+    public void Write_KeepsPointMarkerOnScaledDistantLineEndpoint()
+    {
+        string Draw(double x) => WriteToString(CreateDocument(
+            Entity(1, DwgEntityKind.Line, "LINE", [x, 0, 0, x + 128, 0, 0]),
+            Entity(2, DwgEntityKind.Point, "POINT", [x + 128, 0, 0])), new DwgSvgOptions { Scale = 1.5 });
+
+        string distant = Draw(1e18);
+        Assert.Contains("x2=\"192\"", distant, StringComparison.Ordinal);
+        Assert.Contains("cx=\"192\"", distant, StringComparison.Ordinal);
+        Assert.Equal(Draw(0), distant);
+    }
+
+    [Fact]
     public void Write_KeepsDistantPointMarkersInsideTheViewport()
     {
         string WriteMarkers(double x) => WriteToString(CreateDocument(
@@ -877,6 +890,253 @@ public class DwgSvgExporterTests
             Entity(1, DwgEntityKind.Circle, "CIRCLE", [x, 0, 0, 1])));
 
         Assert.Equal(WriteCircle(0), WriteCircle(100_000_004));
+    }
+
+    [Theory]
+    [InlineData(1e8, 4, false, false)]
+    [InlineData(1e18, 256, false, false)]
+    [InlineData(-1e18, 256, true, false)]
+    [InlineData(1e18, 4, true, true)]
+    public void Write_DistantHatchMatchesTheSameHatchAtTheOrigin(double world, double step, bool gradient, bool tilted)
+    {
+        string Draw(double offset)
+        {
+            double xy = tilted ? 0 : offset;
+            DwgHatchLoop Square(double near, double far, uint flags) => new()
+            {
+                Flags = flags,
+                Points = [new(xy + near, xy + near), new(xy + far, xy + near),
+                    new(xy + far, xy + far), new(xy + near, xy + far)],
+            };
+            var hatch = new DwgEntity
+            {
+                Handle = 1, TypeCode = 0x4E, TypeName = "HATCH", Kind = DwgEntityKind.Hatch,
+                Hatch = new DwgHatchData
+                {
+                    IsSolidFill = true, IsGradient = gradient,
+                    Gradient = gradient ? GradientHatch("LINEAR", 0).Hatch!.Gradient : null,
+                    Elevation = tilted ? offset : 0,
+                    Extrusion = tilted ? new DwgPoint3D(0, 0.6, 0.8) : new DwgPoint3D(0, 0, 1),
+                    Loops = [Square(0, 4 * step, 1), Square(step, 3 * step, 0)],
+                },
+            };
+            return WriteToString(CreateDocument(hatch));
+        }
+
+        Assert.Equal(Draw(0), Draw(world));
+    }
+
+    [Theory]
+    [InlineData(true, 16, 0, 32, 1, "M 0 25.6 ")]
+    [InlineData(false, 128, 128, 0, 1.5, "M 192 0 ")]
+    public void Write_DistantCoplanarHatchesKeepTheirSpacing(
+        bool tilted, double size, double dx, double dy, double scale, string secondStart)
+    {
+        string Draw(double offset)
+        {
+            DwgEntity Square(ulong handle, double x, double y) => new()
+            {
+                Handle = handle, TypeCode = 0x4E, TypeName = "HATCH", Kind = DwgEntityKind.Hatch,
+                Hatch = new DwgHatchData
+                {
+                    IsSolidFill = true,
+                    Elevation = tilted ? offset : 0,
+                    Extrusion = tilted ? new(0, 0.6, 0.8) : new(0, 0, 1),
+                    Loops = [new DwgHatchLoop
+                    {
+                        Flags = 1,
+                        Points = [new(x, y), new(x + size, y), new(x + size, y + size), new(x, y + size)],
+                    }],
+                },
+            };
+            double start = tilted ? 0 : offset;
+            return WriteToString(CreateDocument(Square(1, start, 0), Square(2, start + dx, dy)),
+                new DwgSvgOptions { Scale = scale });
+        }
+
+        string control = Draw(0);
+        var paths = System.Xml.Linq.XDocument.Parse(control).Descendants(XName("path")).ToArray();
+        Assert.Equal(2, paths.Length);
+        Assert.StartsWith(secondStart, (string)paths[1].Attribute("d")!, StringComparison.Ordinal);
+        Assert.Equal(control, Draw(1e18));
+    }
+
+    [Theory]
+    [InlineData(DwgEntityKind.Hatch)]
+    [InlineData(DwgEntityKind.Line)]
+    [InlineData(DwgEntityKind.XLine)]
+    public void Write_DistantHatchSharesItsScaledEdgeWithOtherGeometry(DwgEntityKind kind)
+    {
+        string Draw(double x)
+        {
+            DwgEntity Square(ulong handle, double left, double elevation) => new()
+            {
+                Handle = handle, TypeCode = 0x4E, TypeName = "HATCH", Kind = DwgEntityKind.Hatch,
+                Hatch = new DwgHatchData
+                {
+                    IsSolidFill = true, Elevation = elevation, Extrusion = new(0, 0, 1),
+                    Loops = [new DwgHatchLoop
+                    {
+                        Flags = 1,
+                        Points = [new(left, 0), new(left + 128, 0), new(left + 128, 128), new(left, 128)],
+                    }],
+                },
+            };
+            var adjacent = kind switch
+            {
+                DwgEntityKind.Line => Entity(2, kind, "LINE", [x + 128, 0, 0, x + 128, 128, 0]),
+                DwgEntityKind.XLine => Entity(2, kind, "XLINE", [x + 128, 0, 0, 0, 1, 0]),
+                _ => Square(2, x + 128, 1),
+            };
+            return WriteToString(CreateDocument(Square(1, x, 0), adjacent), new DwgSvgOptions { Scale = 1.5 });
+        }
+
+        string control = Draw(0);
+        Assert.Contains(kind == DwgEntityKind.Hatch ? "M 192 0 " : "x1=\"192\"", control, StringComparison.Ordinal);
+        Assert.Equal(control, Draw(1e18));
+    }
+
+    [Theory]
+    [InlineData(1e8)]
+    [InlineData(1e18)]
+    public void Write_WideHatchDoesNotLoseAHoleNearItsOriginalOrigin(double width)
+    {
+        var hatch = SolidTestHatch([new(0, 0), new(width, 0), new(width, 10), new(0, 10)],
+            [new(1, 4), new(3, 4), new(3, 6), new(1, 6)]);
+        var svg = System.Xml.Linq.XDocument.Parse(WriteToString(CreateDocument(hatch)));
+        var path = Assert.Single(svg.Descendants(XName("path")));
+        string[] hole = path.Attribute("d")!.Value.Split('M')[2].Split(' ', StringSplitOptions.RemoveEmptyEntries);
+        Assert.Equal(2f, (float)Parse(hole[3]) - (float)Parse(hole[0]));
+    }
+
+    [Fact]
+    public void Write_WideHatchPreservesSlantedHoleAreaAfterFloatConversion()
+    {
+        var hatch = SolidTestHatch([new(0, 0), new(1e8, 0), new(1e8, 20), new(0, 20)],
+            [new(1, 2), new(5, 10), new(15, 18), new(11, 10)]);
+        var svg = System.Xml.Linq.XDocument.Parse(WriteToString(CreateDocument(hatch)));
+        string[] hole = Assert.Single(svg.Descendants(XName("path"))).Attribute("d")!
+            .Value.Split('M')[2].Split(' ', StringSplitOptions.RemoveEmptyEntries);
+        var vertices = Enumerable.Range(0, 4).Select(i =>
+            (X: (double)(float)Parse(hole[i * 3]), Y: (double)(float)Parse(hole[i * 3 + 1]))).ToArray();
+        double area2 = 0;
+        for (int i = 1; i < 3; i++)
+        {
+            var a = vertices[i];
+            var b = vertices[i + 1];
+            var o = vertices[0];
+            area2 += (a.X - o.X) * (b.Y - o.Y) - (a.Y - o.Y) * (b.X - o.X);
+        }
+        Assert.Equal(48, Math.Abs(area2) / 2);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void Write_ScaledDistantVerticalConstructionLineRemainsVisible(bool withPoint)
+    {
+        string Draw(double x)
+        {
+            var line = Entity(1, DwgEntityKind.XLine, "XLINE", [x, 0, 0, 0, 1, 0]);
+            var point = Entity(2, DwgEntityKind.Point, "POINT", [x, 0, 0]);
+            return WriteToString(withPoint ? CreateDocument(line, point) : CreateDocument(line),
+                new DwgSvgOptions { Scale = 1.5 });
+        }
+
+        string near = Draw(0);
+        Assert.Contains("x1=\"0\"", near, StringComparison.Ordinal);
+        Assert.Equal(near, Draw(1e18 + 128));
+    }
+
+    [Fact]
+    public void Write_ScaledDistantProjectedPolylineMeetsHatchAndLine()
+    {
+        string Draw(double x)
+        {
+            var hatch = SolidTestHatch([new(x, 0), new(x + 128, 0), new(x + 128, 128), new(x, 128)]);
+            var line = Entity(2, DwgEntityKind.Line, "LINE", [x, 0, 0, x + 128, 0, 0]);
+            var polyline = Entity(3, DwgEntityKind.Polyline, "LWPOLYLINE",
+                [0, 0, -(x + 128), 0, 1, -(x + 256), 0, 0], normal: new(0, 0.6, 0.8));
+            return WriteToString(CreateDocument(hatch, line, polyline), new DwgSvgOptions { Scale = 1.5 });
+        }
+
+        string near = Draw(0).Replace("matrix(1 0 0 1 192 -0)", "matrix(1 0 0 1 192 0)", StringComparison.Ordinal);
+        string far = Draw(1e18).Replace("matrix(1 0 0 1 192 -0)", "matrix(1 0 0 1 192 0)", StringComparison.Ordinal);
+        Assert.Contains("matrix(1 0 0 1 192 0)", near, StringComparison.Ordinal);
+        Assert.Equal(near, far);
+    }
+
+    [Fact]
+    public void Write_DistantConstructionAnchorDoesNotMoveLineAcrossHatch()
+    {
+        const double x = 100_000_000, y = 100_000_048;
+        var hatch = SolidTestHatch([new(x, y), new(x + 16, y), new(x + 16, y + 16), new(x, y + 16)]);
+        string Draw(double a) => WriteToString(CreateDocument(hatch,
+            Entity(2, DwgEntityKind.XLine, "XLINE", [a, a, 0, 1, 1, 0])));
+        string control = Draw(0);
+        Assert.DoesNotContain("<line ", control, StringComparison.Ordinal);
+        Assert.Equal(control, Draw(1e18));
+    }
+
+    [Fact]
+    public void Write_ScaledDistantLineEndpointMatchesCircleAndTextAnchors()
+    {
+        string Draw(double x) => WriteToString(CreateDocument(
+            Entity(1, DwgEntityKind.Line, "LINE", [x, 0, 0, x + 128, 0, 0]),
+            Entity(2, DwgEntityKind.Circle, "CIRCLE", [x + 128, 0, 0, 8]),
+            new DwgEntity { Handle = 3, TypeCode = 1, TypeName = "TEXT", Kind = DwgEntityKind.Text,
+                Geometry = [x + 128, 0, 0, 2, 0], Text = "A" }), new DwgSvgOptions { Scale = 1.5 });
+        Assert.Equal(Draw(0), Draw(1e18));
+    }
+
+    [Fact]
+    public void Write_ScaledDistantArcKeepsItsCenterAtTheLineEndpoint()
+    {
+        string Draw(double x) => WriteToString(CreateDocument(
+            Entity(1, DwgEntityKind.Line, "LINE", [x, 0, 0, x + 128, 0, 0]),
+            Entity(2, DwgEntityKind.Arc, "ARC", [x + 128, 0, 0, 8, 0, Math.PI / 2])),
+            new DwgSvgOptions { Scale = 1.5 });
+        // The far arc may use a translated path, but its extents must be identical.
+        var near = System.Xml.Linq.XDocument.Parse(Draw(0));
+        var far = System.Xml.Linq.XDocument.Parse(Draw(1e18));
+        Assert.Equal(near.Root!.Attribute("viewBox")!.Value, far.Root!.Attribute("viewBox")!.Value);
+        var path = Assert.Single(far.Descendants(XName("path")));
+        Assert.StartsWith("M 204 0 ", path.Attribute("d")!.Value, StringComparison.Ordinal);
+    }
+
+    private static DwgEntity SolidTestHatch(DwgPoint2D[] outer, DwgPoint2D[]? hole = null) => new()
+    {
+        Handle = 1, TypeCode = 0x4E, TypeName = "HATCH", Kind = DwgEntityKind.Hatch,
+        Hatch = new DwgHatchData
+        {
+            IsSolidFill = true,
+            Loops = hole is null ? [new() { Flags = 1, Points = outer }]
+                : [new() { Flags = 1, Points = outer }, new() { Points = hole }],
+        },
+    };
+
+    [Fact]
+    public void Write_HatchCrossingFloatBoundaryKeepsTwoPixelHole()
+    {
+        const double x = 16_777_215;
+        var hatch = new DwgEntity
+        {
+            Handle = 1, TypeCode = 0x4E, TypeName = "HATCH", Kind = DwgEntityKind.Hatch,
+            Hatch = new DwgHatchData
+            {
+                IsSolidFill = true, Extrusion = new(0, 0, 1),
+                Loops =
+                [
+                    new DwgHatchLoop { Flags = 1, Points = [new(x, 0), new(x + 10, 0), new(x + 10, 10), new(x, 10)] },
+                    new DwgHatchLoop { Points = [new(x + 4, 4), new(x + 6, 4), new(x + 6, 6), new(x + 4, 6)] },
+                ],
+            },
+        };
+        var svg = System.Xml.Linq.XDocument.Parse(WriteToString(CreateDocument(hatch)));
+        var path = Assert.Single(svg.Descendants(XName("path")));
+        Assert.Equal("evenodd", (string?)path.Attribute("fill-rule"));
+        string[] hole = ((string)path.Attribute("d")!).Split('M')[2].Split(' ', StringSplitOptions.RemoveEmptyEntries);
+        Assert.Equal(2f, (float)Parse(hole[3]) - (float)Parse(hole[0]));
     }
 
     [Fact]

@@ -7,6 +7,7 @@ API between minor releases.
 ## [Unreleased]
 
 ### Fixed
+- Model-space SVG preserves distant HATCH contours, holes and supported linear gradients without rounding away nearby vertices.
 - SVG previews preserve blank rows and vertical alignment in multiline text.
 - Diagonal MTEXT fractions now use a slash in plain text and exports instead of exposing the formatting separator `#`. The original formatted text is unchanged.
 - Sheet viewports no longer emit zero-area solid HATCH fills when the hatch is viewed edge-on. The hatch outline remains visible, and model-space fills are unchanged.
