@@ -1302,6 +1302,22 @@ public class DwgSvgExporterTests
         Assert.NotNull(paths[0].Attribute("transform"));
     }
 
+    [Theory]
+    [InlineData(0)]
+    [InlineData(1e15)]
+    public void Write_WideEllipseKeepsItsCenterInsideRoundedViewport(double x)
+    {
+        var ellipse = Entity(1, DwgEntityKind.Ellipse, "ELLIPSE",
+            [x, 0, 0, 10000000, 0, 0, 0.5, 0, Math.Tau, 0, 0, 1]);
+        var svg = System.Xml.Linq.XDocument.Parse(WriteToString(CreateDocument(ellipse)));
+        var path = Assert.Single(svg.Descendants(XName("path")));
+        var matrix = path.Attribute("transform")?.Value.Split(' ');
+        float center = matrix is null ? 0 : (float)Parse(matrix[4]);
+        string[] view = svg.Root!.Attribute("viewBox")!.Value.Split(' ');
+        Assert.Equal(10400000f, center - (float)Parse(view[0]));
+        Assert.Equal(20800000f, (float)Parse(view[2]));
+    }
+
     [Fact]
     public void Write_OffsetEdgeOnEllipseKeepsNearbyMajorArcInsideViewport()
     {

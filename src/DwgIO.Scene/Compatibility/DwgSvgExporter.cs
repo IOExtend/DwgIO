@@ -1442,14 +1442,13 @@ public static class DwgSvgExporter
         {
             if (path.Translation == default) continue;
             var (tx, ty) = path.Translation;
-            // In a wide drawing, moving the viewport to this path can erase unrelated
-            // geometry near zero. Leave its translation on the path matrix instead.
-            if (path.GuardViewportOrigin && ((tx != 0 && LosesSvgPixel(width)) || (ty != 0 && LosesSvgPixel(height))))
-                continue;
+            // Keep wide drawings in world coordinates only if the rounded viewport
+            // still encloses the path after applying its matrix.
+            bool wide = path.GuardViewportOrigin && ((tx != 0 && LosesSvgPixel(width)) || (ty != 0 && LosesSvgPixel(height)));
             bool needsLocalOrigin = path.PreferLocalOrigin
                 && ((LosesSvgPixel(tx) && (float)width != (float)(width + 1))
                     || (LosesSvgPixel(ty) && (float)height != (float)(height + 1)));
-            if (needsLocalOrigin || HasCollapsedWorldBounds(path))
+            if (!wide && (needsLocalOrigin || HasCollapsedWorldBounds(path)))
                 return PathOrigin(path);
 
             // Compare in the path's frame, with room for rounding of the serialized viewport
@@ -1464,7 +1463,7 @@ public static class DwgSvgExporter
             double svgTop = svgMinY - ParseSvgFloat(ty.ToString("R", CultureInfo.InvariantCulture));
             double svgRight = svgLeft + svgWidth, svgBottom = svgTop + svgHeight;
             if (path.BoundsPoints.Any(p =>
-                p.X < left || p.Y < top || p.X > right || p.Y > bottom ||
+                (!wide && (p.X < left || p.Y < top || p.X > right || p.Y > bottom)) ||
                 p.X < svgLeft || p.Y < svgTop || p.X > svgRight || p.Y > svgBottom))
                 return PathOrigin(path);
         }
