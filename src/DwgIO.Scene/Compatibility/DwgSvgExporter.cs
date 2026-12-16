@@ -1507,7 +1507,18 @@ public static class DwgSvgExporter
                 var b = ArcEndpoints(InViewport(arc, frame));
                 return CoarsensPair((a.X1, a.Y1), (b.X1, b.Y1))
                     || CoarsensPair((a.X2, a.Y2), (b.X2, b.Y2))
-                    || LosesExtent((a.X1, a.Y1), (a.X2, a.Y2), (b.X1, b.Y1), (b.X2, b.Y2));
+                    || LosesExtent((a.X1, a.Y1), (a.X2, a.Y2), (b.X1, b.Y1), (b.X2, b.Y2))
+                    || DirectionError(b) > DirectionError(a);
+
+                // The chord is parallel to the midpoint tangent. Even at equal float
+                // spacing a rotated chord can push a major arc outside the viewBox.
+                double DirectionError((double X1, double Y1, double X2, double Y2) endpoints)
+                {
+                    double dx = SvgDelta(endpoints.X1, endpoints.X2);
+                    double dy = SvgDelta(endpoints.Y1, endpoints.Y2);
+                    var (sin, cos) = Math.SinCos(arc.Start + arc.Span / 2);
+                    return Math.Atan2(Math.Abs(cos * dx - sin * dy), -sin * dx - cos * dy);
+                }
             }
 
             bool CoarsensPath(SvgPath other)
@@ -1545,6 +1556,9 @@ public static class DwgSvgExporter
             return frame;
         }
     }
+
+    private static double SvgDelta(double from, double to) =>
+        (double)ParseSvgFloat(Num(to)) - ParseSvgFloat(Num(from));
 
     // Even at a finer spacing, moving a pair can put both coordinates
     // on the same side of a rounding boundary.
