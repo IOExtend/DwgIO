@@ -1612,7 +1612,7 @@ public static class DwgSvgExporter
     }
 
     // The shapes times the frames scored, and the fewest frames tried however many shapes there are.
-    private const int FrameWorkLimit = 200_000;
+    private const int FrameWorkLimit = 100_000;
     private const int MinFrames = 4;
 
     // A shape that disappears outweighs any amount of drift in another.

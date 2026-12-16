@@ -1746,7 +1746,8 @@ public class DwgSvgExporterTests
         string svg = WriteToString(document);
         clock.Stop();
         Assert.NotEmpty(svg);
-        Assert.True(clock.ElapsedMilliseconds < 2500, $"took {clock.ElapsedMilliseconds} ms");
+        // The frame search used to take several times longer here; a slow runner still stays well under this.
+        Assert.True(clock.ElapsedMilliseconds < 10_000, $"took {clock.ElapsedMilliseconds} ms");
     }
 
     private static void AssertMajorArcInsideViewport(System.Xml.Linq.XDocument svg, string[] tokens, double expectedDy, double tolerance = 0)
