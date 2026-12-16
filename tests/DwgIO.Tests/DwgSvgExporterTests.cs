@@ -1302,7 +1302,19 @@ public class DwgSvgExporterTests
         Assert.NotNull(paths[0].Attribute("transform"));
     }
 
-    private static void AssertMajorArcInsideViewport(System.Xml.Linq.XDocument svg, string[] tokens, double expectedDy)
+    [Fact]
+    public void Write_OffsetEdgeOnEllipseKeepsNearbyMajorArcInsideViewport()
+    {
+        var ellipse = Entity(1, DwgEntityKind.Ellipse, "ELLIPSE",
+            [100000000, 1, 0, 2, 0, 0, 0.5, 0, Math.Tau, 0, 1, 0]);
+        var arc = Entity(2, DwgEntityKind.Arc, "ARC",
+            [100000000, 0, 0, 100, Math.PI / 4 + 0.007071, Math.PI / 4 - 0.007071]);
+        var svg = System.Xml.Linq.XDocument.Parse(WriteToString(CreateDocument(ellipse, arc)));
+        var path = svg.Descendants(XName("path")).Last();
+        AssertMajorArcInsideViewport(svg, path.Attribute("d")!.Value.Split(' ')[1..], 1, 0.001);
+    }
+
+    private static void AssertMajorArcInsideViewport(System.Xml.Linq.XDocument svg, string[] tokens, double expectedDy, double tolerance = 0)
     {
         Assert.Equal("A", tokens[2]);
         Assert.Equal("1", tokens[6]);
@@ -1314,9 +1326,10 @@ public class DwgSvgExporterTests
         // For this large, counterclockwise arc the center lies below the chord.
         double centerY = (y1 + y2) / 2 + dx / chord * Math.Sqrt(radius * radius - chord * chord / 4);
         string[] view = svg.Root!.Attribute("viewBox")!.Value.Split(' ');
+        Assert.InRange(centerY - radius, Parse(view[1]), Parse(view[1]) + Parse(view[3]));
         Assert.InRange(centerY + radius, Parse(view[1]), Parse(view[1]) + Parse(view[3]));
-        Assert.Equal(1, dx);
-        Assert.Equal(expectedDy, y2 - y1);
+        Assert.Equal(1, dx, tolerance);
+        Assert.Equal(expectedDy, y2 - y1, tolerance);
     }
 
     [Theory]

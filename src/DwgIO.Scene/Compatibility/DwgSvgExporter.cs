@@ -1477,6 +1477,21 @@ public static class DwgSvgExporter
             var frame = WithLineOrigin(path.Position);
             if (frame.X == 0 || frame.Y == 0)
                 frame = CircleOrigin(shapes, drawingWidth, drawingHeight, frame);
+            if (PreservesPrecision(path, frame)) return frame;
+
+            // An offset on one axis can veto a useful shift on the other.
+            if (frame.X != 0 && frame.Y != 0)
+            {
+                var xOnly = frame with { Y = 0 };
+                var yOnly = frame with { X = 0 };
+                if (LosesSvgPixel(frame.Scaled.X) && PreservesPrecision(path, xOnly)) return xOnly;
+                if (LosesSvgPixel(frame.Scaled.Y) && PreservesPrecision(path, yOnly)) return yOnly;
+            }
+            return WithLineOrigin(default);
+        }
+
+        bool PreservesPrecision(SvgPath path, SvgPosition frame)
+        {
             (double MinX, double MinY, double Width, double Height)? localBounds = null;
             // A flat path can keep its own matrix. Do not move the shared viewport
             // if that would coarsen the float coordinates of any other shape.
@@ -1495,10 +1510,10 @@ public static class DwgSvgExporter
                     SvgPath other => CoarsensPath(other),
                     _ => false,
                 };
-                if (losesPrecision) return WithLineOrigin(default);
+                if (losesPrecision) return false;
             }
 
-            return frame;
+            return true;
 
             bool Coarsens(SvgPosition position) => CoarsensPair(position.Scaled, position.RelativeTo(frame));
 
