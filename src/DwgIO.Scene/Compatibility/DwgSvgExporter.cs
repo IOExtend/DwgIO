@@ -1534,13 +1534,30 @@ public static class DwgSvgExporter
             {
                 // A fallback can shift by a fraction of a pixel, changing
                 // which side of a rounding boundary each endpoint lands on.
-                if (CoarsensPair(arc.Center.RelativeTo(fallback), arc.Center.RelativeTo(frame))) return true;
                 var a = ArcEndpoints(InViewport(arc, fallback));
                 var b = ArcEndpoints(InViewport(arc, frame));
+                // SVG reconstructs the center from the chord. A better direction can
+                // restore the major arc's bounds even at coarser coordinate spacing.
+                if (arc.Span > Math.PI && DirectionError(b) < DirectionError(a)
+                    && BoundsError(b, frame) < BoundsError(a, fallback)) return false;
                 return CoarsensPair((a.X1, a.Y1), (b.X1, b.Y1))
                     || CoarsensPair((a.X2, a.Y2), (b.X2, b.Y2))
                     || LosesExtent((a.X1, a.Y1), (a.X2, a.Y2), (b.X1, b.Y1), (b.X2, b.Y2))
                     || DirectionError(b) > DirectionError(a);
+
+                double BoundsError((double X1, double Y1, double X2, double Y2) endpoints, SvgPosition origin)
+                {
+                    double x = ParseSvgFloat(Num(endpoints.X1)), y = ParseSvgFloat(Num(endpoints.Y1));
+                    double dx = ParseSvgFloat(Num(endpoints.X2)) - x, dy = ParseSvgFloat(Num(endpoints.Y2)) - y;
+                    double chord = double.Hypot(dx, dy);
+                    if (chord == 0) return double.PositiveInfinity;
+                    double radius = Math.Max(ParseSvgFloat(Num(arc.Radius)), chord / 2);
+                    double offset = Math.Sqrt(radius * radius - chord * chord / 4) / chord;
+                    var (cx, cy) = arc.Center.RelativeTo(origin);
+                    // Both extrema on each axis move with the reconstructed center.
+                    return Math.Max(Math.Abs(x + dx / 2 - dy * offset - cx), Math.Abs(y + dy / 2 + dx * offset - cy))
+                        + Math.Abs(radius - arc.Radius);
+                }
 
                 // The chord is parallel to the midpoint tangent. Even at equal float
                 // spacing a rotated chord can push a major arc outside the viewBox.

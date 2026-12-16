@@ -1323,6 +1323,18 @@ public class DwgSvgExporterTests
             Assert.Equal(1, Math.Abs((double)Assert.Single(svg.Descendants(XName("line"))).Attribute("y2")!));
     }
 
+    [Fact]
+    public void Write_CoarserArcCenterKeepsMajorArcChordBesideEdgeOnEllipse()
+    {
+        var ellipse = Entity(1, DwgEntityKind.Ellipse, "ELLIPSE",
+            [20000000.5, 0, 0, 0.4, 0, 0, 0.5, 0, Math.Tau, 0, 1, 0]);
+        var arc = Entity(2, DwgEntityKind.Arc, "ARC",
+            [7585788.437626993, 0, 0, 2000000, 0.7853985169508388, 0.7853978098440577]);
+        var svg = System.Xml.Linq.XDocument.Parse(WriteToString(CreateDocument(ellipse, arc)));
+        var path = svg.Descendants(XName("path")).Last();
+        AssertMajorArcInsideViewport(svg, path.Attribute("d")!.Value.Split(' ')[1..], 1);
+    }
+
     [Theory]
     [InlineData(0)]
     [InlineData(1e15)]
