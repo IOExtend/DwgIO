@@ -1352,9 +1352,10 @@ public class DwgSvgExporterTests
     }
 
     [Theory]
-    [InlineData(10_000_000, false)]
-    [InlineData(2_000_000, true)]
-    public void Write_WideMajorArcBesideCollapsedEllipseStaysInsideViewport(double radius, bool withCircle)
+    [InlineData(10_000_000, null)]
+    [InlineData(2_000_000, DwgEntityKind.Circle)]
+    [InlineData(10_000_000, DwgEntityKind.Line)]
+    public void Write_WideMajorArcBesideCollapsedEllipseStaysInsideViewport(double radius, DwgEntityKind? extra)
     {
         const double x = 100_000_000;
         double angle = Math.Asin(1 / Math.Sqrt(2) / radius);
@@ -1362,12 +1363,23 @@ public class DwgSvgExporterTests
             [x, 0, 0, 2, 0, 0, 0.5, 0, Math.Tau, 0, 1, 0]);
         var arc = Entity(2, DwgEntityKind.Arc, "ARC",
             [x, 0, 0, radius, Math.PI / 4 + angle, Math.PI / 4 - angle]);
-        var document = withCircle
-            ? CreateDocument(ellipse, arc, Entity(3, DwgEntityKind.Circle, "CIRCLE", [x, 20_000_000, 0, 10]))
-            : CreateDocument(ellipse, arc);
+        var document = extra switch
+        {
+            DwgEntityKind.Circle => CreateDocument(ellipse, arc, Entity(3, DwgEntityKind.Circle, "CIRCLE", [x, 20_000_000, 0, 10])),
+            DwgEntityKind.Line => CreateDocument(ellipse, arc, Entity(3, DwgEntityKind.Line, "LINE", [x, 0, 0, 0, 0, 0])),
+            _ => CreateDocument(ellipse, arc),
+        };
         var svg = System.Xml.Linq.XDocument.Parse(WriteToString(document));
         var path = svg.Descendants(XName("path")).Last();
         AssertMajorArcInsideViewport(svg, path.Attribute("d")!.Value.Split(' ')[1..], 1);
+        if (extra == DwgEntityKind.Line)
+        {
+            var line = Assert.Single(svg.Descendants(XName("line")));
+            Assert.Equal(0, (float)line.Attribute("x1")!);
+            Assert.Equal(-x, (float)line.Attribute("x2")!);
+            Assert.Equal(0, (float)line.Attribute("y1")!);
+            Assert.Equal(0, (float)line.Attribute("y2")!);
+        }
     }
 
     [Fact]

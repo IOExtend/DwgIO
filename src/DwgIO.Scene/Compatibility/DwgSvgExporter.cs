@@ -1508,8 +1508,7 @@ public static class DwgSvgExporter
                 if (ReferenceEquals(shape, path)) continue;
                 bool losesPrecision = shape switch
                 {
-                    SvgLine line => Coarsens(line.Start) || Coarsens(line.End)
-                        || LosesExtent(line.Start.Scaled, line.End.Scaled, line.Start.RelativeTo(frame), line.End.RelativeTo(frame)),
+                    SvgLine line => CoarsensLine(line),
                     SvgConstructionLine line => line.IsRay && Coarsens(line.Anchor) && KeepsEndpoint(line),
                     SvgCircle circle => Coarsens(circle.Center),
                     SvgArc arc => CoarsensArc(arc),
@@ -1524,6 +1523,21 @@ public static class DwgSvgExporter
             return true;
 
             bool Coarsens(SvgPosition position) => CoarsensPair(position.Scaled, position.RelativeTo(frame));
+
+            bool CoarsensLine(SvgLine line)
+            {
+                var start = line.Start.RelativeTo(frame);
+                var end = line.End.RelativeTo(frame);
+                if (LosesExtent(line.Start.Scaled, line.End.Scaled, start, end)) return true;
+                if (!Coarsens(line.Start) && !Coarsens(line.End)) return false;
+
+                // Wider spacing is harmless when both endpoints and the vector remain exact.
+                var (dx, dy) = line.End.RelativeTo(line.Start);
+                return !Exact(start.X, end.X, dx) || !Exact(start.Y, end.Y, dy);
+
+                static bool Exact(double from, double to, double delta) =>
+                    ParseSvgFloat(Num(from)) == from && ParseSvgFloat(Num(to)) == to && to - from == delta;
+            }
 
             bool KeepsEndpoint(SvgConstructionLine line)
             {
