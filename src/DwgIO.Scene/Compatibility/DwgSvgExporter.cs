@@ -860,6 +860,11 @@ public static class DwgSvgExporter
             double x2 = X(next);
             double y2 = Y(next);
             if (!IsUsable(x2, y2)) return false;
+            // Even subpixel chords can define large arcs. Compare against the world
+            // endpoints before treating a locally collapsed segment as a line.
+            if ((origin.X != 0 && MergesEndpoints(x1, x2, g[2 + i * 3], g[2 + next * 3])) ||
+                (origin.Y != 0 && MergesEndpoints(y1, y2, -g[3 + i * 3], -g[3 + next * 3])))
+                return false;
             bounds.Add((x2, y2));
 
             if (Math.Abs(bulge) < minimumBulge || (x1 == x2 && y1 == y2))
@@ -927,6 +932,14 @@ public static class DwgSvgExporter
 
         double X(int index) => (g[2 + index * 3] - origin.X) * scale;
         double Y(int index) => (-g[3 + index * 3] - origin.Y) * scale;
+
+        bool MergesEndpoints(double a, double b, double from, double to)
+        {
+            if (from == to) return false;
+            if (a == b && from * scale != to * scale) return true;
+            return ParseSvgFloat(PathNumber(a)) == ParseSvgFloat(PathNumber(b))
+                && ParseSvgFloat(PathNumber(from * scale)) != ParseSvgFloat(PathNumber(to * scale));
+        }
     }
 
     private static bool TryBuildProjectedPolyline(

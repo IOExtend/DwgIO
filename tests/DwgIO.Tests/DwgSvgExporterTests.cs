@@ -1091,6 +1091,21 @@ public class DwgSvgExporterTests
         Assert.Equal(1e-7f, FlatArcChordX([0, 0, -10, y, 0, 0, y, 8e8, 1e-7, y, 0]));
     }
 
+    [Theory]
+    [InlineData(1, 1.0000000001, 8e15)]
+    [InlineData(1_000_000, 1_000_000.25, 8e6)]
+    public void Write_FlatPolylineRejectsOriginThatCollapsesArcChord(double start, double end, double bulge)
+    {
+        var polyline = Entity(1, DwgEntityKind.Polyline, "LWPOLYLINE",
+            [0, 0, 16_777_216, 0, 0, start, 0, bulge, end, 0, 0]);
+        var svg = System.Xml.Linq.XDocument.Parse(WriteToString(CreateDocument(polyline)));
+        string[] tokens = Assert.Single(svg.Descendants(XName("path"))).Attribute("d")!.Value.Split(' ');
+        Assert.Equal("A", tokens[6]);
+        Assert.Equal(end - start, Parse(tokens[12]) - Parse(tokens[4]));
+        Assert.Equal((float)end - (float)start, (float)Parse(tokens[12]) - (float)Parse(tokens[4]));
+        Assert.True(Parse(svg.Root!.Attribute("viewBox")!.Value.Split(' ')[3]) >= 399_999);
+    }
+
     [Fact]
     public void Write_FlatPolylinePreservesArcAcrossFloatBoundaryInBothDirections()
     {
