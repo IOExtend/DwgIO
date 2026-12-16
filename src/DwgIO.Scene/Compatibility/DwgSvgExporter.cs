@@ -1476,20 +1476,21 @@ public static class DwgSvgExporter
             var frame = WithLineOrigin(path.Position);
             if (frame.X == 0 || frame.Y == 0)
                 frame = CircleOrigin(shapes, drawingWidth, drawingHeight, frame);
-            if (PreservesPrecision(path, frame)) return frame;
+            var fallback = WithLineOrigin(default);
+            if (PreservesPrecision(path, frame, fallback)) return frame;
 
             // An offset on one axis can veto a useful shift on the other.
             if (frame.X != 0 && frame.Y != 0)
             {
                 var xOnly = frame with { Y = 0 };
                 var yOnly = frame with { X = 0 };
-                if (LosesSvgPixel(frame.Scaled.X) && PreservesPrecision(path, xOnly)) return xOnly;
-                if (LosesSvgPixel(frame.Scaled.Y) && PreservesPrecision(path, yOnly)) return yOnly;
+                if (LosesSvgPixel(frame.Scaled.X) && PreservesPrecision(path, xOnly, fallback)) return xOnly;
+                if (LosesSvgPixel(frame.Scaled.Y) && PreservesPrecision(path, yOnly, fallback)) return yOnly;
             }
-            return WithLineOrigin(default);
+            return fallback;
         }
 
-        bool PreservesPrecision(SvgPath path, SvgPosition frame)
+        bool PreservesPrecision(SvgPath path, SvgPosition frame, SvgPosition fallback)
         {
             (double MinX, double MinY, double Width, double Height)? localBounds = null;
             // A flat path can keep its own matrix. Do not move the shared viewport
@@ -1528,8 +1529,10 @@ public static class DwgSvgExporter
 
             bool CoarsensArc(SvgArc arc)
             {
-                if (Coarsens(arc.Center)) return true;
-                var a = ArcEndpoints(arc);
+                // A line can shift the fallback by a fraction of a pixel, changing
+                // which side of a rounding boundary each endpoint lands on.
+                if (CoarsensPair(arc.Center.RelativeTo(fallback), arc.Center.RelativeTo(frame))) return true;
+                var a = ArcEndpoints(InViewport(arc, fallback));
                 var b = ArcEndpoints(InViewport(arc, frame));
                 return CoarsensPair((a.X1, a.Y1), (b.X1, b.Y1))
                     || CoarsensPair((a.X2, a.Y2), (b.X2, b.Y2))
