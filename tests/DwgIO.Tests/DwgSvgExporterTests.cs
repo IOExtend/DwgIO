@@ -1098,6 +1098,19 @@ public class DwgSvgExporterTests
     }
 
     [Fact]
+    public void Write_FlatPolylineDoesNotMergeLineEndpointsAtAFinerFloatSpacing()
+    {
+        var polyline = Entity(1, DwgEntityKind.Polyline, "LWPOLYLINE",
+            [0, 0, 16_777_216.45, 0, 0, 16_777_248.45, 0, 0]);
+        var line = Entity(2, DwgEntityKind.Line, "LINE",
+            [8_400_000.45, 0, 0, 8_400_000.55, 0, 0]);
+        var svg = System.Xml.Linq.XDocument.Parse(WriteToString(CreateDocument(polyline, line)));
+
+        var segment = Assert.Single(svg.Descendants(XName("line")));
+        Assert.Equal(1f, (float)segment.Attribute("x2")! - (float)segment.Attribute("x1")!);
+    }
+
+    [Fact]
     public void Write_FlatPolylineSharesViewportAxesWithCircle()
     {
         var polyline = Entity(1, DwgEntityKind.Polyline, "LWPOLYLINE",
