@@ -1010,6 +1010,63 @@ public class DwgSvgExporterTests
     }
 
     [Fact]
+    public void Write_WideHatchPreservesSlantedHoleAreaAfterFloatConversion()
+    {
+        var hatch = SolidTestHatch([new(0, 0), new(1e8, 0), new(1e8, 20), new(0, 20)],
+            [new(1, 2), new(5, 10), new(15, 18), new(11, 10)]);
+        var svg = System.Xml.Linq.XDocument.Parse(WriteToString(CreateDocument(hatch)));
+        string[] hole = Assert.Single(svg.Descendants(XName("path"))).Attribute("d")!
+            .Value.Split('M')[2].Split(' ', StringSplitOptions.RemoveEmptyEntries);
+        var vertices = Enumerable.Range(0, 4).Select(i =>
+            (X: (double)(float)Parse(hole[i * 3]), Y: (double)(float)Parse(hole[i * 3 + 1]))).ToArray();
+        double area2 = 0;
+        for (int i = 1; i < 3; i++)
+        {
+            var a = vertices[i];
+            var b = vertices[i + 1];
+            var o = vertices[0];
+            area2 += (a.X - o.X) * (b.Y - o.Y) - (a.Y - o.Y) * (b.X - o.X);
+        }
+        Assert.Equal(48, Math.Abs(area2) / 2);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void Write_ScaledDistantVerticalConstructionLineRemainsVisible(bool withPoint)
+    {
+        string Draw(double x)
+        {
+            var line = Entity(1, DwgEntityKind.XLine, "XLINE", [x, 0, 0, 0, 1, 0]);
+            var point = Entity(2, DwgEntityKind.Point, "POINT", [x, 0, 0]);
+            return WriteToString(withPoint ? CreateDocument(line, point) : CreateDocument(line),
+                new DwgSvgOptions { Scale = 1.5 });
+        }
+
+        string near = Draw(0);
+        Assert.Contains("x1=\"0\"", near, StringComparison.Ordinal);
+        Assert.Equal(near, Draw(1e18 + 128));
+    }
+
+    [Fact]
+    public void Write_ScaledDistantProjectedPolylineMeetsHatchAndLine()
+    {
+        string Draw(double x)
+        {
+            var hatch = SolidTestHatch([new(x, 0), new(x + 128, 0), new(x + 128, 128), new(x, 128)]);
+            var line = Entity(2, DwgEntityKind.Line, "LINE", [x, 0, 0, x + 128, 0, 0]);
+            var polyline = Entity(3, DwgEntityKind.Polyline, "LWPOLYLINE",
+                [0, 0, -(x + 128), 0, 1, -(x + 256), 0, 0], normal: new(0, 0.6, 0.8));
+            return WriteToString(CreateDocument(hatch, line, polyline), new DwgSvgOptions { Scale = 1.5 });
+        }
+
+        string near = Draw(0).Replace("matrix(1 0 0 1 192 -0)", "matrix(1 0 0 1 192 0)", StringComparison.Ordinal);
+        string far = Draw(1e18).Replace("matrix(1 0 0 1 192 -0)", "matrix(1 0 0 1 192 0)", StringComparison.Ordinal);
+        Assert.Contains("matrix(1 0 0 1 192 0)", near, StringComparison.Ordinal);
+        Assert.Equal(near, far);
+    }
+
+    [Fact]
     public void Write_DistantConstructionAnchorDoesNotMoveLineAcrossHatch()
     {
         const double x = 100_000_000, y = 100_000_048;
