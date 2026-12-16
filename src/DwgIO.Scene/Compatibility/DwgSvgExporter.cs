@@ -1585,8 +1585,9 @@ public static class DwgSvgExporter
         List<SvgShape> shapes, SvgPosition baseline, double drawingWidth, double drawingHeight,
         double margin, double strokePadding)
     {
+        if (shapes.Count > ScoredShapeLimit) return baseline;
         var baselineScore = ScoreFrame(shapes, baseline, strokePadding, null);
-        if (baselineScore is null || baselineScore.Sum() == 0 || shapes.Count > ScoredShapeLimit) return baseline;
+        if (baselineScore is null || baselineScore.Sum() == 0) return baseline;
 
         var best = baseline;
         int bestTotal = baselineScore.Sum();
@@ -1602,14 +1603,28 @@ public static class DwgSvgExporter
         return best;
     }
 
+    // A shape that disappears outweighs any amount of drift in another.
+    private const int Vanished = 32;
+
+    // The distinct origins worth trying, after the frame already chosen and the world origin.
+    private const int MaxCandidateOrigins = 12;
+
     private static IEnumerable<SvgPosition> CandidateOrigins(
         List<SvgShape> shapes, SvgPosition baseline, double drawingWidth, double drawingHeight, double margin)
     {
         double width = drawingWidth + 2 * margin, height = drawingHeight + 2 * margin;
         var seen = new HashSet<SvgPosition> { Normalize(baseline) };
+        var knownOrigins = new HashSet<SvgPosition> { Normalize(baseline), default };
         var origins = new List<SvgPosition> { baseline, default };
-        foreach (var path in shapes.OfType<SvgPath>().Where(p => p.ScoreViewportOrigin).Take(8))
-            origins.Add(path.Position);
+        // Each projected conic's own origin, then each ARC's center: a chord that rounds well
+        // in the frame of its own center keeps the arc where it was drawn.
+        var own = shapes.OfType<SvgPath>().Where(p => p.ScoreViewportOrigin).Select(p => p.Position)
+            .Concat(shapes.OfType<SvgArc>().Select(a => a.Center));
+        foreach (var origin in own)
+        {
+            if (origins.Count >= MaxCandidateOrigins + 2) break;
+            if (knownOrigins.Add(Normalize(origin))) origins.Add(origin);
+        }
 
         foreach (var origin in origins)
         {
@@ -1649,6 +1664,18 @@ public static class DwgSvgExporter
 
         bool Outside(double x, double y) => x < left || x > right || y < top || y > bottom;
 
+        // Counts each axis that loses its extent, the whole segment when both do and, when strict,
+        // each axis whose run grows or shrinks by more than a pixel and an end outside the viewBox.
+        int SegmentDefects(double x1, double y1, double x2, double y2, double dx, double dy, bool strict)
+        {
+            double rx1 = Rounded(x1), ry1 = Rounded(y1), rx2 = Rounded(x2), ry2 = Rounded(y2);
+            int defects = (dx != 0 && rx1 == rx2 ? 1 : 0) + (dy != 0 && ry1 == ry2 ? 1 : 0)
+                + ((dx != 0 || dy != 0) && rx1 == rx2 && ry1 == ry2 ? Vanished : 0);
+            if (!strict) return defects;
+            return defects + (Math.Abs(rx2 - rx1 - dx) > 1 ? 1 : 0) + (Math.Abs(ry2 - ry1 - dy) > 1 ? 1 : 0)
+                + (Outside(rx1, ry1) || Outside(rx2, ry2) ? 1 : 0);
+        }
+
         int Defects(SvgShape shape)
         {
             switch (shape)
@@ -1656,16 +1683,16 @@ public static class DwgSvgExporter
                 case SvgLine line:
                     var (lx1, ly1) = line.Start.RelativeTo(frame);
                     var (lx2, ly2) = line.End.RelativeTo(frame);
-                    double rx1 = Rounded(lx1), ry1 = Rounded(ly1), rx2 = Rounded(lx2), ry2 = Rounded(ly2);
-                    // Count each axis that loses its extent, the whole line when both do, and
-                    // each axis whose run grows or shrinks by more than a pixel.
-                    return (lx1 != lx2 && rx1 == rx2 ? 1 : 0) + (ly1 != ly2 && ry1 == ry2 ? 1 : 0)
-                        + ((lx1 != lx2 || ly1 != ly2) && rx1 == rx2 && ry1 == ry2 ? 1 : 0)
-                        + (Math.Abs(rx2 - rx1 - (lx2 - lx1)) > 1 ? 1 : 0) + (Math.Abs(ry2 - ry1 - (ly2 - ly1)) > 1 ? 1 : 0)
-                        + (Outside(rx1, ry1) || Outside(rx2, ry2) ? 1 : 0);
+                    // The run comes from the original endpoints: the frame offset can erase it in doubles too.
+                    var (ldx, ldy) = line.End.RelativeTo(line.Start);
+                    return SegmentDefects(lx1, ly1, lx2, ly2, ldx, ldy, strict: true);
                 case SvgConstructionLine construction:
+                    // Judge the segment that is written, after clipping.
                     return ClipConstructionLine(construction, frame, minX - margin, minY - margin,
-                        minX + width + margin, minY + height + margin) is null ? 1 : 0;
+                        minX + width + margin, minY + height + margin) is { } clipped
+                        ? SegmentDefects(clipped.X1, clipped.Y1, clipped.X2, clipped.Y2,
+                            clipped.X2 - clipped.X1, clipped.Y2 - clipped.Y1, strict: false)
+                        : 1;
                 case SvgCircle circle:
                     var (cx, cy) = circle.Center.RelativeTo(frame);
                     double centerX = Rounded(cx), centerY = Rounded(cy), radius = Rounded(circle.Radius);
@@ -1699,19 +1726,21 @@ public static class DwgSvgExporter
             var arc = InViewport(worldArc, frame);
             var (x1, y1, x2, y2) = ArcEndpoints(arc);
             double rx1 = Rounded(x1), ry1 = Rounded(y1), rx2 = Rounded(x2), ry2 = Rounded(y2);
-            // The arc vanishes when its endpoints land on one float.
-            if ((x1 != x2 || y1 != y2) && rx1 == rx2 && ry1 == ry2) return 1;
-            if (rx1 == rx2 && ry1 == ry2) return 0;
-            // An SVG renderer rebuilds the center from the rounded chord, so a rotated chord
-            // moves the whole arc.
-            var (bx1, by1, bx2, by2) = ReconstructedArcBounds(rx1, ry1, rx2, ry2, Rounded(arc.Radius), arc.Span > Math.PI);
-            return Outside(bx1, by1) || Outside(bx2, by2) ? 1 : 0;
+            // The chord comes from the arc alone: far from the center the frame offset can erase it in doubles.
+            var (ox1, oy1, ox2, oy2) = ArcEndpoints(worldArc with { Center = default });
+            if (rx1 == rx2 && ry1 == ry2) return ox1 != ox2 || oy1 != oy2 ? Vanished : 0;
+            // An SVG renderer rebuilds the center from the rounded chord, so a rotated chord moves the
+            // whole arc. Grade how far it moved, by decades of pixels, and whether it left the viewBox.
+            var (bx1, by1, bx2, by2, cx, cy) = ReconstructedArc(rx1, ry1, rx2, ry2, Rounded(arc.Radius), arc.Span > Math.PI);
+            double moved = double.Hypot(cx - arc.Center.Scaled.X, cy - arc.Center.Scaled.Y);
+            return (moved <= 1 ? 0 : 1 + (int)Math.Floor(Math.Log10(moved)))
+                + (Outside(bx1, by1) || Outside(bx2, by2) ? 1 : 0);
         }
     }
 
-    // Bounding box of the arc a renderer draws from the endpoints and radius written for a
-    // counterclockwise ARC (sweep flag 0). Returns the minimum and maximum corners.
-    private static (double MinX, double MinY, double MaxX, double MaxY) ReconstructedArcBounds(
+    // Bounding box and center of the arc a renderer draws from the endpoints and radius written for a
+    // counterclockwise ARC (sweep flag 0). Returns the minimum and maximum corners, then the center.
+    private static (double MinX, double MinY, double MaxX, double MaxY, double CenterX, double CenterY) ReconstructedArc(
         double x1, double y1, double x2, double y2, double radius, bool large)
     {
         double dx = x2 - x1, dy = y2 - y1;
@@ -1735,7 +1764,7 @@ public static class DwgSvgExporter
             maxY = Math.Max(maxY, y);
         }
 
-        return (minX, minY, maxX, maxY);
+        return (minX, minY, maxX, maxY, cx, cy);
     }
 
     private static double Rounded(double value) => ParseSvgFloat(Num(value));

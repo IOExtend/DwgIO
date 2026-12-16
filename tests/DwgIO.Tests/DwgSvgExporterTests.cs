@@ -1462,6 +1462,50 @@ public class DwgSvgExporterTests
         AssertMajorArcInsideViewport(svg, path.Attribute("d")!.Value.Split(' ')[1..], 1);
     }
 
+    [Fact]
+    public void Write_ConcentricMajorArcsKeepTheirCentersBesideEdgeOnEllipse()
+    {
+        var ellipse = Entity(1, DwgEntityKind.Ellipse, "ELLIPSE",
+            [20000000.5, 0, 0, 0.4, 0, 0, 0.5, 0, Math.Tau, 0, 1, 0]);
+        var outer = Entity(2, DwgEntityKind.Arc, "ARC",
+            [9585787.937626993, 0, 0, 2000000, 0.7853985169508388, 0.7853978098440577]);
+        var inner = Entity(3, DwgEntityKind.Arc, "ARC",
+            [9585787.937626993, 0, 0, 585785.7305204256, 0.7853993705056865, 0.78539695628921]);
+        var svg = System.Xml.Linq.XDocument.Parse(WriteToString(CreateDocument(ellipse, outer, inner)));
+        foreach (var path in svg.Descendants(XName("path")).Skip(1))
+            AssertMajorArcInsideViewport(svg, path.Attribute("d")!.Value.Split(' ')[1..], 1);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void Write_RepeatedEllipseOriginsDoNotUseUpTheSearchBesideMajorArc(bool arcOriginFirst)
+    {
+        var entities = new List<DwgEntity>();
+        for (int i = 0; i < 8; i++)
+            entities.Add(Entity((ulong)(i + 1), DwgEntityKind.Ellipse, "ELLIPSE",
+                [20000000, 0, 0, 0.4 - i * 0.01, 0, 0, 0.5, 0, Math.Tau, 0, 1, 0]));
+        var sharedCenter = Entity(20, DwgEntityKind.Ellipse, "ELLIPSE",
+            [9585787.437626993, 0, 0, 15, 0, 0, 0.5, 0, Math.Tau, 0, 1, 0]);
+        if (arcOriginFirst) entities.Insert(0, sharedCenter);
+        else entities.Add(sharedCenter);
+        entities.Add(Entity(30, DwgEntityKind.Arc, "ARC",
+            [9585787.437626993, 0, 0, 2000000, 0.7853985169508388, 0.7853978098440577]));
+        var svg = System.Xml.Linq.XDocument.Parse(WriteToString(CreateDocument(entities.ToArray())));
+        AssertMajorArcInsideViewport(svg, svg.Descendants(XName("path")).Last().Attribute("d")!.Value.Split(' ')[1..], 1);
+    }
+
+    [Fact]
+    public void Write_ClippedRayBesideDistantEllipseKeepsItsRun()
+    {
+        var ellipse = Entity(1, DwgEntityKind.Ellipse, "ELLIPSE", [1e9, 0, 0, 0.4, 0, 0, 0.5, 0, Math.Tau, 0, 1, 0]);
+        var line = Entity(2, DwgEntityKind.Line, "LINE", [1, 0, 0, 5, 0, 0]);
+        var ray = Entity(3, DwgEntityKind.Ray, "RAY", [1019999980, 0, 0, 1, 0, 0]);
+        var svg = System.Xml.Linq.XDocument.Parse(WriteToString(CreateDocument(ellipse, line, ray)));
+        var clipped = svg.Descendants(XName("line")).Last();
+        Assert.True((float)Parse(clipped.Attribute("x2")!.Value) - (float)Parse(clipped.Attribute("x1")!.Value) >= 1);
+    }
+
     private static void AssertMajorArcInsideViewport(System.Xml.Linq.XDocument svg, string[] tokens, double expectedDy, double tolerance = 0)
     {
         AssertArcInsideViewport(svg, tokens);
