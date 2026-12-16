@@ -340,7 +340,7 @@ public static class DwgSvgExporter
         : SvgShape(ColorIndex, TrueColorRgb)
     {
         public bool PreferLocalOrigin { get; init; }
-        public bool IsFlatPolyline { get; init; }
+        public bool GuardViewportOrigin { get; init; }
         public bool EvenOdd { get; init; }
         public SvgGradient? Gradient { get; init; }
         public SvgPosition Position { get; init; }
@@ -925,7 +925,7 @@ public static class DwgSvgExporter
         {
             Position = origin,
             PreferLocalOrigin = origin != default,
-            IsFlatPolyline = true,
+            GuardViewportOrigin = true,
         };
         return true;
 
@@ -1243,29 +1243,70 @@ public static class DwgSvgExporter
         (double X, double Y) Project(int i) => projection is { } p
             ? p.Project(new DwgPoint2D(g[i], g[i + 1]))
             : (g[i] * scale, -g[i + 1] * scale);
-        var (x0, y0) = Project(0);
-        var (x1, y1) = Project(3);
-        var (x2, y2) = Project(bowtie ? 9 : 6);
-        var (x3, y3) = Project(bowtie ? 6 : 9);
-        (double X, double Y)[] corners = [(x0, y0), (x1, y1), (x2, y2), (x3, y3)];
+        ReadOnlySpan<int> offsets = [0, 3, bowtie ? 9 : 6, bowtie ? 6 : 9];
+        (double X, double Y)[] corners = [Project(offsets[0]), Project(offsets[1]), Project(offsets[2]), Project(offsets[3])];
         int invisibleEdges = bowtie ? 0 : entity.FaceInvisibleEdges & 0x0F;
-        for (int corner = 0; corner < corners.Length; corner++)
+
+        bool IsVisible(int corner)
         {
             // Only vertices incident to a visible edge are written into the path.
             int incidentEdges = (1 << corner) | (1 << ((corner + 3) % 4));
-            if ((invisibleEdges & incidentEdges) == incidentEdges) continue;
+            return (invisibleEdges & incidentEdges) != incidentEdges;
+        }
+
+        double originX = 0, originY = 0;
+        for (int corner = 0; corner < corners.Length; corner++)
+        {
+            if (!IsVisible(corner)) continue;
             var (x, y) = corners[corner];
             if (!double.IsFinite(x) || !double.IsFinite(y))
             {
                 path = null!;
                 return false;
             }
+
+            if (projection is null)
+            {
+                if (originX == 0 && LosesSvgPixel(x)) originX = g[offsets[corner]];
+                if (originY == 0 && LosesSvgPixel(y)) originY = -g[offsets[corner] + 1];
+            }
         }
 
+        SvgPosition position = default;
+        if (originX != 0 || originY != 0)
+        {
+            // Subtract in drawing units before scaling, just as for compact flat polylines.
+            var local = new (double X, double Y)[4];
+            bool fits = true;
+            for (int corner = 0; corner < corners.Length; corner++)
+            {
+                int i = offsets[corner];
+                var point = ((g[i] - originX) * scale, (-g[i + 1] - originY) * scale);
+                local[corner] = point;
+                if (IsVisible(corner) && (LosesSvgPixel(point.Item1) || LosesSvgPixel(point.Item2)))
+                    fits = false;
+            }
+
+            if (fits)
+            {
+                corners = local;
+                position = new(originX, originY, scale);
+            }
+        }
+
+        var (x0, y0) = corners[0];
+        var (x1, y1) = corners[1];
+        var (x2, y2) = corners[2];
+        var (x3, y3) = corners[3];
         (string data, IReadOnlyList<(double X, double Y)> bounds) = invisibleEdges == 0
             ? (FormattableString.Invariant($"M {Num(x0)} {Num(y0)} L {Num(x1)} {Num(y1)} L {Num(x2)} {Num(y2)} L {Num(x3)} {Num(y3)} Z"), corners)
             : VisibleFaceEdges(corners, invisibleEdges);
-        path = new SvgPath(data, bounds, Fill: bowtie, entity.EffectiveColorIndex, entity.EffectiveTrueColorRgb);
+        path = new SvgPath(data, bounds, Fill: bowtie, entity.EffectiveColorIndex, entity.EffectiveTrueColorRgb)
+        {
+            Position = position,
+            PreferLocalOrigin = position != default,
+            GuardViewportOrigin = true,
+        };
         return true;
     }
 
@@ -1369,7 +1410,7 @@ public static class DwgSvgExporter
             var (tx, ty) = path.Translation;
             // In a wide drawing, moving the viewport to this path can erase unrelated
             // geometry near zero. Leave its translation on the path matrix instead.
-            if (path.IsFlatPolyline && ((tx != 0 && LosesSvgPixel(width)) || (ty != 0 && LosesSvgPixel(height))))
+            if (path.GuardViewportOrigin && ((tx != 0 && LosesSvgPixel(width)) || (ty != 0 && LosesSvgPixel(height))))
                 continue;
             bool needsLocalOrigin = path.PreferLocalOrigin
                 && ((LosesSvgPixel(tx) && (float)width != (float)(width + 1))
@@ -1398,7 +1439,7 @@ public static class DwgSvgExporter
 
         SvgPosition PathOrigin(SvgPath path)
         {
-            if (!path.IsFlatPolyline) return path.Position;
+            if (!path.GuardViewportOrigin) return path.Position;
             var frame = WithLineOrigin(path.Position);
             if (frame.X == 0 || frame.Y == 0)
                 frame = CircleOrigin(shapes, drawingWidth, drawingHeight, frame);
