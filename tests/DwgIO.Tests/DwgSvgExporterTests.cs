@@ -1084,6 +1084,20 @@ public class DwgSvgExporterTests
     }
 
     [Fact]
+    public void Write_FlatPolylinePreservesHalfIntegerLineEndpoints()
+    {
+        var polyline = Entity(1, DwgEntityKind.Polyline, "LWPOLYLINE",
+            [0, 0, 16_777_216, 0, 0, 16_777_248, 0, 0]);
+        var line = Entity(2, DwgEntityKind.Line, "LINE", [999_999.5, 0, 0, 1_000_000.5, 0, 0]);
+        var svg = System.Xml.Linq.XDocument.Parse(WriteToString(CreateDocument(polyline, line)));
+
+        var segment = Assert.Single(svg.Descendants(XName("line")));
+        Assert.Equal(1f, (float)segment.Attribute("x2")! - (float)segment.Attribute("x1")!);
+        var path = Assert.Single(svg.Descendants(XName("path")));
+        Assert.StartsWith("matrix(1 0 0 1 16777216 ", (string?)path.Attribute("transform"), StringComparison.Ordinal);
+    }
+
+    [Fact]
     public void Write_FlatPolylineSharesViewportAxesWithVerticalLine()
     {
         var polyline = Entity(1, DwgEntityKind.Polyline, "LWPOLYLINE",

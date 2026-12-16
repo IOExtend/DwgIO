@@ -1374,7 +1374,7 @@ public static class DwgSvgExporter
                 && ((LosesSvgPixel(tx) && (float)width != (float)(width + 1))
                     || (LosesSvgPixel(ty) && (float)height != (float)(height + 1)));
             if (needsLocalOrigin || HasCollapsedWorldBounds(path))
-                return path.IsFlatPolyline ? WithLineOrigin(path.Position) : path.Position;
+                return PathOrigin(path);
 
             // Compare in the path's frame, with room for rounding of the serialized viewport
             // and translation. Adding the translation to the bounds here can erase the curve.
@@ -1390,10 +1390,31 @@ public static class DwgSvgExporter
             if (path.BoundsPoints.Any(p =>
                 p.X < left || p.Y < top || p.X > right || p.Y > bottom ||
                 p.X < svgLeft || p.Y < svgTop || p.X > svgRight || p.Y > svgBottom))
-                return path.IsFlatPolyline ? WithLineOrigin(path.Position) : path.Position;
+                return PathOrigin(path);
         }
 
         return WithLineOrigin(default);
+
+        SvgPosition PathOrigin(SvgPath path)
+        {
+            if (!path.IsFlatPolyline) return path.Position;
+            var frame = WithLineOrigin(path.Position);
+            // A one-pixel run can straddle two rounding ties even below the span limit.
+            foreach (var line in shapes.OfType<SvgLine>())
+            {
+                var start = line.Start.RelativeTo(frame);
+                var end = line.End.RelativeTo(frame);
+                if ((frame.X != 0 && Merges(start.X, end.X, line.Start.Scaled.X, line.End.Scaled.X)) ||
+                    (frame.Y != 0 && Merges(start.Y, end.Y, line.Start.Scaled.Y, line.End.Scaled.Y)))
+                    return WithLineOrigin(default);
+            }
+
+            return frame;
+
+            static bool Merges(double a, double b, double from, double to) =>
+                from != to && ParseSvgFloat(Num(a)) == ParseSvgFloat(Num(b))
+                    && ParseSvgFloat(Num(from)) != ParseSvgFloat(Num(to));
+        }
 
         // A flat path may need only one axis. Leave the other available for
         // line endpoints that would round together before viewport translation.
