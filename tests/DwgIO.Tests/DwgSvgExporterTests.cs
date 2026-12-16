@@ -1554,6 +1554,65 @@ public class DwgSvgExporterTests
         Assert.True(Math.Min(Math.Max(x1, x2), right) - Math.Max(Math.Min(x1, x2), left) >= 1);
     }
 
+    [Fact]
+    public void Write_MajorArcStaysInsideRoundedViewBoxWhenALineWouldGainFromAMoreDistantFrame()
+    {
+        // The arc keeps all four extrema inside in the frame chosen without scoring; a frame that
+        // fixes the line shortens its float chord and pushes the rebuilt arc past the left edge.
+        var ellipse = Entity(1, DwgEntityKind.Ellipse, "ELLIPSE", [200000000, 0, 0, 0.4, 0, 0, 0.5, 0, Math.Tau, 0, 1, 0]);
+        var line = Entity(2, DwgEntityKind.Line, "LINE", [0, 0, 0, 18, 0, 0]);
+        var arc = Entity(3, DwgEntityKind.Arc, "ARC",
+            [-125400000, 0, 0, 56400000, 1.256637157180598, 1.2566369656912364]);
+        var svg = System.Xml.Linq.XDocument.Parse(WriteToString(CreateDocument(ellipse, line, arc)));
+        AssertArcInsideViewport(svg, svg.Descendants(XName("path")).Last().Attribute("d")!.Value.Split(' ')[1..]);
+    }
+
+    [Fact]
+    public void Write_MinorArcKeepsItsChordLengthBesideDistantEllipseAndLine()
+    {
+        var ellipse = Entity(1, DwgEntityKind.Ellipse, "ELLIPSE", [1e9, 0, 0, 0.4, 0, 0, 0.5, 0, Math.Tau, 0, 1, 0]);
+        var line = Entity(2, DwgEntityKind.Line, "LINE", [0, 0, 0, 66, 0, 0]);
+        double half = Math.Asin(1e-5);
+        var arc = Entity(3, DwgEntityKind.Arc, "ARC", [1000000032, 0, 0, 100000, Math.PI / 2 - half, Math.PI / 2 + half]);
+        var svg = System.Xml.Linq.XDocument.Parse(WriteToString(CreateDocument(ellipse, line, arc)));
+        var tokens = svg.Descendants(XName("path")).Last().Attribute("d")!.Value.Split(' ')[1..];
+        // The drawn chord is two units long; float rounding may not stretch it to dozens of pixels.
+        Assert.True(Math.Abs((float)Parse(tokens[8]) - (float)Parse(tokens[0])) <= 3);
+    }
+
+    [Theory]
+    [InlineData(19, false)]
+    [InlineData(19, true)]
+    [InlineData(1, false)]
+    [InlineData(1, true)]
+    public void Write_ParallelLinesStayApartWhicheverWayTheyAreDrawn(double gap, bool reversed)
+    {
+        var ellipse = Entity(1, DwgEntityKind.Ellipse, "ELLIPSE", [1e9, 0, 0, 1000, 0, 0, 0.5, 0, Math.Tau, 0, 0, 1]);
+        var circle = Entity(2, DwgEntityKind.Circle, "CIRCLE", [1e9, 0, 0, 1]);
+        var first = Entity(3, DwgEntityKind.Line, "LINE", [1, 0, 0, 1, 30, 0]);
+        var second = Entity(4, DwgEntityKind.Line, "LINE",
+            reversed ? [1 + gap, 30, 0, 1 + gap, 0, 0] : [1 + gap, 0, 0, 1 + gap, 30, 0]);
+        var svg = System.Xml.Linq.XDocument.Parse(WriteToString(CreateDocument(ellipse, circle, first, second)));
+        var lines = svg.Descendants(XName("line")).ToArray();
+        Assert.Equal(2, lines.Length);
+        Assert.True(Math.Abs((float)Parse(lines[1].Attribute("x1")!.Value) - (float)Parse(lines[0].Attribute("x1")!.Value)) >= 1);
+        Assert.True(Math.Abs((float)Parse(lines[1].Attribute("x2")!.Value) - (float)Parse(lines[0].Attribute("x2")!.Value)) >= 1);
+    }
+
+    [Fact]
+    public void Write_ClippedConstructionLinesStayApartBesideDistantEllipse()
+    {
+        var ellipse = Entity(1, DwgEntityKind.Ellipse, "ELLIPSE", [1e9, 0, 0, 1000, 0, 0, 0.5, 0, Math.Tau, 0, 0, 1]);
+        var circle = Entity(2, DwgEntityKind.Circle, "CIRCLE", [1e9, 0, 0, 1]);
+        var line = Entity(3, DwgEntityKind.Line, "LINE", [0, 0, 0, 0, 30, 0]);
+        var first = Entity(4, DwgEntityKind.XLine, "XLINE", [1, 0, 0, 0, 1, 0]);
+        var second = Entity(5, DwgEntityKind.XLine, "XLINE", [20, 0, 0, 0, 1, 0]);
+        var svg = System.Xml.Linq.XDocument.Parse(WriteToString(CreateDocument(ellipse, circle, line, first, second)));
+        var lines = svg.Descendants(XName("line")).Skip(1).ToArray();
+        Assert.Equal(2, lines.Length);
+        Assert.True(Math.Abs((float)Parse(lines[1].Attribute("x1")!.Value) - (float)Parse(lines[0].Attribute("x1")!.Value)) >= 1);
+    }
+
     private static void AssertMajorArcInsideViewport(System.Xml.Linq.XDocument svg, string[] tokens, double expectedDy, double tolerance = 0)
     {
         AssertArcInsideViewport(svg, tokens);

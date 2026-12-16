@@ -1642,9 +1642,13 @@ public static class DwgSvgExporter
         static SvgPosition Normalize(SvgPosition position) => position.Scaled == default ? default : position;
     }
 
-    // Counts, for each shape, what a renderer would get wrong from the single-precision numbers
-    // written in this frame: geometry that collapses or leaves the rounded viewBox. Null when a
-    // shape does worse than in `limits`.
+    // The kinds of defect counted for each shape. A candidate frame may not make any kind worse
+    // in any shape, so a gain in one kind never pays for a loss in another.
+    private const int Lost = 0, Distorted = 1, Grown = 2, Clipped = 3, Moved = 4, Merged = 5, Kinds = 6;
+
+    // Counts, for each shape and kind, what a renderer would get wrong from the single-precision
+    // numbers written in this frame: geometry that collapses, stretches, drifts, leaves the rounded
+    // viewBox or lands on another shape. Null when any count is above the one in `limits`.
     private static int[]? ScoreFrame(List<SvgShape> shapes, SvgPosition frame, double strokePadding, int[]? limits)
     {
         var (minX, minY, width, height) = ViewBox(shapes, frame);
@@ -1653,49 +1657,91 @@ public static class DwgSvgExporter
         double left = Rounded(minX - margin), top = Rounded(minY - margin);
         double right = left + Rounded(width + 2 * margin), bottom = top + Rounded(height + 2 * margin);
         double markerRadius = PointMarkerRadius(width, height);
-        var scores = new int[shapes.Count];
-        for (int i = 0; i < scores.Length; i++)
+        var scores = new int[shapes.Count * Kinds];
+        var clips = new (double X1, double Y1, double X2, double Y2)?[shapes.Count];
+        for (int i = 0; i < shapes.Count; i++)
         {
-            scores[i] = Defects(shapes[i]);
-            if (limits is not null && scores[i] > limits[i]) return null;
+            if (shapes[i] is SvgConstructionLine construction)
+                clips[i] = ClipConstructionLine(construction, frame, minX - margin, minY - margin,
+                    minX + width + margin, minY + height + margin);
+            Defects(shapes[i], i);
+            if (limits is not null)
+            {
+                for (int kind = 0; kind < Kinds; kind++)
+                {
+                    if (scores[i * Kinds + kind] > limits[i * Kinds + kind]) return null;
+                }
+            }
         }
 
-        // Shapes that were apart in the drawing must not land on one written position.
+        // Shapes that were apart in the drawing must not land on one written position. Every end
+        // counts, so the result does not depend on which way a line was drawn.
         var byWritten = new Dictionary<(double, double), List<(int Index, (double X, double Y) Original)>>();
         for (int i = 0; i < shapes.Count; i++)
         {
-            if (Anchor(shapes[i]) is not { } anchor) continue;
-            var written = (Rounded(anchor.Moved.X), Rounded(anchor.Moved.Y));
-            if (!byWritten.TryGetValue(written, out var members)) byWritten[written] = members = [];
-            members.Add((i, anchor.Original));
+            foreach (var (original, moved) in Anchors(shapes[i], i))
+            {
+                var written = (Rounded(moved.X), Rounded(moved.Y));
+                if (!byWritten.TryGetValue(written, out var members)) byWritten[written] = members = [];
+                members.Add((i, original));
+            }
         }
 
         foreach (var members in byWritten.Values)
         {
-            if (members.Count < 2) continue;
-            if (members.Max(m => m.Original.X) - members.Min(m => m.Original.X) <= 1
-                && members.Max(m => m.Original.Y) - members.Min(m => m.Original.Y) <= 1) continue;
-            foreach (var (index, _) in members)
+            if (members.Count < 2 || members.All(m => m.Index == members[0].Index)) continue;
+            double lowX = members.Min(m => m.Original.X), highX = members.Max(m => m.Original.X);
+            double lowY = members.Min(m => m.Original.Y), highY = members.Max(m => m.Original.Y);
+            var counted = new HashSet<int>();
+            foreach (var (index, original) in members)
             {
-                scores[index]++;
-                if (limits is not null && scores[index] > limits[index]) return null;
+                // A pixel apart or more in the drawing, one point in the output.
+                if (Math.Max(original.X - lowX, highX - original.X) < 1
+                    && Math.Max(original.Y - lowY, highY - original.Y) < 1) continue;
+                if (!counted.Add(index)) continue;
+                int slot = index * Kinds + Merged;
+                scores[slot]++;
+                if (limits is not null && scores[slot] > limits[slot]) return null;
             }
         }
 
         return scores;
 
-        ((double X, double Y) Original, (double X, double Y) Moved)? Anchor(SvgShape shape) => shape switch
+        IEnumerable<((double X, double Y) Original, (double X, double Y) Moved)> Anchors(SvgShape shape, int index)
         {
-            SvgLine line => (line.Start.Scaled, line.Start.RelativeTo(frame)),
-            SvgCircle circle => (circle.Center.Scaled, circle.Center.RelativeTo(frame)),
-            SvgPoint point => (point.Position.Scaled, point.Position.RelativeTo(frame)),
-            SvgText label => (label.Position.Scaled, label.Position.RelativeTo(frame)),
-            SvgPath path => (path.Translation, path.Position.RelativeTo(frame)),
-            SvgArc arc => (Start(ArcEndpoints(arc)), Start(ArcEndpoints(InViewport(arc, frame)))),
-            _ => null,
-        };
+            switch (shape)
+            {
+                case SvgLine line:
+                    yield return (line.Start.Scaled, line.Start.RelativeTo(frame));
+                    yield return (line.End.Scaled, line.End.RelativeTo(frame));
+                    break;
+                case SvgConstructionLine when clips[index] is { } clipped:
+                    var (frameX, frameY) = frame.Scaled;
+                    yield return ((clipped.X1 + frameX, clipped.Y1 + frameY), (clipped.X1, clipped.Y1));
+                    yield return ((clipped.X2 + frameX, clipped.Y2 + frameY), (clipped.X2, clipped.Y2));
+                    break;
+                case SvgCircle circle:
+                    yield return (circle.Center.Scaled, circle.Center.RelativeTo(frame));
+                    break;
+                case SvgPoint point:
+                    yield return (point.Position.Scaled, point.Position.RelativeTo(frame));
+                    break;
+                case SvgText label:
+                    yield return (label.Position.Scaled, label.Position.RelativeTo(frame));
+                    break;
+                case SvgPath path:
+                    yield return (path.Translation, path.Position.RelativeTo(frame));
+                    break;
+                case SvgArc arc:
+                    var (ox1, oy1, ox2, oy2) = ArcEndpoints(arc);
+                    var (mx1, my1, mx2, my2) = ArcEndpoints(InViewport(arc, frame));
+                    yield return ((ox1, oy1), (mx1, my1));
+                    yield return ((ox2, oy2), (mx2, my2));
+                    break;
+            }
+        }
 
-        static (double X, double Y) Start((double X1, double Y1, double X2, double Y2) endpoints) => (endpoints.X1, endpoints.Y1);
+        void Add(int index, int kind, int amount) => scores[index * Kinds + kind] += amount;
 
         bool Outside(double x, double y) => x < left || x > right || y < top || y > bottom;
 
@@ -1716,19 +1762,19 @@ public static class DwgSvgExporter
             }
         }
 
-        // Counts each axis that loses its extent, the whole segment when both do and, when strict,
+        // Counts each axis that loses its extent and the whole segment when both do and, when strict,
         // each axis whose run grows or shrinks by more than a pixel and an end outside the viewBox.
-        int SegmentDefects(double x1, double y1, double x2, double y2, double dx, double dy, bool strict)
+        void SegmentDefects(int index, double x1, double y1, double x2, double y2, double dx, double dy, bool strict)
         {
             double rx1 = Rounded(x1), ry1 = Rounded(y1), rx2 = Rounded(x2), ry2 = Rounded(y2);
-            int defects = (dx != 0 && rx1 == rx2 ? 1 : 0) + (dy != 0 && ry1 == ry2 ? 1 : 0)
-                + ((dx != 0 || dy != 0) && rx1 == rx2 && ry1 == ry2 ? Vanished : 0);
-            if (!strict) return defects;
-            return defects + (Math.Abs(rx2 - rx1 - dx) > 1 ? 1 : 0) + (Math.Abs(ry2 - ry1 - dy) > 1 ? 1 : 0)
-                + (Outside(rx1, ry1) || Outside(rx2, ry2) ? 1 : 0);
+            Add(index, Lost, (dx != 0 && rx1 == rx2 ? 1 : 0) + (dy != 0 && ry1 == ry2 ? 1 : 0)
+                + ((dx != 0 || dy != 0) && rx1 == rx2 && ry1 == ry2 ? Vanished : 0));
+            if (!strict) return;
+            Add(index, Distorted, (Math.Abs(rx2 - rx1 - dx) > 1 ? 1 : 0) + (Math.Abs(ry2 - ry1 - dy) > 1 ? 1 : 0));
+            Add(index, Clipped, Outside(rx1, ry1) || Outside(rx2, ry2) ? 1 : 0);
         }
 
-        int Defects(SvgShape shape)
+        void Defects(SvgShape shape, int index)
         {
             switch (shape)
             {
@@ -1737,64 +1783,81 @@ public static class DwgSvgExporter
                     var (lx2, ly2) = line.End.RelativeTo(frame);
                     // The run comes from the original endpoints: the frame offset can erase it in doubles too.
                     var (ldx, ldy) = line.End.RelativeTo(line.Start);
-                    return SegmentDefects(lx1, ly1, lx2, ly2, ldx, ldy, strict: true);
-                case SvgConstructionLine construction:
+                    SegmentDefects(index, lx1, ly1, lx2, ly2, ldx, ldy, strict: true);
+                    break;
+                case SvgConstructionLine:
                     // Judge the segment that is written, after clipping.
-                    if (ClipConstructionLine(construction, frame, minX - margin, minY - margin,
-                        minX + width + margin, minY + height + margin) is not { } clipped) return 1;
+                    if (clips[index] is not { } clipped)
+                    {
+                        Add(index, Lost, 1);
+                        break;
+                    }
+
                     double runX = clipped.X2 - clipped.X1, runY = clipped.Y2 - clipped.Y1;
                     // Rounding can also move the whole segment out of the rounded viewBox.
                     bool hidden = double.Hypot(runX, runY) >= 1
                         && VisibleLength(Rounded(clipped.X1), Rounded(clipped.Y1), Rounded(clipped.X2), Rounded(clipped.Y2)) < 1;
-                    return SegmentDefects(clipped.X1, clipped.Y1, clipped.X2, clipped.Y2, runX, runY, strict: false)
-                        + (hidden ? Vanished : 0);
+                    SegmentDefects(index, clipped.X1, clipped.Y1, clipped.X2, clipped.Y2, runX, runY, strict: false);
+                    Add(index, Lost, hidden ? Vanished : 0);
+                    break;
                 case SvgCircle circle:
                     var (cx, cy) = circle.Center.RelativeTo(frame);
                     double centerX = Rounded(cx), centerY = Rounded(cy), radius = Rounded(circle.Radius);
                     // Renderers read the center and the radius separately.
-                    return (circle.Radius > 0 && ((float)(centerX - radius) == (float)(centerX + radius)
-                            || (float)(centerY - radius) == (float)(centerY + radius)) ? 1 : 0)
-                        + (Outside(centerX - radius, centerY - radius) || Outside(centerX + radius, centerY + radius) ? 1 : 0);
+                    Add(index, Lost, circle.Radius > 0 && ((float)(centerX - radius) == (float)(centerX + radius)
+                        || (float)(centerY - radius) == (float)(centerY + radius)) ? 1 : 0);
+                    Add(index, Clipped, Outside(centerX - radius, centerY - radius) || Outside(centerX + radius, centerY + radius) ? 1 : 0);
+                    break;
                 case SvgArc arc:
-                    return ArcDefects(arc);
+                    ArcDefects(arc, index);
+                    break;
                 case SvgPoint point:
                     var (px, py) = point.Position.RelativeTo(frame);
-                    return (CollapsesMarkerAxis(px, markerRadius) || CollapsesMarkerAxis(py, markerRadius) ? 1 : 0)
-                        + (Outside(Rounded(px), Rounded(py)) ? 1 : 0);
+                    Add(index, Lost, CollapsesMarkerAxis(px, markerRadius) || CollapsesMarkerAxis(py, markerRadius) ? 1 : 0);
+                    Add(index, Clipped, Outside(Rounded(px), Rounded(py)) ? 1 : 0);
+                    break;
                 case SvgText label:
                     var (tx, ty) = label.Position.RelativeTo(frame);
                     double textX = Rounded(tx), textY = Rounded(ty);
-                    return (Outside(textX, textY) ? 1 : 0)
-                        + (FloatSpacing(textX) > 1 || FloatSpacing(textY) > 1 ? 1 : 0);
+                    Add(index, Clipped, Outside(textX, textY) ? 1 : 0);
+                    Add(index, Distorted, FloatSpacing(textX) > 1 || FloatSpacing(textY) > 1 ? 1 : 0);
+                    break;
                 case SvgPath path:
                     // The matrix offset is rounded, then added to the local outline.
                     var (ox, oy) = path.Position.RelativeTo(frame);
                     double offsetX = Rounded(ox), offsetY = Rounded(oy);
-                    return path.BoundsPoints.Any(b => Outside(offsetX + b.X, offsetY + b.Y)) ? 1 : 0;
-                default:
-                    return 0;
+                    Add(index, Clipped, path.BoundsPoints.Any(b => Outside(offsetX + b.X, offsetY + b.Y)) ? 1 : 0);
+                    break;
             }
         }
 
-        int ArcDefects(SvgArc worldArc)
+        void ArcDefects(SvgArc worldArc, int index)
         {
             var arc = InViewport(worldArc, frame);
             var (x1, y1, x2, y2) = ArcEndpoints(arc);
             double rx1 = Rounded(x1), ry1 = Rounded(y1), rx2 = Rounded(x2), ry2 = Rounded(y2);
             // The chord comes from the arc alone: far from the center the frame offset can erase it in doubles.
             var (ox1, oy1, ox2, oy2) = ArcEndpoints(worldArc with { Center = default });
-            if (rx1 == rx2 && ry1 == ry2) return ox1 != ox2 || oy1 != oy2 ? Vanished : 0;
+            if (rx1 == rx2 && ry1 == ry2)
+            {
+                Add(index, Lost, ox1 != ox2 || oy1 != oy2 ? Vanished : 0);
+                return;
+            }
+
+            // A chord that grew or shrank is a different arc.
+            Add(index, Distorted, Grade(Math.Abs(rx2 - rx1 - (ox2 - ox1))) + Grade(Math.Abs(ry2 - ry1 - (oy2 - oy1))));
             // An SVG renderer rebuilds the center from the rounded chord, so a rotated chord moves the
             // whole arc. Grade how far it moved, by decades of pixels, and whether it left the viewBox.
             double radius = Rounded(arc.Radius);
             var (bx1, by1, bx2, by2, cx, cy, effective) = ReconstructedArc(rx1, ry1, rx2, ry2, radius, arc.Span > Math.PI);
-            double moved = double.Hypot(cx - arc.Center.Scaled.X, cy - arc.Center.Scaled.Y);
+            Add(index, Moved, Grade(double.Hypot(cx - arc.Center.Scaled.X, cy - arc.Center.Scaled.Y)));
             // A chord longer than the diameter makes the renderer enlarge the radius.
-            double grown = effective - radius;
-            return Grade(moved) + Grade(grown) + (Outside(bx1, by1) || Outside(bx2, by2) ? 1 : 0);
-
-            static int Grade(double pixels) => pixels <= 1 ? 0 : 1 + (int)Math.Floor(Math.Log10(pixels));
+            Add(index, Grown, Grade(effective - radius));
+            Add(index, Clipped, Outside(bx1, by1) || Outside(bx2, by2) ? 1 : 0);
         }
+
+        // A pixel of error is fine; the margin keeps rounding noise in a chord of exactly one pixel from counting.
+        static int Grade(double pixels) => pixels <= 1.000001 ? 0 : 1 + (int)Math.Floor(Math.Log10(pixels));
     }
 
     // Bounding box and center of the arc a renderer draws from the endpoints and radius written for a
