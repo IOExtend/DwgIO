@@ -1048,6 +1048,205 @@ public class DwgSvgExporterTests
         Assert.Equal(near, Draw(1e18 + 128));
     }
 
+    [Theory]
+    [InlineData(1e18, 0)]
+    [InlineData(-1e18, 0)]
+    [InlineData(1e18, 1)]
+    [InlineData(-1e18, -1)]
+    public void Write_ScaledDistantFlatPolylineKeepsItsShapeAndJoinsTheLine(double x, double bulge)
+    {
+        string Draw(double origin)
+        {
+            var polyline = Entity(1, DwgEntityKind.Polyline, "LWPOLYLINE",
+                [0, 0, origin, 0, bulge, origin + 128, 0, 0, origin + 128, 128, 0]);
+            var line = Entity(2, DwgEntityKind.Line, "LINE", [origin + 128, 128, 0, origin + 256, 128, 0]);
+            return WriteToString(CreateDocument(polyline, line), new DwgSvgOptions { Scale = 1.5 });
+        }
+
+        string near = Draw(0);
+        Assert.Contains("L 192 -192", near, StringComparison.Ordinal);
+        Assert.Equal(near, Draw(x));
+    }
+
+    [Fact]
+    public void Write_DistantFlatPolylineKeepsNearbyLineLength()
+    {
+        var polyline = Entity(1, DwgEntityKind.Polyline, "LWPOLYLINE",
+            [0, 0, 1e18, 0, 0, 1e18 + 128, 0, 0]);
+        var line = Entity(2, DwgEntityKind.Line, "LINE", [1, 2, 0, 5, 2, 0]);
+        var svg = System.Xml.Linq.XDocument.Parse(WriteToString(CreateDocument(polyline, line)));
+
+        var segment = Assert.Single(svg.Descendants(XName("line")));
+        Assert.Equal(4, (double)segment.Attribute("x2")! - (double)segment.Attribute("x1")!);
+        var path = Assert.Single(svg.Descendants(XName("path")));
+        Assert.Equal("M 0 0 L 128 0", (string?)path.Attribute("d"));
+        Assert.StartsWith("matrix(1 0 0 1 1E+18 ", (string?)path.Attribute("transform"), StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void Write_FlatPolylinePreservesHalfIntegerLineEndpoints()
+    {
+        var polyline = Entity(1, DwgEntityKind.Polyline, "LWPOLYLINE",
+            [0, 0, 16_777_216, 0, 0, 16_777_248, 0, 0]);
+        var line = Entity(2, DwgEntityKind.Line, "LINE", [999_999.5, 0, 0, 1_000_000.5, 0, 0]);
+        var svg = System.Xml.Linq.XDocument.Parse(WriteToString(CreateDocument(polyline, line)));
+
+        var segment = Assert.Single(svg.Descendants(XName("line")));
+        Assert.Equal(1f, (float)segment.Attribute("x2")! - (float)segment.Attribute("x1")!);
+        var path = Assert.Single(svg.Descendants(XName("path")));
+        Assert.StartsWith("matrix(1 0 0 1 16777216 ", (string?)path.Attribute("transform"), StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void Write_FlatPolylineDoesNotMergeLineEndpointsAtAFinerFloatSpacing()
+    {
+        var polyline = Entity(1, DwgEntityKind.Polyline, "LWPOLYLINE",
+            [0, 0, 16_777_216.45, 0, 0, 16_777_248.45, 0, 0]);
+        var line = Entity(2, DwgEntityKind.Line, "LINE",
+            [8_400_000.45, 0, 0, 8_400_000.55, 0, 0]);
+        var svg = System.Xml.Linq.XDocument.Parse(WriteToString(CreateDocument(polyline, line)));
+
+        var segment = Assert.Single(svg.Descendants(XName("line")));
+        Assert.Equal(1f, (float)segment.Attribute("x2")! - (float)segment.Attribute("x1")!);
+    }
+
+    [Fact]
+    public void Write_FlatPolylineSharesViewportAxesWithCircle()
+    {
+        var polyline = Entity(1, DwgEntityKind.Polyline, "LWPOLYLINE",
+            [0, 0, 100_000_000, 16_777_215, 0, 100_000_032, 16_777_215, 0]);
+        var circle = Entity(2, DwgEntityKind.Circle, "CIRCLE", [100_000_032, 16_777_220, 0, 1]);
+        var svg = System.Xml.Linq.XDocument.Parse(WriteToString(CreateDocument(polyline, circle)));
+
+        var disk = Assert.Single(svg.Descendants(XName("circle")));
+        float y = (float)disk.Attribute("cy")!, radius = (float)disk.Attribute("r")!;
+        Assert.Equal(2f, (y + radius) - (y - radius));
+        Assert.Equal(32f, (float)disk.Attribute("cx")!);
+    }
+
+    [Fact]
+    public void Write_FlatPolylineSharesViewportAxesWithVerticalLine()
+    {
+        var polyline = Entity(1, DwgEntityKind.Polyline, "LWPOLYLINE",
+            [0, 0, 100_000_000, 16_777_215, 0, 100_000_032, 16_777_215, 0]);
+        var line = Entity(2, DwgEntityKind.Line, "LINE", [100_000_032, 16_777_216, 0, 100_000_032, 16_777_217, 0]);
+        var svg = System.Xml.Linq.XDocument.Parse(WriteToString(CreateDocument(polyline, line)));
+
+        var segment = Assert.Single(svg.Descendants(XName("line")));
+        float y = (float)segment.Attribute("y1")!;
+        Assert.Equal(1f, y - (float)segment.Attribute("y2")!);
+        var path = Assert.Single(svg.Descendants(XName("path")));
+        string[] points = path.Attribute("d")!.Value.Split(' ');
+        string[] matrix = path.Attribute("transform")!.Value.TrimEnd(')').Split(' ');
+        Assert.Equal(32f, (float)Parse(points[4]) - (float)Parse(points[1]));
+        Assert.Equal((float)segment.Attribute("x1")!, (float)Parse(points[4]) + (float)Parse(matrix[4]));
+        Assert.Equal(y + 1, (float)Parse(points[5]) + (float)Parse(matrix[5]));
+    }
+
+    [Theory]
+    [InlineData(0)]
+    [InlineData(1e8)]
+    public void Write_FlatPolylineKeepsShortArcChordOnPreciseAxis(double y)
+    {
+        Assert.Equal(1e-7f, FlatArcChordX([0, 0, -10, y, 0, 0, y, 8e8, 1e-7, y, 0]));
+    }
+
+    [Theory]
+    [InlineData(1, 1.0000000001, 8e15)]
+    [InlineData(1_000_000, 1_000_000.25, 8e6)]
+    public void Write_FlatPolylineRejectsOriginThatCollapsesArcChord(double start, double end, double bulge)
+    {
+        var polyline = Entity(1, DwgEntityKind.Polyline, "LWPOLYLINE",
+            [0, 0, 16_777_216, 0, 0, start, 0, bulge, end, 0, 0]);
+        var svg = System.Xml.Linq.XDocument.Parse(WriteToString(CreateDocument(polyline)));
+        string[] tokens = Assert.Single(svg.Descendants(XName("path"))).Attribute("d")!.Value.Split(' ');
+        Assert.Equal("A", tokens[6]);
+        Assert.Equal(end - start, Parse(tokens[12]) - Parse(tokens[4]));
+        Assert.Equal((float)end - (float)start, (float)Parse(tokens[12]) - (float)Parse(tokens[4]));
+        Assert.True(Parse(svg.Root!.Attribute("viewBox")!.Value.Split(' ')[3]) >= 399_999);
+    }
+
+    [Fact]
+    public void Write_FlatPolylineKeepsReconstructedMajorArcInsideViewport()
+    {
+        var polyline = Entity(1, DwgEntityKind.Polyline, "LWPOLYLINE",
+            [0, 0, 16_777_216, 0, 0, 4_000_000.5, 0, 8e6, 4_000_001.5, 1, 0]);
+        var svg = System.Xml.Linq.XDocument.Parse(WriteToString(CreateDocument(polyline)));
+        string[] tokens = Assert.Single(svg.Descendants(XName("path"))).Attribute("d")!.Value.Split(' ');
+        Assert.Equal("A", tokens[6]);
+        Assert.Equal("1", tokens[10]);
+        Assert.Equal("0", tokens[11]);
+        double dx = (float)Parse(tokens[12]) - (float)Parse(tokens[4]);
+        double y1 = (float)Parse(tokens[5]), y2 = (float)Parse(tokens[13]);
+        double radius = (float)Parse(tokens[7]);
+        double chord = double.Hypot(dx, y2 - y1);
+        // For this large, counterclockwise arc the center lies below the chord.
+        double centerY = (y1 + y2) / 2 + dx / chord * Math.Sqrt(radius * radius - chord * chord / 4);
+        string[] view = svg.Root!.Attribute("viewBox")!.Value.Split(' ');
+        Assert.InRange(centerY + radius, Parse(view[1]), Parse(view[1]) + Parse(view[3]));
+        Assert.Equal(1, dx);
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void Write_FlatPolylineDoesNotCollapseNearbyCircleOrArc(bool isCircle)
+    {
+        var polyline = Entity(1, DwgEntityKind.Polyline, "LWPOLYLINE",
+            [0, 0, 16_777_216, 0, 0, 16_777_248, 0, 0]);
+        var other = isCircle
+            ? Entity(2, DwgEntityKind.Circle, "CIRCLE", [1_000_000.25, 0, 0, 0.25])
+            : Entity(2, DwgEntityKind.Arc, "ARC", [1_000_000, 0, 0, 10_000,
+                Math.PI / 2 + 0.00005, Math.PI / 2 - 0.00005]);
+
+        var svg = System.Xml.Linq.XDocument.Parse(WriteToString(CreateDocument(polyline, other)));
+        if (isCircle)
+        {
+            var disk = Assert.Single(svg.Descendants(XName("circle")));
+            float x = (float)disk.Attribute("cx")!, r = (float)disk.Attribute("r")!;
+            Assert.Equal(0.5f, (x + r) - (x - r));
+        }
+        else
+        {
+            string[] tokens = Assert.Single(svg.Descendants(XName("path")),
+                p => p.Attribute("d")!.Value.Contains(" A ", StringComparison.Ordinal))
+                .Attribute("d")!.Value.Split(' ');
+            Assert.Equal(1f, (float)Parse(tokens[9]) - (float)Parse(tokens[1]));
+        }
+
+        Assert.Contains(svg.Descendants(XName("path")), p => p.Attribute("transform") is not null);
+    }
+
+    [Fact]
+    public void Write_FlatPolylinePreservesArcAcrossFloatBoundaryInBothDirections()
+    {
+        const double x = 16_777_216;
+        Assert.Equal(1f, FlatArcChordX([0, 0, x - 1, 0, 0, x, 0, 80, x + 1, 0, 0]));
+        Assert.Equal(-1f, FlatArcChordX([0, 0, x + 1, 0, -80, x, 0, 0, x - 1, 0, 0]));
+    }
+
+    private static float FlatArcChordX(double[] geometry)
+    {
+        var polyline = Entity(1, DwgEntityKind.Polyline, "LWPOLYLINE", geometry);
+        var svg = System.Xml.Linq.XDocument.Parse(WriteToString(CreateDocument(polyline)));
+        var path = Assert.Single(svg.Descendants(XName("path")));
+        string[] tokens = path.Attribute("d")!.Value.Split(' ');
+        int arc = Array.IndexOf(tokens, "A");
+        Assert.True(arc >= 3);
+        return (float)Parse(tokens[arc + 6]) - (float)Parse(tokens[arc - 2]);
+    }
+
+    [Fact]
+    public void Write_WideFlatPolylineKeepsSmallWorldCoordinates()
+    {
+        var polyline = Entity(1, DwgEntityKind.Polyline, "LWPOLYLINE",
+            [0, 0, 1e8, 0, 0, 1, 2, 0, 5, 10, 0]);
+
+        string svg = WriteToString(CreateDocument(polyline));
+        Assert.Contains("L 1 -2 L 5 -10", svg, StringComparison.Ordinal);
+        Assert.DoesNotContain("transform=", svg, StringComparison.Ordinal);
+    }
+
     [Fact]
     public void Write_ScaledDistantProjectedPolylineMeetsHatchAndLine()
     {
