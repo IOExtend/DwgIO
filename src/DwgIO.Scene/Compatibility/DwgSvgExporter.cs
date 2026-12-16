@@ -51,7 +51,7 @@ public static class DwgSvgExporter
         (double minX, double minY, double width, double height) = ViewBox(shapes, default);
         double strokePadding = StrokePadding(shapes, options.StrokeWidth);
         double margin = Margin(width, height, strokePadding);
-        var frame = ViewportOrigin(shapes, minX - margin, minY - margin, width, height, margin);
+        var frame = ViewportOrigin(shapes, minX - margin, minY - margin, width, height, margin, strokePadding);
         if (frame.Scaled == default)
             frame = CircleOrigin(shapes, width, height);
         if (frame.Scaled == default)
@@ -340,7 +340,7 @@ public static class DwgSvgExporter
         : SvgShape(ColorIndex, TrueColorRgb)
     {
         public bool PreferLocalOrigin { get; init; }
-        public bool IsFlatPolyline { get; init; }
+        public bool GuardViewportOrigin { get; init; }
         public bool EvenOdd { get; init; }
         public SvgGradient? Gradient { get; init; }
         public SvgPosition Position { get; init; }
@@ -925,7 +925,7 @@ public static class DwgSvgExporter
         {
             Position = origin,
             PreferLocalOrigin = origin != default,
-            IsFlatPolyline = true,
+            GuardViewportOrigin = true,
         };
         return true;
 
@@ -1243,30 +1243,104 @@ public static class DwgSvgExporter
         (double X, double Y) Project(int i) => projection is { } p
             ? p.Project(new DwgPoint2D(g[i], g[i + 1]))
             : (g[i] * scale, -g[i + 1] * scale);
-        var (x0, y0) = Project(0);
-        var (x1, y1) = Project(3);
-        var (x2, y2) = Project(bowtie ? 9 : 6);
-        var (x3, y3) = Project(bowtie ? 6 : 9);
-        (double X, double Y)[] corners = [(x0, y0), (x1, y1), (x2, y2), (x3, y3)];
+        ReadOnlySpan<int> offsets = [0, 3, bowtie ? 9 : 6, bowtie ? 6 : 9];
+        (double X, double Y)[] corners = [Project(offsets[0]), Project(offsets[1]), Project(offsets[2]), Project(offsets[3])];
         int invisibleEdges = bowtie ? 0 : entity.FaceInvisibleEdges & 0x0F;
-        for (int corner = 0; corner < corners.Length; corner++)
+
+        bool IsVisible(int corner)
         {
             // Only vertices incident to a visible edge are written into the path.
             int incidentEdges = (1 << corner) | (1 << ((corner + 3) % 4));
-            if ((invisibleEdges & incidentEdges) == incidentEdges) continue;
+            return (invisibleEdges & incidentEdges) != incidentEdges;
+        }
+
+        double originX = 0, originY = 0;
+        for (int corner = 0; corner < corners.Length; corner++)
+        {
+            if (!IsVisible(corner)) continue;
             var (x, y) = corners[corner];
             if (!double.IsFinite(x) || !double.IsFinite(y))
             {
                 path = null!;
                 return false;
             }
+
+            if (projection is null)
+            {
+                if (originX == 0 && LosesSvgPixel(x)) originX = g[offsets[corner]];
+                if (originY == 0 && LosesSvgPixel(y)) originY = -g[offsets[corner] + 1];
+            }
         }
 
+        SvgPosition position = default;
+        if (originX != 0 || originY != 0)
+        {
+            // Subtract in drawing units before scaling, just as for compact flat polylines.
+            var local = new (double X, double Y)[4];
+            bool fits = true;
+            for (int corner = 0; corner < corners.Length; corner++)
+            {
+                int i = offsets[corner];
+                var point = ((g[i] - originX) * scale, (-g[i + 1] - originY) * scale);
+                local[corner] = point;
+                if (IsVisible(corner) && (LosesSvgPixel(point.Item1) || LosesSvgPixel(point.Item2)))
+                    fits = false;
+            }
+
+            for (int edge = 0; fits && edge < corners.Length; edge++)
+            {
+                if ((invisibleEdges & (1 << edge)) != 0) continue;
+                int next = (edge + 1) % corners.Length;
+                var expected = DrawingDelta(offsets[edge], offsets[next]);
+                fits = !Worsens(expected.X, SvgDelta(corners[edge].X, corners[next].X), SvgDelta(local[edge].X, local[next].X))
+                    && !Worsens(expected.Y, SvgDelta(corners[edge].Y, corners[next].Y), SvgDelta(local[edge].Y, local[next].Y));
+            }
+
+            // Edge errors can cancel differently in the two diagonals of a thin SOLID.
+            if (fits && bowtie)
+            {
+                var a = DrawingDelta(offsets[0], offsets[2]);
+                var b = DrawingDelta(offsets[1], offsets[3]);
+                fits = !Worsens(a.X * b.Y - a.Y * b.X, TwiceSvgArea(corners), TwiceSvgArea(local));
+            }
+
+            (double X, double Y) DrawingDelta(int from, int to) =>
+                ((g[to] - g[from]) * scale, (g[from + 1] - g[to + 1]) * scale);
+
+            static bool Worsens(double expected, double world, double moved) =>
+                (expected != 0 && world != 0 && moved == 0) || Math.Abs(moved - expected) > Math.Abs(world - expected);
+
+            if (fits)
+            {
+                corners = local;
+                position = new(originX, originY, scale);
+            }
+        }
+
+        var (x0, y0) = corners[0];
+        var (x1, y1) = corners[1];
+        var (x2, y2) = corners[2];
+        var (x3, y3) = corners[3];
         (string data, IReadOnlyList<(double X, double Y)> bounds) = invisibleEdges == 0
             ? (FormattableString.Invariant($"M {Num(x0)} {Num(y0)} L {Num(x1)} {Num(y1)} L {Num(x2)} {Num(y2)} L {Num(x3)} {Num(y3)} Z"), corners)
             : VisibleFaceEdges(corners, invisibleEdges);
-        path = new SvgPath(data, bounds, Fill: bowtie, entity.EffectiveColorIndex, entity.EffectiveTrueColorRgb);
+        path = new SvgPath(data, bounds, Fill: bowtie, entity.EffectiveColorIndex, entity.EffectiveTrueColorRgb)
+        {
+            Position = position,
+            PreferLocalOrigin = position != default,
+            GuardViewportOrigin = true,
+        };
         return true;
+    }
+
+    private static double TwiceSvgArea((double X, double Y)[] corners)
+    {
+        // The cross product of the two diagonals gives twice the signed area.
+        double dx1 = SvgDelta(corners[0].X, corners[2].X);
+        double dy1 = SvgDelta(corners[0].Y, corners[2].Y);
+        double dx2 = SvgDelta(corners[1].X, corners[3].X);
+        double dy2 = SvgDelta(corners[1].Y, corners[3].Y);
+        return dx1 * dy2 - dy1 * dx2;
     }
 
     private static (string Data, IReadOnlyList<(double X, double Y)> Bounds) VisibleFaceEdges(
@@ -1358,7 +1432,7 @@ public static class DwgSvgExporter
     }
 
     private static SvgPosition ViewportOrigin(
-        List<SvgShape> shapes, double minX, double minY, double drawingWidth, double drawingHeight, double margin)
+        List<SvgShape> shapes, double minX, double minY, double drawingWidth, double drawingHeight, double margin, double strokePadding)
     {
         double width = drawingWidth + 2 * margin, height = drawingHeight + 2 * margin;
         double svgMinX = ParseSvgFloat(Num(minX)), svgMinY = ParseSvgFloat(Num(minY));
@@ -1369,7 +1443,7 @@ public static class DwgSvgExporter
             var (tx, ty) = path.Translation;
             // In a wide drawing, moving the viewport to this path can erase unrelated
             // geometry near zero. Leave its translation on the path matrix instead.
-            if (path.IsFlatPolyline && ((tx != 0 && LosesSvgPixel(width)) || (ty != 0 && LosesSvgPixel(height))))
+            if (path.GuardViewportOrigin && ((tx != 0 && LosesSvgPixel(width)) || (ty != 0 && LosesSvgPixel(height))))
                 continue;
             bool needsLocalOrigin = path.PreferLocalOrigin
                 && ((LosesSvgPixel(tx) && (float)width != (float)(width + 1))
@@ -1398,10 +1472,11 @@ public static class DwgSvgExporter
 
         SvgPosition PathOrigin(SvgPath path)
         {
-            if (!path.IsFlatPolyline) return path.Position;
+            if (!path.GuardViewportOrigin) return path.Position;
             var frame = WithLineOrigin(path.Position);
             if (frame.X == 0 || frame.Y == 0)
                 frame = CircleOrigin(shapes, drawingWidth, drawingHeight, frame);
+            (double MinX, double MinY, double Width, double Height)? localBounds = null;
             // A flat path can keep its own matrix. Do not move the shared viewport
             // if that would coarsen the float coordinates of any other shape.
             foreach (var shape in shapes)
@@ -1411,7 +1486,7 @@ public static class DwgSvgExporter
                 {
                     SvgLine line => Coarsens(line.Start) || Coarsens(line.End)
                         || LosesExtent(line.Start.Scaled, line.End.Scaled, line.Start.RelativeTo(frame), line.End.RelativeTo(frame)),
-                    SvgConstructionLine line => Coarsens(line.Anchor),
+                    SvgConstructionLine line => line.IsRay && Coarsens(line.Anchor) && KeepsEndpoint(line),
                     SvgCircle circle => Coarsens(circle.Center),
                     SvgArc arc => CoarsensArc(arc),
                     SvgPoint point => Coarsens(point.Position),
@@ -1426,6 +1501,16 @@ public static class DwgSvgExporter
 
             bool Coarsens(SvgPosition position) => CoarsensPair(position.Scaled, position.RelativeTo(frame));
 
+            bool KeepsEndpoint(SvgConstructionLine line)
+            {
+                // An off-screen anchor is replaced by the clip boundary in the candidate frame.
+                var (x, y, w, h) = localBounds ??= ViewBox(shapes, frame);
+                double pad = Margin(w, h, strokePadding);
+                var (ax, ay) = line.Anchor.RelativeTo(frame);
+                return ax >= x - pad && ax <= x + w + pad && ay >= y - pad && ay <= y + h + pad
+                    && ClipConstructionLine(line, frame, x - pad, y - pad, x + w + pad, y + h + pad) is not null;
+            }
+
             bool CoarsensArc(SvgArc arc)
             {
                 if (Coarsens(arc.Center)) return true;
@@ -1433,7 +1518,18 @@ public static class DwgSvgExporter
                 var b = ArcEndpoints(InViewport(arc, frame));
                 return CoarsensPair((a.X1, a.Y1), (b.X1, b.Y1))
                     || CoarsensPair((a.X2, a.Y2), (b.X2, b.Y2))
-                    || LosesExtent((a.X1, a.Y1), (a.X2, a.Y2), (b.X1, b.Y1), (b.X2, b.Y2));
+                    || LosesExtent((a.X1, a.Y1), (a.X2, a.Y2), (b.X1, b.Y1), (b.X2, b.Y2))
+                    || DirectionError(b) > DirectionError(a);
+
+                // The chord is parallel to the midpoint tangent. Even at equal float
+                // spacing a rotated chord can push a major arc outside the viewBox.
+                double DirectionError((double X1, double Y1, double X2, double Y2) endpoints)
+                {
+                    double dx = SvgDelta(endpoints.X1, endpoints.X2);
+                    double dy = SvgDelta(endpoints.Y1, endpoints.Y2);
+                    var (sin, cos) = Math.SinCos(arc.Start + arc.Span / 2);
+                    return Math.Atan2(Math.Abs(cos * dx - sin * dy), -sin * dx - cos * dy);
+                }
             }
 
             bool CoarsensPath(SvgPath other)
@@ -1445,18 +1541,6 @@ public static class DwgSvgExporter
 
             static bool CoarsensPair((double X, double Y) original, (double X, double Y) moved) =>
                 Spacing(moved.X) > Spacing(original.X) || Spacing(moved.Y) > Spacing(original.Y);
-
-            // Even at a finer spacing, moving a pair can put both coordinates
-            // on the same side of a rounding boundary.
-            static bool LosesExtent(
-                (double X, double Y) start, (double X, double Y) end,
-                (double X, double Y) movedStart, (double X, double Y) movedEnd) =>
-                Merges(start.X, end.X, movedStart.X, movedEnd.X)
-                || Merges(start.Y, end.Y, movedStart.Y, movedEnd.Y);
-
-            static bool Merges(double from, double to, double movedFrom, double movedTo) =>
-                from != to && ParseSvgFloat(Num(movedFrom)) == ParseSvgFloat(Num(movedTo))
-                && ParseSvgFloat(Num(from)) != ParseSvgFloat(Num(to));
 
             static float Spacing(double value)
             {
@@ -1482,6 +1566,23 @@ public static class DwgSvgExporter
 
             return frame;
         }
+    }
+
+    private static double SvgDelta(double from, double to) =>
+        (double)ParseSvgFloat(Num(to)) - ParseSvgFloat(Num(from));
+
+    // Even at a finer spacing, moving a pair can put both coordinates
+    // on the same side of a rounding boundary.
+    private static bool LosesExtent(
+        (double X, double Y) start, (double X, double Y) end,
+        (double X, double Y) movedStart, (double X, double Y) movedEnd)
+    {
+        return Merges(start.X, end.X, movedStart.X, movedEnd.X)
+            || Merges(start.Y, end.Y, movedStart.Y, movedEnd.Y);
+
+        static bool Merges(double from, double to, double movedFrom, double movedTo) =>
+            from != to && ParseSvgFloat(Num(movedFrom)) == ParseSvgFloat(Num(movedTo))
+            && ParseSvgFloat(Num(from)) != ParseSvgFloat(Num(to));
     }
 
     private static bool LosesLineAxis(double from, double to, double span)
