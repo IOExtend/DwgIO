@@ -1286,6 +1286,29 @@ public class DwgSvgExporterTests
         Assert.NotNull(Assert.Single(paths, p => p != data).Attribute("transform"));
     }
 
+    [Fact]
+    public void Write_NearFullArcKeepsItsCenterBesideEdgeOnEllipse()
+    {
+        const double cx = 9585787.937626993, radius = 2000000;
+        var ellipse = Entity(1, DwgEntityKind.Ellipse, "ELLIPSE",
+            [20000000.5, 0, 0, 0.4, 0, 0, 0.5, 0, Math.Tau, 0, 1, 0]);
+        var arc = Entity(2, DwgEntityKind.Arc, "ARC",
+            [cx, 0, 0, radius, 0.7853985169508388, 0.7853978098440577]);
+        var svg = System.Xml.Linq.XDocument.Parse(WriteToString(CreateDocument(ellipse, arc)));
+        string[] tokens = svg.Descendants(XName("path")).Last().Attribute("d")!.Value.Split(' ')[1..];
+        Assert.Equal(26, tokens.Length);
+        for (int i = 0; i < 24; i += 8)
+        {
+            Assert.Equal("0", tokens[i + 6]);
+            var (x, y, r) = RoundedArcCenter(tokens, i);
+            Assert.InRange(x, cx - 1, cx + 1);
+            Assert.InRange(y, -1, 1);
+            Assert.Equal(radius, r);
+        }
+
+        AssertMajorArcInsideViewport(svg, tokens, 1);
+    }
+
     [Theory]
     [InlineData(0, 1, 0)]
     [InlineData(10000000, 0, 1)]
@@ -1420,7 +1443,7 @@ public class DwgSvgExporterTests
         var line = Entity(3, DwgEntityKind.Line, "LINE", [20000001.5, -20000001.5, 0, 20000001.5, -20000000.5, 0]);
         var svg = System.Xml.Linq.XDocument.Parse(WriteToString(CreateDocument(ellipse, arc, line)));
         var tokens = svg.Descendants(XName("path")).Last().Attribute("d")!.Value.Split(' ')[1..];
-        Assert.NotEqual(((float)Parse(tokens[0]), (float)Parse(tokens[1])), ((float)Parse(tokens[8]), (float)Parse(tokens[9])));
+        Assert.NotEqual(((float)Parse(tokens[0]), (float)Parse(tokens[1])), ((float)Parse(tokens[^2]), (float)Parse(tokens[^1])));
         AssertMajorArcInsideViewport(svg, tokens, 1);
     }
 
@@ -1851,33 +1874,45 @@ public class DwgSvgExporterTests
     private static void AssertMajorArcInsideViewport(System.Xml.Linq.XDocument svg, string[] tokens, double expectedDy, double tolerance = 0)
     {
         AssertArcInsideViewport(svg, tokens);
-        double dx = (float)Parse(tokens[8]) - (float)Parse(tokens[0]);
-        double dy = (float)Parse(tokens[9]) - (float)Parse(tokens[1]);
+        double dx = (float)Parse(tokens[^2]) - (float)Parse(tokens[0]);
+        double dy = (float)Parse(tokens[^1]) - (float)Parse(tokens[1]);
         Assert.Equal(1, dx, tolerance);
         Assert.Equal(expectedDy, dy, tolerance);
     }
 
-    // Rebuild the center of a large counterclockwise arc from its rounded chord, as a renderer does.
     private static void AssertArcInsideViewport(System.Xml.Linq.XDocument svg, string[] tokens)
     {
-        Assert.Equal("A", tokens[2]);
-        Assert.Equal("1", tokens[6]);
-        Assert.Equal("0", tokens[7]);
-        double x1 = (float)Parse(tokens[0]), x2 = (float)Parse(tokens[8]);
-        double dx = x2 - x1;
-        double y1 = (float)Parse(tokens[1]), y2 = (float)Parse(tokens[9]);
-        double radius = (float)Parse(tokens[3]);
-        double chord = double.Hypot(dx, y2 - y1);
-        Assert.NotEqual(0, chord);
-        // For this large, counterclockwise arc the center lies below the chord.
-        double offset = Math.Sqrt(radius * radius - chord * chord / 4) / chord;
-        double centerX = (x1 + x2) / 2 - (y2 - y1) * offset;
-        double centerY = (y1 + y2) / 2 + dx * offset;
         string[] view = svg.Root!.Attribute("viewBox")!.Value.Split(' ');
-        Assert.InRange(centerX - radius, Parse(view[0]), Parse(view[0]) + Parse(view[2]));
-        Assert.InRange(centerX + radius, Parse(view[0]), Parse(view[0]) + Parse(view[2]));
-        Assert.InRange(centerY - radius, Parse(view[1]), Parse(view[1]) + Parse(view[3]));
-        Assert.InRange(centerY + radius, Parse(view[1]), Parse(view[1]) + Parse(view[3]));
+        for (int i = 0; i + 9 < tokens.Length; i += 8)
+        {
+            var (centerX, centerY, radius) = RoundedArcCenter(tokens, i);
+            double from = Math.Atan2((float)Parse(tokens[i + 1]) - centerY, (float)Parse(tokens[i]) - centerX);
+            double to = Math.Atan2((float)Parse(tokens[i + 9]) - centerY, (float)Parse(tokens[i + 8]) - centerX);
+            for (int k = 0; k < 4; k++)
+            {
+                double angle = k * Math.PI / 2;
+                if (tokens.Length != 10 && Positive(from - angle) > Positive(from - to)) continue;
+                Assert.InRange(centerX + radius * Math.Cos(angle), Parse(view[0]), Parse(view[0]) + Parse(view[2]));
+                Assert.InRange(centerY + radius * Math.Sin(angle), Parse(view[1]), Parse(view[1]) + Parse(view[3]));
+            }
+        }
+
+        static double Positive(double angle) => (angle + Math.Tau) % Math.Tau;
+    }
+
+    // Rebuild the center of a counterclockwise arc from its float-rounded chord.
+    private static (double X, double Y, double Radius) RoundedArcCenter(string[] tokens, int i)
+    {
+        Assert.Equal("A", tokens[i + 2]);
+        Assert.Equal("0", tokens[i + 7]);
+        double x1 = (float)Parse(tokens[i]), x2 = (float)Parse(tokens[i + 8]);
+        double y1 = (float)Parse(tokens[i + 1]), y2 = (float)Parse(tokens[i + 9]);
+        double radius = (float)Parse(tokens[i + 3]);
+        double dx = x2 - x1, dy = y2 - y1;
+        double chord = double.Hypot(dx, dy);
+        Assert.NotEqual(0, chord);
+        double offset = Math.Sqrt(radius * radius - chord * chord / 4) / chord * (tokens[i + 6] == "1" ? 1 : -1);
+        return ((x1 + x2) / 2 - dy * offset, (y1 + y2) / 2 + dx * offset, radius);
     }
 
     [Theory]
@@ -1904,7 +1939,7 @@ public class DwgSvgExporterTests
             string[] tokens = Assert.Single(svg.Descendants(XName("path")),
                 p => p.Attribute("d")!.Value.Contains(" A ", StringComparison.Ordinal))
                 .Attribute("d")!.Value.Split(' ');
-            Assert.Equal(1f, (float)Parse(tokens[9]) - (float)Parse(tokens[1]));
+            Assert.Equal(1f, (float)Parse(tokens[^2]) - (float)Parse(tokens[1]));
         }
 
         Assert.Contains(svg.Descendants(XName("path")), p => p.Attribute("transform") is not null);
