@@ -26,7 +26,7 @@ public class DwgSvgExporterTests
             },
             entities);
 
-    private static DwgEntity Entity(ulong handle, DwgEntityKind kind, string typeName, double[] geometry, int colorIndex = 256, DwgPoint3D? normal = null) =>
+    private static DwgEntity Entity(ulong handle, DwgEntityKind kind, string typeName, double[] geometry, int colorIndex = 256, DwgPoint3D? normal = null, byte hidden = 0) =>
         new()
         {
             Handle = handle,
@@ -36,6 +36,7 @@ public class DwgSvgExporterTests
             Geometry = geometry,
             ColorIndex = colorIndex,
             PolylineExtrusion = normal,
+            FaceInvisibleEdges = hidden,
         };
 
     [Fact]
@@ -1066,6 +1067,26 @@ public class DwgSvgExporterTests
         string near = Draw(0);
         Assert.Contains("L 192 -192", near, StringComparison.Ordinal);
         Assert.Equal(near, Draw(x));
+    }
+
+    [Theory]
+    [InlineData(DwgEntityKind.Solid, 0, 1e18)]
+    [InlineData(DwgEntityKind.Face3d, 0, -1e18)]
+    [InlineData(DwgEntityKind.Face3d, 2, 1e18)]
+    public void Write_ScaledDistantFlatQuadMatchesOrigin(DwgEntityKind kind, int hidden, double offset)
+    {
+        string Draw(double x)
+        {
+            double topLeft = kind == DwgEntityKind.Solid ? x : x + 128;
+            double topRight = kind == DwgEntityKind.Solid ? x + 128 : x;
+            var entity = Entity(1, kind, kind == DwgEntityKind.Solid ? "SOLID" : "3DFACE",
+                [x, 0, 0, x + 128, 0, 0, topLeft, 128, 0, topRight, 128, 0], hidden: (byte)hidden);
+            return WriteToString(CreateDocument(entity), new DwgSvgOptions { Scale = 1.5 });
+        }
+
+        string near = Draw(0);
+        Assert.Contains("192 -192", near, StringComparison.Ordinal);
+        Assert.Equal(near, Draw(offset));
     }
 
     [Fact]
