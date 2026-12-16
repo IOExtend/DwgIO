@@ -1126,6 +1126,27 @@ public class DwgSvgExporterTests
     }
 
     [Fact]
+    public void Write_FlatPolylineKeepsReconstructedMajorArcInsideViewport()
+    {
+        var polyline = Entity(1, DwgEntityKind.Polyline, "LWPOLYLINE",
+            [0, 0, 16_777_216, 0, 0, 4_000_000.5, 0, 8e6, 4_000_001.5, 1, 0]);
+        var svg = System.Xml.Linq.XDocument.Parse(WriteToString(CreateDocument(polyline)));
+        string[] tokens = Assert.Single(svg.Descendants(XName("path"))).Attribute("d")!.Value.Split(' ');
+        Assert.Equal("A", tokens[6]);
+        Assert.Equal("1", tokens[10]);
+        Assert.Equal("0", tokens[11]);
+        double dx = (float)Parse(tokens[12]) - (float)Parse(tokens[4]);
+        double y1 = (float)Parse(tokens[5]), y2 = (float)Parse(tokens[13]);
+        double radius = (float)Parse(tokens[7]);
+        double chord = double.Hypot(dx, y2 - y1);
+        // For this large, counterclockwise arc the center lies below the chord.
+        double centerY = (y1 + y2) / 2 + dx / chord * Math.Sqrt(radius * radius - chord * chord / 4);
+        string[] view = svg.Root!.Attribute("viewBox")!.Value.Split(' ');
+        Assert.InRange(centerY + radius, Parse(view[1]), Parse(view[1]) + Parse(view[3]));
+        Assert.Equal(1, dx);
+    }
+
+    [Fact]
     public void Write_FlatPolylinePreservesArcAcrossFloatBoundaryInBothDirections()
     {
         const double x = 16_777_216;

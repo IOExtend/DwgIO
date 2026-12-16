@@ -860,14 +860,13 @@ public static class DwgSvgExporter
             double x2 = X(next);
             double y2 = Y(next);
             if (!IsUsable(x2, y2)) return false;
-            // Even subpixel chords can define large arcs. Compare against the world
-            // endpoints before treating a locally collapsed segment as a line.
-            if ((origin.X != 0 && MergesEndpoints(x1, x2, g[2 + i * 3], g[2 + next * 3])) ||
-                (origin.Y != 0 && MergesEndpoints(y1, y2, -g[3 + i * 3], -g[3 + next * 3])))
+            bool isArc = Math.Abs(bulge) >= minimumBulge;
+            if ((origin.X != 0 && LosesSegmentAxis(x1, x2, g[2 + i * 3], g[2 + next * 3], isArc)) ||
+                (origin.Y != 0 && LosesSegmentAxis(y1, y2, -g[3 + i * 3], -g[3 + next * 3], isArc)))
                 return false;
             bounds.Add((x2, y2));
 
-            if (Math.Abs(bulge) < minimumBulge || (x1 == x2 && y1 == y2))
+            if (!isArc || (x1 == x2 && y1 == y2))
             {
                 sb.Append(FormattableString.Invariant($" L {PathNumber(x2)} {PathNumber(y2)}"));
             }
@@ -933,12 +932,17 @@ public static class DwgSvgExporter
         double X(int index) => (g[2 + index * 3] - origin.X) * scale;
         double Y(int index) => (-g[3 + index * 3] - origin.Y) * scale;
 
-        bool MergesEndpoints(double a, double b, double from, double to)
+        bool LosesSegmentAxis(double a, double b, double from, double to, bool isArc)
         {
             if (from == to) return false;
             if (a == b && from * scale != to * scale) return true;
-            return ParseSvgFloat(PathNumber(a)) == ParseSvgFloat(PathNumber(b))
-                && ParseSvgFloat(PathNumber(from * scale)) != ParseSvgFloat(PathNumber(to * scale));
+            double local = (double)ParseSvgFloat(PathNumber(b)) - ParseSvgFloat(PathNumber(a));
+            if (!isArc && local != 0) return false;
+            double world = (double)ParseSvgFloat(PathNumber(to * scale)) - ParseSvgFloat(PathNumber(from * scale));
+            if (local == 0 && world != 0) return true;
+            // Even a nonzero chord can rotate a large arc outside its computed bounds.
+            double expected = (to - from) * scale;
+            return isArc && Math.Abs(local - expected) > Math.Abs(world - expected);
         }
     }
 
