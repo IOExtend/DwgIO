@@ -1577,15 +1577,16 @@ public static class DwgSvgExporter
     // Comparing candidate frames costs a pass over every shape each, so very large drawings keep the baseline.
     private const int ScoredShapeLimit = 20_000;
 
-    // A distant projected conic can pull the shared viewport away from unrelated shapes and round them
-    // badly. Instead of guarding each shape type separately, judge every candidate frame with one
-    // measure, the single-precision output a renderer reads back, and keep the frame chosen above
-    // unless another one is strictly better and makes no shape worse.
+    // A distant projected conic can pull the shared viewport away from an ARC: SVG rebuilds the arc's
+    // center from the rounded chord, so a chord rotated by rounding moves the whole arc. The frame
+    // chosen above stays unless another one fixes an ARC. Every candidate is judged with one measure,
+    // the single-precision output a renderer reads back, and may not make any kind of defect worse
+    // in any shape, so drawings without an ARC are written exactly as before.
     private static SvgPosition ScoredViewportOrigin(
         List<SvgShape> shapes, SvgPosition baseline, double drawingWidth, double drawingHeight,
         double margin, double strokePadding)
     {
-        if (shapes.Count > ScoredShapeLimit) return baseline;
+        if (shapes.Count > ScoredShapeLimit || !shapes.Any(s => s is SvgArc)) return baseline;
         if (MeasureFrame(shapes, baseline, strokePadding) is not { } baselineBox) return baseline;
         // Construction lines have no outline of their own: compare them where the chosen frame clips them.
         var (shiftX, shiftY) = baseline.Scaled;
@@ -1593,7 +1594,9 @@ public static class DwgSvgExporter
             .Select(c => c is { } clip ? ((double, double, double, double)?)(clip.X1 + shiftX, clip.Y1 + shiftY, clip.X2 + shiftX, clip.Y2 + shiftY) : null)
             .ToArray());
         var baselineScore = ScoreFrame(shapes, baseline, strokePadding, null, reference);
-        if (baselineScore is null || baselineScore.Sum() == 0) return baseline;
+        if (baselineScore is null) return baseline;
+        int baselineArcs = ArcDefects(baselineScore);
+        if (baselineArcs == 0) return baseline;
 
         var best = baseline;
         int bestTotal = baselineScore.Sum();
@@ -1603,12 +1606,25 @@ public static class DwgSvgExporter
         {
             if (ScoreFrame(shapes, candidate, strokePadding, baselineScore, reference) is not { } score) continue;
             int total = score.Sum();
-            if (total >= bestTotal) continue;
+            if (total >= bestTotal || ArcDefects(score) >= baselineArcs) continue;
             best = candidate;
             bestTotal = total;
         }
 
         return best;
+
+        // What is wrong with the ARCs alone.
+        int ArcDefects(int[] score)
+        {
+            int sum = 0;
+            for (int i = 0; i < shapes.Count; i++)
+            {
+                if (shapes[i] is not SvgArc) continue;
+                for (int kind = 0; kind < Kinds; kind++) sum += score[i * Kinds + kind];
+            }
+
+            return sum;
+        }
     }
 
     // The shapes times the frames scored, and the fewest frames tried however many shapes there are.
@@ -1661,8 +1677,22 @@ public static class DwgSvgExporter
     // A point of a shape that is written on its own: where it is in the drawing and where it lands.
     private readonly record struct Anchor(int Shape, int Slot, double OriginalX, double OriginalY, double WrittenX, double WrittenY);
 
+    // A straight run of a shape, as drawn and as written.
+    private readonly record struct Segment(
+        int Shape, (double X, double Y) From, (double X, double Y) To,
+        (double X, double Y) WrittenFrom, (double X, double Y) WrittenTo);
+
     // A straight run as written: its place across its direction and its extent along it.
-    private readonly record struct Run(int Shape, double Offset, double From, double To);
+    private readonly record struct Run(int Segment, double Offset, double From, double To);
+
+    // Two shapes that met in the drawing: an end on another end, on a straight run or on a circle,
+    // and how far apart the frame chosen without scoring writes them.
+    private enum JoinKind { Ends, EndOnRun, EndOnCircle }
+
+    private readonly record struct Join(JoinKind Kind, int ShapeA, int SlotA, int ShapeB, int SlotB, double Error);
+
+    // A point of a path outline as drawn and as written, and whether a straight run leads to it.
+    private readonly record struct PathPoint(double X, double Y, double WrittenX, double WrittenY, bool Straight);
 
     // The work one frame may cost. A drawing that needs more is left in the frame chosen without scoring.
     private const int MaxAnchors = 500_000;
@@ -1670,12 +1700,14 @@ public static class DwgSvgExporter
     private const int MaxJoins = 2_000_000;
     private const int MaxOverlapChecks = 2_000_000;
 
-    // What the frame chosen without scoring shows: where it clips each construction line, and which
-    // ends met in the drawing and how far apart it writes them.
+    // What the frame chosen without scoring shows: where it clips each construction line, which shapes
+    // met and how far apart it writes them, how large each graded error is, and the outline of each path.
     private sealed class ScoreReference((double X1, double Y1, double X2, double Y2)?[] clips)
     {
         public (double X1, double Y1, double X2, double Y2)?[] Clips { get; } = clips;
-        public List<(int ShapeA, int SlotA, int ShapeB, int SlotB, int Grade)> Joins { get; } = [];
+        public List<Join> Joins { get; } = [];
+        public Dictionary<(int Shape, int Measure), double> Errors { get; } = [];
+        public Dictionary<int, List<PathPoint>?> Paths { get; } = [];
     }
 
     private readonly record struct FrameBox(double MinX, double MinY, double Width, double Height, double Margin);
@@ -1706,11 +1738,13 @@ public static class DwgSvgExporter
     // numbers written in this frame: geometry that collapses, stretches, drifts, leaves the rounded
     // viewBox, lands on another shape or comes apart from the shape it joined. `reference` holds the
     // drawing as the frame chosen without scoring shows it. Scoring that frame (no `limits`) fills it in.
-    // Null when any count is above the one in `limits`, or when the drawing is too big to check in full.
+    // Null when any count is above the one in `limits`, or when the drawing cannot be checked in full:
+    // too big, a value that is not a finite number, or a path whose data is not understood.
     private static int[]? ScoreFrame(
         List<SvgShape> shapes, SvgPosition frame, double strokePadding, int[]? limits, ScoreReference reference)
     {
         if (MeasureFrame(shapes, frame, strokePadding) is not { } box) return null;
+        bool unscorable = false;
         var (minX, minY, width, height, margin) = box;
         double left = Rounded(minX - margin), top = Rounded(minY - margin);
         double right = left + Rounded(width + 2 * margin), bottom = top + Rounded(height + 2 * margin);
@@ -1718,22 +1752,42 @@ public static class DwgSvgExporter
         var scores = new int[shapes.Count * Kinds];
         var clips = ClipConstructionLines(shapes, frame, box);
         for (int i = 0; i < shapes.Count; i++) Defects(shapes[i], i);
-        if (Exceeds()) return null;
+        if (unscorable || Exceeds()) return null;
 
         var anchors = new List<Anchor>();
+        var segments = new List<Segment>();
+        var circles = new (double X, double Y, double Radius)?[shapes.Count];
         var firstAnchor = new int[shapes.Count + 1];
+        var firstSegment = new int[shapes.Count + 1];
         for (int i = 0; i < shapes.Count; i++)
         {
             firstAnchor[i] = anchors.Count;
-            int slot = 0;
-            foreach (var anchor in Anchors(shapes[i], i)) anchors.Add(anchor with { Slot = slot++ });
+            firstSegment[i] = segments.Count;
+            Describe(shapes[i], i);
             if (anchors.Count > MaxAnchors) return null;
         }
 
         firstAnchor[shapes.Count] = anchors.Count;
+        firstSegment[shapes.Count] = segments.Count;
+        if (unscorable) return null;
         MergedPositions();
-        if (Exceeds() || !SplitPositions() || !OverlappingRuns() || Exceeds()) return null;
+        if (Exceeds() || !SplitPositions() || !OverlappingRuns() || unscorable || Exceeds()) return null;
         return scores;
+
+        // Written coordinates must be finite; a value that rounds to infinity cannot be judged.
+        double Rounded(double value)
+        {
+            double rounded = DwgSvgExporter.Rounded(value);
+            if (!double.IsFinite(rounded)) unscorable = true;
+            return rounded;
+        }
+
+        double RoundedMatrix(double value)
+        {
+            double rounded = DwgSvgExporter.RoundedMatrix(value);
+            if (!double.IsFinite(rounded)) unscorable = true;
+            return rounded;
+        }
 
         bool Exceeds()
         {
@@ -1746,56 +1800,110 @@ public static class DwgSvgExporter
             return false;
         }
 
-        IEnumerable<Anchor> Anchors(SvgShape shape, int index)
+        (double X, double Y) Written(SvgPosition position)
+        {
+            var (x, y) = position.RelativeTo(frame);
+            return (Rounded(x), Rounded(y));
+        }
+
+        void AddAnchor(int index, (double X, double Y) original, double writtenX, double writtenY) =>
+            anchors.Add(new Anchor(index, anchors.Count - firstAnchor[index], original.X, original.Y, writtenX, writtenY));
+
+        void AddSegment(
+            int index, (double X, double Y) from, (double X, double Y) to,
+            (double X, double Y) writtenFrom, (double X, double Y) writtenTo) =>
+            segments.Add(new Segment(index, from, to, writtenFrom, writtenTo));
+
+        // The points and straight runs of a shape that are written on their own.
+        void Describe(SvgShape shape, int index)
         {
             switch (shape)
             {
                 case SvgLine line:
-                    yield return Anchor(index, line.Start.Scaled, line.Start.RelativeTo(frame));
-                    yield return Anchor(index, line.End.Scaled, line.End.RelativeTo(frame));
+                {
+                    var start = Written(line.Start);
+                    var end = Written(line.End);
+                    AddAnchor(index, line.Start.Scaled, start.X, start.Y);
+                    AddAnchor(index, line.End.Scaled, end.X, end.Y);
+                    AddSegment(index, line.Start.Scaled, line.End.Scaled, start, end);
                     break;
+                }
                 case SvgConstructionLine when clips[index] is { } clipped && reference.Clips[index] is { } shown:
+                {
                     // The ends sit where the line meets the viewBox, so they are compared at the reference frame.
-                    yield return Anchor(index, (shown.X1, shown.Y1), (clipped.X1, clipped.Y1));
-                    yield return Anchor(index, (shown.X2, shown.Y2), (clipped.X2, clipped.Y2));
+                    (double X, double Y) from = (shown.X1, shown.Y1), to = (shown.X2, shown.Y2);
+                    (double X, double Y) writtenFrom = (Rounded(clipped.X1), Rounded(clipped.Y1));
+                    (double X, double Y) writtenTo = (Rounded(clipped.X2), Rounded(clipped.Y2));
+                    AddAnchor(index, from, writtenFrom.X, writtenFrom.Y);
+                    AddAnchor(index, to, writtenTo.X, writtenTo.Y);
+                    AddSegment(index, from, to, writtenFrom, writtenTo);
                     break;
+                }
                 case SvgCircle circle:
-                    // The center and the radius are read separately, so the edge is where their sum lands.
-                    var (circleX, circleY) = circle.Center.RelativeTo(frame);
-                    double centerX = Rounded(circleX), centerY = Rounded(circleY), radius = Rounded(circle.Radius);
-                    var (originalX, originalY) = circle.Center.Scaled;
-                    yield return new Anchor(index, 0, originalX, originalY, centerX, centerY);
-                    yield return new Anchor(index, 0, originalX + circle.Radius, originalY, centerX + radius, centerY);
-                    yield return new Anchor(index, 0, originalX - circle.Radius, originalY, centerX - radius, centerY);
-                    yield return new Anchor(index, 0, originalX, originalY + circle.Radius, centerX, centerY + radius);
-                    yield return new Anchor(index, 0, originalX, originalY - circle.Radius, centerX, centerY - radius);
+                {
+                    // The center and the radius are read separately; joins on the circumference use both.
+                    var center = Written(circle.Center);
+                    circles[index] = (center.X, center.Y, Rounded(circle.Radius));
+                    AddAnchor(index, circle.Center.Scaled, center.X, center.Y);
                     break;
-                case SvgPoint point:
-                    yield return Anchor(index, point.Position.Scaled, point.Position.RelativeTo(frame));
+                }
+                case SvgPoint marker:
+                {
+                    var written = Written(marker.Position);
+                    AddAnchor(index, marker.Position.Scaled, written.X, written.Y);
                     break;
+                }
                 case SvgText label:
-                    yield return Anchor(index, label.Position.Scaled, label.Position.RelativeTo(frame));
+                {
+                    var written = Written(label.Position);
+                    AddAnchor(index, label.Position.Scaled, written.X, written.Y);
                     break;
+                }
                 case SvgPath path:
-                    // The matrix offset is rounded, then the local outline is added to it.
+                {
+                    // The matrix offset is rounded, then each vertex as written is added to it.
                     var (ox, oy) = path.Position.RelativeTo(frame);
                     double offsetX = RoundedMatrix(ox), offsetY = RoundedMatrix(oy);
                     var (translationX, translationY) = path.Translation;
-                    yield return new Anchor(index, 0, translationX, translationY, offsetX, offsetY);
-                    foreach (var (px, py) in path.BoundsPoints)
-                        yield return new Anchor(index, 0, translationX + px, translationY + py, offsetX + px, offsetY + py);
+                    if (!reference.Paths.TryGetValue(index, out var points)) reference.Paths[index] = points = ReadPathPoints(path.Data);
+                    if (points is null)
+                    {
+                        unscorable = true;
+                        break;
+                    }
+
+                    if (path.ScoreViewportOrigin)
+                    {
+                        // A projected conic is written as arcs; its center and the tips of its outline are what others join.
+                        AddAnchor(index, (translationX, translationY), offsetX, offsetY);
+                        foreach (var (bx, by) in path.BoundsPoints)
+                            AddAnchor(index, (translationX + bx, translationY + by), offsetX + Rounded(bx), offsetY + Rounded(by));
+                    }
+
+                    for (int k = 0; k < points.Count; k++)
+                    {
+                        var vertex = points[k];
+                        double writtenX = offsetX + vertex.WrittenX, writtenY = offsetY + vertex.WrittenY;
+                        if (!double.IsFinite(writtenX) || !double.IsFinite(writtenY)) unscorable = true;
+                        AddAnchor(index, (translationX + vertex.X, translationY + vertex.Y), writtenX, writtenY);
+                        if (!vertex.Straight || k == 0) continue;
+                        var before = points[k - 1];
+                        AddSegment(index, (translationX + before.X, translationY + before.Y), (translationX + vertex.X, translationY + vertex.Y),
+                            (offsetX + before.WrittenX, offsetY + before.WrittenY), (writtenX, writtenY));
+                    }
+
                     break;
+                }
                 case SvgArc arc:
+                {
                     var (ox1, oy1, ox2, oy2) = ArcEndpoints(arc);
                     var (mx1, my1, mx2, my2) = ArcEndpoints(InViewport(arc, frame));
-                    yield return Anchor(index, (ox1, oy1), (mx1, my1));
-                    yield return Anchor(index, (ox2, oy2), (mx2, my2));
+                    AddAnchor(index, (ox1, oy1), Rounded(mx1), Rounded(my1));
+                    AddAnchor(index, (ox2, oy2), Rounded(mx2), Rounded(my2));
                     break;
+                }
             }
         }
-
-        static Anchor Anchor(int index, (double X, double Y) original, (double X, double Y) moved) =>
-            new(index, 0, original.X, original.Y, Rounded(moved.X), Rounded(moved.Y));
 
         // Shapes that were apart in the drawing must not land on one written position. Every end
         // counts, so the result does not depend on which way a line was drawn.
@@ -1825,24 +1933,25 @@ public static class DwgSvgExporter
             }
         }
 
-        // Shapes that met in the drawing must not come apart: an end that sat on another shape's
-        // end, on a vertex, on the tip of an outline or on the edge of a circle stays as close as the
-        // frame chosen without scoring kept it. That frame finds the pairs; the others are held to them.
+        // Shapes that met in the drawing must not come apart: an end that sat on another shape's end,
+        // on the middle of a straight run, on a vertex, on the tip of an outline or on the circumference
+        // of a circle stays as close as the frame chosen without scoring kept it. That frame finds the
+        // joins; the others are held to them.
         bool SplitPositions()
         {
             if (limits is not null)
             {
-                foreach (var (shapeA, slotA, shapeB, slotB, before) in reference.Joins)
+                foreach (var join in reference.Joins)
                 {
-                    if (AnchorAt(shapeA, slotA) is not { } a || AnchorAt(shapeB, slotB) is not { } b) continue;
-                    if (Grade(Math.Max(Math.Abs(a.WrittenX - b.WrittenX), Math.Abs(a.WrittenY - b.WrittenY))) <= before) continue;
-                    scores[shapeA * Kinds + Split]++;
-                    scores[shapeB * Kinds + Split]++;
+                    if (JoinError(join) is not { } error || !Worse(error, join.Error)) continue;
+                    scores[join.ShapeA * Kinds + Split]++;
+                    scores[join.ShapeB * Kinds + Split]++;
                 }
 
                 return true;
             }
 
+            long checks = 0;
             var cells = new Dictionary<(double, double), List<int>>();
             for (int a = 0; a < anchors.Count; a++)
             {
@@ -1851,7 +1960,6 @@ public static class DwgSvgExporter
                 members.Add(a);
             }
 
-            long checks = 0;
             for (int a = 0; a < anchors.Count; a++)
             {
                 var first = anchors[a];
@@ -1872,29 +1980,100 @@ public static class DwgSvgExporter
                             if (Math.Abs(first.OriginalX - second.OriginalX) >= 1
                                 || Math.Abs(first.OriginalY - second.OriginalY) >= 1) continue;
                             if (reference.Joins.Count >= MaxJoins) return false;
-                            reference.Joins.Add((first.Shape, first.Slot, second.Shape, second.Slot,
-                                Grade(Math.Max(Math.Abs(first.WrittenX - second.WrittenX), Math.Abs(first.WrittenY - second.WrittenY)))));
+                            reference.Joins.Add(new Join(JoinKind.Ends, first.Shape, first.Slot, second.Shape, second.Slot,
+                                Math.Max(Math.Abs(first.WrittenX - second.WrittenX), Math.Abs(first.WrittenY - second.WrittenY))));
                         }
                     }
                 }
             }
 
+            // Ends on the middle of a straight run or on a circle: sweep the ends along X over the runs
+            // and circles whose extent they fall in. Every pair looked at is charged.
+            var targets = new List<(double Min, double Max, int Index)>();
+            for (int s = 0; s < segments.Count; s++)
+                targets.Add((Math.Min(segments[s].From.X, segments[s].To.X), Math.Max(segments[s].From.X, segments[s].To.X), s));
+            for (int i = 0; i < shapes.Count; i++)
+            {
+                if (shapes[i] is SvgCircle round) targets.Add((round.Center.Scaled.X - round.Radius, round.Center.Scaled.X + round.Radius, ~i));
+            }
+
+            targets.Sort((p, q) => p.Min.CompareTo(q.Min));
+            var order = Enumerable.Range(0, anchors.Count).OrderBy(a => anchors[a].OriginalX).ToArray();
+            var active = new List<int>();
+            int next = 0;
+            foreach (int a in order)
+            {
+                var end = anchors[a];
+                if (!double.IsFinite(end.OriginalX) || !double.IsFinite(end.OriginalY)) continue;
+                while (next < targets.Count && targets[next].Min - 1 <= end.OriginalX) active.Add(next++);
+                active.RemoveAll(t => targets[t].Max + 1 < end.OriginalX);
+                foreach (int t in active)
+                {
+                    if (++checks > MaxJoinChecks) return false;
+                    int target = targets[t].Index;
+                    if (target >= 0)
+                    {
+                        var run = segments[target];
+                        if (run.Shape == end.Shape) continue;
+                        // An end on an end of the run is already a join of ends.
+                        if (Near(end, run.From) || Near(end, run.To)) continue;
+                        if (DistanceToSegment(end.OriginalX, end.OriginalY, run.From, run.To) >= 1) continue;
+                        if (reference.Joins.Count >= MaxJoins) return false;
+                        reference.Joins.Add(new Join(JoinKind.EndOnRun, end.Shape, end.Slot, run.Shape, target - firstSegment[run.Shape],
+                            DistanceToSegment(end.WrittenX, end.WrittenY, run.WrittenFrom, run.WrittenTo)));
+                    }
+                    else
+                    {
+                        int shape = ~target;
+                        if (shape == end.Shape || shapes[shape] is not SvgCircle drawn || circles[shape] is not { } written) continue;
+                        var (centerX, centerY) = drawn.Center.Scaled;
+                        if (Math.Abs(double.Hypot(end.OriginalX - centerX, end.OriginalY - centerY) - drawn.Radius) >= 1) continue;
+                        if (reference.Joins.Count >= MaxJoins) return false;
+                        reference.Joins.Add(new Join(JoinKind.EndOnCircle, end.Shape, end.Slot, shape, 0,
+                            Math.Abs(double.Hypot(end.WrittenX - written.X, end.WrittenY - written.Y) - written.Radius)));
+                    }
+                }
+            }
+
             return true;
+
+            static bool Near(Anchor end, (double X, double Y) point) =>
+                Math.Abs(end.OriginalX - point.X) < 1 && Math.Abs(end.OriginalY - point.Y) < 1;
+        }
+
+        // How far apart this frame writes the two sides of a join, or null when a side is not written.
+        double? JoinError(Join join)
+        {
+            if (AnchorAt(join.ShapeA, join.SlotA) is not { } end) return null;
+            switch (join.Kind)
+            {
+                case JoinKind.Ends:
+                    return AnchorAt(join.ShapeB, join.SlotB) is { } other
+                        ? Math.Max(Math.Abs(end.WrittenX - other.WrittenX), Math.Abs(end.WrittenY - other.WrittenY)) : null;
+                case JoinKind.EndOnRun:
+                    return firstSegment[join.ShapeB] + join.SlotB < firstSegment[join.ShapeB + 1]
+                        ? DistanceToSegment(end.WrittenX, end.WrittenY,
+                            segments[firstSegment[join.ShapeB] + join.SlotB].WrittenFrom, segments[firstSegment[join.ShapeB] + join.SlotB].WrittenTo)
+                        : null;
+                default:
+                    return circles[join.ShapeB] is { } round
+                        ? Math.Abs(double.Hypot(end.WrittenX - round.X, end.WrittenY - round.Y) - round.Radius) : null;
+            }
         }
 
         Anchor? AnchorAt(int shape, int slot) =>
             firstAnchor[shape] + slot < firstAnchor[shape + 1] ? anchors[firstAnchor[shape] + slot] : null;
 
         // Straight runs that lie on one another in the output but were a pixel or more apart in the
-        // drawing: a shorter line can vanish under a longer one without any end coinciding. Runs are
+        // drawing: a shorter run can vanish under a longer one without any end coinciding. Runs are
         // grouped by direction and by their place across it, then swept along it.
         bool OverlappingRuns()
         {
             var byDirection = new Dictionary<double, List<Run>>();
-            for (int i = 0; i < shapes.Count; i++)
+            for (int i = 0; i < segments.Count; i++)
             {
-                if (WrittenRun(shapes[i], i) is not { } run) continue;
-                var (x1, y1, x2, y2) = run;
+                var (x1, y1) = segments[i].WrittenFrom;
+                var (x2, y2) = segments[i].WrittenTo;
                 double dx = x2 - x1, dy = y2 - y1;
                 if (dx == 0 && dy == 0) continue;
                 if (dx < 0 || (dx == 0 && dy < 0))
@@ -1937,12 +2116,14 @@ public static class DwgSvgExporter
                     foreach (var other in active)
                     {
                         if (++checks > MaxOverlapChecks) return false;
-                        if (other.Shape == run.Shape) continue;
-                        if (counted.Contains(other.Shape) && counted.Contains(run.Shape)) continue;
-                        if (DrawnRun(other.Shape) is not { } a || DrawnRun(run.Shape) is not { } b) continue;
-                        if (SegmentDistance(a, b) < 1) continue;
-                        if (counted.Add(other.Shape)) scores[other.Shape * Kinds + Merged]++;
-                        if (counted.Add(run.Shape)) scores[run.Shape * Kinds + Merged]++;
+                        var first = segments[other.Segment];
+                        var second = segments[run.Segment];
+                        if (first.Shape == second.Shape) continue;
+                        if (counted.Contains(first.Shape) && counted.Contains(second.Shape)) continue;
+                        if (SegmentDistance((first.From.X, first.From.Y, first.To.X, first.To.Y),
+                            (second.From.X, second.From.Y, second.To.X, second.To.Y)) < 1) continue;
+                        if (counted.Add(first.Shape)) scores[first.Shape * Kinds + Merged]++;
+                        if (counted.Add(second.Shape)) scores[second.Shape * Kinds + Merged]++;
                     }
 
                     active.Add(run);
@@ -1952,29 +2133,19 @@ public static class DwgSvgExporter
             }
         }
 
-        (double X1, double Y1, double X2, double Y2)? WrittenRun(SvgShape shape, int index)
-        {
-            switch (shape)
-            {
-                case SvgLine line:
-                    var (x1, y1) = line.Start.RelativeTo(frame);
-                    var (x2, y2) = line.End.RelativeTo(frame);
-                    return (Rounded(x1), Rounded(y1), Rounded(x2), Rounded(y2));
-                case SvgConstructionLine when clips[index] is { } clipped:
-                    return (Rounded(clipped.X1), Rounded(clipped.Y1), Rounded(clipped.X2), Rounded(clipped.Y2));
-                default:
-                    return null;
-            }
-        }
-
-        (double X1, double Y1, double X2, double Y2)? DrawnRun(int index) => shapes[index] switch
-        {
-            SvgLine line => (line.Start.Scaled.X, line.Start.Scaled.Y, line.End.Scaled.X, line.End.Scaled.Y),
-            SvgConstructionLine => reference.Clips[index],
-            _ => null,
-        };
-
         void Add(int index, int kind, int amount) => scores[index * Kinds + kind] += amount;
+
+        // Adds the grade of a measured error. A candidate frame whose error stays in the same grade but
+        // grew by more than a pixel over the frame chosen without scoring counts one more.
+        void Graded(int index, int kind, int measure, double error)
+        {
+            if (!double.IsFinite(error)) unscorable = true;
+            Add(index, kind, Grade(error));
+            var key = (index, kind * 4 + measure);
+            if (limits is null) reference.Errors[key] = error;
+            else if (reference.Errors.TryGetValue(key, out double before) && Grade(error) == Grade(before) && Worse(error, before))
+                Add(index, kind, 1);
+        }
 
         bool Outside(double x, double y) => x < left || x > right || y < top || y > bottom;
 
@@ -2009,7 +2180,8 @@ public static class DwgSvgExporter
                     // each axis's run is off, and count an end outside the viewBox.
                     Add(index, Lost, (ldx != 0 && rx1 == rx2 ? 1 : 0) + (ldy != 0 && ry1 == ry2 ? 1 : 0)
                         + ((ldx != 0 || ldy != 0) && rx1 == rx2 && ry1 == ry2 ? Vanished : 0));
-                    Add(index, Distorted, Grade(Math.Abs(rx2 - rx1 - ldx)) + Grade(Math.Abs(ry2 - ry1 - ldy)));
+                    Graded(index, Distorted, 0, Math.Abs(rx2 - rx1 - ldx));
+                    Graded(index, Distorted, 1, Math.Abs(ry2 - ry1 - ldy));
                     Add(index, Clipped, Outside(rx1, ry1) || Outside(rx2, ry2) ? 1 : 0);
                     break;
                 case SvgConstructionLine:
@@ -2028,7 +2200,7 @@ public static class DwgSvgExporter
                     // renderer shows of it should be as long as the clipped run.
                     double length = double.Hypot(runX, runY), visible = VisibleLength(cx1, cy1, cx2, cy2);
                     Add(index, Lost, length >= 1 && visible < 1 ? Vanished : 0);
-                    Add(index, Distorted, Grade(Math.Abs(visible - length)));
+                    Graded(index, Distorted, 0, Math.Abs(visible - length));
                     break;
                 case SvgCircle circle:
                     var (cx, cy) = circle.Center.RelativeTo(frame);
@@ -2056,7 +2228,7 @@ public static class DwgSvgExporter
                     // The matrix offset is rounded, then added to the local outline.
                     var (ox, oy) = path.Position.RelativeTo(frame);
                     double offsetX = RoundedMatrix(ox), offsetY = RoundedMatrix(oy);
-                    Add(index, Clipped, path.BoundsPoints.Any(b => Outside(offsetX + b.X, offsetY + b.Y)) ? 1 : 0);
+                    Add(index, Clipped, path.BoundsPoints.Any(b => Outside(offsetX + Rounded(b.X), offsetY + Rounded(b.Y))) ? 1 : 0);
                     break;
             }
         }
@@ -2075,20 +2247,65 @@ public static class DwgSvgExporter
             }
 
             // A chord that grew or shrank is a different arc.
-            Add(index, Distorted, Grade(Math.Abs(rx2 - rx1 - (ox2 - ox1))) + Grade(Math.Abs(ry2 - ry1 - (oy2 - oy1))));
+            Graded(index, Distorted, 0, Math.Abs(rx2 - rx1 - (ox2 - ox1)));
+            Graded(index, Distorted, 1, Math.Abs(ry2 - ry1 - (oy2 - oy1)));
             // An SVG renderer rebuilds the center from the rounded chord, so a rotated chord moves the
             // whole arc. Grade how far it moved, by decades of pixels, and whether it left the viewBox.
             double radius = Rounded(arc.Radius);
             var (bx1, by1, bx2, by2, cx, cy, effective) = ReconstructedArc(rx1, ry1, rx2, ry2, radius, arc.Span > Math.PI);
-            Add(index, Moved, Grade(double.Hypot(cx - arc.Center.Scaled.X, cy - arc.Center.Scaled.Y)));
+            Graded(index, Moved, 0, double.Hypot(cx - arc.Center.Scaled.X, cy - arc.Center.Scaled.Y));
             // A chord longer than the diameter makes the renderer enlarge the radius.
-            Add(index, Grown, Grade(effective - radius));
+            Graded(index, Grown, 0, effective - radius);
             Add(index, Clipped, Outside(bx1, by1) || Outside(bx2, by2) ? 1 : 0);
         }
     }
 
     // A pixel of error is fine; the margin keeps rounding noise in a chord of exactly one pixel from counting.
-    private static int Grade(double pixels) => pixels <= 1.000001 ? 0 : 1 + (int)Math.Floor(Math.Log10(pixels));
+    // An error that is not a finite number is as bad as any.
+    private static int Grade(double pixels) =>
+        !double.IsFinite(pixels) ? 1000 : pixels <= 1.000001 ? 0 : 1 + (int)Math.Floor(Math.Log10(pixels));
+
+    // An error is worse when it spans more decades of pixels, or when it spans as many and is more than a pixel larger.
+    private static bool Worse(double now, double before) =>
+        Grade(now) > Grade(before) || (Grade(now) > 0 && now > before + 1);
+
+    // Reads the points a path's data writes: absolute M, L, A and Z only. Null for anything else.
+    private static List<PathPoint>? ReadPathPoints(string data)
+    {
+        var points = new List<PathPoint>();
+        var tokens = data.Split(' ', StringSplitOptions.RemoveEmptyEntries);
+        PathPoint? start = null;
+        for (int i = 0; i < tokens.Length;)
+        {
+            string command = tokens[i];
+            int count = command switch { "M" or "L" => 2, "A" => 7, "Z" => 0, _ => -1 };
+            if (count < 0 || i + 1 + count > tokens.Length) return null;
+            i += 1 + count;
+            if (command == "Z")
+            {
+                if (start is { } first) points.Add(first with { Straight = true });
+                continue;
+            }
+
+            string xText = tokens[i - 2], yText = tokens[i - 1];
+            if (!double.TryParse(xText, NumberStyles.Float, CultureInfo.InvariantCulture, out double x)
+                || !double.TryParse(yText, NumberStyles.Float, CultureInfo.InvariantCulture, out double y)
+                || !float.TryParse(xText, NumberStyles.Float, CultureInfo.InvariantCulture, out float writtenX)
+                || !float.TryParse(yText, NumberStyles.Float, CultureInfo.InvariantCulture, out float writtenY)) return null;
+            var point = new PathPoint(x, y, writtenX, writtenY, command == "L");
+            if (command == "M") start = point;
+            points.Add(point);
+        }
+
+        return points;
+    }
+
+    private static double DistanceToSegment(double px, double py, (double X, double Y) from, (double X, double Y) to)
+    {
+        double dx = to.X - from.X, dy = to.Y - from.Y, length = dx * dx + dy * dy;
+        double t = length == 0 ? 0 : Math.Clamp(((px - from.X) * dx + (py - from.Y) * dy) / length, 0, 1);
+        return double.Hypot(px - (from.X + t * dx), py - (from.Y + t * dy));
+    }
 
     private static double SegmentDistance(
         (double X1, double Y1, double X2, double Y2) a, (double X1, double Y1, double X2, double Y2) b)

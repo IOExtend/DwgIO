@@ -1735,11 +1735,12 @@ public class DwgSvgExporterTests
     [Fact]
     public void Write_ManyDisjointRunsDoNotSlowTheViewportSearch()
     {
+        // Twelve distant edge-on ellipses and an ARC that one of the frames would fix, beside 19,000 short lines.
         var entities = new List<DwgEntity>();
         for (int i = 0; i < 12; i++)
-            entities.Add(Entity((ulong)(i + 1), DwgEntityKind.Ellipse, "ELLIPSE", [1e9 + 128 * i, 0, 0, 1000, 0, 0, 0.5, 0, Math.Tau, 0, 0, 1]));
-        entities.Add(Entity(100, DwgEntityKind.Circle, "CIRCLE", [1e9, 0, 0, 1]));
-        for (int i = 0; i < 19_987; i++)
+            entities.Add(Entity((ulong)(i + 1), DwgEntityKind.Ellipse, "ELLIPSE", [20000000.5 + 7000 * i, 0, 0, 0.4, 0, 0, 0.5, 0, Math.Tau, 0, 1, 0]));
+        entities.Add(Entity(50, DwgEntityKind.Arc, "ARC", [9585787.937626993, 0, 0, 2000000, 0.7853985169508388, 0.7853978098440577]));
+        for (int i = 0; i < 19_000; i++)
             entities.Add(Entity((ulong)(1000 + i), DwgEntityKind.Line, "LINE", [1, 3 * i, 0, 1, 3 * i + 1, 0]));
         var document = CreateDocument(entities.ToArray());
         var clock = System.Diagnostics.Stopwatch.StartNew();
@@ -1748,6 +1749,103 @@ public class DwgSvgExporterTests
         Assert.NotEmpty(svg);
         // The frame search used to take several times longer here; a slow runner still stays well under this.
         Assert.True(clock.ElapsedMilliseconds < 10_000, $"took {clock.ElapsedMilliseconds} ms");
+    }
+
+    // A drawing with a full ellipse (semiaxes 1000 and 500) and a unit circle a billion units away.
+    // An ARC whose chord this frame rounds into a rotated one is what lets another frame be tried at all.
+    private static DwgEntity[] FullEllipseAndDistantCircle(params double[] arc) =>
+    [
+        Entity(1, DwgEntityKind.Ellipse, "ELLIPSE", [0, 0, 0, 1000, 0, 0, 0.5, 0, Math.Tau, 0, 0, 1]),
+        Entity(5, DwgEntityKind.Arc, "ARC", arc),
+        Entity(2, DwgEntityKind.Circle, "CIRCLE", [1e9, 0, 0, 1]),
+    ];
+
+    private static (double Offset, string[] Tokens) PathOutline(System.Xml.Linq.XElement path)
+    {
+        double offset = path.Attribute("transform") is { } matrix ? (float)Parse(matrix.Value.Split(' ')[4]) : 0;
+        return (offset, path.Attribute("d")!.Value.Split(' '));
+    }
+
+    [Fact]
+    public void Write_LinesBeyondSingleRangeAreWrittenBesideEllipseAndArc()
+    {
+        // Rounded to single precision these ends are infinite: the drawing cannot be scored and keeps its frame.
+        var entities = FullEllipseAndDistantCircle(0, 0, 0, 100, 0, 1).Concat([
+            Entity(3, DwgEntityKind.Line, "LINE", [0, 0, 0, 1e39, 0, 0]),
+            Entity(4, DwgEntityKind.Line, "LINE", [0, 2, 0, 1e39, 2, 0]),
+        ]);
+        string svg = WriteToString(CreateDocument(entities.ToArray()));
+        Assert.Contains("<svg", svg);
+    }
+
+    [Fact]
+    public void Write_LineStaysJoinedToTheEndOfAPolylineWhoseLocalVertexRoundsAgain()
+    {
+        var polyline = Entity(3, DwgEntityKind.Polyline, "LWPOLYLINE", [0, 0, 0, 50, 0, 1000000020, 30, 0]);
+        var line = Entity(4, DwgEntityKind.Line, "LINE", [1000000020, 30, 0, 1000000020, 10, 0]);
+        var arc = FullEllipseAndDistantCircle(-8621883.07, 0, 0, 100, 5.251336389696037, 5.237194136218525);
+        var svg = System.Xml.Linq.XDocument.Parse(WriteToString(CreateDocument(arc.Concat([polyline, line]).ToArray())));
+        var (offset, tokens) = PathOutline(svg.Descendants(XName("path")).Last());
+        double pathEnd = offset + (float)Parse(tokens[4]);
+        Assert.InRange(Math.Abs(pathEnd - (float)Parse(svg.Descendants(XName("line")).Last().Attribute("x1")!.Value)), 0, 1);
+    }
+
+    [Fact]
+    public void Write_StraightPolylineRunKeepsItsDistanceFromAShorterLineBesideDistantCircle()
+    {
+        var polyline = Entity(3, DwgEntityKind.Polyline, "LWPOLYLINE", [0, 0, 0, 0, 0, 0, 30, 0]);
+        var line = Entity(4, DwgEntityKind.Line, "LINE", [20, 1, 0, 20, 29, 0]);
+        var arc = FullEllipseAndDistantCircle(-740883180.8, 0, 0, 100, 0.7924692901362047, 0.7783270366586919);
+        var svg = System.Xml.Linq.XDocument.Parse(WriteToString(CreateDocument(arc.Concat([polyline, line]).ToArray())));
+        var (offset, tokens) = PathOutline(svg.Descendants(XName("path")).Last());
+        double pathX = offset + (float)Parse(tokens[1]);
+        double lineX = (float)Parse(svg.Descendants(XName("line")).Last().Attribute("x1")!.Value);
+        // They were 20 pixels apart; the shorter line may not land on the run and hide under it.
+        Assert.True(Math.Abs(lineX - pathX) >= 1, $"{lineX} {pathX}");
+    }
+
+    [Fact]
+    public void Write_LineStaysOnTheCircumferenceOfACircleAtAnyAngle()
+    {
+        const double x = 1000000031;
+        var ellipse = Entity(1, DwgEntityKind.Ellipse, "ELLIPSE", [x, 0, 0, 0.4, 0, 0, 0.5, 0, Math.Tau, 0, 1, 0]);
+        var circle = Entity(2, DwgEntityKind.Circle, "CIRCLE", [x, 0, 0, 100]);
+        var near = Entity(3, DwgEntityKind.Line, "LINE", [0, 0, 0, 66, 0, 0]);
+        var joined = Entity(4, DwgEntityKind.Line, "LINE", [x + 80, 60, 0, x + 80, 70, 0]);
+        var arc = Entity(5, DwgEntityKind.Arc, "ARC", [-14574, -2319, 0, 100, 4.743505567147426, 4.729363313669913]);
+        var svg = System.Xml.Linq.XDocument.Parse(WriteToString(CreateDocument(ellipse, circle, near, joined, arc)));
+        var disk = Assert.Single(svg.Descendants(XName("circle")));
+        var line = svg.Descendants(XName("line")).Last();
+        double dx = (float)Parse(line.Attribute("x1")!.Value) - (float)Parse(disk.Attribute("cx")!.Value);
+        double dy = (float)Parse(line.Attribute("y1")!.Value) - (float)Parse(disk.Attribute("cy")!.Value);
+        Assert.InRange(Math.Abs(double.Hypot(dx, dy) - (float)Parse(disk.Attribute("r")!.Value)), 0, 20);
+    }
+
+    [Fact]
+    public void Write_LineKeepsItsLengthBesideDistantCircleWhichever54PixelRunItIs()
+    {
+        var line = Entity(3, DwgEntityKind.Line, "LINE", [-999999985, 0, 0, -999999931, 0, 0]);
+        var arc = FullEllipseAndDistantCircle(-720553351.4, 0, 0, 10, 3.912382201555777, 3.7708427282313495);
+        var svg = System.Xml.Linq.XDocument.Parse(WriteToString(CreateDocument(arc.Concat([line]).ToArray())));
+        var written = svg.Descendants(XName("line")).Last();
+        double span = (float)Parse(written.Attribute("x2")!.Value) - (float)Parse(written.Attribute("x1")!.Value);
+        Assert.InRange(span, 54 - 10, 54 + 10);
+    }
+
+    [Fact]
+    public void Write_LineStaysOnTheMiddleOfAPolylineRun()
+    {
+        const double x = 1000000031;
+        var ellipse = Entity(1, DwgEntityKind.Ellipse, "ELLIPSE", [x, 0, 0, 0.4, 0, 0, 0.5, 0, Math.Tau, 0, 1, 0]);
+        var polyline = Entity(2, DwgEntityKind.Polyline, "LWPOLYLINE", [0, 0, x, 5, 0, x + 40, 5, 0]);
+        var near = Entity(3, DwgEntityKind.Line, "LINE", [0, 0, 0, 66, 0, 0]);
+        var joined = Entity(4, DwgEntityKind.Line, "LINE", [x + 20, 5, 0, x + 20, 15, 0]);
+        var arc = Entity(5, DwgEntityKind.Arc, "ARC", [3781397.6, -422620, 0, 585785.7305204256, 0.7853993705056865, 0.78539695628921]);
+        var svg = System.Xml.Linq.XDocument.Parse(WriteToString(CreateDocument(ellipse, arc, polyline, near, joined)));
+        var (offset, tokens) = PathOutline(svg.Descendants(XName("path")).Last());
+        double from = offset + (float)Parse(tokens[1]), to = offset + (float)Parse(tokens[4]);
+        double lineX = (float)Parse(svg.Descendants(XName("line")).Last().Attribute("x1")!.Value);
+        Assert.InRange(lineX, Math.Min(from, to) - 1, Math.Max(from, to) + 1);
     }
 
     private static void AssertMajorArcInsideViewport(System.Xml.Linq.XDocument svg, string[] tokens, double expectedDy, double tolerance = 0)
