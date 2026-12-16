@@ -340,6 +340,7 @@ public static class DwgSvgExporter
         : SvgShape(ColorIndex, TrueColorRgb)
     {
         public bool PreferLocalOrigin { get; init; }
+        public bool IsFlatPolyline { get; init; }
         public bool EvenOdd { get; init; }
         public SvgGradient? Gradient { get; init; }
         public SvgPosition Position { get; init; }
@@ -911,6 +912,7 @@ public static class DwgSvgExporter
         {
             Position = origin,
             PreferLocalOrigin = origin != default,
+            IsFlatPolyline = true,
         };
         return true;
 
@@ -1338,6 +1340,10 @@ public static class DwgSvgExporter
         {
             if (path.Translation == default) continue;
             var (tx, ty) = path.Translation;
+            // In a wide drawing, moving the viewport to this path can erase unrelated
+            // geometry near zero. Leave its translation on the path matrix instead.
+            if (path.IsFlatPolyline && ((tx != 0 && LosesSvgPixel(width)) || (ty != 0 && LosesSvgPixel(height))))
+                continue;
             bool needsLocalOrigin = path.PreferLocalOrigin
                 && ((LosesSvgPixel(tx) && (float)width != (float)(width + 1))
                     || (LosesSvgPixel(ty) && (float)height != (float)(height + 1)));

@@ -1069,6 +1069,21 @@ public class DwgSvgExporterTests
     }
 
     [Fact]
+    public void Write_DistantFlatPolylineKeepsNearbyLineLength()
+    {
+        var polyline = Entity(1, DwgEntityKind.Polyline, "LWPOLYLINE",
+            [0, 0, 1e18, 0, 0, 1e18 + 128, 0, 0]);
+        var line = Entity(2, DwgEntityKind.Line, "LINE", [1, 2, 0, 5, 2, 0]);
+        var svg = System.Xml.Linq.XDocument.Parse(WriteToString(CreateDocument(polyline, line)));
+
+        var segment = Assert.Single(svg.Descendants(XName("line")));
+        Assert.Equal(4, (double)segment.Attribute("x2")! - (double)segment.Attribute("x1")!);
+        var path = Assert.Single(svg.Descendants(XName("path")));
+        Assert.Equal("M 0 0 L 128 0", (string?)path.Attribute("d"));
+        Assert.StartsWith("matrix(1 0 0 1 1E+18 ", (string?)path.Attribute("transform"), StringComparison.Ordinal);
+    }
+
+    [Fact]
     public void Write_WideFlatPolylineKeepsSmallWorldCoordinates()
     {
         var polyline = Entity(1, DwgEntityKind.Polyline, "LWPOLYLINE",
