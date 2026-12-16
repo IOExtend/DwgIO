@@ -1452,7 +1452,8 @@ public static class DwgSvgExporter
                 {
                     SvgLine line => Coarsens(line.Start) || Coarsens(line.End)
                         || LosesExtent(line.Start.Scaled, line.End.Scaled, line.Start.RelativeTo(frame), line.End.RelativeTo(frame)),
-                    SvgConstructionLine line => Coarsens(line.Anchor),
+                    // Only a ray has a fixed endpoint; an XLINE anchor can slide along the line.
+                    SvgConstructionLine line => line.IsRay && Coarsens(line.Anchor),
                     SvgCircle circle => Coarsens(circle.Center),
                     SvgArc arc => CoarsensArc(arc),
                     SvgPoint point => Coarsens(point.Position),

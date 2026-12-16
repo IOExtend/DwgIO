@@ -1089,6 +1089,22 @@ public class DwgSvgExporterTests
         Assert.Equal(near, Draw(offset));
     }
 
+    [Theory]
+    [InlineData(0)]
+    [InlineData(1e18)]
+    public void Write_XLineStaysOnDistantSolidEdgeRegardlessOfAnchor(double anchorY)
+    {
+        const double x = 1e18;
+        var solid = Entity(1, DwgEntityKind.Solid, "SOLID",
+            [x, x, 0, x + 128, x, 0, x, x + 128, 0, x + 128, x + 128, 0]);
+        var xline = Entity(2, DwgEntityKind.XLine, "XLINE", [x + 128, anchorY, 0, 0, 1, 0]);
+        var svg = System.Xml.Linq.XDocument.Parse(WriteToString(CreateDocument(solid, xline), new DwgSvgOptions { Scale = 1.5 }));
+
+        var line = Assert.Single(svg.Descendants(XName("line")));
+        Assert.Equal(192, (double)line.Attribute("x1")!);
+        Assert.Equal(192, (double)line.Attribute("x2")!);
+    }
+
     [Fact]
     public void Write_DistantFlatPolylineKeepsNearbyLineLength()
     {
