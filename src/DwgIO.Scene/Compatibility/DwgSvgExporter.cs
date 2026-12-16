@@ -1402,21 +1402,53 @@ public static class DwgSvgExporter
             var frame = WithLineOrigin(path.Position);
             if (frame.X == 0 || frame.Y == 0)
                 frame = CircleOrigin(shapes, drawingWidth, drawingHeight, frame);
-            // A one-pixel run can straddle two rounding ties even below the span limit.
-            foreach (var line in shapes.OfType<SvgLine>())
+            // A flat path can keep its own matrix. Do not move the shared viewport
+            // if that would coarsen the float coordinates of any other shape.
+            foreach (var shape in shapes)
             {
-                var start = line.Start.RelativeTo(frame);
-                var end = line.End.RelativeTo(frame);
-                if ((frame.X != 0 && Merges(start.X, end.X, line.Start.Scaled.X, line.End.Scaled.X)) ||
-                    (frame.Y != 0 && Merges(start.Y, end.Y, line.Start.Scaled.Y, line.End.Scaled.Y)))
-                    return WithLineOrigin(default);
+                if (ReferenceEquals(shape, path)) continue;
+                bool losesPrecision = shape switch
+                {
+                    SvgLine line => Coarsens(line.Start) || Coarsens(line.End),
+                    SvgConstructionLine line => Coarsens(line.Anchor),
+                    SvgCircle circle => Coarsens(circle.Center),
+                    SvgArc arc => CoarsensArc(arc),
+                    SvgPoint point => Coarsens(point.Position),
+                    SvgText label => Coarsens(label.Position),
+                    SvgPath other => CoarsensPath(other),
+                    _ => false,
+                };
+                if (losesPrecision) return WithLineOrigin(default);
             }
 
             return frame;
 
-            static bool Merges(double a, double b, double from, double to) =>
-                from != to && ParseSvgFloat(Num(a)) == ParseSvgFloat(Num(b))
-                    && ParseSvgFloat(Num(from)) != ParseSvgFloat(Num(to));
+            bool Coarsens(SvgPosition position) => CoarsensPair(position.Scaled, position.RelativeTo(frame));
+
+            bool CoarsensArc(SvgArc arc)
+            {
+                if (Coarsens(arc.Center)) return true;
+                var a = ArcEndpoints(arc);
+                var b = ArcEndpoints(InViewport(arc, frame));
+                return CoarsensPair((a.X1, a.Y1), (b.X1, b.Y1))
+                    || CoarsensPair((a.X2, a.Y2), (b.X2, b.Y2));
+            }
+
+            bool CoarsensPath(SvgPath other)
+            {
+                var (x, y) = other.Translation;
+                var (px, py) = other.Position.RelativeTo(frame);
+                return other.BoundsPoints.Any(pt => CoarsensPair((x + pt.X, y + pt.Y), (px + pt.X, py + pt.Y)));
+            }
+
+            static bool CoarsensPair((double X, double Y) original, (double X, double Y) moved) =>
+                Spacing(moved.X) > Spacing(original.X) || Spacing(moved.Y) > Spacing(original.Y);
+
+            static float Spacing(double value)
+            {
+                float coordinate = MathF.Abs(ParseSvgFloat(Num(value)));
+                return float.IsFinite(coordinate) ? MathF.BitIncrement(coordinate) - coordinate : float.PositiveInfinity;
+            }
         }
 
         // A flat path may need only one axis. Leave the other available for
