@@ -670,35 +670,28 @@ public static class DwgSvgExporter
                     {
                         var (dx, dy) = localProjection.Project(new(point.X - shared.X, point.Y - shared.Y));
                         if (IsUsable(dx, dy) && !LosesSvgPixel(dx) && !LosesSvgPixel(dy)
-                            && PreservesEdges(shared, fillOnly))
+                            && FitsLocalPrecision(shared, fillOnly))
                             return shared;
                     }
 
-                    return PreservesEdges(point, fillOnly) ? point : null;
+                    return FitsLocalPrecision(point, fillOnly) ? point : null;
                 }
             }
 
             return null;
         }
 
-        bool PreservesEdges(DwgPoint2D candidate, bool fillOnly)
+        bool FitsLocalPrecision(DwgPoint2D candidate, bool fillOnly)
         {
+            // Even a loop with no collapsed edges can fold when non-adjacent
+            // vertices round together. Keep the world frame for wide hatches.
             foreach (var loop in hatch.Loops)
             {
                 if (loop.Points.Count < 2 || (fillOnly && !HatchBoundaries.Fills(hatch, loop))) continue;
-                for (int i = 0; i < loop.Points.Count; i++)
+                foreach (var point in loop.Points)
                 {
-                    var p = loop.Points[i];
-                    var q = loop.Points[(i + 1) % loop.Points.Count];
-                    if (!loop.IsClosed && i == loop.Points.Count - 1) break;
-                    var a = localProjection.Project(new(p.X - candidate.X, p.Y - candidate.Y));
-                    var b = localProjection.Project(new(q.X - candidate.X, q.Y - candidate.Y));
-                    if (!IsUsable(a.X, a.Y, b.X, b.Y)) return false;
-                    if ((float)a.X != (float)b.X && (float)a.Y != (float)b.Y) continue;
-                    var worldA = plane.Project(p);
-                    var worldB = plane.Project(q);
-                    if (((float)a.X == (float)b.X && (float)worldA.X != (float)worldB.X)
-                        || ((float)a.Y == (float)b.Y && (float)worldA.Y != (float)worldB.Y))
+                    var (x, y) = localProjection.Project(new(point.X - candidate.X, point.Y - candidate.Y));
+                    if (!double.IsFinite(x) || !double.IsFinite(y) || LosesSvgPixel(x) || LosesSvgPixel(y))
                         return false;
                 }
             }
@@ -911,7 +904,8 @@ public static class DwgSvgExporter
         DwgPoint2D origin = hasArcs ? ReadVertex(0) : default;
         // Keep the OCS origin if moving it to a distant vertex would lose coordinate precision.
         if (origin != default && !Enumerable.Range(0, count).All(PreservesVertex)) origin = default;
-        var translation = hasArcs ? projection.Project(origin) : default;
+        var position = hasArcs ? projection.Position(origin) : default;
+        var translation = position.Scaled;
         if (!IsUsable(translation.X, translation.Y)) return false;
         if (hasArcs) projection = projection with { Offset = default };
 
@@ -965,7 +959,7 @@ public static class DwgSvgExporter
 
         path = new SvgPath(data.ToString(), bounds, Fill: false, entity.EffectiveColorIndex, entity.EffectiveTrueColorRgb)
         {
-            Position = new(translation.X, translation.Y),
+            Position = position,
         };
         return true;
 
@@ -1519,8 +1513,8 @@ public static class DwgSvgExporter
         // from the entity's anchor, to retain the clip span for distant anchors.
         bool swap = Math.Abs(line.Dy) > Math.Abs(line.Dx);
         var (x, y) = line.Anchor.RelativeTo(frame);
-        double xError = RelativeError(line.Anchor.X, line.Anchor.Scale, frame.X, frame.Scale, x);
-        double yError = RelativeError(line.Anchor.Y, line.Anchor.Scale, frame.Y, frame.Scale, y);
+        double xError = RelativeError(line.Anchor.X, line.Anchor.Scale, frame.X, frame.Scale, x, frame.Scaled == default);
+        double yError = RelativeError(line.Anchor.Y, line.Anchor.Scale, frame.Y, frame.Scale, y, frame.Scaled == default);
         double dx = line.Dx, dy = line.Dy;
         if (swap)
         {
@@ -1568,7 +1562,7 @@ public static class DwgSvgExporter
         return swap ? (y0, left, y1, right) : (left, y0, right, y1);
     }
 
-    private static double RelativeError(double from, double scale, double origin, double originScale, double relative)
+    private static double RelativeError(double from, double scale, double origin, double originScale, double relative, bool worldFrame)
     {
         // Keep the low part of the subtraction and multiplication when a faraway
         // anchor is used to find the intercept of a nearby line.
@@ -1579,9 +1573,9 @@ public static class DwgSvgExporter
                 + SubtractionError(from, origin, difference) * scale;
         }
 
-        double left = from * scale, right = origin * originScale;
-        return SubtractionError(left, right, relative)
-            + (Math.FusedMultiplyAdd(from, scale, -left) - Math.FusedMultiplyAdd(origin, originScale, -right));
+        // A post-scale bounds origin is already rounded, as is the anchor used
+        // to frame it. Don't restore one side's residual and move a coincident line.
+        return worldFrame ? Math.FusedMultiplyAdd(from, scale, -(from * scale)) : 0;
 
         static double SubtractionError(double left, double right, double difference)
         {
