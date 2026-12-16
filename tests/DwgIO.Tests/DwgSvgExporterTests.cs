@@ -1622,6 +1622,20 @@ public class DwgSvgExporterTests
     }
 
     [Fact]
+    public void Write_ClippedRayKeepsItsVisibleLengthAfterRounding()
+    {
+        var ellipse = Entity(1, DwgEntityKind.Ellipse, "ELLIPSE", [1000000031, 0, 0, 0.4, 0, 0, 0.5, 0, Math.Tau, 0, 1, 0]);
+        var line = Entity(2, DwgEntityKind.Line, "LINE", [0, 0, 0, 66, 0, 0]);
+        var ray = Entity(3, DwgEntityKind.Ray, "RAY", [1020000028.028, 0, 0, 1, 0, 0]);
+        var svg = System.Xml.Linq.XDocument.Parse(WriteToString(CreateDocument(ellipse, line, ray)));
+        string[] view = svg.Root!.Attribute("viewBox")!.Value.Split(' ');
+        double left = (float)Parse(view[0]), right = left + (float)Parse(view[2]);
+        var clipped = svg.Descendants(XName("line")).Last();
+        double x1 = (float)Parse(clipped.Attribute("x1")!.Value), x2 = (float)Parse(clipped.Attribute("x2")!.Value);
+        Assert.Equal(4, Math.Min(x2, right) - Math.Max(x1, left));
+    }
+
+    [Fact]
     public void Write_LineStaysJoinedToTranslatedEllipseTip()
     {
         var edge = Entity(1, DwgEntityKind.Ellipse, "ELLIPSE", [1000000031, 0, 0, 0.4, 0, 0, 0.5, 0, Math.Tau, 0, 1, 0]);

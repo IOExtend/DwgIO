@@ -1866,12 +1866,14 @@ public static class DwgSvgExporter
                         break;
                     }
 
-                    double runX = clipped.X2 - clipped.X1, runY = clipped.Y2 - clipped.Y1;
+                    var reference = referenceClips[index] ?? clipped;
+                    double runX = reference.X2 - reference.X1, runY = reference.Y2 - reference.Y1;
                     // Rounding can also move the whole segment out of the rounded viewBox.
-                    bool hidden = double.Hypot(runX, runY) >= 1
-                        && VisibleLength(Rounded(clipped.X1), Rounded(clipped.Y1), Rounded(clipped.X2), Rounded(clipped.Y2)) < 1;
+                    double length = double.Hypot(runX, runY);
+                    double visible = VisibleLength(Rounded(clipped.X1), Rounded(clipped.Y1), Rounded(clipped.X2), Rounded(clipped.Y2));
                     SegmentDefects(index, clipped.X1, clipped.Y1, clipped.X2, clipped.Y2, runX, runY, strict: false);
-                    Add(index, Lost, hidden ? Vanished : 0);
+                    Add(index, Lost, length >= 1 && visible < 1 ? Vanished : 0);
+                    Add(index, Distorted, Math.Abs(visible - length) > 1 ? 1 : 0);
                     break;
                 case SvgCircle circle:
                     var (cx, cy) = circle.Center.RelativeTo(frame);
