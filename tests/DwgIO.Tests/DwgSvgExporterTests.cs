@@ -1048,6 +1048,37 @@ public class DwgSvgExporterTests
         Assert.Equal(near, Draw(1e18 + 128));
     }
 
+    [Theory]
+    [InlineData(1e18, 0)]
+    [InlineData(-1e18, 0)]
+    [InlineData(1e18, 1)]
+    [InlineData(-1e18, -1)]
+    public void Write_ScaledDistantFlatPolylineKeepsItsShapeAndJoinsTheLine(double x, double bulge)
+    {
+        string Draw(double origin)
+        {
+            var polyline = Entity(1, DwgEntityKind.Polyline, "LWPOLYLINE",
+                [0, 0, origin, 0, bulge, origin + 128, 0, 0, origin + 128, 128, 0]);
+            var line = Entity(2, DwgEntityKind.Line, "LINE", [origin + 128, 128, 0, origin + 256, 128, 0]);
+            return WriteToString(CreateDocument(polyline, line), new DwgSvgOptions { Scale = 1.5 });
+        }
+
+        string near = Draw(0);
+        Assert.Contains("L 192 -192", near, StringComparison.Ordinal);
+        Assert.Equal(near, Draw(x));
+    }
+
+    [Fact]
+    public void Write_WideFlatPolylineKeepsSmallWorldCoordinates()
+    {
+        var polyline = Entity(1, DwgEntityKind.Polyline, "LWPOLYLINE",
+            [0, 0, 1e8, 0, 0, 1, 2, 0, 5, 10, 0]);
+
+        string svg = WriteToString(CreateDocument(polyline));
+        Assert.Contains("L 1 -2 L 5 -10", svg, StringComparison.Ordinal);
+        Assert.DoesNotContain("transform=", svg, StringComparison.Ordinal);
+    }
+
     [Fact]
     public void Write_ScaledDistantProjectedPolylineMeetsHatchAndLine()
     {
