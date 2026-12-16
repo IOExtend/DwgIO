@@ -1302,18 +1302,25 @@ public class DwgSvgExporterTests
         Assert.NotNull(paths[0].Attribute("transform"));
     }
 
-    [Fact]
-    public void Write_LineBesideEdgeOnEllipseDoesNotRotateMajorArcChord()
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void Write_FallbackBesideEdgeOnEllipseDoesNotRotateMajorArcChord(bool isCircle)
     {
         var ellipse = Entity(1, DwgEntityKind.Ellipse, "ELLIPSE",
             [20000000, 0, 0, 0.4, 0, 0, 0.5, 0, Math.Tau, 0, 1, 0]);
         var arc = Entity(2, DwgEntityKind.Arc, "ARC",
             [7585787.937626993, 0, 0, 2000000, 0.7853985169508388, 0.7853978098440577]);
-        var line = Entity(3, DwgEntityKind.Line, "LINE", [20000000.5, 0, 0, 20000000.5, 1, 0]);
-        var svg = System.Xml.Linq.XDocument.Parse(WriteToString(CreateDocument(ellipse, arc, line)));
+        var other = isCircle
+            ? Entity(3, DwgEntityKind.Circle, "CIRCLE", [20000000.5, 0, 0, 1])
+            : Entity(3, DwgEntityKind.Line, "LINE", [20000000.5, 0, 0, 20000000.5, 1, 0]);
+        var svg = System.Xml.Linq.XDocument.Parse(WriteToString(CreateDocument(ellipse, arc, other)));
         var path = svg.Descendants(XName("path")).Last();
         AssertMajorArcInsideViewport(svg, path.Attribute("d")!.Value.Split(' ')[1..], 1);
-        Assert.Equal(1, Math.Abs((double)Assert.Single(svg.Descendants(XName("line"))).Attribute("y2")!));
+        if (isCircle)
+            Assert.Equal(1, (double)Assert.Single(svg.Descendants(XName("circle"))).Attribute("r")!);
+        else
+            Assert.Equal(1, Math.Abs((double)Assert.Single(svg.Descendants(XName("line"))).Attribute("y2")!));
     }
 
     [Theory]

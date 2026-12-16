@@ -51,34 +51,7 @@ public static class DwgSvgExporter
         (double minX, double minY, double width, double height) = ViewBox(shapes, default);
         double strokePadding = StrokePadding(shapes, options.StrokeWidth);
         double margin = Margin(width, height, strokePadding);
-        var frame = ViewportOrigin(shapes, minX - margin, minY - margin, width, height, margin, strokePadding);
-        if (frame.Scaled == default)
-            frame = CircleOrigin(shapes, width, height);
-        if (frame.Scaled == default)
-        {
-            bool losesStrokePadding = strokePadding > 0
-                && (!HasStrokePadding(minX, width, margin, strokePadding) || !HasStrokePadding(minY, height, margin, strokePadding));
-            bool losesConstructionPadding = shapes.Any(s => s is SvgConstructionLine)
-                && (LosesConstructionPadding(minX, width, margin) || LosesConstructionPadding(minY, height, margin));
-            // A renderer can round both edges of a small point marker to its center.
-            double radius = PointMarkerRadius(width, height);
-            bool losesPointMarker = shapes.OfType<SvgPoint>().Any(p =>
-                CollapsesMarkerAxis(p.Position.Scaled.X, radius) || CollapsesMarkerAxis(p.Position.Scaled.Y, radius));
-            if (losesStrokePadding || losesConstructionPadding || losesPointMarker)
-                frame = new(minX, minY);
-        }
-
-        if (frame.Scaled == default)
-        {
-            bool losesTextPadding = LosesConstructionPadding(minX, width, margin) || LosesConstructionPadding(minY, height, margin);
-            var label = shapes.OfType<SvgText>().FirstOrDefault(text =>
-                losesTextPadding || LosesSvgPixel(text.Position.Scaled.X) || LosesSvgPixel(text.Position.Scaled.Y));
-            if (label is not null)
-            {
-                // Recompute glyph bounds in the same local frame used to write the text.
-                frame = label.Position;
-            }
-        }
+        var frame = ViewportOrigin(shapes, minX, minY, width, height, margin, strokePadding);
 
         if (frame.Scaled != default)
         {
@@ -1432,9 +1405,35 @@ public static class DwgSvgExporter
         return first >= padding && viewSize - last >= padding;
     }
 
-    private static SvgPosition ViewportOrigin(
-        List<SvgShape> shapes, double minX, double minY, double drawingWidth, double drawingHeight, double margin, double strokePadding)
+    private static SvgPosition FallbackOrigin(
+        List<SvgShape> shapes, double minX, double minY, double width, double height, double margin, double strokePadding)
     {
+        var frame = CircleOrigin(shapes, width, height);
+        if (frame.Scaled != default) return frame;
+
+        bool losesStrokePadding = strokePadding > 0
+            && (!HasStrokePadding(minX, width, margin, strokePadding) || !HasStrokePadding(minY, height, margin, strokePadding));
+        bool losesConstructionPadding = shapes.Any(s => s is SvgConstructionLine)
+            && (LosesConstructionPadding(minX, width, margin) || LosesConstructionPadding(minY, height, margin));
+        // A renderer can round both edges of a small point marker to its center.
+        double radius = PointMarkerRadius(width, height);
+        bool losesPointMarker = shapes.OfType<SvgPoint>().Any(p =>
+            CollapsesMarkerAxis(p.Position.Scaled.X, radius) || CollapsesMarkerAxis(p.Position.Scaled.Y, radius));
+        if (losesStrokePadding || losesConstructionPadding || losesPointMarker)
+            frame = new(minX, minY);
+        if (frame.Scaled != default) return frame;
+
+        // Recompute glyph bounds in the same local frame used to write the text.
+        bool losesTextPadding = LosesConstructionPadding(minX, width, margin) || LosesConstructionPadding(minY, height, margin);
+        var label = shapes.OfType<SvgText>().FirstOrDefault(text =>
+            losesTextPadding || LosesSvgPixel(text.Position.Scaled.X) || LosesSvgPixel(text.Position.Scaled.Y));
+        return label?.Position ?? frame;
+    }
+
+    private static SvgPosition ViewportOrigin(
+        List<SvgShape> shapes, double drawingX, double drawingY, double drawingWidth, double drawingHeight, double margin, double strokePadding)
+    {
+        double minX = drawingX - margin, minY = drawingY - margin;
         double width = drawingWidth + 2 * margin, height = drawingHeight + 2 * margin;
         double svgMinX = ParseSvgFloat(Num(minX)), svgMinY = ParseSvgFloat(Num(minY));
         double svgWidth = ParseSvgFloat(Num(width)), svgHeight = ParseSvgFloat(Num(height));
@@ -1469,15 +1468,18 @@ public static class DwgSvgExporter
                 return PathOrigin(path);
         }
 
-        return WithLineOrigin(default);
+        return ResolveFallback(WithLineOrigin(default));
+
+        SvgPosition ResolveFallback(SvgPosition origin) => origin.Scaled != default ? origin
+            : FallbackOrigin(shapes, drawingX, drawingY, drawingWidth, drawingHeight, margin, strokePadding);
 
         SvgPosition PathOrigin(SvgPath path)
         {
-            if (!path.GuardViewportOrigin) return path.Position;
+            if (!path.GuardViewportOrigin) return ResolveFallback(path.Position);
             var frame = WithLineOrigin(path.Position);
             if (frame.X == 0 || frame.Y == 0)
                 frame = CircleOrigin(shapes, drawingWidth, drawingHeight, frame);
-            var fallback = WithLineOrigin(default);
+            var fallback = ResolveFallback(WithLineOrigin(default));
             if (PreservesPrecision(path, frame, fallback)) return frame;
 
             // An offset on one axis can veto a useful shift on the other.
@@ -1530,7 +1532,7 @@ public static class DwgSvgExporter
 
             bool CoarsensArc(SvgArc arc)
             {
-                // A line can shift the fallback by a fraction of a pixel, changing
+                // A fallback can shift by a fraction of a pixel, changing
                 // which side of a rounding boundary each endpoint lands on.
                 if (CoarsensPair(arc.Center.RelativeTo(fallback), arc.Center.RelativeTo(frame))) return true;
                 var a = ArcEndpoints(InViewport(arc, fallback));
