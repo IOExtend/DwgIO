@@ -53,32 +53,9 @@ public static class DwgSvgExporter
         double margin = Margin(width, height, strokePadding);
         var frame = ViewportOrigin(shapes, minX - margin, minY - margin, width, height, margin, strokePadding);
         if (frame.Scaled == default)
-            frame = CircleOrigin(shapes, width, height);
-        if (frame.Scaled == default)
-        {
-            bool losesStrokePadding = strokePadding > 0
-                && (!HasStrokePadding(minX, width, margin, strokePadding) || !HasStrokePadding(minY, height, margin, strokePadding));
-            bool losesConstructionPadding = shapes.Any(s => s is SvgConstructionLine)
-                && (LosesConstructionPadding(minX, width, margin) || LosesConstructionPadding(minY, height, margin));
-            // A renderer can round both edges of a small point marker to its center.
-            double radius = PointMarkerRadius(width, height);
-            bool losesPointMarker = shapes.OfType<SvgPoint>().Any(p =>
-                CollapsesMarkerAxis(p.Position.Scaled.X, radius) || CollapsesMarkerAxis(p.Position.Scaled.Y, radius));
-            if (losesStrokePadding || losesConstructionPadding || losesPointMarker)
-                frame = new(minX, minY);
-        }
-
-        if (frame.Scaled == default)
-        {
-            bool losesTextPadding = LosesConstructionPadding(minX, width, margin) || LosesConstructionPadding(minY, height, margin);
-            var label = shapes.OfType<SvgText>().FirstOrDefault(text =>
-                losesTextPadding || LosesSvgPixel(text.Position.Scaled.X) || LosesSvgPixel(text.Position.Scaled.Y));
-            if (label is not null)
-            {
-                // Recompute glyph bounds in the same local frame used to write the text.
-                frame = label.Position;
-            }
-        }
+            frame = FallbackOrigin(shapes, minX, minY, width, height, margin, strokePadding);
+        if (shapes.Any(s => s is SvgPath { ScoreViewportOrigin: true }))
+            frame = ScoredViewportOrigin(shapes, frame, width, height, margin, strokePadding);
 
         if (frame.Scaled != default)
         {
@@ -341,6 +318,7 @@ public static class DwgSvgExporter
     {
         public bool PreferLocalOrigin { get; init; }
         public bool GuardViewportOrigin { get; init; }
+        public bool ScoreViewportOrigin { get; init; }
         public bool EvenOdd { get; init; }
         public SvgGradient? Gradient { get; init; }
         public SvgPosition Position { get; init; }
@@ -1117,6 +1095,7 @@ public static class DwgSvgExporter
         path = new SvgPath(data.ToString(), bounds, Fill: false, entity.EffectiveColorIndex, entity.EffectiveTrueColorRgb)
         {
             Position = position,
+            ScoreViewportOrigin = true,
         };
         return true;
     }
@@ -1431,6 +1410,31 @@ public static class DwgSvgExporter
         return first >= padding && viewSize - last >= padding;
     }
 
+    private static SvgPosition FallbackOrigin(
+        List<SvgShape> shapes, double minX, double minY, double width, double height, double margin, double strokePadding)
+    {
+        var frame = CircleOrigin(shapes, width, height);
+        if (frame.Scaled != default) return frame;
+
+        bool losesStrokePadding = strokePadding > 0
+            && (!HasStrokePadding(minX, width, margin, strokePadding) || !HasStrokePadding(minY, height, margin, strokePadding));
+        bool losesConstructionPadding = shapes.Any(s => s is SvgConstructionLine)
+            && (LosesConstructionPadding(minX, width, margin) || LosesConstructionPadding(minY, height, margin));
+        // A renderer can round both edges of a small point marker to its center.
+        double radius = PointMarkerRadius(width, height);
+        bool losesPointMarker = shapes.OfType<SvgPoint>().Any(p =>
+            CollapsesMarkerAxis(p.Position.Scaled.X, radius) || CollapsesMarkerAxis(p.Position.Scaled.Y, radius));
+        if (losesStrokePadding || losesConstructionPadding || losesPointMarker)
+            frame = new(minX, minY);
+        if (frame.Scaled != default) return frame;
+
+        // Recompute glyph bounds in the same local frame used to write the text.
+        bool losesTextPadding = LosesConstructionPadding(minX, width, margin) || LosesConstructionPadding(minY, height, margin);
+        var label = shapes.OfType<SvgText>().FirstOrDefault(text =>
+            losesTextPadding || LosesSvgPixel(text.Position.Scaled.X) || LosesSvgPixel(text.Position.Scaled.Y));
+        return label?.Position ?? frame;
+    }
+
     private static SvgPosition ViewportOrigin(
         List<SvgShape> shapes, double minX, double minY, double drawingWidth, double drawingHeight, double margin, double strokePadding)
     {
@@ -1549,23 +1553,197 @@ public static class DwgSvgExporter
             }
         }
 
-        // A flat path may need only one axis. Leave the other available for
-        // line endpoints that would round together before viewport translation.
-        SvgPosition WithLineOrigin(SvgPosition frame)
-        {
-            if (frame.X != 0 && frame.Y != 0) return frame;
-            foreach (var line in shapes.OfType<SvgLine>())
-            {
-                var start = line.Start.Scaled;
-                var end = line.End.Scaled;
-                if ((frame.X == 0 && LosesLineAxis(start.X, end.X, width)) ||
-                    (frame.Y == 0 && LosesLineAxis(start.Y, end.Y, height)))
-                    return new(frame.X == 0 ? line.Start.X : frame.X,
-                        frame.Y == 0 ? line.Start.Y : frame.Y, line.Start.Scale);
-            }
+        SvgPosition WithLineOrigin(SvgPosition frame) => LineOrigin(shapes, frame, width, height);
+    }
 
-            return frame;
+    // A flat path may need only one axis. Leave the other available for
+    // line endpoints that would round together before viewport translation.
+    private static SvgPosition LineOrigin(List<SvgShape> shapes, SvgPosition frame, double width, double height)
+    {
+        if (frame.X != 0 && frame.Y != 0) return frame;
+        foreach (var line in shapes.OfType<SvgLine>())
+        {
+            var start = line.Start.Scaled;
+            var end = line.End.Scaled;
+            if ((frame.X == 0 && LosesLineAxis(start.X, end.X, width)) ||
+                (frame.Y == 0 && LosesLineAxis(start.Y, end.Y, height)))
+                return new(frame.X == 0 ? line.Start.X : frame.X,
+                    frame.Y == 0 ? line.Start.Y : frame.Y, line.Start.Scale);
         }
+
+        return frame;
+    }
+
+    // Comparing candidate frames costs a pass over every shape each, so very large drawings keep the baseline.
+    private const int ScoredShapeLimit = 20_000;
+
+    // A distant projected conic can pull the shared viewport away from unrelated shapes and round them
+    // badly. Instead of guarding each shape type separately, judge every candidate frame with one
+    // measure, the single-precision output a renderer reads back, and keep the frame chosen above
+    // unless another one is strictly better and makes no shape worse.
+    private static SvgPosition ScoredViewportOrigin(
+        List<SvgShape> shapes, SvgPosition baseline, double drawingWidth, double drawingHeight,
+        double margin, double strokePadding)
+    {
+        var baselineScore = ScoreFrame(shapes, baseline, strokePadding, null);
+        if (baselineScore is null || baselineScore.Sum() == 0 || shapes.Count > ScoredShapeLimit) return baseline;
+
+        var best = baseline;
+        int bestTotal = baselineScore.Sum();
+        foreach (var candidate in CandidateOrigins(shapes, baseline, drawingWidth, drawingHeight, margin))
+        {
+            if (ScoreFrame(shapes, candidate, strokePadding, baselineScore) is not { } score) continue;
+            int total = score.Sum();
+            if (total >= bestTotal) continue;
+            best = candidate;
+            bestTotal = total;
+        }
+
+        return best;
+    }
+
+    private static IEnumerable<SvgPosition> CandidateOrigins(
+        List<SvgShape> shapes, SvgPosition baseline, double drawingWidth, double drawingHeight, double margin)
+    {
+        double width = drawingWidth + 2 * margin, height = drawingHeight + 2 * margin;
+        var seen = new HashSet<SvgPosition> { Normalize(baseline) };
+        var origins = new List<SvgPosition> { baseline, default };
+        foreach (var path in shapes.OfType<SvgPath>().Where(p => p.ScoreViewportOrigin).Take(8))
+            origins.Add(path.Position);
+
+        foreach (var origin in origins)
+        {
+            foreach (var axes in new[] { origin, origin with { Y = 0 }, origin with { X = 0 } })
+            {
+                // A line or circle can claim an axis the origin leaves free.
+                var filled = CircleOrigin(shapes, drawingWidth, drawingHeight, LineOrigin(shapes, axes, width, height));
+                foreach (var candidate in new[] { Normalize(axes), Normalize(filled) })
+                {
+                    if (seen.Add(candidate)) yield return candidate;
+                }
+            }
+        }
+
+        static SvgPosition Normalize(SvgPosition position) => position.Scaled == default ? default : position;
+    }
+
+    // Counts, for each shape, what a renderer would get wrong from the single-precision numbers
+    // written in this frame: geometry that collapses or leaves the rounded viewBox. Null when a
+    // shape does worse than in `limits`.
+    private static int[]? ScoreFrame(List<SvgShape> shapes, SvgPosition frame, double strokePadding, int[]? limits)
+    {
+        var (minX, minY, width, height) = ViewBox(shapes, frame);
+        double margin = Margin(width, height, strokePadding);
+        if (!IsUsable(minX - margin, minY - margin, width + 2 * margin, height + 2 * margin)) return null;
+        double left = Rounded(minX - margin), top = Rounded(minY - margin);
+        double right = left + Rounded(width + 2 * margin), bottom = top + Rounded(height + 2 * margin);
+        double markerRadius = PointMarkerRadius(width, height);
+        var scores = new int[shapes.Count];
+        for (int i = 0; i < scores.Length; i++)
+        {
+            scores[i] = Defects(shapes[i]);
+            if (limits is not null && scores[i] > limits[i]) return null;
+        }
+
+        return scores;
+
+        bool Outside(double x, double y) => x < left || x > right || y < top || y > bottom;
+
+        int Defects(SvgShape shape)
+        {
+            switch (shape)
+            {
+                case SvgLine line:
+                    var (lx1, ly1) = line.Start.RelativeTo(frame);
+                    var (lx2, ly2) = line.End.RelativeTo(frame);
+                    double rx1 = Rounded(lx1), ry1 = Rounded(ly1), rx2 = Rounded(lx2), ry2 = Rounded(ly2);
+                    // Count each axis that loses its extent, the whole line when both do, and
+                    // each axis whose run grows or shrinks by more than a pixel.
+                    return (lx1 != lx2 && rx1 == rx2 ? 1 : 0) + (ly1 != ly2 && ry1 == ry2 ? 1 : 0)
+                        + ((lx1 != lx2 || ly1 != ly2) && rx1 == rx2 && ry1 == ry2 ? 1 : 0)
+                        + (Math.Abs(rx2 - rx1 - (lx2 - lx1)) > 1 ? 1 : 0) + (Math.Abs(ry2 - ry1 - (ly2 - ly1)) > 1 ? 1 : 0)
+                        + (Outside(rx1, ry1) || Outside(rx2, ry2) ? 1 : 0);
+                case SvgConstructionLine construction:
+                    return ClipConstructionLine(construction, frame, minX - margin, minY - margin,
+                        minX + width + margin, minY + height + margin) is null ? 1 : 0;
+                case SvgCircle circle:
+                    var (cx, cy) = circle.Center.RelativeTo(frame);
+                    double centerX = Rounded(cx), centerY = Rounded(cy), radius = Rounded(circle.Radius);
+                    // Renderers read the center and the radius separately.
+                    return (circle.Radius > 0 && ((float)(centerX - radius) == (float)(centerX + radius)
+                            || (float)(centerY - radius) == (float)(centerY + radius)) ? 1 : 0)
+                        + (Outside(centerX - radius, centerY - radius) || Outside(centerX + radius, centerY + radius) ? 1 : 0);
+                case SvgArc arc:
+                    return ArcDefects(arc);
+                case SvgPoint point:
+                    var (px, py) = point.Position.RelativeTo(frame);
+                    return (CollapsesMarkerAxis(px, markerRadius) || CollapsesMarkerAxis(py, markerRadius) ? 1 : 0)
+                        + (Outside(Rounded(px), Rounded(py)) ? 1 : 0);
+                case SvgText label:
+                    var (tx, ty) = label.Position.RelativeTo(frame);
+                    double textX = Rounded(tx), textY = Rounded(ty);
+                    return (Outside(textX, textY) ? 1 : 0)
+                        + (FloatSpacing(textX) > 1 || FloatSpacing(textY) > 1 ? 1 : 0);
+                case SvgPath path:
+                    // The matrix offset is rounded, then added to the local outline.
+                    var (ox, oy) = path.Position.RelativeTo(frame);
+                    double offsetX = Rounded(ox), offsetY = Rounded(oy);
+                    return path.BoundsPoints.Any(b => Outside(offsetX + b.X, offsetY + b.Y)) ? 1 : 0;
+                default:
+                    return 0;
+            }
+        }
+
+        int ArcDefects(SvgArc worldArc)
+        {
+            var arc = InViewport(worldArc, frame);
+            var (x1, y1, x2, y2) = ArcEndpoints(arc);
+            double rx1 = Rounded(x1), ry1 = Rounded(y1), rx2 = Rounded(x2), ry2 = Rounded(y2);
+            // The arc vanishes when its endpoints land on one float.
+            if ((x1 != x2 || y1 != y2) && rx1 == rx2 && ry1 == ry2) return 1;
+            if (rx1 == rx2 && ry1 == ry2) return 0;
+            // An SVG renderer rebuilds the center from the rounded chord, so a rotated chord
+            // moves the whole arc.
+            var (bx1, by1, bx2, by2) = ReconstructedArcBounds(rx1, ry1, rx2, ry2, Rounded(arc.Radius), arc.Span > Math.PI);
+            return Outside(bx1, by1) || Outside(bx2, by2) ? 1 : 0;
+        }
+    }
+
+    // Bounding box of the arc a renderer draws from the endpoints and radius written for a
+    // counterclockwise ARC (sweep flag 0). Returns the minimum and maximum corners.
+    private static (double MinX, double MinY, double MaxX, double MaxY) ReconstructedArcBounds(
+        double x1, double y1, double x2, double y2, double radius, bool large)
+    {
+        double dx = x2 - x1, dy = y2 - y1;
+        double chord = double.Hypot(dx, dy);
+        // A radius that is too small for the chord is scaled up until it fits.
+        double r = Math.Max(radius, chord / 2);
+        double offset = Math.Sqrt(Math.Max(0, r * r - chord * chord / 4)) / chord;
+        double sign = large ? 1 : -1;
+        double cx = (x1 + x2) / 2 - sign * dy * offset, cy = (y1 + y2) / 2 + sign * dx * offset;
+        double minX = Math.Min(x1, x2), maxX = Math.Max(x1, x2), minY = Math.Min(y1, y2), maxY = Math.Max(y1, y2);
+        double sweep = ArcAngles.PositiveAngle(Math.Atan2(y1 - cy, x1 - cx) - Math.Atan2(y2 - cy, x2 - cx));
+        double from = Math.Atan2(y1 - cy, x1 - cx);
+        for (int k = 0; k < 4; k++)
+        {
+            double angle = k * Math.PI / 2;
+            if (ArcAngles.PositiveAngle(from - angle) > sweep) continue;
+            double x = cx + r * Math.Cos(angle), y = cy + r * Math.Sin(angle);
+            minX = Math.Min(minX, x);
+            maxX = Math.Max(maxX, x);
+            minY = Math.Min(minY, y);
+            maxY = Math.Max(maxY, y);
+        }
+
+        return (minX, minY, maxX, maxY);
+    }
+
+    private static double Rounded(double value) => ParseSvgFloat(Num(value));
+
+    private static double FloatSpacing(double rounded)
+    {
+        float coordinate = MathF.Abs((float)rounded);
+        return float.IsFinite(coordinate) ? MathF.BitIncrement(coordinate) - coordinate : double.PositiveInfinity;
     }
 
     private static double SvgDelta(double from, double to) =>
