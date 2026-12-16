@@ -52,10 +52,9 @@ public static class DwgSvgExporter
         double strokePadding = StrokePadding(shapes, options.StrokeWidth);
         double margin = Margin(width, height, strokePadding);
         var frame = ViewportOrigin(shapes, minX - margin, minY - margin, width + 2 * margin, height + 2 * margin);
-        var origin = frame.Scaled;
-        if (origin == default)
-            origin = CircleOrigin(shapes, width, height);
-        if (origin == default)
+        if (frame.Scaled == default)
+            frame = CircleOrigin(shapes, width, height);
+        if (frame.Scaled == default)
         {
             bool losesStrokePadding = strokePadding > 0
                 && (!HasStrokePadding(minX, width, margin, strokePadding) || !HasStrokePadding(minY, height, margin, strokePadding));
@@ -66,24 +65,23 @@ public static class DwgSvgExporter
             bool losesPointMarker = shapes.OfType<SvgPoint>().Any(p =>
                 CollapsesMarkerAxis(p.Position.Scaled.X, radius) || CollapsesMarkerAxis(p.Position.Scaled.Y, radius));
             if (losesStrokePadding || losesConstructionPadding || losesPointMarker)
-                origin = (minX, minY);
+                frame = new(minX, minY);
         }
 
-        if (origin == default)
+        if (frame.Scaled == default)
         {
             bool losesTextPadding = LosesConstructionPadding(minX, width, margin) || LosesConstructionPadding(minY, height, margin);
             var label = shapes.OfType<SvgText>().FirstOrDefault(text =>
-                losesTextPadding || LosesSvgPixel(text.X) || LosesSvgPixel(text.Y));
+                losesTextPadding || LosesSvgPixel(text.Position.Scaled.X) || LosesSvgPixel(text.Position.Scaled.Y));
             if (label is not null)
             {
                 // Recompute glyph bounds in the same local frame used to write the text.
-                origin = (label.X, label.Y);
+                frame = label.Position;
             }
         }
 
-        if (origin != default)
+        if (frame.Scaled != default)
         {
-            if (frame.Scaled == default) frame = new(origin.X, origin.Y);
             (minX, minY, width, height) = ViewBox(shapes, frame);
             margin = Margin(width, height, strokePadding);
         }
@@ -135,15 +133,16 @@ public static class DwgSvgExporter
 
                     break;
                 case SvgCircle circle:
+                    var center = circle.Center.RelativeTo(frame);
                     writer.WriteStartElement("circle");
-                    writer.WriteAttributeString("cx", Num(circle.Cx - origin.X));
-                    writer.WriteAttributeString("cy", Num(circle.Cy - origin.Y));
+                    writer.WriteAttributeString("cx", Num(center.X));
+                    writer.WriteAttributeString("cy", Num(center.Y));
                     writer.WriteAttributeString("r", Num(circle.Radius));
                     writer.WriteAttributeString("stroke", stroke);
                     writer.WriteEndElement();
                     break;
                 case SvgArc worldArc:
-                    var arc = InViewport(worldArc, origin);
+                    var arc = InViewport(worldArc, frame);
                     (double x1, double y1, double x2, double y2) = ArcEndpoints(arc);
                     writer.WriteStartElement("path");
                     writer.WriteAttributeString(
@@ -195,7 +194,7 @@ public static class DwgSvgExporter
                     break;
                 case SvgText label:
                     writer.WriteStartElement("text");
-                    double labelX = label.X - origin.X, labelY = label.Y - origin.Y;
+                    var (labelX, labelY) = label.Position.RelativeTo(frame);
                     string textX = Num(label.Projection is null ? labelX : 0);
                     writer.WriteAttributeString("x", textX);
                     writer.WriteAttributeString("y", Num(label.Projection is null ? labelY : 0));
@@ -324,14 +323,14 @@ public static class DwgSvgExporter
         : SvgShape(ColorIndex, TrueColorRgb);
 
     private sealed record SvgConstructionLine(
-        SvgPosition Anchor, double Dx, double Dy, double ScaleErrorX, double ScaleErrorY,
+        SvgPosition Anchor, double Dx, double Dy,
         bool IsRay, int ColorIndex, uint? TrueColorRgb)
         : SvgShape(ColorIndex, TrueColorRgb);
 
-    private sealed record SvgCircle(double Cx, double Cy, double Radius, int ColorIndex, uint? TrueColorRgb)
+    private sealed record SvgCircle(SvgPosition Center, double Radius, int ColorIndex, uint? TrueColorRgb)
         : SvgShape(ColorIndex, TrueColorRgb);
 
-    private sealed record SvgArc(double Cx, double Cy, double Radius, double Start, double Span, int ColorIndex, uint? TrueColorRgb)
+    private sealed record SvgArc(SvgPosition Center, double Radius, double Start, double Span, int ColorIndex, uint? TrueColorRgb)
         : SvgShape(ColorIndex, TrueColorRgb);
 
     private sealed record SvgPoint(SvgPosition Position, int ColorIndex, uint? TrueColorRgb)
@@ -348,7 +347,7 @@ public static class DwgSvgExporter
     }
 
     private sealed record SvgText(
-        double X, double Y, double Height, double RotationRad, string Text, int Column, int Row, int ColorIndex, uint? TrueColorRgb)
+        SvgPosition Position, double Height, double RotationRad, string Text, int Column, int Row, int ColorIndex, uint? TrueColorRgb)
         : SvgShape(ColorIndex, TrueColorRgb)
     {
         public (double A, double B, double C, double D)? Projection { get; init; }
@@ -440,9 +439,7 @@ public static class DwgSvgExporter
                     double screenX = x * scale, screenY = -y * scale;
                     if (IsUsable(screenX, screenY, dx, dy) && (dx != 0 || dy != 0))
                     {
-                        double scaleErrorX = Math.FusedMultiplyAdd(x, scale, -screenX);
-                        double scaleErrorY = Math.FusedMultiplyAdd(-y, scale, -screenY);
-                        shapes.Add(new SvgConstructionLine(new(x, -y, scale), dx, -dy, scaleErrorX, scaleErrorY,
+                        shapes.Add(new SvgConstructionLine(new(x, -y, scale), dx, -dy,
                             entity.Kind == DwgEntityKind.Ray, entity.EffectiveColorIndex, entity.EffectiveTrueColorRgb));
                     }
 
@@ -458,7 +455,7 @@ public static class DwgSvgExporter
                 case (DwgEntityKind.Circle, [var cx, var cy, _, var r]):
                     if (IsUsable((Math.Abs(cx) + r) * scale, (Math.Abs(cy) + r) * scale) && r > 0)
                     {
-                        shapes.Add(new SvgCircle(cx * scale, -cy * scale, r * scale, entity.EffectiveColorIndex, entity.EffectiveTrueColorRgb));
+                        shapes.Add(new SvgCircle(new(cx, -cy, scale), r * scale, entity.EffectiveColorIndex, entity.EffectiveTrueColorRgb));
                     }
                     else
                     {
@@ -471,8 +468,8 @@ public static class DwgSvgExporter
                     {
                         var (arcStart, span) = ArcAngles.Normalize(start, end);
                         if (span == Math.Tau)
-                            shapes.Add(new SvgCircle(cx * scale, -cy * scale, r * scale, entity.EffectiveColorIndex, entity.EffectiveTrueColorRgb));
-                        else if (TryBuildFlatArc(cx * scale, -cy * scale, r * scale, arcStart, span, entity, out var arc))
+                            shapes.Add(new SvgCircle(new(cx, -cy, scale), r * scale, entity.EffectiveColorIndex, entity.EffectiveTrueColorRgb));
+                        else if (TryBuildFlatArc(new(cx, -cy, scale), r * scale, arcStart, span, entity, out var arc))
                             shapes.Add(arc);
                         else
                             Skip(options.ReportDiagnostic, entity, "scaled arc has no usable radius");
@@ -546,7 +543,7 @@ public static class DwgSvgExporter
                                 (colorIndex, trueColor) = (layerColor, insert.LayerTrueColorRgb);
                             }
                         }
-                        double x = g[0] * scale, y = -g[1] * scale;
+                        double x = g[0], y = -g[1];
                         (double A, double B, double C, double D)? projection = null;
                         if (entity.TextExtrusion is { } textNormal)
                         {
@@ -559,21 +556,20 @@ public static class DwgSvgExporter
 
                             var (ax, ay, az) = OcsAxes.Basis(vector, 0);
                             var anchor = ax * g[0] + ay * g[1] + az * g[2];
-                            x = anchor.X * scale;
-                            y = -anchor.Y * scale;
+                            x = anchor.X;
+                            y = -anchor.Y;
                             var (u, v, _) = OcsAxes.Basis(vector, g[4]);
                             projection = (u.X, -u.Y, -v.X, v.Y);
                         }
 
-                        if (!IsUsable(x, y))
+                        if (!IsUsable(x * scale, y * scale))
                         {
                             Skip(options.ReportDiagnostic, entity, "non-finite text position");
                             break;
                         }
 
                         shapes.Add(new SvgText(
-                            x,
-                            y,
+                            new(x, y, scale),
                             g[3] * scale,
                             g[4],
                             plain,
@@ -673,22 +669,48 @@ public static class DwgSvgExporter
                     if (hatchAnchors.TryGetValue(plane, out var shared))
                     {
                         var (dx, dy) = localProjection.Project(new(point.X - shared.X, point.Y - shared.Y));
-                        if (IsUsable(dx, dy) && !LosesSvgPixel(dx) && !LosesSvgPixel(dy))
+                        if (IsUsable(dx, dy) && !LosesSvgPixel(dx) && !LosesSvgPixel(dy)
+                            && PreservesEdges(shared, fillOnly))
                             return shared;
                     }
 
-                    return point;
+                    return PreservesEdges(point, fillOnly) ? point : null;
                 }
             }
 
             return null;
         }
 
+        bool PreservesEdges(DwgPoint2D candidate, bool fillOnly)
+        {
+            foreach (var loop in hatch.Loops)
+            {
+                if (loop.Points.Count < 2 || (fillOnly && !HatchBoundaries.Fills(hatch, loop))) continue;
+                for (int i = 0; i < loop.Points.Count; i++)
+                {
+                    var p = loop.Points[i];
+                    var q = loop.Points[(i + 1) % loop.Points.Count];
+                    if (!loop.IsClosed && i == loop.Points.Count - 1) break;
+                    var a = localProjection.Project(new(p.X - candidate.X, p.Y - candidate.Y));
+                    var b = localProjection.Project(new(q.X - candidate.X, q.Y - candidate.Y));
+                    if (!IsUsable(a.X, a.Y, b.X, b.Y)) return false;
+                    if ((float)a.X != (float)b.X && (float)a.Y != (float)b.Y) continue;
+                    var worldA = plane.Project(p);
+                    var worldB = plane.Project(q);
+                    if (((float)a.X == (float)b.X && (float)worldA.X != (float)worldB.X)
+                        || ((float)a.Y == (float)b.Y && (float)worldA.Y != (float)worldB.Y))
+                        return false;
+                }
+            }
+
+            return true;
+        }
+
         var anchor = FindAnchor(hasFill);
         var gradient = hatch.IsGradient ? TryBuildLinearGradient(hatch, anchor is null ? plane : localProjection, anchor) : null;
         bool fill = gradient is not null || (hatch.IsSolidFill && !hatch.IsGradient && hasFill);
         // Unsupported gradients draw outlines, including loops excluded from the fill.
-        if (!fill && hasFill) anchor ??= FindAnchor(false);
+        if (!fill && hasFill) anchor = FindAnchor(false);
         if (anchor is not null) projection = localProjection;
         SvgPosition translation = anchor is { } start ? plane.Position(start) : default;
         foreach (var loop in hatch.Loops)
@@ -959,12 +981,12 @@ public static class DwgSvgExporter
         }
     }
 
-    private static bool TryBuildFlatArc(double cx, double cy, double radius, double start, double span,
+    private static bool TryBuildFlatArc(SvgPosition center, double radius, double start, double span,
         DwgEntity entity, out SvgShape shape)
     {
         shape = null!;
         if (radius <= 0) return false;
-        var arc = new SvgArc(cx, cy, radius, start, span, entity.EffectiveColorIndex, entity.EffectiveTrueColorRgb);
+        var arc = new SvgArc(center, radius, start, span, entity.EffectiveColorIndex, entity.EffectiveTrueColorRgb);
         var (x1, y1, x2, y2) = ArcEndpoints(arc);
         // Compare the serialized numbers at the precision a renderer may use. This treats
         // signed zeros as equal and catches short chords lost to single-precision rounding.
@@ -977,7 +999,7 @@ public static class DwgSvgExporter
             return true;
         }
 
-        if (!TryBuildProjectedConic((cx, cy), (radius, 0), (0, -radius), start, span, entity, out var path))
+        if (!TryBuildProjectedConic(center, (radius, 0), (0, -radius), start, span, entity, out var path))
             return false;
         shape = path;
         return true;
@@ -992,14 +1014,14 @@ public static class DwgSvgExporter
         if (OcsProjection.Create(normal, g[2], scale) is not { } projection)
             return false;
 
-        var center = projection.Project(new DwgPoint2D(g[0], g[1]));
+        var center = projection.Position(new DwgPoint2D(g[0], g[1]));
         double radius = g[3] * scale;
         if (g.Length == 4 && normal is { X: 0, Y: 0 })
         {
-            if (!IsUsable(Math.Abs(center.X) + radius, Math.Abs(center.Y) + radius))
+            if (!IsUsable(Math.Abs(center.Scaled.X) + radius, Math.Abs(center.Scaled.Y) + radius))
                 return false;
 
-            shape = new SvgCircle(center.X, center.Y, radius, entity.EffectiveColorIndex, entity.EffectiveTrueColorRgb);
+            shape = new SvgCircle(center, radius, entity.EffectiveColorIndex, entity.EffectiveTrueColorRgb);
             return true;
         }
 
@@ -1024,16 +1046,17 @@ public static class DwgSvgExporter
         }
 
         var (start, span) = ArcAngles.Normalize(g[7], g[8]);
-        return TryBuildProjectedConic((g[0] * scale, -g[1] * scale),
+        return TryBuildProjectedConic(new(g[0], -g[1], scale),
             (g[3] * scale, -g[4] * scale), (minor.X * scale, -minor.Y * scale),
             start, span, entity, out path);
     }
 
     private static bool TryBuildProjectedConic(
-        (double X, double Y) center, (double X, double Y) cosineAxis, (double X, double Y) sineAxis,
+        SvgPosition position, (double X, double Y) cosineAxis, (double X, double Y) sineAxis,
         double start, double span, DwgEntity entity, out SvgPath path)
     {
         path = null!;
+        var center = position.Scaled;
         if (!IsUsable(center.X, center.Y)) return false;
         var data = new System.Text.StringBuilder();
         var bounds = new List<(double X, double Y)>(6);
@@ -1043,7 +1066,7 @@ public static class DwgSvgExporter
         if (bounds.Any(p => !IsUsable(p.X + center.X, p.Y + center.Y))) return false;
         path = new SvgPath(data.ToString(), bounds, Fill: false, entity.EffectiveColorIndex, entity.EffectiveTrueColorRgb)
         {
-            Position = new(center.X, center.Y),
+            Position = position,
         };
         return true;
     }
@@ -1239,14 +1262,17 @@ public static class DwgSvgExporter
 
     private static (double X1, double Y1, double X2, double Y2) ArcEndpoints(SvgArc arc) =>
         (
-            arc.Cx + arc.Radius * Math.Cos(arc.Start),
-            arc.Cy - arc.Radius * Math.Sin(arc.Start),
-            arc.Cx + arc.Radius * Math.Cos(arc.Start + arc.Span),
-            arc.Cy - arc.Radius * Math.Sin(arc.Start + arc.Span)
+            arc.Center.Scaled.X + arc.Radius * Math.Cos(arc.Start),
+            arc.Center.Scaled.Y - arc.Radius * Math.Sin(arc.Start),
+            arc.Center.Scaled.X + arc.Radius * Math.Cos(arc.Start + arc.Span),
+            arc.Center.Scaled.Y - arc.Radius * Math.Sin(arc.Start + arc.Span)
         );
 
-    private static SvgArc InViewport(SvgArc arc, (double X, double Y) origin) =>
-        origin == default ? arc : arc with { Cx = arc.Cx - origin.X, Cy = arc.Cy - origin.Y };
+    private static SvgArc InViewport(SvgArc arc, SvgPosition frame)
+    {
+        var (x, y) = arc.Center.RelativeTo(frame);
+        return arc with { Center = new(x, y) };
+    }
 
     private static double PointMarkerRadius(double width, double height)
         => Math.Max(0.015 * Math.Max(width, height), 3.0);
@@ -1354,14 +1380,14 @@ public static class DwgSvgExporter
         return hasLocalExtent;
     }
 
-    private static (double X, double Y) CircleOrigin(List<SvgShape> shapes, double width, double height)
+    private static SvgPosition CircleOrigin(List<SvgShape> shapes, double width, double height)
     {
         foreach (var circle in shapes.OfType<SvgCircle>())
         {
             // The radius is stored independently, but a renderer can round both
             // painted edges to the center before applying the viewport offset.
-            if (LosesRadius(circle.Cx, circle.Radius, width) || LosesRadius(circle.Cy, circle.Radius, height))
-                return (circle.Cx, circle.Cy);
+            if (LosesRadius(circle.Center.Scaled.X, circle.Radius, width) || LosesRadius(circle.Center.Scaled.Y, circle.Radius, height))
+                return circle.Center;
         }
 
         return default;
@@ -1379,7 +1405,6 @@ public static class DwgSvgExporter
     private static (double MinX, double MinY, double Width, double Height) ViewBox(
         List<SvgShape> shapes, SvgPosition frame)
     {
-        var origin = frame.Scaled;
         double minX = double.PositiveInfinity, minY = double.PositiveInfinity;
         double maxX = double.NegativeInfinity, maxY = double.NegativeInfinity;
         foreach (var shape in shapes)
@@ -1393,12 +1418,12 @@ public static class DwgSvgExporter
                     Expand(end.X, end.Y);
                     break;
                 case SvgCircle circle:
-                    double cx = circle.Cx - origin.X, cy = circle.Cy - origin.Y;
+                    var (cx, cy) = circle.Center.RelativeTo(frame);
                     Expand(cx - circle.Radius, cy - circle.Radius);
                     Expand(cx + circle.Radius, cy + circle.Radius);
                     break;
                 case SvgArc worldArc:
-                    var arc = InViewport(worldArc, origin);
+                    var arc = InViewport(worldArc, frame);
                     (double x1, double y1, double x2, double y2) = ArcEndpoints(arc);
                     Expand(x1, y1);
                     Expand(x2, y2);
@@ -1407,7 +1432,7 @@ public static class DwgSvgExporter
                         double angle = k * Math.PI / 2.0;
                         if (ArcAngles.PositiveAngle(angle - arc.Start) <= arc.Span)
                         {
-                            Expand(arc.Cx + arc.Radius * Math.Cos(angle), -Math.Sin(angle) * arc.Radius + arc.Cy);
+                            Expand(arc.Center.Scaled.X + arc.Radius * Math.Cos(angle), -Math.Sin(angle) * arc.Radius + arc.Center.Scaled.Y);
                         }
                     }
 
@@ -1425,7 +1450,7 @@ public static class DwgSvgExporter
                     Expand(marker.X, marker.Y);
                     break;
                 case SvgText label:
-                    double labelX = label.X - origin.X, labelY = label.Y - origin.Y;
+                    var (labelX, labelY) = label.Position.RelativeTo(frame);
                     var textBounds = TextPlacement.EstimateBounds(
                         labelX, labelY, label.Height, label.Projection is null ? label.RotationRad : 0, label.Text, label.Column, label.Row);
                     if (label.Projection is { } m)
@@ -1494,11 +1519,14 @@ public static class DwgSvgExporter
         // from the entity's anchor, to retain the clip span for distant anchors.
         bool swap = Math.Abs(line.Dy) > Math.Abs(line.Dx);
         var (x, y) = line.Anchor.RelativeTo(frame);
+        double xError = RelativeError(line.Anchor.X, line.Anchor.Scale, frame.X, frame.Scale, x);
+        double yError = RelativeError(line.Anchor.Y, line.Anchor.Scale, frame.Y, frame.Scale, y);
         double dx = line.Dx, dy = line.Dy;
         if (swap)
         {
             (x, y) = (y, x);
             (dx, dy) = (dy, dx);
+            (xError, yError) = (yError, xError);
             (left, top) = (top, left);
             (right, bottom) = (bottom, right);
         }
@@ -1517,13 +1545,7 @@ public static class DwgSvgExporter
         double product = x * dy;
         double error = Math.FusedMultiplyAdd(x, dy, -product);
         double numerator = Math.FusedMultiplyAdd(y, dx, -product) - error;
-        if (frame.Scaled == default)
-        {
-            // The world-space zoom correction does not apply to local coordinates.
-            double xError = swap ? line.ScaleErrorY : line.ScaleErrorX;
-            double yError = swap ? line.ScaleErrorX : line.ScaleErrorY;
-            numerator += Math.FusedMultiplyAdd(yError, dx, -xError * dy);
-        }
+        numerator += Math.FusedMultiplyAdd(yError, dx, -xError * dy);
 
         double intercept = numerator / dx;
         if (!double.IsFinite(intercept)) return null;
@@ -1544,6 +1566,28 @@ public static class DwgSvgExporter
         double y1 = Math.Clamp(Math.FusedMultiplyAdd(slope, right, intercept), top, bottom);
         if (!IsUsable(left, right, y0, y1)) return null;
         return swap ? (y0, left, y1, right) : (left, y0, right, y1);
+    }
+
+    private static double RelativeError(double from, double scale, double origin, double originScale, double relative)
+    {
+        // Keep the low part of the subtraction and multiplication when a faraway
+        // anchor is used to find the intercept of a nearby line.
+        if (scale == originScale)
+        {
+            double difference = from - origin;
+            return Math.FusedMultiplyAdd(difference, scale, -relative)
+                + SubtractionError(from, origin, difference) * scale;
+        }
+
+        double left = from * scale, right = origin * originScale;
+        return SubtractionError(left, right, relative)
+            + (Math.FusedMultiplyAdd(from, scale, -left) - Math.FusedMultiplyAdd(origin, originScale, -right));
+
+        static double SubtractionError(double left, double right, double difference)
+        {
+            double roundedRight = left - difference;
+            return (left - (difference + roundedRight)) + (roundedRight - right);
+        }
     }
 
     private static string ColourOf(int colorIndex, uint? trueColorRgb)
