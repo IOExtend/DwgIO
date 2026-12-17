@@ -916,7 +916,43 @@ public sealed partial class DwgDocument
             }
         }
 
+        LinkOwnedAttributes(entities);
         return entities;
+    }
+
+    internal static void LinkOwnedAttributes(IReadOnlyList<DwgEntity> entities)
+    {
+        var ownersByAttribute = new Dictionary<ulong, ulong>();
+        foreach (var insert in entities)
+        {
+            if (insert.OwnedAttributeHandles is not { } handles)
+            {
+                continue;
+            }
+
+            foreach (ulong handle in handles)
+            {
+                if (handle != 0 && !ownersByAttribute.TryAdd(handle, insert.Handle)
+                    && ownersByAttribute[handle] != insert.Handle)
+                {
+                    ownersByAttribute[handle] = 0; // ambiguous ownership, not adjacency
+                }
+            }
+        }
+
+        if (ownersByAttribute.Count == 0)
+        {
+            return;
+        }
+
+        foreach (var attribute in entities)
+        {
+            if (attribute.Kind == DwgEntityKind.Attrib && attribute.OwnerHandle is null
+                && ownersByAttribute.TryGetValue(attribute.Handle, out ulong owner) && owner != 0)
+            {
+                attribute.AttributeOwnerHandle = owner;
+            }
+        }
     }
 
     private static DwgEntity WithGeometry(DwgEntity source, double[]? geometry) => new()
