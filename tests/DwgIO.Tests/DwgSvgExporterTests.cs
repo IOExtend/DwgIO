@@ -650,6 +650,39 @@ public class DwgSvgExporterTests
     }
 
     [Fact]
+    public void Write_ProjectsMTextPlanesWithoutMovingWorldAnchors()
+    {
+        var drawing = DwgDocument.Open(TestFiles.PublicDrawing("mtext-plane-ac1032.dwg"));
+        var input = drawing.Entities.Where(e => e.Kind == DwgEntityKind.MText)
+            .ToDictionary(e => e.PlainText!);
+        Assert.Equal(new DwgPoint3D(0, 0.6, 0.8), input["TILTED"].MTextExtrusion);
+        Assert.Equal(new DwgPoint3D(0, 0, -1), input["MIRRORED"].MTextExtrusion);
+        Assert.Equal(new DwgPoint3D(0, 1, 0), input["EDGE"].MTextExtrusion);
+
+        var svg = System.Xml.Linq.XDocument.Parse(WriteToString(drawing));
+        var labels = svg.Descendants(XName("text")).ToDictionary(e => e.Value);
+        Assert.Equal(2, labels.Count);
+        Assert.Equal("matrix(1 0 0 0.8 20 -30)", (string?)labels["TILTED"].Attribute("transform"));
+        Assert.Equal("matrix(1 0 0 -1 70 -30)", (string?)labels["MIRRORED"].Attribute("transform"));
+        Assert.Single(svg.Descendants(XName("line")));
+    }
+
+    [Fact]
+    public void Write_UsesTheSpatialMTextBaseline()
+    {
+        var label = new DwgEntity
+        {
+            Handle = 1, TypeCode = 0x2C, TypeName = "MTEXT", Kind = DwgEntityKind.MText,
+            Geometry = [20, 30, 7, 10, Math.PI / 2, 0, 1], Text = "SLOPED",
+            MTextExtrusion = new(0, 0.6, 0.8), MTextXAxis = new(0, 0.8, -0.6),
+        };
+
+        var svg = System.Xml.Linq.XDocument.Parse(WriteToString(CreateDocument(label)));
+        var text = Assert.Single(svg.Descendants(XName("text")));
+        Assert.Equal("matrix(0 -0.8 1 0 20 -30)", (string?)text.Attribute("transform"));
+    }
+
+    [Fact]
     public void Write_KeepsSmallDistantTextVisibleWhenTheMarginSurvivesRounding()
     {
         string WriteText(double x) => WriteToString(CreateDocument(new DwgEntity

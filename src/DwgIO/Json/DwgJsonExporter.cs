@@ -335,6 +335,12 @@ public static partial class DwgJsonExporter
                 WritePoint3D(writer, "textExtrusion", textNormal);
             }
 
+            if (entity.MTextExtrusion is { } mtextNormal
+                && double.IsFinite(mtextNormal.X) && double.IsFinite(mtextNormal.Y) && double.IsFinite(mtextNormal.Z))
+            {
+                WritePoint3D(writer, "mtextExtrusion", mtextNormal);
+            }
+
             if (entity.MTextXAxis is { } mtextXAxis
                 && double.IsFinite(mtextXAxis.X) && double.IsFinite(mtextXAxis.Y) && double.IsFinite(mtextXAxis.Z))
             {

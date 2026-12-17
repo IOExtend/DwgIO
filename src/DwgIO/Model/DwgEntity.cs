@@ -138,6 +138,9 @@ public sealed class DwgEntity
     /// The MTEXT anchor is already in drawing coordinates, not OCS.</summary>
     public DwgPoint3D? MTextXAxis { get; init; }
 
+    /// <summary>Stored MTEXT plane normal. Null indicates (0, 0, 1); the anchor remains in drawing coordinates.</summary>
+    public DwgPoint3D? MTextExtrusion { get; init; }
+
     /// <summary>Whether the common DWG entity visibility flag hides this entity.</summary>
     public bool IsInvisible { get; init; }
 

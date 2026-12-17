@@ -438,3 +438,13 @@ foreach (var (x, label, invisible) in new[] { (2000, "HIDDEN", true), (20, "VISI
 drawing.Entities.Add(new TextEntity("FREE_LABEL") { InsertPoint=new XYZ(1,1,0), Height=1 });
 DwgWriter.Write("insert-owned-attribs-ac1032.dwg",drawing);
 ```
+
+### MTEXT on tilted, inverted and edge-on planes
+
+`mtext-plane-ac1032.dwg` (AC1032; SHA-256
+`b26a10d942e9b62a63666b50a821284c98bc0087e352e7c2be1b00f5f7544a8e`)
+was authored from scratch with ACadSharp 3.8.35 and is distributed under the repository MIT license.
+It contains a line from (0,0,0) to (180,0,0) and three top-left MTEXT labels of height 10,
+all with WCS baseline (1,0,0). The labels are TILTED at (20,30,7) with normal (0,0.6,0.8),
+MIRRORED at (70,30,7) with normal (0,0,-1), and EDGE at (140,30,7) with normal (0,1,0).
+The independent writer's equivalent DXF records the same inputs.

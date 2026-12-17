@@ -8,6 +8,7 @@ API between minor releases.
 
 ### Fixed
 
+- Project tilted and inverted MTEXT planes in model-space SVG without moving their drawing-coordinate anchors.
 - Avoid copying the whole input when opening a DWG whose read buffer already matches its exact byte length.
 - Keep the projected model view in HTML paper-space sheets when only its viewport frame layer is off or frozen. Inactive viewports remain unprojected.
 - Recover missing ATTRIB owners from the stored INSERT/MINSERT attribute handle list (R2004+), so previews apply the insertion’s visibility to its attached labels.
