@@ -40,4 +40,27 @@ public class GlobalLayerVisibilityTests
             Assert.DoesNotContain("FROZEN_EXPLICIT", text, StringComparison.Ordinal);
         }
     }
+
+    [Fact]
+    public void CompatibilityViewerHidesOffAndFrozenLayers()
+    {
+        var drawing = DwgDocument.Open(TestFiles.PublicDrawing("global-layer-visibility-ac1032.dwg"));
+        string htmlPath = Path.Combine(Path.GetTempPath(), "dwgio-test-" + Guid.NewGuid().ToString("N") + ".html");
+        try
+        {
+            var viewer = Scene.DwgViewerExport.SaveViewer(drawing, htmlPath, new DwgSceneOptions { ModelKey = "visibility" });
+            Assert.Equal(4, viewer.Document.Instances.Count);
+            Assert.Equal(["OFF_EXPLICIT", "ON_EXPLICIT", "ON_INHERIT"],
+                viewer.Annotations.Select(a => a.Text).Order(StringComparer.Ordinal).ToArray());
+            string html = File.ReadAllText(htmlPath);
+            Assert.Contains("ON_INHERIT", html, StringComparison.Ordinal);
+            Assert.Contains("OFF_EXPLICIT", html, StringComparison.Ordinal);
+            Assert.DoesNotContain("OFF_INHERIT", html, StringComparison.Ordinal);
+            Assert.DoesNotContain("FROZEN_EXPLICIT", html, StringComparison.Ordinal);
+        }
+        finally
+        {
+            File.Delete(htmlPath);
+        }
+    }
 }
