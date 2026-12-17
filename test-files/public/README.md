@@ -211,6 +211,41 @@ between rows, and scales (2, 3, 4). Insert them at (10, 20, 30) with rotation
 single INSERT at (100, 110, 120) rotated 90°, with unit scale. The reference
 endpoints are obtained from ezdxf's virtual lines for these placements.
 
+### MINSERT attributes on an inclined plane
+
+`minsert-attributes-ac1032.dwg` is an original MIT-licensed drawing generated
+with ACadSharp 3.8.35. SHA-256: `6ce3b7345ae3a80a4354df0019afa734cfcb9917b1c7b65bb51de362fc336421`.
+The 2-by-2 array rotates 90°, with non-uniform block scaling and an inclined
+normal. The expected label anchors come from expanding the equivalent DXF
+with ezdxf 1.4.5, then converting each attribute anchor to WCS.
+To regenerate with the console project above:
+
+```csharp
+using ACadSharp;
+using ACadSharp.Entities;
+using ACadSharp.IO;
+using ACadSharp.Tables;
+using CSMath;
+var drawing = new CadDocument(ACadVersion.AC1032);
+var block = new BlockRecord("Marker");
+block.Entities.Add(new Line(new XYZ(0, 0, 0), new XYZ(1, 0, 0)));
+drawing.BlockRecords.Add(block);
+var array = new Insert(block)
+{
+    InsertPoint = new XYZ(10, 20, 30), Normal = new XYZ(0, 0.6, 0.8),
+    Rotation = Math.PI / 2, XScale = 2, YScale = 3,
+    ColumnCount = 2, RowCount = 2, ColumnSpacing = 7, RowSpacing = 11,
+};
+array.Attributes.Add(new AttributeEntity
+{
+    Tag = "ID", Value = "ARRAY_LABEL", Height = 2, Rotation = Math.PI / 6,
+    InsertPoint = new XYZ(8, 19, 30), Normal = array.Normal,
+});
+drawing.Entities.Add(array);
+DwgWriter.Write("minsert-attributes-ac1032.dwg", drawing);
+DxfWriter.Write("minsert-attributes.dxf", drawing);
+```
+
 ### Spline corner reference
 
 `spline-corner-ac1032.dwg` is an original MIT-licensed drawing created with ACadSharp 3.8.35.
