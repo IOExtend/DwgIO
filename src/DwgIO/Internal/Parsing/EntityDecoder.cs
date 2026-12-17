@@ -114,6 +114,7 @@ internal static class EntityDecoder
         DwgPoint3D? solidExtrusion = null;
         DwgPoint3D? textExtrusion = null;
         DwgPoint3D? mtextXAxis = null;
+        DwgPoint3D? mtextExtrusion = null;
         byte faceInvisibleEdges = 0;
         (DwgEntityKind kind, double[]? geometry, string? text)? body = info.TypeCode switch
         {
@@ -140,7 +141,7 @@ internal static class EntityDecoder
             0x23 => WithNoText(DecodeEllipse(reader)),
             0x24 => WithNoText(DecodeSpline(reader, year)),
             0x28 or 0x29 => WithNoText(DecodeRayOrXLine(reader, info.TypeCode == 0x28 ? DwgEntityKind.Ray : DwgEntityKind.XLine)),
-            0x2C => DecodeMText(reader, GetStrings(), year, out mtextXAxis),
+            0x2C => DecodeMText(reader, GetStrings(), year, out mtextXAxis, out mtextExtrusion),
             0x2D => WithNoText(DecodeLeader(reader)),
             0x4D => WithNoText(DecodeLwPolyline(reader, year, out polylineExtrusion)),
             0x4E => DecodeHatch(reader, GetStrings(), year, out hatchData),
@@ -180,6 +181,7 @@ internal static class EntityDecoder
             SolidExtrusion = solidExtrusion,
             TextExtrusion = textExtrusion,
             MTextXAxis = mtextXAxis,
+            MTextExtrusion = mtextExtrusion,
             FaceInvisibleEdges = faceInvisibleEdges,
             Text = body?.text,
             ColorIndex = colorIndex,
@@ -450,15 +452,17 @@ internal static class EntityDecoder
         return (DwgEntityKind.Text, [x, y, elevation, height, rotation, widthFactor, oblique, horizAlign, vertAlign], text);
     }
 
-    private static (DwgEntityKind, double[], string) DecodeMText(BitReaderMsb reader, RecordStringStream strings, int year, out DwgPoint3D? xAxis)
+    private static (DwgEntityKind, double[], string) DecodeMText(BitReaderMsb reader, RecordStringStream strings, int year,
+        out DwgPoint3D? xAxis, out DwgPoint3D? extrusion)
     {
         double x = reader.ReadPackedDouble();
         double y = reader.ReadPackedDouble();
         double z = reader.ReadPackedDouble();
 
-        _ = reader.ReadPackedDouble();
-        _ = reader.ReadPackedDouble();
-        _ = reader.ReadPackedDouble(); // 3BD extrusion
+        double nx = reader.ReadPackedDouble();
+        double ny = reader.ReadPackedDouble();
+        double nz = reader.ReadPackedDouble();
+        extrusion = (nx, ny, nz) == (0, 0, 1) ? null : new DwgPoint3D(nx, ny, nz);
 
         double xAxisX = reader.ReadPackedDouble();
         double xAxisY = reader.ReadPackedDouble();
@@ -979,7 +983,7 @@ internal static class EntityDecoder
             byte mtextType = reader.ReadRawByte();
             if (mtextType > 1 && reader.RemainingBits > 64)
             {
-                (_, _, string embedded) = DecodeMText(reader, strings, year, out _);
+                (_, _, string embedded) = DecodeMText(reader, strings, year, out _, out _);
                 if (string.IsNullOrEmpty(text))
                 {
                     text = embedded;
