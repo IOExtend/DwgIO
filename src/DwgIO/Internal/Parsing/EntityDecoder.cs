@@ -106,6 +106,7 @@ internal static class EntityDecoder
         DwgViewportData? viewportData = null;
         uint frozenViewportLayerCount = 0;
         DwgAttribData? attribData = null;
+        uint ownedAttributeCount = 0;
         DwgDimensionData? dimensionData = null;
         DwgHatchData? hatchData = null;
         DwgPoint3D? polylineExtrusion = null;
@@ -122,8 +123,8 @@ internal static class EntityDecoder
             0x04 => (DwgEntityKind.Block, null, null),
             0x05 => (DwgEntityKind.EndBlk, null, null),
             0x06 => (DwgEntityKind.SeqEnd, null, null),
-            0x07 => WithNoText(DecodeInsert(reader, year, isMInsert: false)),
-            0x08 => WithNoText(DecodeInsert(reader, year, isMInsert: true)),
+            0x07 => WithNoText(DecodeInsert(reader, year, isMInsert: false, out ownedAttributeCount)),
+            0x08 => WithNoText(DecodeInsert(reader, year, isMInsert: true, out ownedAttributeCount)),
             0x0A => WithNoText(DecodeVertex2d(reader, year)),
             0x0B => WithNoText(DecodeVertex3d(reader)),
             0x0F => WithNoText(DecodePolyline2d(reader, year, out polylineExtrusion)),
@@ -161,7 +162,8 @@ internal static class EntityDecoder
             hasFullVisualStyle,
             hasFaceVisualStyle,
             hasEdgeVisualStyle,
-            bodyDecoded: body is not null, viewportData, frozenViewportLayerCount);
+            bodyDecoded: body is not null, viewportData, frozenViewportLayerCount, ownedAttributeCount,
+            out var ownedAttributeHandles);
         DwgLayerInfo? layer = layerHandle is ulong lh && layersByHandle is not null && layersByHandle.TryGetValue(lh, out var resolved)
             ? resolved
             : null;
@@ -188,6 +190,7 @@ internal static class EntityDecoder
             IsModelSpace = isModelSpace,
             OwnerHandle = ownerHandle,
             BlockHeaderHandle = blockHeaderHandle,
+            OwnedAttributeHandles = ownedAttributeHandles,
             Viewport = viewportData,
             Attrib = attribData,
             Dimension = dimensionData,
@@ -219,8 +222,11 @@ internal static class EntityDecoder
         bool hasEdgeVisualStyle,
         bool bodyDecoded,
         DwgViewportData? viewport,
-        uint frozenViewportLayerCount)
+        uint frozenViewportLayerCount,
+        uint ownedAttributeCount,
+        out ulong[]? ownedAttributeHandles)
     {
+        ownedAttributeHandles = null;
         if (ObjectRecordPreamble.HasHandleStreamPosition(year))
         {
             if (handleStreamBits == 0 || handleStreamBits > (ulong)info.BitsLength * 8)
@@ -336,6 +342,20 @@ internal static class EntityDecoder
             {
                 ulong resolvedBlock = reader.ReadHandle().ResolveTarget(info.Handle);
                 blockHeaderHandle = resolvedBlock == 0 ? null : resolvedBlock;
+
+                // ODA INSERT/MINSERT (R2004+): the BLOCK_RECORD reference is
+                // followed by one handle per owned ATTRIB, then SEQEND.
+                if (ownedAttributeCount > 0 && ownedAttributeCount < reader.RemainingBits / 8)
+                {
+                    var handles = new ulong[ownedAttributeCount];
+                    for (int i = 0; i < handles.Length; i++)
+                    {
+                        handles[i] = reader.ReadHandle().ResolveTarget(info.Handle);
+                    }
+
+                    _ = reader.ReadHandle(); // SEQEND; don't publish a truncated list.
+                    ownedAttributeHandles = handles;
+                }
             }
             else if (info.TypeCode is >= 0x14 and <= 0x1A && reader.RemainingBits >= 8)
             {
@@ -691,7 +711,7 @@ internal static class EntityDecoder
         return (DwgEntityKind.Polyline, payload);
     }
 
-    private static (DwgEntityKind, double[]) DecodeInsert(BitReaderMsb reader, int year, bool isMInsert)
+    private static (DwgEntityKind, double[]) DecodeInsert(BitReaderMsb reader, int year, bool isMInsert, out uint ownedAttributeCount)
     {
         double x = reader.ReadPackedDouble();
         double y = reader.ReadPackedDouble();
@@ -724,10 +744,7 @@ internal static class EntityDecoder
         double nz = reader.ReadPackedDouble();
 
         bool hasAttribs = reader.ReadBit();
-        if (hasAttribs && year >= 2004)
-        {
-            _ = reader.ReadPackedInt(); // owned attrib count
-        }
+        ownedAttributeCount = hasAttribs && year >= 2004 ? reader.ReadPackedInt() : 0;
 
         double colCount = 1, rowCount = 1, colSpacing = 0, rowSpacing = 0;
         if (isMInsert)
