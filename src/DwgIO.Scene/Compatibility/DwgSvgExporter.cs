@@ -543,6 +543,29 @@ public static class DwgSvgExporter
                             projection = (u.X, -u.Y, -v.X, v.Y);
                         }
 
+                        if (entity.Kind == DwgEntityKind.MText && entity.MTextExtrusion is { } mtextNormal)
+                        {
+                            // The MTEXT anchor and baseline are already in WCS. Its up axis is normal × baseline.
+                            var n = new Vector3d(mtextNormal.X, mtextNormal.Y, mtextNormal.Z);
+                            var u = entity.MTextXAxis is { } axis
+                                ? new Vector3d(axis.X, axis.Y, axis.Z)
+                                : new Vector3d(Math.Cos(g[4]), Math.Sin(g[4]), 0);
+                            var v = Vector3d.Cross(n, u);
+                            if (!OcsAxes.IsValidNormal(n) || !OcsAxes.IsValidNormal(v))
+                            {
+                                Skip(options.ReportDiagnostic, entity, "invalid MTEXT plane");
+                                break;
+                            }
+
+                            // With an orthographic top view an edge-on plane has no glyph area.
+                            n = n.Normalized();
+                            if (n.Z == 0) break;
+
+                            v = v.Normalized();
+                            u = Vector3d.Cross(v, n);
+                            projection = (u.X, -u.Y, -v.X, v.Y);
+                        }
+
                         if (!IsUsable(x * scale, y * scale))
                         {
                             Skip(options.ReportDiagnostic, entity, "non-finite text position");
