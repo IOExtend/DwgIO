@@ -416,7 +416,9 @@ public static class DwgSceneReader
                     var parentLayers = recordForViewports && owner is not null
                         ? AddViewportLayer(index.Document, owner, viewportLayers)
                         : viewportLayers;
-                    EmitEntity(index.Document, entity, transform, scaleToMetres, aci, rgb, sheetKey, recordForViewports, elementIds, layer, parentLayers);
+                    double[]? attributeArray = _options.ExpandBlocks && owner?.TypeCode == 0x08 ? owner.Geometry : null;
+                    EmitEntity(index.Document, entity, transform, scaleToMetres, aci, rgb, sheetKey, recordForViewports,
+                        elementIds, layer, parentLayers, attributeArray);
                 }
             }
             finally
@@ -524,7 +526,8 @@ public static class DwgSceneReader
             bool recordForViewports,
             List<long> elementIds,
             (int Aci, uint? Rgb)? insertionLayer = null,
-            ViewportLayer? viewportLayers = null)
+            ViewportLayer? viewportLayers = null,
+            double[]? attributeArray = null)
         {
             var layers = recordForViewports ? AddViewportLayer(ownerDoc, entity, viewportLayers) : null;
             if (entity.Kind is DwgEntityKind.Block or DwgEntityKind.EndBlk or DwgEntityKind.SeqEnd or DwgEntityKind.Viewport
@@ -587,6 +590,28 @@ public static class DwgSceneReader
                     ? ViewportTextBaseline(textTransform, tg[4], xDir)
                     : xDir;
                 AddAnnotation(ann, baseline, recordForViewports, layers);
+                if (attributeArray is { Length: >= 14 } grid)
+                {
+                    // ATTRIB anchors are already in the MINSERT's containing space.
+                    // Translate by the cell offset, not by the block's full (scaled) transform.
+                    int cols = grid[12] == 0 ? 1 : Math.Clamp((int)Math.Round(grid[10]), 1, 256);
+                    int rows = grid[13] == 0 ? 1 : Math.Clamp((int)Math.Round(grid[11]), 1, 256);
+                    var (axisX, axisY, _) = OcsAxes.Basis(new Vector3d(grid[7], grid[8], grid[9]), 0);
+                    double c = Math.Cos(grid[6]), s = Math.Sin(grid[6]);
+                    var colStep = cols > 1 ? transform.ApplyVector((axisX * c + axisY * s) * grid[12]) * scale : Vector3d.Zero;
+                    var rowStep = rows > 1 ? transform.ApplyVector((-axisX * s + axisY * c) * grid[13]) * scale : Vector3d.Zero;
+                    for (int row = 0; row < rows; row++)
+                    {
+                        for (int colIndex = row == 0 ? 1 : 0; colIndex < cols; colIndex++)
+                        {
+                            var cell = pos + colStep * colIndex + rowStep * row;
+                            if (IsFinite(cell))
+                            {
+                                AddAnnotation(ann with { Position = cell }, baseline, recordForViewports, layers);
+                            }
+                        }
+                    }
+                }
 
                 return;
             }
