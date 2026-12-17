@@ -7,6 +7,8 @@ API between minor releases.
 ## [Unreleased]
 
 ### Fixed
+
+- Keep the projected model view in HTML paper-space sheets when only its viewport frame layer is off or frozen. Inactive viewports remain unprojected.
 - Recover missing ATTRIB owners from the stored INSERT/MINSERT attribute handle list (R2004+), so previews apply the insertion’s visibility to its attached labels.
 - Model-space SVG preserves distant HATCH contours, holes and supported linear gradients without rounding away nearby vertices.
 - SVG previews preserve blank rows and vertical alignment in multiline text.

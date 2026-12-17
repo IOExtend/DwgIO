@@ -187,7 +187,8 @@ public class BlocksAndSheetsTests
     private static DwgDocument DrawingWithViewport(
         bool includePoints = false, bool freezeSurvey = false, bool includeUnfrozenContent = true, bool includeFaces = false, bool includeConstruction = false,
         DwgPoint3D? viewDirection = null, double constructionBaseX = 3, double[]? singleFace = null, bool missingClipBoundary = false, double paperX = 10,
-        ulong? viewportLayerHandle = null, string? viewportLayerName = null, IReadOnlyList<DwgLayerInfo>? layers = null)
+        ulong? viewportLayerHandle = null, string? viewportLayerName = null, IReadOnlyList<DwgLayerInfo>? layers = null,
+        bool deactivateViewport = false, bool includePaperMarker = false)
     {
         const ulong modelHandle = 0x1F;
         const ulong paperHandle = 0x20;
@@ -288,11 +289,25 @@ public class BlocksAndSheetsTests
                     ViewDirection = viewDirection ?? new DwgPoint3D(0, 0, 1),
                     ViewCenter = new DwgPoint2D(0, 0),
                     ViewHeight = 2,
-                    StatusFlags = missingClipBoundary ? 0x10000u : 0,
+                    StatusFlags = (missingClipBoundary ? 0x10000u : 0) | (deactivateViewport ? 0x20000u : 0),
                     ClipBoundaryHandle = missingClipBoundary ? 0x777UL : null,
                 },
             },
         };
+
+        if (includePaperMarker)
+        {
+            entities = [.. entities, new DwgEntity
+            {
+                Handle = 0x120,
+                TypeCode = 0x13,
+                TypeName = "LINE",
+                Kind = DwgEntityKind.Line,
+                IsModelSpace = false,
+                OwnerHandle = paperHandle,
+                Geometry = [30.0, 5.0, 0.0, 31.0, 5.0, 0.0],
+            }];
+        }
 
         if (!includeUnfrozenContent)
         {
@@ -1903,56 +1918,36 @@ public class BlocksAndSheetsTests
     }
 
     [Theory]
-    [InlineData(true, false)]
-    [InlineData(false, true)]
-    public void PaperSpaceViewport_OnHiddenLayerIsSkippedWhenHidingInvisibleLayers(bool isOff, bool isFrozen)
+    [InlineData(true, false, false)]
+    [InlineData(false, true, false)]
+    [InlineData(true, false, true)]
+    public void PaperSpaceViewport_ProjectsThroughHiddenFrameUnlessViewportIsInactive(
+        bool isOff, bool isFrozen, bool deactivateViewport)
     {
         const ulong viewportLayer = 0x70;
-        var layers = new DwgLayerInfo[]
-        {
-            new() { Handle = 0x55, Name = "Survey" },
-            new() { Handle = viewportLayer, Name = "ViewportLayer", IsOff = isOff, IsFrozen = isFrozen },
-        };
-        var doc = DrawingWithViewport(includePoints: true, freezeSurvey: true,
-            viewportLayerHandle: viewportLayer, viewportLayerName: "ViewportLayer", layers: layers);
+        DwgLayerInfo[] layers =
+        [
+            new() { Handle = viewportLayer, Name = "ViewportFrame", IsOff = isOff, IsFrozen = isFrozen },
+        ];
+        var doc = DrawingWithViewport(viewportLayerHandle: viewportLayer, viewportLayerName: "ViewportFrame",
+            layers: layers, deactivateViewport: deactivateViewport, includePaperMarker: true);
 
-        var visible = DwgSceneReader.Read(doc, new DwgSceneOptions
-        {
-            LengthUnit = "m",
-            ModelKey = "sheets.dwg",
-            IncludePaperSpace = true,
-            HideInvisibleLayers = false,
-        });
-        Assert.Equal(2, SheetLineStarts(visible).Length);
-
-        var hidden = DwgSceneReader.Read(doc, new DwgSceneOptions
+        var result = DwgSceneReader.Read(doc, new DwgSceneOptions
         {
             LengthUnit = "m",
             ModelKey = "sheets.dwg",
             IncludePaperSpace = true,
             HideInvisibleLayers = true,
         });
+        var sheet = Assert.Single(result.Sheets, s => !s.IsModelSpace);
+        var geometries = result.Document.Geometries.ToDictionary(g => g.Id);
+        var starts = result.Document.Instances.Where(i => sheet.ElementIds.Contains(i.ElementId))
+            .Select(i => geometries[i.GeometryId]).Where(g => g.Topology == SceneTopology.Lines)
+            .Select(g => g.Vertices.Min(v => v.X)).OrderBy(x => x).ToArray();
 
-        var sheet = Assert.Single(hidden.Sheets, s => !s.IsModelSpace);
-        var bounds = Assert.IsType<BoundingBox3d>(sheet.PaperBounds);
-        Assert.Equal(new Vector3d(18, 5, 0), bounds.Min);
-        Assert.Equal(new Vector3d(22, 5.5, 0), bounds.Max);
-        var geometries = hidden.Document.Geometries.ToDictionary(g => g.Id);
-        var projected = hidden.Document.Instances.Where(i => sheet.ElementIds.Contains(i.ElementId))
-            .Select(i => geometries[i.GeometryId]).ToArray();
-        var point = Assert.Single(projected, g => g.Topology == SceneTopology.Points);
-        Assert.Equal(new Vector3d(21, 5.5, 0), Assert.Single(point.Vertices));
-        Assert.Equal(18.0, Assert.Single(projected.Where(g => g.Topology == SceneTopology.Lines)
-            .Select(g => g.Vertices.Min(v => v.X))));
-
-        static double[] SheetLineStarts(DwgSceneResult result)
-        {
-            var sheet = Assert.Single(result.Sheets, s => !s.IsModelSpace);
-            var geometries = result.Document.Geometries.ToDictionary(g => g.Id);
-            return result.Document.Instances.Where(i => sheet.ElementIds.Contains(i.ElementId))
-                .Select(i => geometries[i.GeometryId]).Where(g => g.Topology == SceneTopology.Lines)
-                .Select(g => g.Vertices.Min(v => v.X)).OrderBy(x => x).ToArray();
-        }
+        // X=30 is the paper marker; X=8 is the clipped model-space line.
+        double[] expected = deactivateViewport ? [30.0] : [8.0, 30.0];
+        Assert.Equal(expected, starts);
     }
 
     [Theory]
