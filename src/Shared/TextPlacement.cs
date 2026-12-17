@@ -27,7 +27,7 @@ internal static class TextPlacement
         double x, double y, double height, double rotation, string text, int column, int row)
     {
         string[] lines = text.Split('\n');
-        double width = height * Math.Max(1, lines.Max(line => line.Length)) * 0.6;
+        double width = lines.Max(line => EstimateLineWidth(line, height));
         double blockHeight = height * (1 + 1.25 * (lines.Length - 1));
         double left = -width * column / 2;
         double top = row < 0 ? -height : -blockHeight * row / 2;
@@ -38,5 +38,16 @@ internal static class TextPlacement
         double halfWidth = (width * Math.Abs(cos) + blockHeight * Math.Abs(sin)) / 2;
         double halfHeight = (width * Math.Abs(sin) + blockHeight * Math.Abs(cos)) / 2;
         return (projectedX - halfWidth, projectedY - halfHeight, projectedX + halfWidth, projectedY + halfHeight);
+    }
+
+    private static double EstimateLineWidth(string line, double height)
+    {
+        // SVG chooses the local sans-serif font. Keep the ordinary estimate, but allow up to
+        // an em for wide Latin capitals instead of clipping long runs of them at the viewport.
+        int wide = 0;
+        foreach (char c in line)
+            if (c is 'M' or 'W') wide++;
+
+        return height * Math.Max(1, line.Length) * 0.6 + height * wide * 0.4;
     }
 }

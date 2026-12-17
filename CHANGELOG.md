@@ -8,6 +8,8 @@ API between minor releases.
 
 ### Fixed
 
+- Leave room for wide Latin capitals in model-space SVG labels instead of clipping them at the viewBox.
+
 - Project tilted and inverted MTEXT planes in model-space SVG without moving their drawing-coordinate anchors.
 - Avoid copying the whole input when opening a DWG whose read buffer already matches its exact byte length.
 - Keep the projected model view in HTML paper-space sheets when only its viewport frame layer is off or frozen. Inactive viewports remain unprojected.
