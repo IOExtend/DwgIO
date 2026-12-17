@@ -1286,6 +1286,28 @@ public class DwgSvgExporterTests
         Assert.NotNull(Assert.Single(paths, p => p != data).Attribute("transform"));
     }
 
+    [Theory]
+    [InlineData(0.7853966633974483)]
+    [InlineData(0.7853963633974483)]
+    public void Write_NearFullArcWithShortRoundedChordKeepsItsCenter(double end)
+    {
+        // The chord spans several float steps, yet is too short for a renderer to recover the center from it.
+        const double cx = 1044764.2456017268, radius = 2000000;
+        var arc = Entity(1, DwgEntityKind.Arc, "ARC", [cx, 0, 0, radius, 0.7853996633974483, end]);
+        var svg = System.Xml.Linq.XDocument.Parse(WriteToString(CreateDocument(arc)));
+        string[] tokens = Assert.Single(svg.Descendants(XName("path"))).Attribute("d")!.Value.Split(' ')[1..];
+        Assert.Equal(26, tokens.Length);
+        for (int i = 0; i < 24; i += 8)
+        {
+            var (x, y, r) = RoundedArcCenter(tokens, i);
+            Assert.InRange(x, cx - 1, cx + 1);
+            Assert.InRange(y, -1, 1);
+            Assert.Equal(radius, r);
+        }
+
+        AssertArcInsideViewport(svg, tokens);
+    }
+
     [Fact]
     public void Write_NearFullArcKeepsItsCenterBesideEdgeOnEllipse()
     {

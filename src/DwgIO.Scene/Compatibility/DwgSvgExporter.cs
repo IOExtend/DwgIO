@@ -1385,15 +1385,12 @@ public static class DwgSvgExporter
         if (!(r > 0) || !double.IsFinite(r) || !IsUsable(a, b, c, d, view.X, view.Y, view.Width, view.Height))
             return null;
 
-        double chord = double.Hypot(c - a, d - b);
-        // The renderer can lose more precision transforming the endpoints when it solves
-        // the arc, even if the serialized chord itself still points in the right direction.
-        double spacing = Math.Max(Math.Max(FloatSpacing(a), FloatSpacing(b)),
-            Math.Max(FloatSpacing(c), FloatSpacing(d)));
-        if (chord > 8 * spacing)
-            return null;
+        // The center error shrinks only as the chord grows past the coordinate spacing, so no chord
+        // length is safe on its own. Keep the single command only when its center is already within a pixel.
+        bool large = arc.Span > Math.PI;
+        double originalError = CenterError(a, b, c, d, r, large, cx, cy);
+        if (originalError <= 1) return null;
 
-        double originalError = RendererArcCenterError(a, b, c, d, r, arc.Span > Math.PI, cx, cy);
         var first = Point(1);
         var second = Point(2);
         double splitError = 0;
@@ -1408,7 +1405,7 @@ public static class DwgSvgExporter
                 || segment.Radius != r
                 || double.Hypot(segment.CenterX - cx, segment.CenterY - cy) > r / 100)
                 return null;
-            double error = RendererArcCenterError(p.X, p.Y, q.Item1, q.Item2, r, large: false, cx, cy);
+            double error = CenterError(p.X, p.Y, q.Item1, q.Item2, r, large: false, cx, cy);
             if (!IsUsable(error)) return null;
             splitError = Math.Max(splitError, error);
             p = q;
@@ -1427,6 +1424,16 @@ public static class DwgSvgExporter
             var (sin, cos) = Math.SinCos(arc.Start + part * (arc.Span / 3));
             return (cx + arc.Radius * cos, cy - arc.Radius * sin);
         }
+    }
+
+    // The renderer's arithmetic is not known exactly, so a center counts as reconstructed only as
+    // well as the worse of its single-precision result and the exact center of the rounded chord.
+    private static double CenterError(
+        double x1, double y1, double x2, double y2, double radius, bool large, double cx, double cy)
+    {
+        var exact = ReconstructedArc(x1, y1, x2, y2, radius, large);
+        return Math.Max(RendererArcCenterError(x1, y1, x2, y2, radius, large, cx, cy),
+            double.Hypot(exact.CenterX - cx, exact.CenterY - cy));
     }
 
     // Rebuild the arc center as a renderer does. It scales the endpoints by the radius in single
