@@ -649,6 +649,31 @@ public class DwgSvgExporterTests
             Assert.Single(distant.Descendants(distant.Name.Namespace + "text")).ToString());
     }
 
+    [Theory]
+    [InlineData(0, 0, 0, 456)]
+    [InlineData(1, 0, -228, 228)]
+    [InlineData(2, 0, -456, 0)]
+    [InlineData(0, Math.PI / 2, -456, 0)]
+    public void Write_LeavesRoomForWideText(int column, double rotation, double inkStart, double inkEnd)
+    {
+        var label = new DwgEntity
+        {
+            Handle = 1, TypeCode = 1, TypeName = "TEXT", Kind = DwgEntityKind.Text,
+            Geometry = [0, 0, 0, 24, rotation, 0, 0, column, 0],
+            Text = new string('W', 20),
+        };
+
+        var svg = System.Xml.Linq.XDocument.Parse(WriteToString(CreateDocument(label)));
+        var box = svg.Root!.Attribute("viewBox")!.Value.Split(' ').Select(Parse).ToArray();
+        int axis = rotation == 0 ? 0 : 1;
+        Assert.True(box[axis] <= inkStart);
+        Assert.True(box[axis] + box[axis + 2] >= inkEnd);
+        var text = Assert.Single(svg.Descendants(XName("text")));
+        Assert.Equal(label.Text, text.Value);
+        Assert.Equal(column switch { 1 => "middle", 2 => "end", _ => "start" },
+            (string?)text.Attribute("text-anchor"));
+    }
+
     [Fact]
     public void Write_ProjectsMTextPlanesWithoutMovingWorldAnchors()
     {
