@@ -1390,11 +1390,13 @@ public static class DwgSvgExporter
         // the arc, even if the serialized chord itself still points in the right direction.
         double spacing = Math.Max(Math.Max(FloatSpacing(a), FloatSpacing(b)),
             Math.Max(FloatSpacing(c), FloatSpacing(d)));
-        if (chord > 8 * spacing || r <= Math.Max(view.Width, view.Height) / 1024)
+        if (chord > 8 * spacing)
             return null;
 
+        double originalError = RendererArcCenterError(a, b, c, d, r, arc.Span > Math.PI, cx, cy);
         var first = Point(1);
         var second = Point(2);
+        double splitError = 0;
         var p = (X: a, Y: b);
         foreach (var q in new[] { (Rounded(first.X), Rounded(first.Y)), (Rounded(second.X), Rounded(second.Y)), (c, d) })
         {
@@ -1406,8 +1408,15 @@ public static class DwgSvgExporter
                 || segment.Radius != r
                 || double.Hypot(segment.CenterX - cx, segment.CenterY - cy) > r / 100)
                 return null;
+            double error = RendererArcCenterError(p.X, p.Y, q.Item1, q.Item2, r, large: false, cx, cy);
+            if (!IsUsable(error)) return null;
+            splitError = Math.Max(splitError, error);
             p = q;
         }
+
+        // Keep the single command when splitting does not reconstruct its center more accurately.
+        if (IsUsable(originalError) && splitError >= originalError)
+            return null;
 
         string radius = Num(arc.Radius);
         return $"M {Num(x1)} {Num(y1)} A {radius} {radius} 0 0 0 {Num(first.X)} {Num(first.Y)}"
@@ -1418,6 +1427,34 @@ public static class DwgSvgExporter
             var (sin, cos) = Math.SinCos(arc.Start + part * (arc.Span / 3));
             return (cx + arc.Radius * cos, cy - arc.Radius * sin);
         }
+    }
+
+    // Rebuild the arc center as a renderer does. It scales the endpoints by the radius in single
+    // precision first, so a chord that survives serialization can still lose its direction there.
+    private static double RendererArcCenterError(
+        double x1, double y1, double x2, double y2, double radius, bool large, double cx, double cy)
+    {
+        float rx = (float)radius, ry = rx;
+        float p1x = (float)x1, p1y = (float)y1, p2x = (float)x2, p2y = (float)y2;
+        float midX = (p1x - p2x) * 0.5f, midY = (p1y - p2y) * 0.5f;
+        float radiiScale = midX * midX / (rx * rx) + midY * midY / (ry * ry);
+        if (radiiScale > 1)
+        {
+            float scale = MathF.Sqrt(radiiScale);
+            rx *= scale;
+            ry *= scale;
+        }
+
+        float inverseX = 1f / rx, inverseY = 1f / ry;
+        float u1x = p1x * inverseX, u1y = p1y * inverseY;
+        float u2x = p2x * inverseX, u2y = p2y * inverseY;
+        float dx = u2x - u1x, dy = u2y - u1y;
+        float d = dx * dx + dy * dy;
+        float factor = MathF.Sqrt(MathF.Max(1f / d - 0.25f, 0f));
+        if (!large) factor = -factor;
+        float centerX = (u1x + u2x) * 0.5f - dy * factor;
+        float centerY = (u1y + u2y) * 0.5f + dx * factor;
+        return double.Hypot((double)centerX * rx - cx, (double)centerY * ry - cy);
     }
 
     private static SvgArc InViewport(SvgArc arc, SvgPosition frame)

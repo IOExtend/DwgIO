@@ -1309,6 +1309,51 @@ public class DwgSvgExporterTests
         AssertMajorArcInsideViewport(svg, tokens, 1);
     }
 
+    [Fact]
+    public void Write_NearFullArcKeepsSplitBesideMovedVerticalLine()
+    {
+        const double cx = 9585787.937626993, radius = 2000000;
+        foreach (double lineX in new[] { 1900000000.0, 2000000000.0 })
+        {
+            var arc = Entity(1, DwgEntityKind.Arc, "ARC",
+                [cx, 0, 0, radius, 0.7853985169508388, 0.7853978098440577]);
+            var line = Entity(2, DwgEntityKind.Line, "LINE", [lineX, 3, 0, lineX, 4, 0]);
+            var svg = System.Xml.Linq.XDocument.Parse(WriteToString(CreateDocument(arc, line)));
+            var path = Assert.Single(svg.Descendants(XName("path")),
+                p => p.Attribute("d")!.Value.Contains(" A ", StringComparison.Ordinal));
+            string[] tokens = path.Attribute("d")!.Value.Split(' ')[1..];
+            Assert.Equal(26, tokens.Length);
+            for (int i = 0; i < 24; i += 8)
+            {
+                Assert.Equal("0", tokens[i + 6]);
+                var (x, y, r) = RoundedArcCenter(tokens, i);
+                Assert.InRange(x, cx - 1, cx + 1);
+                Assert.InRange(y, -1, 1);
+                Assert.Equal(radius, r);
+            }
+
+            AssertMajorArcInsideViewport(svg, tokens, 1);
+        }
+    }
+
+    [Fact]
+    public void Write_NearFullArcKeepsSingleCommandOnTangentXLine()
+    {
+        const double cx = 805306368, radius = 14144;
+        double start = Math.Asin(64.0 / radius);
+        var arc = Entity(1, DwgEntityKind.Arc, "ARC", [cx, 0, 0, radius, start, -start]);
+        var xline = Entity(2, DwgEntityKind.XLine, "XLINE", [0, radius, 0, 1, 0, 0]);
+        var svg = System.Xml.Linq.XDocument.Parse(WriteToString(CreateDocument(arc, xline)));
+        string[] tokens = svg.Descendants(XName("path")).Last().Attribute("d")!.Value.Split(' ')[1..];
+        Assert.Equal(10, tokens.Length);
+        Assert.Equal("1", tokens[6]);
+        var (x, y, r) = RoundedArcCenter(tokens, 0);
+        Assert.InRange(x, cx - 0.2, cx + 0.2);
+        Assert.InRange(y, -0.2, 0.2);
+        Assert.Equal(radius, r);
+        AssertArcInsideViewport(svg, tokens);
+    }
+
     [Theory]
     [InlineData(0, 1, 0)]
     [InlineData(10000000, 0, 1)]
