@@ -120,6 +120,7 @@ public static class DwgSceneExport
             ExpandBlocks = options?.ExpandBlocks ?? true,
             ResolveXrefs = options?.ResolveXrefs ?? false,
             IncludePaperSpace = options?.IncludePaperSpace ?? true,
+            HideInvisibleEntities = options?.HideInvisibleEntities ?? false,
             ModelKey = Path.GetFileName(path),
             ReadProgress = options?.ReadProgress,
         };
