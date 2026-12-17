@@ -121,6 +121,7 @@ public static class DwgSceneExport
             ResolveXrefs = options?.ResolveXrefs ?? false,
             IncludePaperSpace = options?.IncludePaperSpace ?? true,
             HideInvisibleEntities = options?.HideInvisibleEntities ?? false,
+            HideInvisibleLayers = options?.HideInvisibleLayers ?? false,
             ModelKey = Path.GetFileName(path),
             ReadProgress = options?.ReadProgress,
         };
