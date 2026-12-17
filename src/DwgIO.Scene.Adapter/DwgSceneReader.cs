@@ -237,11 +237,8 @@ public static class DwgSceneReader
         {
             var docIndex = IndexDocument(_rootDoc);
             bool hasPaperLayouts = _options.IncludePaperSpace && docIndex.PaperLayouts.Count > 0;
-            var paperLayouts = docIndex.PaperLayouts
-                .Select(l => (l.Layout, l.BlockHandle, Viewports: l.Viewports.Where(v => !IsHiddenViewport(v.Entity)).ToList()))
-                .ToList();
-            bool needModelForViewports = hasPaperLayouts && paperLayouts.Any(l => l.Viewports.Count > 0);
-            _trackViewportLayers = needModelForViewports && paperLayouts.Any(l => l.Viewports.Any(v => v.Data.FrozenLayerHandles.Count > 0));
+            bool needModelForViewports = hasPaperLayouts && docIndex.PaperLayouts.Any(l => l.Viewports.Count > 0);
+            _trackViewportLayers = needModelForViewports && docIndex.PaperLayouts.Any(l => l.Viewports.Any(v => v.FrozenLayerHandles.Count > 0));
 
             var modelElementIds = new List<long>();
             if (docIndex.ModelBlockHandle is ulong modelHandle)
@@ -254,10 +251,10 @@ public static class DwgSceneReader
                     elementIds: modelElementIds);
             }
 
-            if (_options.IncludePaperSpace && paperLayouts.Count > 0)
+            if (_options.IncludePaperSpace && docIndex.PaperLayouts.Count > 0)
             {
                 var paperSheets = new List<DwgSceneSheet>();
-                foreach (var layout in paperLayouts)
+                foreach (var layout in docIndex.PaperLayouts)
                 {
                     var sheetElementIds = new List<long>();
                     string sheetKey = $"sheet:{layout.Layout.Handle:X}";
@@ -272,9 +269,8 @@ public static class DwgSceneReader
 
                     int annotationsBeforeViewports = Annotations.Count;
                     bool hasSupportedClip = false;
-                    foreach (var viewport in layout.Viewports)
+                    foreach (var vp in layout.Viewports)
                     {
-                        var vp = viewport.Data;
                         ViewportClip? clip = null;
                         if (vp.HasNonRectangularClip)
                         {
@@ -295,12 +291,12 @@ public static class DwgSceneReader
                     bool hasElements = sheetElementIds.Count > 0;
                     // Projected labels are sheet content even when there are no geometry instances.
                     bool hasProjectedAnnotations = Annotations.Count > annotationsBeforeViewports;
-                    if (hasElements || hasProjectedAnnotations || hasSupportedClip || layout.Viewports.Any(vp => vp.Data.FrozenLayerHandles.Count > 0))
+                    if (hasElements || hasProjectedAnnotations || hasSupportedClip || layout.Viewports.Any(vp => vp.FrozenLayerHandles.Count > 0))
                     {
                         var bounds = hasElements ? ComputeElementBounds(sheetElementIds) : null;
                         // A sheet element can exist without contributing any geometry to its bounds.
                         if (bounds is null && (!hasElements || hasProjectedAnnotations))
-                            bounds = ComputeViewportBounds(layout.Viewports.Select(vp => vp.Data));
+                            bounds = ComputeViewportBounds(layout.Viewports);
                         paperSheets.Add(new DwgSceneSheet(sheetKey, sheetName, IsModelSpace: false, bounds, sheetElementIds));
                     }
                 }
@@ -848,9 +844,6 @@ public static class DwgSceneReader
             return inherited is not null && (own?.Name ?? entity.LayerName) == "0" ? inherited : own;
         }
 
-        private bool IsHiddenViewport(DwgEntity viewport) =>
-            _options.HideInvisibleLayers && GlobalLayer(_rootDoc, viewport, null)?.IsVisible == false;
-
         private ViewportLayer? AddViewportLayer(DwgDocument document, DwgEntity entity, ViewportLayer? parent)
         {
             // Handles are scoped to the root drawing. A host INSERT can hide an XREF, but identical
@@ -869,7 +862,7 @@ public static class DwgSceneReader
             return (center, halfSize);
         }
 
-        private BoundingBox3d? ComputeViewportBounds(IEnumerable<DwgViewportData> viewports)
+        private BoundingBox3d? ComputeViewportBounds(IReadOnlyList<DwgViewportData> viewports)
         {
             var bounds = BoundingBox3d.Empty;
             foreach (var viewport in viewports)
@@ -1188,15 +1181,13 @@ public static class DwgSceneReader
         }
     }
 
-    private sealed record ViewportEntry(DwgViewportData Data, DwgEntity Entity);
-
     private sealed record DocIndex(
         DwgDocument Document,
         ulong? ModelBlockHandle,
         Dictionary<ulong, DwgBlockInfo> Blocks,
         Dictionary<ulong, DwgEntity> EntitiesByHandle,
         Dictionary<ulong, List<DwgEntity>> EntitiesByBlock,
-        List<(DwgLayoutInfo Layout, ulong BlockHandle, List<ViewportEntry> Viewports)> PaperLayouts);
+        List<(DwgLayoutInfo Layout, ulong BlockHandle, List<DwgViewportData> Viewports)> PaperLayouts);
 
     private static DocIndex IndexDocument(DwgDocument doc)
     {
@@ -1258,7 +1249,7 @@ public static class DwgSceneReader
             }
         }
 
-        var paperLayouts = new List<(DwgLayoutInfo Layout, ulong BlockHandle, List<ViewportEntry> Viewports)>();
+        var paperLayouts = new List<(DwgLayoutInfo Layout, ulong BlockHandle, List<DwgViewportData> Viewports)>();
         foreach (var l in doc.Layouts)
         {
             if (l.IsModelSpace || l.BlockHeaderHandle is not ulong bh)
@@ -1266,14 +1257,15 @@ public static class DwgSceneReader
                 continue;
             }
 
-            var vps = new List<ViewportEntry>();
+            var vps = new List<DwgViewportData>();
             foreach (ulong vh in l.ViewportHandles)
             {
+                // A viewport's layer controls the frame, not whether its model view is active.
                 if (vh != l.OverallViewportHandle
                     && entityByHandle.TryGetValue(vh, out var ve)
                     && ve.Viewport is { IsActive: true } vpd)
                 {
-                    vps.Add(new ViewportEntry(vpd, ve));
+                    vps.Add(vpd);
                 }
             }
 
