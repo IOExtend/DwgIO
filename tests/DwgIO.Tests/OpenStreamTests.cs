@@ -96,6 +96,35 @@ public class OpenStreamTests
         Assert.Contains("stream", ex.Message, StringComparison.Ordinal);
     }
 
+    [Theory]
+    [InlineData(-17)]
+    [InlineData(0)]
+    [InlineData(17)]
+    public async Task Open_UsesActualBytesWhenStreamLengthIsAHint(int lengthOffset)
+    {
+        string path = TestFiles.PublicDrawing("primitives-ac1032.dwg");
+        byte[] bytes = File.ReadAllBytes(path);
+        var expected = DwgDocument.Open(path);
+        using var syncStream = new LengthHintStream(bytes, lengthOffset);
+        using var asyncStream = new LengthHintStream(bytes, lengthOffset);
+
+        Check(DwgDocument.Open(syncStream, path));
+        Check(await DwgDocument.OpenAsync(asyncStream, path));
+
+        void Check(DwgDocument document)
+        {
+            Assert.Equal(bytes.Length, document.FileSize);
+            Assert.Equal(expected.Diagnostics, document.Diagnostics);
+            Assert.Equal(expected.ToJson(), document.ToJson());
+            Assert.Equal(expected.ReadSection("AcDb:Header"), document.ReadSection("AcDb:Header"));
+        }
+    }
+
+    private sealed class LengthHintStream(byte[] bytes, int lengthOffset) : MemoryStream(bytes)
+    {
+        public override long Length => base.Length + lengthOffset;
+    }
+
     private static string Core(string message) => message[(message.IndexOf(": ", StringComparison.Ordinal) + 2)..];
 
     [SkippableFact]
