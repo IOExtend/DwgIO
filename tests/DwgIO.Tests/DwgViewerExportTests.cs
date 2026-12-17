@@ -72,6 +72,61 @@ public class DwgViewerExportTests : IDisposable
             Geometry = [2.0, 3.0, 0.0],
         });
 
+    [Theory]
+    [InlineData(false, false)]
+    [InlineData(true, false)]
+    [InlineData(false, true)]
+    [InlineData(true, true)]
+    public void SaveViewer_OmitsInvisibleEntitiesAndContentsOfInvisibleInserts(bool structured, bool cadViewer)
+    {
+        const ulong model = 0x10, block = 0x20, hiddenInsert = 0x31;
+        DwgEntity Line(ulong id, ulong owner, double x, bool hidden = false) => new()
+        {
+            Handle = id, TypeCode = 0x13, TypeName = "LINE", Kind = DwgEntityKind.Line,
+            OwnerHandle = owner, IsModelSpace = owner == model, IsInvisible = hidden,
+            Geometry = [x, 0, 0, x + 10, 0, 0],
+        };
+        DwgEntity Insert(ulong id, double x, bool hidden) => new()
+        {
+            Handle = id, TypeCode = 0x07, TypeName = "INSERT", Kind = DwgEntityKind.Insert,
+            OwnerHandle = model, BlockHeaderHandle = block, IsModelSpace = true, IsInvisible = hidden,
+            Geometry = [x, 0, 0, 1, 1, 1, 0, 0, 0, 1, 1, 1, 0, 0],
+        };
+        DwgEntity[] modelEntities = [Line(1, model, 0), Line(2, model, 1000, hidden: true),
+            Insert(hiddenInsert, 2000, hidden: true), new DwgEntity
+            {
+                Handle = 3, TypeCode = 0x02, TypeName = "ATTRIB", Kind = DwgEntityKind.Attrib,
+                OwnerHandle = hiddenInsert, IsModelSpace = false,
+                Geometry = [2000, 0, 0, 2, 0], Text = "HIDDEN_ATTRIBUTE",
+            }];
+        var doc = structured
+            ? new DwgDocument("blocks.dwg", SampleDrawing().FileHeader, [.. modelEntities, Insert(0x32, 20, hidden: false), Line(4, block, 0)],
+                blocks: [new DwgBlockInfo { Handle = model, Name = "*Model_Space" }, new DwgBlockInfo { Handle = block, Name = "Symbol" }])
+            : CreateDocument(modelEntities);
+
+        var options = new Scene.DwgSceneOptions { ModelKey = "my-key" };
+        string htmlPath = Path.Combine(_directory, "visibility.html");
+        var visible = cadViewer
+            ? DwgViewerExport.SaveViewer(doc, htmlPath, options, new DwgViewerOptions { Mode = DwgViewerMode.Cad2D })
+            : Scene.DwgViewerExport.SaveViewer(doc, htmlPath, options);
+        Assert.Equal("my-key", Assert.Single(visible.Document.Models).Key);
+        Assert.False(options.HideInvisibleEntities);
+        Assert.Empty(visible.Annotations);
+        Assert.Equal(structured ? 2 : 1, visible.Document.Instances.Count);
+        Assert.All(visible.Document.Geometries.SelectMany(g => g.Vertices), v => Assert.InRange(v.X, 0, 30));
+
+        string html = File.ReadAllText(htmlPath);
+        int metaStart = html.IndexOf('>', html.IndexOf("id=\"ioviewer-meta\"", StringComparison.Ordinal)) + 1;
+        int metaEnd = html.IndexOf("</script>", metaStart, StringComparison.Ordinal);
+        using var payload = JsonDocument.Parse(html[metaStart..metaEnd]);
+        Assert.Equal(structured ? 2 : 1, payload.RootElement.GetProperty("lines").GetProperty("count").GetInt32());
+
+        var data = Scene.DwgSceneReader.Read(doc, options);
+        Assert.Contains(data.Document.Elements, e => e.SourceId == "2");
+        Assert.Single(data.Annotations);
+        Assert.Equal(structured ? 4 : 2, data.Document.Instances.Count);
+    }
+
     [Fact]
     public void ViewerMode_KeepsExistingNumericValues()
     {
