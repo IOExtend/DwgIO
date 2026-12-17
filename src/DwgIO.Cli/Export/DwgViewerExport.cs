@@ -43,6 +43,7 @@ public static class DwgViewerExport
             LengthUnit = lengthUnit,
             ModelKey = string.IsNullOrWhiteSpace(document.Path) ? "drawing.dwg" : Path.GetFileName(document.Path),
             IncludePaperSpace = viewerOptions.IncludePaperSpace,
+            HideInvisibleEntities = true,
         };
         var result = DwgSceneReader.Read(document, sceneOptions);
         var htmlOptions = BuildHtmlOptions(result, viewerOptions);
@@ -122,6 +123,7 @@ public static class DwgViewerExport
             ExpandBlocks = options?.ExpandBlocks ?? true,
             ResolveXrefs = options?.ResolveXrefs ?? false,
             IncludePaperSpace = viewerOptions.IncludePaperSpace && (options?.IncludePaperSpace ?? true),
+            HideInvisibleEntities = true,
             ModelKey = key,
             ReadProgress = options?.ReadProgress,
         };

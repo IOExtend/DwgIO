@@ -183,10 +183,12 @@ public static class DwgSceneReader
             if (_rootDoc.Blocks.Count == 0 && _rootDoc.Layouts.Count == 0)
             {
                 var ids = new List<long>();
-                var entitiesByHandle = _options.IncludePaperSpace ? null : IndexEntities(_rootDoc);
+                var entitiesByHandle = _options.IncludePaperSpace && !_options.HideInvisibleEntities ? null : IndexEntities(_rootDoc);
                 foreach (var entity in _rootDoc.Entities)
                 {
-                    if (entitiesByHandle is not null && !(FindOwningInsert(entity, entitiesByHandle) ?? entity).IsModelSpace)
+                    var owner = entitiesByHandle is null ? null : FindOwningInsert(entity, entitiesByHandle);
+                    if ((!_options.IncludePaperSpace && !(owner ?? entity).IsModelSpace)
+                        || (_options.HideInvisibleEntities && (entity.IsInvisible || owner?.IsInvisible == true)))
                     {
                         continue;
                     }
@@ -354,6 +356,11 @@ public static class DwgSceneReader
 
                 foreach (var entity in entities)
                 {
+                    if (_options.HideInvisibleEntities && entity.IsInvisible)
+                    {
+                        continue;
+                    }
+
                     if (entity.Kind == DwgEntityKind.Insert && entity.Geometry is { Length: >= 14 } ig && _options.ExpandBlocks)
                     {
                         if (entity.BlockHeaderHandle is not ulong targetHandle)
@@ -398,6 +405,11 @@ public static class DwgSceneReader
                     }
 
                     var owner = FindOwningInsert(entity, index.EntitiesByHandle);
+                    if (_options.HideInvisibleEntities && owner?.IsInvisible == true)
+                    {
+                        continue;
+                    }
+
                     var (aci, rgb) = owner is null ? (byBlockAci, byBlockRgb) : ResolveColor(owner, byBlockAci, byBlockRgb, insertionLayer);
                     // Attached attributes on layer 0 use their owning INSERT's layer.
                     var layer = owner is null ? insertionLayer : LayerColor(owner, insertionLayer);

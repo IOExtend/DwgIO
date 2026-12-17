@@ -39,6 +39,10 @@ public sealed class DwgSceneOptions
     /// Defaults to false. Enable only when the sibling files are trusted.</summary>
     public bool ResolveXrefs { get; set; }
 
+    /// <summary>When true, skips entities marked invisible in the drawing, including invisible block
+    /// references and their contents. Defaults to false for data exports; HTML previews enable it.</summary>
+    public bool HideInvisibleEntities { get; set; }
+
     /// <summary>When true (default), includes active Paper Space sheets and floating <c>VIEWPORT</c> projections.</summary>
     public bool IncludePaperSpace { get; set; } = true;
 }

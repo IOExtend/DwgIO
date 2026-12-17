@@ -19,7 +19,7 @@ public static class DwgViewerExport
         DwgSceneOptions? options = null,
         HtmlViewerOptions? viewerOptions = null)
     {
-        var result = DwgSceneReader.Read(document, ViewerOptionsFor(document, htmlPath, options));
+        var result = DwgSceneReader.Read(document, ViewerOptionsFor(htmlPath, options));
         WriteViewer(result, htmlPath, viewerOptions);
         return result;
     }
@@ -122,13 +122,8 @@ public static class DwgViewerExport
         return viewer;
     }
 
-    private static DwgSceneOptions ViewerOptionsFor(DwgDocument document, string path, DwgSceneOptions? options)
+    private static DwgSceneOptions ViewerOptionsFor(string path, DwgSceneOptions? options)
     {
-        if (options?.ModelKey is { Length: > 0 })
-        {
-            return options;
-        }
-
         return new DwgSceneOptions
         {
             LengthUnit = options?.LengthUnit ?? "m",
@@ -136,7 +131,8 @@ public static class DwgViewerExport
             ExpandBlocks = options?.ExpandBlocks ?? true,
             ResolveXrefs = options?.ResolveXrefs ?? false,
             IncludePaperSpace = options?.IncludePaperSpace ?? true,
-            ModelKey = Path.GetFileName(path),
+            HideInvisibleEntities = true,
+            ModelKey = options?.ModelKey is { Length: > 0 } key ? key : Path.GetFileName(path),
             ReadProgress = options?.ReadProgress,
         };
     }
