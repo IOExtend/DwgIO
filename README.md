@@ -15,7 +15,7 @@ DwgIO is a .NET library and command line tool that reads Autodesk AutoCAD drawin
 - Converts a drawing into a neutral [IOScene](https://www.nuget.org/packages/IOScene) scene document (`DwgIO.Scene.Adapter` package): geometry in metres, ACI and supported true colours, entity handles as source IDs.
 - Exports the scene to Wavefront OBJ (with an MTL colour library) and binary glTF (GLB) through the CLI.
 - Draws supported model-space geometry and text to SVG (`dwgio svg`) in the top view, honoring hidden 3DFACE edges.
-- Writes a standalone interactive [IOViewer](https://github.com/IOExtend/IOViewer) HTML file. Use `--mode 2d` for the AutoCAD-style top view, including named paper-space sheets and clipped viewports.
+- Writes a standalone interactive [IOViewer](https://github.com/IOExtend/IOViewer) HTML file. Use `--mode 2d` for the AutoCAD-style top view, including named paper-space sheets and clipped viewports. HTML previews omit entities marked invisible in the drawing.
 
 ## Install
 
