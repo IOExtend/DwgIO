@@ -144,8 +144,18 @@ public sealed class DwgEntity
     /// <summary>Whether the entity belongs directly to model space.</summary>
     public bool IsModelSpace { get; init; } = true;
 
-    /// <summary>Explicit owner object handle (for entities inside named blocks or polylines, when <c>entityMode == 0</c>).</summary>
-    public ulong? OwnerHandle { get; init; }
+    private readonly ulong? _explicitOwnerHandle;
+
+    /// <summary>Owner object for an entity with an explicit owner, or INSERT/MINSERT owning an ATTRIB.</summary>
+    public ulong? OwnerHandle
+    {
+        get => _explicitOwnerHandle ?? AttributeOwnerHandle;
+        init => _explicitOwnerHandle = value;
+    }
+
+    internal ulong? AttributeOwnerHandle { get; set; }
+
+    internal ulong[]? OwnedAttributeHandles { get; init; }
 
     /// <summary>Referenced <c>BLOCK_RECORD</c> handle when the entity is an <c>INSERT</c> or <c>MINSERT</c>.</summary>
     public ulong? BlockHeaderHandle { get; init; }

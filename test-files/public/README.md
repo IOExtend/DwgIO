@@ -323,3 +323,34 @@ For optional fixture checks, `TestFiles` looks in `DWGIO_TEST_FILES`, ancestor `
 `test-files/public` folders, and one level of subfolders. Unsupported versions are skipped and counted;
 checks with no eligible drawing are skipped. The required public fixture tests read the files copied into
 the test output at build time. A missing copy fails its test even when no private drawings are configured.
+
+### Owned INSERT attributes
+
+`insert-owned-attribs-ac1032.dwg` is an original MIT-licensed drawing generated
+with ACadSharp 3.8.35. SHA-256: `4b735848fc5948ac51628979f326315ea7eb87f173270292132adf107f9c69b3`.
+It contains a block with one line, inserted at (20, 0, 0) and (2000, 0, 0).
+Each INSERT owns two attributes; only the far INSERT is invisible. A nearby
+standalone TEXT must remain visible. The labels identify their source. To
+regenerate with the console project above:
+
+```csharp
+using ACadSharp;
+using ACadSharp.Entities;
+using ACadSharp.IO;
+using ACadSharp.Tables;
+using CSMath;
+var drawing = new CadDocument(ACadVersion.AC1032);
+var block = new BlockRecord("Symbol");
+block.Entities.Add(new Line(new XYZ(0,0,0),new XYZ(10,0,0)));
+drawing.BlockRecords.Add(block);
+drawing.Entities.Add(new Line(new XYZ(0,0,0),new XYZ(5,0,0)));
+foreach (var (x, label, invisible) in new[] { (2000, "HIDDEN", true), (20, "VISIBLE", false) })
+{
+    var insert = new Insert(block) { InsertPoint = new XYZ(x,0,0), IsInvisible = invisible };
+    insert.Attributes.Add(new AttributeEntity { Tag="NAME", Value=label+"_LABEL", InsertPoint=new XYZ(x,0,0), Height=1 });
+    insert.Attributes.Add(new AttributeEntity { Tag="TWO", Value=label+"_SECOND", InsertPoint=new XYZ(x,1,0), Height=1 });
+    drawing.Entities.Add(insert);
+}
+drawing.Entities.Add(new TextEntity("FREE_LABEL") { InsertPoint=new XYZ(1,1,0), Height=1 });
+DwgWriter.Write("insert-owned-attribs-ac1032.dwg",drawing);
+```
