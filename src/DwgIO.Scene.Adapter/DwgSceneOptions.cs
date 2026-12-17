@@ -43,6 +43,10 @@ public sealed class DwgSceneOptions
     /// references and their contents. Defaults to false for data exports; HTML previews enable it.</summary>
     public bool HideInvisibleEntities { get; set; }
 
+    /// <summary>When true, skips entities on globally off or frozen layers. Frozen insertion layers also
+    /// suppress their block contents. Defaults to false for data exports; HTML previews enable it.</summary>
+    public bool HideInvisibleLayers { get; set; }
+
     /// <summary>When true (default), includes active Paper Space sheets and floating <c>VIEWPORT</c> projections.</summary>
     public bool IncludePaperSpace { get; set; } = true;
 }

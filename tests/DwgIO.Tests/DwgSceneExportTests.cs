@@ -287,6 +287,52 @@ public class DwgSceneExportTests : IDisposable
     }
 
     [Fact]
+    public void SaveObj_HideInvisibleLayers_SkipsOffAndFrozenLayers()
+    {
+        string objPath = Path.Combine(_directory, "layers.obj");
+        string glbPath = Path.Combine(_directory, "layers.glb");
+        var document = new DwgDocument(
+            "layers.dwg",
+            CreateDocument().FileHeader,
+            new DwgEntity[]
+            {
+                new()
+                {
+                    Handle = 0x30, TypeCode = 0x13, TypeName = "LINE", Kind = DwgEntityKind.Line,
+                    LayerHandle = 0x60, LayerName = "Visible", Geometry = [0.0, 0.0, 0.0, 1.0, 0.0, 0.0],
+                },
+                new()
+                {
+                    Handle = 0x31, TypeCode = 0x13, TypeName = "LINE", Kind = DwgEntityKind.Line,
+                    LayerHandle = 0x61, LayerName = "Off", Geometry = [100.0, 0.0, 0.0, 101.0, 0.0, 0.0],
+                },
+                new()
+                {
+                    Handle = 0x32, TypeCode = 0x13, TypeName = "LINE", Kind = DwgEntityKind.Line,
+                    LayerHandle = 0x62, LayerName = "Frozen", Geometry = [200.0, 0.0, 0.0, 201.0, 0.0, 0.0],
+                },
+            },
+            layers: new DwgLayerInfo[]
+            {
+                new() { Handle = 0x60, Name = "Visible" },
+                new() { Handle = 0x61, Name = "Off", IsOff = true },
+                new() { Handle = 0x62, Name = "Frozen", IsFrozen = true },
+            });
+
+        var objResult = DwgSceneExport.SaveObj(document, objPath, new DwgSceneOptions { HideInvisibleLayers = true });
+        Assert.Single(objResult.Document.Instances);
+        Assert.Equal("layers.obj", Assert.Single(objResult.Document.Models).Key);
+        Assert.Equal(new Vector3d(0, 0, 0), Assert.Single(objResult.Document.Geometries).Vertices[0]);
+
+        var glbResult = DwgSceneExport.SaveGlb(document, glbPath, new DwgSceneOptions { HideInvisibleLayers = true });
+        Assert.Single(glbResult.Document.Instances);
+        Assert.Single(GlbSceneReader.Load(glbPath).Instances);
+
+        var visibleResult = DwgSceneExport.SaveObj(document, objPath);
+        Assert.Equal(3, visibleResult.Document.Instances.Count);
+    }
+
+    [Fact]
     public void SaveGlb_ScalesByLengthUnit()
     {
         string glbPath = Path.Combine(_directory, "drawing.glb");

@@ -146,6 +146,7 @@ public static class DwgSceneReader
         public string? InitialSheetKey { get; private set; }
         public int ElementCount { get; private set; }
         public int ElementsWithGeometry { get; private set; }
+        private readonly Dictionary<DwgDocument, Dictionary<ulong, DwgLayerInfo>> _layersByDocument = [];
         private bool _trackViewportLayers;
         private int _geometryId;
         private int _nonFiniteCount;
@@ -183,12 +184,18 @@ public static class DwgSceneReader
             if (_rootDoc.Blocks.Count == 0 && _rootDoc.Layouts.Count == 0)
             {
                 var ids = new List<long>();
-                var entitiesByHandle = _options.IncludePaperSpace && !_options.HideInvisibleEntities ? null : IndexEntities(_rootDoc);
+                var entitiesByHandle = _options.IncludePaperSpace && !_options.HideInvisibleEntities && !_options.HideInvisibleLayers ? null : IndexEntities(_rootDoc);
                 foreach (var entity in _rootDoc.Entities)
                 {
                     var owner = entitiesByHandle is null ? null : FindOwningInsert(entity, entitiesByHandle);
                     if ((!_options.IncludePaperSpace && !(owner ?? entity).IsModelSpace)
                         || (_options.HideInvisibleEntities && (entity.IsInvisible || owner?.IsInvisible == true)))
+                    {
+                        continue;
+                    }
+
+                    var ownerLayer = owner is null ? null : GlobalLayer(_rootDoc, owner, null);
+                    if (ownerLayer?.IsFrozen == true || GlobalLayer(_rootDoc, entity, ownerLayer)?.IsVisible == false)
                     {
                         continue;
                     }
@@ -230,8 +237,11 @@ public static class DwgSceneReader
         {
             var docIndex = IndexDocument(_rootDoc);
             bool hasPaperLayouts = _options.IncludePaperSpace && docIndex.PaperLayouts.Count > 0;
-            bool needModelForViewports = hasPaperLayouts && docIndex.PaperLayouts.Any(l => l.Viewports.Count > 0);
-            _trackViewportLayers = needModelForViewports && docIndex.PaperLayouts.Any(l => l.Viewports.Any(v => v.FrozenLayerHandles.Count > 0));
+            var paperLayouts = docIndex.PaperLayouts
+                .Select(l => (l.Layout, l.BlockHandle, Viewports: l.Viewports.Where(v => !IsHiddenViewport(v.Entity)).ToList()))
+                .ToList();
+            bool needModelForViewports = hasPaperLayouts && paperLayouts.Any(l => l.Viewports.Count > 0);
+            _trackViewportLayers = needModelForViewports && paperLayouts.Any(l => l.Viewports.Any(v => v.Data.FrozenLayerHandles.Count > 0));
 
             var modelElementIds = new List<long>();
             if (docIndex.ModelBlockHandle is ulong modelHandle)
@@ -244,10 +254,10 @@ public static class DwgSceneReader
                     elementIds: modelElementIds);
             }
 
-            if (_options.IncludePaperSpace && docIndex.PaperLayouts.Count > 0)
+            if (_options.IncludePaperSpace && paperLayouts.Count > 0)
             {
                 var paperSheets = new List<DwgSceneSheet>();
-                foreach (var layout in docIndex.PaperLayouts)
+                foreach (var layout in paperLayouts)
                 {
                     var sheetElementIds = new List<long>();
                     string sheetKey = $"sheet:{layout.Layout.Handle:X}";
@@ -262,8 +272,9 @@ public static class DwgSceneReader
 
                     int annotationsBeforeViewports = Annotations.Count;
                     bool hasSupportedClip = false;
-                    foreach (var vp in layout.Viewports)
+                    foreach (var viewport in layout.Viewports)
                     {
+                        var vp = viewport.Data;
                         ViewportClip? clip = null;
                         if (vp.HasNonRectangularClip)
                         {
@@ -284,12 +295,12 @@ public static class DwgSceneReader
                     bool hasElements = sheetElementIds.Count > 0;
                     // Projected labels are sheet content even when there are no geometry instances.
                     bool hasProjectedAnnotations = Annotations.Count > annotationsBeforeViewports;
-                    if (hasElements || hasProjectedAnnotations || hasSupportedClip || layout.Viewports.Any(vp => vp.FrozenLayerHandles.Count > 0))
+                    if (hasElements || hasProjectedAnnotations || hasSupportedClip || layout.Viewports.Any(vp => vp.Data.FrozenLayerHandles.Count > 0))
                     {
                         var bounds = hasElements ? ComputeElementBounds(sheetElementIds) : null;
                         // A sheet element can exist without contributing any geometry to its bounds.
                         if (bounds is null && (!hasElements || hasProjectedAnnotations))
-                            bounds = ComputeViewportBounds(layout.Viewports);
+                            bounds = ComputeViewportBounds(layout.Viewports.Select(vp => vp.Data));
                         paperSheets.Add(new DwgSceneSheet(sheetKey, sheetName, IsModelSpace: false, bounds, sheetElementIds));
                     }
                 }
@@ -324,7 +335,8 @@ public static class DwgSceneReader
             HashSet<ulong> visitedBlocks,
             List<long> elementIds,
             (int Aci, uint? Rgb)? insertionLayer = null,
-            ViewportLayer? viewportLayers = null)
+            ViewportLayer? viewportLayers = null,
+            DwgLayerInfo? insertionVisibility = null)
         {
             if (depth > MaxInsertDepth || !visitedBlocks.Add(blockHandle))
             {
@@ -343,7 +355,7 @@ public static class DwgSceneReader
                     if (_options.ResolveXrefs && !string.IsNullOrWhiteSpace(block.XrefPath))
                     {
                         ResolveAndFlattenXref(block.XrefPath, index.Document.SourcePath ?? _rootPath, transform,
-                            scaleToMetres, byBlockAci, byBlockRgb, sheetKey, recordForViewports, depth + 1, elementIds, viewportLayers);
+                            scaleToMetres, byBlockAci, byBlockRgb, sheetKey, recordForViewports, depth + 1, elementIds, viewportLayers, insertionVisibility);
                     }
 
                     return;
@@ -361,9 +373,12 @@ public static class DwgSceneReader
                         continue;
                     }
 
+                    var entityLayer = GlobalLayer(index.Document, entity, insertionVisibility);
                     if (entity.Kind == DwgEntityKind.Insert && entity.Geometry is { Length: >= 14 } ig && _options.ExpandBlocks)
                     {
-                        if (entity.BlockHeaderHandle is not ulong targetHandle)
+                        // An off insertion layer hides inherited layer-0 entities, but explicit child
+                        // layers can still be visible. A frozen insertion layer suppresses the entire block.
+                        if (entityLayer?.IsFrozen == true || entity.BlockHeaderHandle is not ulong targetHandle)
                         {
                             continue;
                         }
@@ -383,10 +398,19 @@ public static class DwgSceneReader
                                 var local = Affine3d.FromInsert(ig, targetBase, c * colSp, r * rowSp);
                                 var composed = Affine3d.Multiply(transform, local);
                                 FlattenBlock(index, targetHandle, composed, scaleToMetres, nextAci, nextRgb,
-                                    sheetKey, recordForViewports, depth + 1, visitedBlocks, elementIds, nextLayer, nextViewportLayers);
+                                    sheetKey, recordForViewports, depth + 1, visitedBlocks, elementIds, nextLayer, nextViewportLayers, entityLayer);
                             }
                         }
 
+                        continue;
+                    }
+
+                    var owner = FindOwningInsert(entity, index.EntitiesByHandle);
+                    var ownerLayer = owner is null ? null : GlobalLayer(index.Document, owner, insertionVisibility);
+                    var effectiveLayer = owner is null ? entityLayer : GlobalLayer(index.Document, entity, ownerLayer);
+                    if (effectiveLayer?.IsVisible == false || ownerLayer?.IsFrozen == true
+                        || (_options.HideInvisibleEntities && owner?.IsInvisible == true))
+                    {
                         continue;
                     }
 
@@ -397,17 +421,11 @@ public static class DwgSceneReader
                         var (nextAci, nextRgb) = ResolveColor(entity, byBlockAci, byBlockRgb, insertionLayer);
                         FlattenBlock(index, dimBlockHandle, transform, scaleToMetres, nextAci, nextRgb,
                             sheetKey, recordForViewports, depth + 1, visitedBlocks, elementIds, insertionLayer,
-                            recordForViewports ? AddViewportLayer(index.Document, entity, viewportLayers) : null);
+                            recordForViewports ? AddViewportLayer(index.Document, entity, viewportLayers) : null, entityLayer);
                         if (ElementsWithGeometry != geometryBefore || Annotations.Count != annotationsBefore)
                         {
                             continue;
                         }
-                    }
-
-                    var owner = FindOwningInsert(entity, index.EntitiesByHandle);
-                    if (_options.HideInvisibleEntities && owner?.IsInvisible == true)
-                    {
-                        continue;
                     }
 
                     var (aci, rgb) = owner is null ? (byBlockAci, byBlockRgb) : ResolveColor(owner, byBlockAci, byBlockRgb, insertionLayer);
@@ -438,7 +456,8 @@ public static class DwgSceneReader
             bool recordForViewports,
             int depth,
             List<long> elementIds,
-            ViewportLayer? viewportLayers)
+            ViewportLayer? viewportLayers,
+            DwgLayerInfo? insertionVisibility)
         {
             string? resolved = ResolveXrefFilePath(xrefRawPath, hostPath);
             if (resolved is null)
@@ -479,7 +498,7 @@ public static class DwgSceneReader
                 if (xIndex.ModelBlockHandle is ulong modelHandle)
                 {
                     FlattenBlock(xIndex, modelHandle, scaledTransform, xrefScale, byBlockAci, byBlockRgb,
-                        sheetKey, recordForViewports, depth, [], elementIds, viewportLayers: viewportLayers);
+                        sheetKey, recordForViewports, depth, [], elementIds, viewportLayers: viewportLayers, insertionVisibility: insertionVisibility);
                 }
             }
             catch (Exception ex)
@@ -807,6 +826,31 @@ public static class DwgSceneReader
             }
         }
 
+        private DwgLayerInfo? GlobalLayer(DwgDocument document, DwgEntity entity, DwgLayerInfo? inherited)
+        {
+            if (!_options.HideInvisibleLayers)
+            {
+                return null;
+            }
+
+            if (!_layersByDocument.TryGetValue(document, out var layers))
+            {
+                layers = new Dictionary<ulong, DwgLayerInfo>(document.Layers.Count);
+                foreach (var layer in document.Layers)
+                {
+                    layers.TryAdd(layer.Handle, layer);
+                }
+
+                _layersByDocument.Add(document, layers);
+            }
+
+            var own = entity.LayerHandle is ulong handle ? layers.GetValueOrDefault(handle) : null;
+            return inherited is not null && (own?.Name ?? entity.LayerName) == "0" ? inherited : own;
+        }
+
+        private bool IsHiddenViewport(DwgEntity viewport) =>
+            _options.HideInvisibleLayers && GlobalLayer(_rootDoc, viewport, null)?.IsVisible == false;
+
         private ViewportLayer? AddViewportLayer(DwgDocument document, DwgEntity entity, ViewportLayer? parent)
         {
             // Handles are scoped to the root drawing. A host INSERT can hide an XREF, but identical
@@ -825,7 +869,7 @@ public static class DwgSceneReader
             return (center, halfSize);
         }
 
-        private BoundingBox3d? ComputeViewportBounds(IReadOnlyList<DwgViewportData> viewports)
+        private BoundingBox3d? ComputeViewportBounds(IEnumerable<DwgViewportData> viewports)
         {
             var bounds = BoundingBox3d.Empty;
             foreach (var viewport in viewports)
@@ -1144,13 +1188,15 @@ public static class DwgSceneReader
         }
     }
 
+    private sealed record ViewportEntry(DwgViewportData Data, DwgEntity Entity);
+
     private sealed record DocIndex(
         DwgDocument Document,
         ulong? ModelBlockHandle,
         Dictionary<ulong, DwgBlockInfo> Blocks,
         Dictionary<ulong, DwgEntity> EntitiesByHandle,
         Dictionary<ulong, List<DwgEntity>> EntitiesByBlock,
-        List<(DwgLayoutInfo Layout, ulong BlockHandle, List<DwgViewportData> Viewports)> PaperLayouts);
+        List<(DwgLayoutInfo Layout, ulong BlockHandle, List<ViewportEntry> Viewports)> PaperLayouts);
 
     private static DocIndex IndexDocument(DwgDocument doc)
     {
@@ -1212,7 +1258,7 @@ public static class DwgSceneReader
             }
         }
 
-        var paperLayouts = new List<(DwgLayoutInfo Layout, ulong BlockHandle, List<DwgViewportData> Viewports)>();
+        var paperLayouts = new List<(DwgLayoutInfo Layout, ulong BlockHandle, List<ViewportEntry> Viewports)>();
         foreach (var l in doc.Layouts)
         {
             if (l.IsModelSpace || l.BlockHeaderHandle is not ulong bh)
@@ -1220,14 +1266,14 @@ public static class DwgSceneReader
                 continue;
             }
 
-            var vps = new List<DwgViewportData>();
+            var vps = new List<ViewportEntry>();
             foreach (ulong vh in l.ViewportHandles)
             {
                 if (vh != l.OverallViewportHandle
                     && entityByHandle.TryGetValue(vh, out var ve)
                     && ve.Viewport is { IsActive: true } vpd)
                 {
-                    vps.Add(vpd);
+                    vps.Add(new ViewportEntry(vpd, ve));
                 }
             }
 

@@ -186,7 +186,8 @@ public class BlocksAndSheetsTests
 
     private static DwgDocument DrawingWithViewport(
         bool includePoints = false, bool freezeSurvey = false, bool includeUnfrozenContent = true, bool includeFaces = false, bool includeConstruction = false,
-        DwgPoint3D? viewDirection = null, double constructionBaseX = 3, double[]? singleFace = null, bool missingClipBoundary = false, double paperX = 10)
+        DwgPoint3D? viewDirection = null, double constructionBaseX = 3, double[]? singleFace = null, bool missingClipBoundary = false, double paperX = 10,
+        ulong? viewportLayerHandle = null, string? viewportLayerName = null, IReadOnlyList<DwgLayerInfo>? layers = null)
     {
         const ulong modelHandle = 0x1F;
         const ulong paperHandle = 0x20;
@@ -275,6 +276,8 @@ public class BlocksAndSheetsTests
                 Kind = DwgEntityKind.Viewport,
                 IsModelSpace = false,
                 OwnerHandle = paperHandle,
+                LayerHandle = viewportLayerHandle,
+                LayerName = viewportLayerName,
                 Viewport = new DwgViewportData
                 {
                     Center = new DwgPoint3D(paperX, 5, 0),
@@ -346,7 +349,7 @@ public class BlocksAndSheetsTests
             entities = [.. entities.Where(e => e.Kind == DwgEntityKind.Viewport), Face(0x110, "Face", 14, singleFace)];
         }
 
-        return new DwgDocument("sheets.dwg", TestHeader, entities, blocks: blocks, layouts: layouts);
+        return new DwgDocument("sheets.dwg", TestHeader, entities, blocks: blocks, layouts: layouts, layers: layers);
 
         static DwgEntity Face(ulong handle, string layer, byte invisibleEdges, double[] geometry) => new()
         {
@@ -1897,6 +1900,59 @@ public class BlocksAndSheetsTests
         Assert.Collection(projected.Where(g => g.Topology == SceneTopology.Lines)
             .Select(g => g.Vertices.Min(v => v.X)).OrderBy(x => x),
             x => Assert.Equal(8.0, x), x => Assert.Equal(18.0, x));
+    }
+
+    [Theory]
+    [InlineData(true, false)]
+    [InlineData(false, true)]
+    public void PaperSpaceViewport_OnHiddenLayerIsSkippedWhenHidingInvisibleLayers(bool isOff, bool isFrozen)
+    {
+        const ulong viewportLayer = 0x70;
+        var layers = new DwgLayerInfo[]
+        {
+            new() { Handle = 0x55, Name = "Survey" },
+            new() { Handle = viewportLayer, Name = "ViewportLayer", IsOff = isOff, IsFrozen = isFrozen },
+        };
+        var doc = DrawingWithViewport(includePoints: true, freezeSurvey: true,
+            viewportLayerHandle: viewportLayer, viewportLayerName: "ViewportLayer", layers: layers);
+
+        var visible = DwgSceneReader.Read(doc, new DwgSceneOptions
+        {
+            LengthUnit = "m",
+            ModelKey = "sheets.dwg",
+            IncludePaperSpace = true,
+            HideInvisibleLayers = false,
+        });
+        Assert.Equal(2, SheetLineStarts(visible).Length);
+
+        var hidden = DwgSceneReader.Read(doc, new DwgSceneOptions
+        {
+            LengthUnit = "m",
+            ModelKey = "sheets.dwg",
+            IncludePaperSpace = true,
+            HideInvisibleLayers = true,
+        });
+
+        var sheet = Assert.Single(hidden.Sheets, s => !s.IsModelSpace);
+        var bounds = Assert.IsType<BoundingBox3d>(sheet.PaperBounds);
+        Assert.Equal(new Vector3d(18, 5, 0), bounds.Min);
+        Assert.Equal(new Vector3d(22, 5.5, 0), bounds.Max);
+        var geometries = hidden.Document.Geometries.ToDictionary(g => g.Id);
+        var projected = hidden.Document.Instances.Where(i => sheet.ElementIds.Contains(i.ElementId))
+            .Select(i => geometries[i.GeometryId]).ToArray();
+        var point = Assert.Single(projected, g => g.Topology == SceneTopology.Points);
+        Assert.Equal(new Vector3d(21, 5.5, 0), Assert.Single(point.Vertices));
+        Assert.Equal(18.0, Assert.Single(projected.Where(g => g.Topology == SceneTopology.Lines)
+            .Select(g => g.Vertices.Min(v => v.X))));
+
+        static double[] SheetLineStarts(DwgSceneResult result)
+        {
+            var sheet = Assert.Single(result.Sheets, s => !s.IsModelSpace);
+            var geometries = result.Document.Geometries.ToDictionary(g => g.Id);
+            return result.Document.Instances.Where(i => sheet.ElementIds.Contains(i.ElementId))
+                .Select(i => geometries[i.GeometryId]).Where(g => g.Topology == SceneTopology.Lines)
+                .Select(g => g.Vertices.Min(v => v.X)).OrderBy(x => x).ToArray();
+        }
     }
 
     [Theory]

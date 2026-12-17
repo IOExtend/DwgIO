@@ -132,6 +132,7 @@ public static class DwgViewerExport
             ResolveXrefs = options?.ResolveXrefs ?? false,
             IncludePaperSpace = options?.IncludePaperSpace ?? true,
             HideInvisibleEntities = true,
+            HideInvisibleLayers = true,
             ModelKey = options?.ModelKey is { Length: > 0 } key ? key : Path.GetFileName(path),
             ReadProgress = options?.ReadProgress,
         };
