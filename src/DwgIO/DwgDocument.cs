@@ -436,7 +436,7 @@ public sealed partial class DwgDocument
             buffer.Write(chunk, 0, read);
         }
 
-        return buffer.ToArray();
+        return FinishInputBuffer(buffer);
     }
 
     private static async Task<byte[]> ReadBoundedBytesAsync(
@@ -463,8 +463,13 @@ public sealed partial class DwgDocument
             buffer.Write(chunk, 0, read);
         }
 
-        return buffer.ToArray();
+        return FinishInputBuffer(buffer);
     }
+
+    // This buffer is private and never reused. If it is full, its backing array is already the exact input.
+    // Keep trimming the array when a reported length was too large or the buffer grew.
+    private static byte[] FinishInputBuffer(MemoryStream buffer) =>
+        buffer.Length == buffer.Capacity ? buffer.GetBuffer() : buffer.ToArray();
 
     private static DwgDocument Parse(string path, string? sourcePath, byte[] fileBytes, DwgReaderOptions options)
     {
