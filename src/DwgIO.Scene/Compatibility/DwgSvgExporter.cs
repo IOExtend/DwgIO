@@ -69,6 +69,8 @@ public static class DwgSvgExporter
         }
 
         double markerRadius = PointMarkerRadius(width, height);
+        var roundedView = (X: Rounded(minX - margin), Y: Rounded(minY - margin),
+            Width: Rounded(width + 2 * margin), Height: Rounded(height + 2 * margin));
 
         writer.WriteStartDocument();
         writer.WriteStartElement("svg", "http://www.w3.org/2000/svg");
@@ -122,9 +124,9 @@ public static class DwgSvgExporter
                     var arc = InViewport(worldArc, frame);
                     (double x1, double y1, double x2, double y2) = ArcEndpoints(arc);
                     writer.WriteStartElement("path");
-                    writer.WriteAttributeString(
-                        "d",
-                        FormattableString.Invariant(
+                    writer.WriteAttributeString("d",
+                        SplitNearFullArc(arc, x1, y1, x2, y2, roundedView)
+                        ?? FormattableString.Invariant(
                             $"M {Num(x1)} {Num(y1)} A {Num(arc.Radius)} {Num(arc.Radius)} 0 {(arc.Span > Math.PI ? 1 : 0):D} 0 {Num(x2)} {Num(y2)}"));
                     writer.WriteAttributeString("stroke", stroke);
                     writer.WriteEndElement();
@@ -1370,6 +1372,97 @@ public static class DwgSvgExporter
             arc.Center.Scaled.X + arc.Radius * Math.Cos(arc.Start + arc.Span),
             arc.Center.Scaled.Y - arc.Radius * Math.Sin(arc.Start + arc.Span)
         );
+
+    // Preserve the viewport and exact path endpoints chosen above. A nearly closed arc can
+    // have a well-separated rounded chord yet reconstruct around a substantially wrong center.
+    // Three shorter spans avoid that sensitivity without using two near-semicircles.
+    private static string? SplitNearFullArc(SvgArc arc, double x1, double y1, double x2, double y2,
+        (double X, double Y, double Width, double Height) view)
+    {
+        if (Math.Tau - arc.Span > 0.01) return null;
+        var (cx, cy) = arc.Center.Scaled;
+        double r = Rounded(arc.Radius), a = Rounded(x1), b = Rounded(y1), c = Rounded(x2), d = Rounded(y2);
+        if (!(r > 0) || !double.IsFinite(r) || !IsUsable(a, b, c, d, view.X, view.Y, view.Width, view.Height))
+            return null;
+
+        // The center error shrinks only as the chord grows past the coordinate spacing, so no chord
+        // length is safe on its own. Keep the single command only when its center is already within a pixel.
+        bool large = arc.Span > Math.PI;
+        double originalError = CenterError(a, b, c, d, r, large, cx, cy);
+        if (originalError <= 1) return null;
+
+        var first = Point(1);
+        var second = Point(2);
+        double splitError = 0;
+        var p = (X: a, Y: b);
+        foreach (var q in new[] { (Rounded(first.X), Rounded(first.Y)), (Rounded(second.X), Rounded(second.Y)), (c, d) })
+        {
+            if (p == q) return null;
+            var segment = ReconstructedArc(p.X, p.Y, q.Item1, q.Item2, r, large: false);
+            if (!IsUsable(segment.MinX, segment.MinY, segment.MaxX, segment.MaxY, segment.CenterX, segment.CenterY)
+                || segment.MinX < view.X || segment.MinY < view.Y
+                || segment.MaxX > view.X + view.Width || segment.MaxY > view.Y + view.Height
+                || segment.Radius != r
+                || double.Hypot(segment.CenterX - cx, segment.CenterY - cy) > r / 100)
+                return null;
+            double error = CenterError(p.X, p.Y, q.Item1, q.Item2, r, large: false, cx, cy);
+            if (!IsUsable(error)) return null;
+            splitError = Math.Max(splitError, error);
+            p = q;
+        }
+
+        // Keep the single command when splitting does not reconstruct its center more accurately.
+        if (IsUsable(originalError) && splitError >= originalError)
+            return null;
+
+        string radius = Num(arc.Radius);
+        return $"M {Num(x1)} {Num(y1)} A {radius} {radius} 0 0 0 {Num(first.X)} {Num(first.Y)}"
+            + $" A {radius} {radius} 0 0 0 {Num(second.X)} {Num(second.Y)} A {radius} {radius} 0 0 0 {Num(x2)} {Num(y2)}";
+
+        (double X, double Y) Point(int part)
+        {
+            var (sin, cos) = Math.SinCos(arc.Start + part * (arc.Span / 3));
+            return (cx + arc.Radius * cos, cy - arc.Radius * sin);
+        }
+    }
+
+    // The renderer's arithmetic is not known exactly, so a center counts as reconstructed only as
+    // well as the worse of its single-precision result and the exact center of the rounded chord.
+    private static double CenterError(
+        double x1, double y1, double x2, double y2, double radius, bool large, double cx, double cy)
+    {
+        var exact = ReconstructedArc(x1, y1, x2, y2, radius, large);
+        return Math.Max(RendererArcCenterError(x1, y1, x2, y2, radius, large, cx, cy),
+            double.Hypot(exact.CenterX - cx, exact.CenterY - cy));
+    }
+
+    // Rebuild the arc center as a renderer does. It scales the endpoints by the radius in single
+    // precision first, so a chord that survives serialization can still lose its direction there.
+    private static double RendererArcCenterError(
+        double x1, double y1, double x2, double y2, double radius, bool large, double cx, double cy)
+    {
+        float rx = (float)radius, ry = rx;
+        float p1x = (float)x1, p1y = (float)y1, p2x = (float)x2, p2y = (float)y2;
+        float midX = (p1x - p2x) * 0.5f, midY = (p1y - p2y) * 0.5f;
+        float radiiScale = midX * midX / (rx * rx) + midY * midY / (ry * ry);
+        if (radiiScale > 1)
+        {
+            float scale = MathF.Sqrt(radiiScale);
+            rx *= scale;
+            ry *= scale;
+        }
+
+        float inverseX = 1f / rx, inverseY = 1f / ry;
+        float u1x = p1x * inverseX, u1y = p1y * inverseY;
+        float u2x = p2x * inverseX, u2y = p2y * inverseY;
+        float dx = u2x - u1x, dy = u2y - u1y;
+        float d = dx * dx + dy * dy;
+        float factor = MathF.Sqrt(MathF.Max(1f / d - 0.25f, 0f));
+        if (!large) factor = -factor;
+        float centerX = (u1x + u2x) * 0.5f - dy * factor;
+        float centerY = (u1y + u2y) * 0.5f + dx * factor;
+        return double.Hypot((double)centerX * rx - cx, (double)centerY * ry - cy);
+    }
 
     private static SvgArc InViewport(SvgArc arc, SvgPosition frame)
     {
