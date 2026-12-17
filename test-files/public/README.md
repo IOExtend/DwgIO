@@ -263,6 +263,55 @@ drawing.Entities.Add(spline);
 DwgWriter.Write("spline-corner-ac1032.dwg", drawing);
 ```
 
+### Global layer visibility
+
+`global-layer-visibility-ac1032.dwg` is an original MIT-licensed drawing
+generated with ACadSharp 3.8.35. SHA-256: `bd58c954c9b5c611db91428638d12744e955e0bfc5fa951f49623524be3b2e6d`.
+The drawing contains standalone lines and nested inserts on visible, off and
+frozen layers, with both inherited and explicitly assigned child layers.
+The visible layer is locked and non-plottable. To regenerate with the
+console project above:
+
+```csharp
+using ACadSharp;
+using ACadSharp.Entities;
+using ACadSharp.IO;
+using ACadSharp.Tables;
+using CSMath;
+
+var doc = new CadDocument(ACadVersion.AC1032);
+var off = new Layer("SwitchOff") { IsOn = false };
+var frozen = new Layer("Frozen") { Flags = LayerFlags.Frozen };
+var visible = new Layer("Visible") { PlotFlag = false, Flags = LayerFlags.Locked };
+foreach (var layer in new[] { off, frozen, visible })
+    doc.Layers.Add(layer);
+
+Line At(double x, double y, Layer layer) =>
+    new Line(new XYZ(x, y, 0), new XYZ(x + 1, y, 0)) { Layer = layer };
+doc.Entities.Add(At(0, 0, visible));
+doc.Entities.Add(At(100, 0, off));
+doc.Entities.Add(At(200, 0, frozen));
+
+var symbol = new BlockRecord("Symbol");
+symbol.Entities.Add(At(0, 0, doc.Layers["0"]));
+symbol.Entities.Add(At(0, 2, visible));
+symbol.Entities.Add(At(0, 4, off));
+doc.BlockRecords.Add(symbol);
+
+var outer = new BlockRecord("Outer");
+outer.Entities.Add(new Insert(symbol) { Layer = doc.Layers["0"] });
+doc.BlockRecords.Add(outer);
+foreach (var (x, name, layer) in new[] { (10, "ON", visible), (300, "OFF", off), (400, "FROZEN", frozen) })
+{
+    var insert = new Insert(outer) { Layer = layer, InsertPoint = new XYZ(x, 0, 0) };
+    insert.Attributes.Add(new AttributeEntity { Layer = doc.Layers["0"], Tag = "INHERIT", Value = name + "_INHERIT", Height = 1, InsertPoint = new XYZ(x, 5, 0) });
+    insert.Attributes.Add(new AttributeEntity { Layer = visible, Tag = "EXPLICIT", Value = name + "_EXPLICIT", Height = 1, InsertPoint = new XYZ(x, 6, 0) });
+    doc.Entities.Add(insert);
+}
+DwgWriter.Write("global-layer-visibility-ac1032.dwg", doc);
+DxfWriter.Write("global-layer-visibility.dxf", doc);
+```
+
 ### Nested block colours
 
 `nested-block-colors-ac1032.dwg` is an original MIT-licensed drawing authored as
