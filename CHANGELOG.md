@@ -7,6 +7,7 @@ API between minor releases.
 ## [Unreleased]
 
 ### Fixed
+- Recover missing ATTRIB owners from the stored INSERT/MINSERT attribute handle list (R2004+), so previews apply the insertion’s visibility to its attached labels.
 - Model-space SVG preserves distant HATCH contours, holes and supported linear gradients without rounding away nearby vertices.
 - SVG previews preserve blank rows and vertical alignment in multiline text.
 - Diagonal MTEXT fractions now use a slash in plain text and exports instead of exposing the formatting separator `#`. The original formatted text is unchanged.
