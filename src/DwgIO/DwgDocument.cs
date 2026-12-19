@@ -280,6 +280,36 @@ public sealed partial class DwgDocument
         }
     }
 
+    /// <summary>
+    /// Reads the drawing's class table without decoding its objects. For AutoCAD 2007 (AC1021),
+    /// the class section must be readable by <see cref="ReadRawSection(string, string)"/>.
+    /// This does not enable normal opening or entity export for that version.
+    /// </summary>
+    /// <exception cref="DwgException">The class section is missing, unreadable or invalid.</exception>
+    public static IReadOnlyList<DwgClassInfo> ReadClassTable(string path)
+    {
+        var options = new DwgReaderOptions
+        {
+            ReadObjects = false, ReadHeader = false, ReadClasses = false,
+            ReadMetadata = false, ReadSummaryInfo = false,
+        };
+        var input = ReadFile(path, options);
+        try
+        {
+            const string name = "AcDb:Classes";
+            var header = DwgFileHeader.Parse(input.Bytes);
+            byte[] bytes = header.Version.Family == DwgContainerFamily.R2007
+                ? R2007Container.Parse(input.Bytes, options.MaxSectionBytes, options.MaxDecompressedBytes)
+                    .ReadSection(input.Bytes, name)
+                : Parse(path, System.IO.Path.GetFullPath(path), input, options).ReadSection(name);
+            return ClassesParser.Parse(bytes, header.Version.Year, header.Codepage);
+        }
+        catch (Exception ex) when (ex is not DwgException && IsParseFailure(ex))
+        {
+            throw Corrupt(ex);
+        }
+    }
+
     private static BufferedInput ReadFile(string path, DwgReaderOptions options)
     {
         ArgumentException.ThrowIfNullOrEmpty(path);
