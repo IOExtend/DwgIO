@@ -227,13 +227,54 @@ public sealed partial class DwgDocument
     /// or triggers <see cref="DwgReaderOptions.Strict"/>.</exception>
     public static DwgDocument Open(string path, DwgReaderOptions? options = null)
     {
+        options ??= DwgReaderOptions.Default;
+        var input = ReadFile(path, options);
+
+        try
+        {
+            return Parse(path, System.IO.Path.GetFullPath(path), input, options);
+        }
+        catch (Exception ex) when (ex is not DwgException && IsParseFailure(ex))
+        {
+            throw Corrupt(ex);
+        }
+    }
+
+    /// <summary>
+    /// Reads the decompressed bytes of a named section directly from a DWG.
+    /// For AC1021 (R2007), only contiguous, unencrypted sections with encoding 4
+    /// are supported. Reed–Solomon parity is checked; CRC validation, error correction,
+    /// and semantic DWG parsing are not performed for that version.
+    /// </summary>
+    public static byte[] ReadRawSection(string path, string name)
+    {
+        ArgumentException.ThrowIfNullOrEmpty(name);
+        var options = DwgReaderOptions.Default;
+        var input = ReadFile(path, options);
+        try
+        {
+            if (DwgFileHeader.Parse(input.Bytes).Version.Family == DwgContainerFamily.R2007)
+            {
+                var container = R2007Container.Parse(input.Bytes, options.MaxSectionBytes, options.MaxDecompressedBytes);
+                return container.ReadSection(input.Bytes, name);
+            }
+
+            return Parse(path, System.IO.Path.GetFullPath(path), input, options).ReadSection(name);
+        }
+        catch (Exception ex) when (ex is not DwgException && IsParseFailure(ex))
+        {
+            throw Corrupt(ex);
+        }
+    }
+
+    private static BufferedInput ReadFile(string path, DwgReaderOptions options)
+    {
         ArgumentException.ThrowIfNullOrEmpty(path);
         if (!File.Exists(path))
         {
             throw new FileNotFoundException($"DWG file not found: {path}", path);
         }
 
-        options ??= DwgReaderOptions.Default;
         var info = new FileInfo(path);
         if (info.Length > options.MaxFileBytes)
         {
@@ -250,15 +291,7 @@ public sealed partial class DwgDocument
         {
             throw Corrupt(ex);
         }
-
-        try
-        {
-            return Parse(path, System.IO.Path.GetFullPath(path), input, options);
-        }
-        catch (Exception ex) when (ex is not DwgException && IsParseFailure(ex))
-        {
-            throw Corrupt(ex);
-        }
+        return input;
     }
 
     /// <summary>
