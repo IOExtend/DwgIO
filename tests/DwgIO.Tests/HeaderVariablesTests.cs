@@ -51,6 +51,28 @@ public class HeaderVariablesTests
         Assert.True(Guid.TryParse(hv.VersionGuid, out _));
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void Inspect_ReportsStoredExtentsAndCurrentLayer(bool resolveLayer)
+    {
+        var fileHeader = DwgDocument.Open(TestFiles.PublicDrawing("primitives-ac1032.dwg")).FileHeader;
+        var header = new DwgHeaderVariables
+        {
+            ExtMin = new(-1.25, 2.5, -3),
+            ExtMax = new(4, 7.75, 9),
+            Handles = new() { CurrentLayer = 0xAB },
+        };
+        var doc = new DwgDocument("synthetic.dwg", fileHeader, [],
+            headerVariables: header, layers: resolveLayer ? [new() { Handle = 0xAB, Name = "Walls" }] : []);
+        using var stdout = new StringWriter();
+
+        Assert.Equal(DwgExitCodes.Ok, Program.InspectDocument(doc, stdout));
+        Assert.Contains("Stored model extents: min=(-1.25, 2.5, -3)  max=(4, 7.75, 9)", stdout.ToString(), StringComparison.Ordinal);
+        Assert.Contains(resolveLayer ? "Current layer: Walls  (handle=AB)" : "Current layer: unresolved  (handle=AB)",
+            stdout.ToString(), StringComparison.Ordinal);
+    }
+
     [Fact]
     public void ReadHeader_Disabled_LeavesHeaderVariablesNull()
     {
