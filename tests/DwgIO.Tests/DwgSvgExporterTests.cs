@@ -789,6 +789,40 @@ public class DwgSvgExporterTests
             }
     }
 
+    [Theory]
+    [InlineData(Math.PI / 4, 0, 0.0)]
+    [InlineData(Math.PI / 4, 1, -150.0)]
+    [InlineData(Math.PI / 4, 2, -300.0)]
+    [InlineData(7 * Math.PI / 4, 0, 0.0)]
+    [InlineData(7 * Math.PI / 4, 1, -150.0)]
+    [InlineData(7 * Math.PI / 4, 2, -300.0)]
+    [InlineData(0.0, 1, -150.0)]
+    public void Write_ViewBoxIncludesShearedInkWiderThanTheEstimatedRun(double rotation, double horizontal, double inkLeft)
+    {
+        // A 45 degree turn with a 45 degree slant leaves one local axis without any
+        // reach along one screen axis, so the run's own width has to cover its ink.
+        const double height = 100, inkWidth = 300, capHeight = 72;
+        var label = new DwgEntity
+        {
+            Handle = 1, TypeCode = 1, TypeName = "TEXT", Kind = DwgEntityKind.Text,
+            Geometry = [20, 30, 0, height, rotation, 1, Math.PI / 4, horizontal, 0], Text = "DOOR",
+        };
+
+        var svg = System.Xml.Linq.XDocument.Parse(WriteToString(CreateDocument(label)));
+        var text = Assert.Single(svg.Descendants(XName("text")));
+        var m = Assert.IsType<string>((string?)text.Attribute("transform"))[7..^1].Split(' ').Select(Parse).ToArray();
+        var box = svg.Root!.Attribute("viewBox")!.Value.Split(' ').Select(Parse).ToArray();
+
+        // Capital letters of a common sans-serif face advance about three ems for this word,
+        // which is wider than the four-character estimate used for plain text bounds.
+        foreach (double dx in new[] { inkLeft, inkLeft + inkWidth })
+            foreach (double dy in new[] { -capHeight, 0.0 })
+            {
+                Assert.InRange(m[4] + m[0] * dx + m[2] * dy, box[0], box[0] + box[2]);
+                Assert.InRange(m[5] + m[1] * dx + m[3] * dy, box[1], box[1] + box[3]);
+            }
+    }
+
     [Fact]
     public void Write_ProjectsMTextPlanesWithoutMovingWorldAnchors()
     {

@@ -2628,9 +2628,14 @@ public static class DwgSvgExporter
                         labelX, labelY, label.Height, label.Projection is null ? label.RotationRad : 0, label.Text, label.Column, label.Row);
                     if (label.HasObliqueShear)
                     {
-                        // Ink can extend past both ends of the alignment-resolved box,
-                        // and shearing moves that overhang sideways.
+                        // Ink can extend past the alignment-resolved box, and shearing moves
+                        // that overhang sideways. Bound the run by one em per character, from
+                        // the same anchor side, and add the overhang on every side.
+                        double inkWidth = Math.Max(textBounds.MaxX - textBounds.MinX,
+                            label.Height * label.Text.Split('\n').Max(line => line.Length));
                         double overhang = label.Height * TextInkOverhang;
+                        textBounds.MinX = labelX - inkWidth * label.Column / 2 - overhang;
+                        textBounds.MaxX = labelX + inkWidth * (1 - label.Column / 2.0) + overhang;
                         textBounds.MinY -= overhang;
                         textBounds.MaxY += overhang;
                     }
