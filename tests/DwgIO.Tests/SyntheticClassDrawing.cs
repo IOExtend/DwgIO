@@ -12,7 +12,14 @@ internal static class SyntheticClassDrawing
         Convert.FromHexString("8DA1C4B8C4A9F8C5C0DCF45FE7CFB68A");
 
     /// <summary>Builds an AcDb:Classes section with separate UTF-16 string streams (R2007+ framing).</summary>
-    public static byte[] ClassSection(int year, params (string AppName, string CppClassName, string DxfName)[] classes)
+    public static byte[] ClassSection(int year, params (string AppName, string CppClassName, string DxfName)[] classes) =>
+        ClassSection(year, 0, classes);
+
+    /// <summary>Builds an AcDb:Classes section using the R2010 layout selected by the maintenance version.</summary>
+    public static byte[] ClassSection(
+        int year,
+        int maintenanceVersion,
+        params (string AppName, string CppClassName, string DxfName)[] classes)
     {
         var data = new RecordBitWriter();
         data.WriteZeros(4); // total data bits, filled below
@@ -55,7 +62,8 @@ internal static class SyntheticClassDrawing
 
         byte[] payload = data.ToArray();
         BinaryPrimitives.WriteInt32LittleEndian(payload, data.BitsUsed);
-        int headerSize = year >= 2010 ? 24 : 20;
+        bool hasSizeHighWord = (year >= 2010 && maintenanceVersion > 3) || year >= 2018;
+        int headerSize = hasSizeHighWord ? 24 : 20;
         byte[] section = new byte[headerSize + payload.Length];
         ClassSentinel.CopyTo(section, 0);
         BinaryPrimitives.WriteInt32LittleEndian(section.AsSpan(16), payload.Length);
@@ -63,9 +71,13 @@ internal static class SyntheticClassDrawing
         return section;
     }
 
-    /// <summary>Builds an AC1032 file whose AcDb:Classes section declares the full
+    /// <summary>Builds an R2004-family file whose AcDb:Classes section declares the full
     /// <paramref name="classSection"/> size but stores only <paramref name="storedLength"/> bytes.</summary>
-    public static byte[] R2004File(byte[] classSection, int storedLength)
+    public static byte[] R2004File(
+        byte[] classSection,
+        int storedLength,
+        string versionMagic = "AC1032",
+        byte maintenanceVersion = 0)
     {
         if (storedLength < 0 || storedLength > classSection.Length)
         {
@@ -127,7 +139,8 @@ internal static class SyntheticClassDrawing
         DwgCipher.XorHeaderBlock(block);
 
         var file = new byte[0x100 + page1Size + page2Size + dataPageSize];
-        "AC1032"u8.CopyTo(file);
+        Encoding.ASCII.GetBytes(versionMagic).CopyTo(file, 0);
+        file[0x0B] = maintenanceVersion;
         BinaryPrimitives.WriteUInt16LittleEndian(file.AsSpan(0x13), 30);
         block.CopyTo(file, 0x80);
         page1.CopyTo(file, 0x100);

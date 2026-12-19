@@ -302,7 +302,7 @@ public sealed partial class DwgDocument
             {
                 byte[] bytes = R2007Container.Parse(input.Bytes, options.MaxSectionBytes, options.MaxDecompressedBytes)
                     .ReadSection(input.Bytes, name);
-                return ClassesParser.Parse(bytes, header.Version.Year, header.Codepage);
+                return ClassesParser.Parse(bytes, header.Version.Year, header.Codepage, bytes.Length, header.MaintenanceVersion);
             }
 
             return Parse(path, System.IO.Path.GetFullPath(path), input, options).ReadClassTableSection();
@@ -617,7 +617,12 @@ public sealed partial class DwgDocument
     {
         var pageLayout = new List<SectionPageLayout>();
         byte[] bytes = ReadSection("AcDb:Classes", AddDiagnostic, pageLayout);
-        return ClassesParser.Parse(bytes, FileHeader.Version.Year, FileHeader.Codepage, CoveredPrefixLength(pageLayout));
+        return ClassesParser.Parse(
+            bytes,
+            FileHeader.Version.Year,
+            FileHeader.Codepage,
+            CoveredPrefixLength(pageLayout),
+            FileHeader.MaintenanceVersion);
     }
 
     private void AddDiagnostic(string message)
@@ -699,7 +704,8 @@ public sealed partial class DwgDocument
                 ReadSectionCore(entry, pageLayout),
                 FileHeader.Version.Year,
                 FileHeader.Codepage,
-                CoveredPrefixLength(pageLayout));
+                CoveredPrefixLength(pageLayout),
+                FileHeader.MaintenanceVersion);
         }
         catch (Exception ex) when (IsParseFailure(ex))
         {

@@ -17,14 +17,21 @@ internal static class ClassesParser
         [0x8D, 0xA1, 0xC4, 0xB8, 0xC4, 0xA9, 0xF8, 0xC5, 0xC0, 0xDC, 0xF4, 0x5F, 0xE7, 0xCF, 0xB6, 0x8A];
 
     public static IReadOnlyList<DwgClassInfo> Parse(byte[] bytes, int year, ushort codepage) =>
-        Parse(bytes, year, codepage, bytes.Length);
+        Parse(bytes, year, codepage, bytes.Length, 0);
 
     /// <summary>
     /// Parses the class table from <paramref name="bytes"/>, treating only the leading
     /// <paramref name="coveredLength"/> bytes as stored section data. The remainder of the
     /// buffer is zero-filled by the container when stored pages cover less than the declared size.
+    /// <paramref name="maintenanceVersion"/> selects the R2010 size word layout; R2010 and R2013
+    /// files store a second 32-bit size word only when it is above 3.
     /// </summary>
-    public static IReadOnlyList<DwgClassInfo> Parse(byte[] bytes, int year, ushort codepage, int coveredLength)
+    public static IReadOnlyList<DwgClassInfo> Parse(
+        byte[] bytes,
+        int year,
+        ushort codepage,
+        int coveredLength,
+        int maintenanceVersion)
     {
         if (bytes.Length < 20)
         {
@@ -44,7 +51,8 @@ internal static class ClassesParser
         }
 
         uint dataSize = BinaryPrimitives.ReadUInt32LittleEndian(bytes.AsSpan(16, 4));
-        int payloadOffset = year >= 2010 && bytes.Length >= 24 ? 24 : 20;
+        bool hasSizeHighWord = (year >= 2010 && maintenanceVersion > 3) || year >= 2018;
+        int payloadOffset = hasSizeHighWord ? 24 : 20;
         if (dataSize == 0)
         {
             return [];

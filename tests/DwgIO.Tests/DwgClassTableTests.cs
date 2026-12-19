@@ -140,6 +140,35 @@ public sealed class DwgClassTableTests
         });
     }
 
+    [Theory]
+    [InlineData(3)]
+    [InlineData(4)]
+    public void SyntheticR2010ClassTableReadsBothSizeWordLayouts(int maintenanceVersion)
+    {
+        byte[] section = SyntheticClassDrawing.ClassSection(2010, maintenanceVersion,
+            ("ObjectDBX Classes", "AcDbScale", "SCALE"));
+        byte[] file = SyntheticClassDrawing.R2004File(
+            section, section.Length, "AC1024", (byte)maintenanceVersion);
+        SyntheticClassDrawing.WithFile(file, path =>
+        {
+            var classes = DwgDocument.ReadClassTable(path);
+            var cls = Assert.Single(classes);
+            Assert.Equal(500, cls.ClassNumber);
+            Assert.Equal("SCALE", cls.DxfName);
+            Assert.Equal("AcDbScale", cls.CppClassName);
+            Assert.Equal("ObjectDBX Classes", cls.AppName);
+            Assert.Equal("SCALE", Assert.Single(DwgDocument.Open(path).Classes).DxfName);
+
+            using var output = new StringWriter();
+            using var error = new StringWriter();
+            Assert.Equal(DwgExitCodes.Ok, Program.Run(["classes", path], output, error));
+            Assert.Empty(error.ToString());
+            using var result = JsonDocument.Parse(output.ToString());
+            var entry = Assert.Single(result.RootElement.EnumerateArray());
+            Assert.Equal("SCALE", entry.GetProperty("dxfName").GetString());
+        });
+    }
+
     private sealed class AutoCad2007ClassFixtureAttribute : FactAttribute
     {
         public const string Variable = "DWGIO_AC1021_CLASS_FIXTURE";
