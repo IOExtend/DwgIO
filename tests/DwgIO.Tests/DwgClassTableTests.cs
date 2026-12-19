@@ -85,6 +85,38 @@ public sealed class DwgClassTableTests
         });
     }
 
+    [Fact]
+    public void Synthetic2007ClassTableDecodesValuesAndCliJsonWithoutOpeningTheDrawing()
+    {
+        byte[] section = SyntheticClassDrawing.ClassSection(2007,
+            ("ObjectDBX Classes", "AcDbScale", "SCALE"));
+        byte[] file = SyntheticClassDrawing.R2007File(section);
+        SyntheticClassDrawing.WithFile(file, path =>
+        {
+            Assert.Throws<DwgUnsupportedVersionException>(() => DwgDocument.Open(path));
+
+            var classes = DwgDocument.ReadClassTable(path);
+            var cls = Assert.Single(classes);
+            Assert.Equal(500, cls.ClassNumber);
+            Assert.Equal("SCALE", cls.DxfName);
+            Assert.Equal("AcDbScale", cls.CppClassName);
+            Assert.Equal("ObjectDBX Classes", cls.AppName);
+            Assert.Equal(0x1F3, cls.ItemClassId);
+            Assert.False(cls.IsEntity);
+
+            using var output = new StringWriter();
+            using var error = new StringWriter();
+            Assert.Equal(DwgExitCodes.Ok, Program.Run(["classes", path], output, error));
+            Assert.Empty(error.ToString());
+            using var result = JsonDocument.Parse(output.ToString());
+            var entry = Assert.Single(result.RootElement.EnumerateArray());
+            Assert.Equal(500, entry.GetProperty("classNumber").GetInt32());
+            Assert.Equal("SCALE", entry.GetProperty("dxfName").GetString());
+            Assert.Equal("AcDbScale", entry.GetProperty("cppClassName").GetString());
+            Assert.Equal("ObjectDBX Classes", entry.GetProperty("appName").GetString());
+        });
+    }
+
     private sealed class AutoCad2007ClassFixtureAttribute : FactAttribute
     {
         public const string Variable = "DWGIO_AC1021_CLASS_FIXTURE";
