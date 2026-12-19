@@ -28,6 +28,9 @@ jobs:
       - name: Test release publishing script
         shell: pwsh
         run: ./tools/test-publish-release.ps1
+      - name: Test release tag verification
+        shell: pwsh
+        run: ./tools/test-verify-release-tag.ps1
       - run: dotnet pack DwgIO.slnx -c Release --no-build -o artifacts
       - uses: actions/upload-artifact@v7
         with:

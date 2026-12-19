@@ -24,17 +24,20 @@ jobs:
         run: |
           $version = dotnet msbuild src/DwgIO/DwgIO.csproj -getProperty:Version -nologo
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          if ($env:GITHUB_REF_NAME -and $env:GITHUB_REF_NAME.StartsWith("v") -and $env:GITHUB_REF_NAME -cne "v$($version.Trim())") {
-            throw "The release tag must match the package version v$($version.Trim())."
-          }
           $version = $version.Trim()
+          $tag = "v$version"
+          if ($env:GITHUB_REF_NAME -and $env:GITHUB_REF_NAME.StartsWith("v") -and $env:GITHUB_REF_NAME -cne $tag) {
+            throw "The release tag must match the package version $tag."
+          }
+          . ./tools/verify-release-tag.ps1
+          Assert-ReleaseTagMatchesHead -Tag $tag
           $changelog = Get-Content -LiteralPath CHANGELOG.md -Encoding utf8
           $start = [array]::FindIndex($changelog, [Predicate[string]] { param($line) $line.StartsWith("## [$version]") })
           if ($start -lt 0) { throw "CHANGELOG.md has no entry for $version" }
           $notes = @()
           for ($i = $start + 1; $i -lt $changelog.Count -and -not $changelog[$i].StartsWith('## ['); $i++) { $notes += $changelog[$i] }
           $notes | Set-Content -LiteralPath release-notes.md -Encoding utf8
-          "RELEASE_TAG=v$version" >> $env:GITHUB_ENV
+          "RELEASE_TAG=$tag" >> $env:GITHUB_ENV
           "RELEASE_VERSION=$version" >> $env:GITHUB_ENV
       - run: dotnet restore DwgIO.slnx
       - run: dotnet build DwgIO.slnx -c Release --no-restore
@@ -77,6 +80,6 @@ jobs:
             if ($LASTEXITCODE -ne 0) { throw "gh release upload failed with exit code $LASTEXITCODE" }
           } else {
             Write-Host "Creating release $tagName..."
-            gh release create $tagName --title "DwgIO $tagName" --notes-file release-notes.md @files
+            gh release create $tagName --verify-tag --title "DwgIO $tagName" --notes-file release-notes.md @files
             if ($LASTEXITCODE -ne 0) { throw "gh release create failed with exit code $LASTEXITCODE" }
           }
