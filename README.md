@@ -2,6 +2,8 @@
   <img src="docs/images/dwgio-banner.png" alt="DwgIO" width="640">
 </p>
 
+[![NuGet downloads for all DwgIO packages](https://img.shields.io/badge/dynamic/json?url=https%3A%2F%2Fraw.githubusercontent.com%2FIOExtend%2F.github%2Fnuget-stats%2Fdownloads.json&query=%24.totals.DwgIO&label=NuGet%20downloads&style=flat-square&color=38BDF8&logo=nuget)](https://github.com/IOExtend/.github/blob/nuget-stats/README.md#dwgio)
+
 DwgIO is a .NET library and command line tool that reads Autodesk AutoCAD drawings (`.dwg`) directly from disk, without AutoCAD or the AutoCAD API, and exports their metadata and contents to JSON.
 
 ## What it does
