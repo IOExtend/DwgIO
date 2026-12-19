@@ -72,7 +72,7 @@ DwgJsonExporter.WriteFile(doc, "drawing.json", DwgJsonExportOptions.Default);
 The export has the objects `file`, `version`, `containerHeader`, `summaryInfo`, `appInfo`, `preview`, `fileDepList`
 and `objects`, the numbers `pageCount` and `entityCount`, the `entities` array and the `sections` array. An object whose data the drawing does not hold is left
 out. In `objects`, `byType` keeps hexadecimal keys and `byTypeName` gives the same counts by readable name.
-For `appInfoHistory`, the export reports the byte size. Section bytes can be embedded with `IncludeSectionContents`.
+When history bytes are available, `appInfoHistory` reports `size`. It also reports `entryCount` for a recognized list and `recordedVersion` if that list contains a version entry. The summary omits embedded property data; `IncludeSectionContents` is a separate, explicit option that can include the raw section bytes.
 
 ## Scene conversion (`DwgIO.Scene`)
 
