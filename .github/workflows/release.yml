@@ -61,7 +61,9 @@ jobs:
         shell: pwsh
         run: |
           . ./tools/publish-release.ps1
-          Publish-NuGetRelease -Version $env:RELEASE_VERSION -PackagesPath artifacts -ApiKey '${{ steps.nuget-login.outputs.NUGET_API_KEY }}'
+          $commit = git rev-parse --verify HEAD
+          if ($LASTEXITCODE -ne 0) { throw 'Could not resolve the checked-out commit.' }
+          Publish-NuGetRelease -Version $env:RELEASE_VERSION -RepositoryCommit $commit -PackagesPath artifacts -ApiKey '${{ steps.nuget-login.outputs.NUGET_API_KEY }}'
       - name: Create or update release
         shell: pwsh
         env:
