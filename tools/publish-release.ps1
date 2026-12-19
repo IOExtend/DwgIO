@@ -1,6 +1,6 @@
 <#
 .SYNOPSIS
-    Validates and publishes the DwgIO NuGet packages.
+    Validates, publishes and waits for the DwgIO NuGet packages.
 #>
 
 function Get-ExpectedPackageIds {
@@ -45,12 +45,77 @@ function Invoke-NuGetPush {
     }
 }
 
+function Test-NuGetPackageAvailable {
+    param(
+        [Parameter(Mandatory)][string]$PackageId,
+        [Parameter(Mandatory)][string]$Version,
+        [Parameter(Mandatory)][string]$FeedBaseUrl
+    )
+
+    $url = "$($FeedBaseUrl.TrimEnd('/'))/$($PackageId.ToLowerInvariant())/index.json"
+    try {
+        $response = Invoke-RestMethod -Uri $url -UseBasicParsing -TimeoutSec 30 -ErrorAction Stop
+    } catch {
+        return $false
+    }
+
+    if ($null -eq $response -or $null -eq $response.versions) {
+        return $false
+    }
+
+    foreach ($availableVersion in @($response.versions)) {
+        if ([string]::Equals([string]$availableVersion, $Version, [System.StringComparison]::OrdinalIgnoreCase)) {
+            return $true
+        }
+    }
+
+    $false
+}
+
+function Wait-NuGetPackagesAvailable {
+    param(
+        [Parameter(Mandatory)][string[]]$PackageIds,
+        [Parameter(Mandatory)][string]$Version,
+        [Parameter(Mandatory)][string]$FeedBaseUrl,
+        [int]$TimeoutSeconds = 600,
+        [int]$PollSeconds = 10
+    )
+
+    if ($PollSeconds -le 0) { throw 'PollSeconds must be positive.' }
+    if ($TimeoutSeconds -lt 0) { throw 'TimeoutSeconds must not be negative.' }
+
+    $deadline = (Get-Date).AddSeconds($TimeoutSeconds)
+    while ($true) {
+        $pending = @()
+        foreach ($id in $PackageIds) {
+            if (-not (Test-NuGetPackageAvailable -PackageId $id -Version $Version -FeedBaseUrl $FeedBaseUrl)) {
+                $pending += $id
+            }
+        }
+
+        if ($pending.Count -eq 0) {
+            return
+        }
+
+        $remaining = ($deadline - (Get-Date)).TotalSeconds
+        if ($remaining -le 0) {
+            throw "NuGet package(s) for version $Version were not available after $TimeoutSeconds seconds: $($pending -join ', ')"
+        }
+
+        $sleepSeconds = [Math]::Min($PollSeconds, [Math]::Max(1, [int][Math]::Ceiling($remaining)))
+        Start-Sleep -Seconds $sleepSeconds
+    }
+}
+
 function Publish-NuGetRelease {
     param(
         [Parameter(Mandatory)][string]$Version,
         [Parameter(Mandatory)][string]$PackagesPath,
         [Parameter(Mandatory)][string]$ApiKey,
-        [string]$Source = 'https://api.nuget.org/v3/index.json'
+        [string]$Source = 'https://api.nuget.org/v3/index.json',
+        [string]$FeedBaseUrl = 'https://api.nuget.org/v3-flatcontainer',
+        [int]$AvailabilityTimeoutSeconds = 600,
+        [int]$AvailabilityPollSeconds = 10
     )
 
     $packageIds = @(Get-ExpectedPackageIds)
@@ -58,4 +123,6 @@ function Publish-NuGetRelease {
     foreach ($package in $packages) {
         Invoke-NuGetPush -PackagePath $package.FullName -ApiKey $ApiKey -Source $Source
     }
+
+    Wait-NuGetPackagesAvailable -PackageIds $packageIds -Version $Version -FeedBaseUrl $FeedBaseUrl -TimeoutSeconds $AvailabilityTimeoutSeconds -PollSeconds $AvailabilityPollSeconds
 }
