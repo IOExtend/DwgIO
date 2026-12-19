@@ -447,8 +447,7 @@ internal static class Program
             return DwgExitCodes.Usage;
         }
 
-        var doc = DwgDocument.Open(args[1]);
-        var bytes = doc.ReadSection(args[2]);
+        var bytes = DwgDocument.ReadRawSection(args[1], args[2]);
         AtomicOutput.Write(args[3], stream => stream.Write(bytes));
         output.WriteLine($"{args[2]}: {Count(bytes.Length)} bytes ->  {args[3]}");
         return DwgExitCodes.Ok;
