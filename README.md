@@ -126,7 +126,7 @@ The drawing itself is still read into memory before export.
 
 ## Library
 
-Open a drawing (from a path or from a stream — a network handle, an archive entry, an already-open file; the stream is read to memory once and `Open(Stream)` gives the same results as `Open(path)`), list its sections and read one of them:
+Open a drawing (from a path or from a stream — a network handle, an archive entry, an already-open file; the stream is read to the end once and `Open(Stream)` gives the same results as `Open(path)`; set `ReadSectionMap = false` to inspect only the shared file header without buffering the full input), list its sections and read one of them:
 
 ```csharp
 using System;

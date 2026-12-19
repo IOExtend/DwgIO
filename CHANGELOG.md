@@ -12,6 +12,8 @@ API between minor releases.
 
 ### Fixed
 
+- Opening a DWG with `ReadSectionMap = false` no longer allocates a buffer the size of the drawing.
+
 - Leave room for wide Latin capitals in model-space SVG labels instead of clipping them at the viewBox.
 
 - Project tilted and inverted MTEXT planes in model-space SVG without moving their drawing-coordinate anchors.

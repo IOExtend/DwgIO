@@ -23,6 +23,7 @@ public sealed partial class DwgDocument
         string path,
         string? sourcePath,
         byte[] fileBytes,
+        long fileSize,
         DwgFileHeader fileHeader,
         R2004Container? container,
         DwgReaderOptions options)
@@ -30,7 +31,7 @@ public sealed partial class DwgDocument
         Path = path;
         SourcePath = sourcePath;
         _fileBytes = fileBytes;
-        FileSize = fileBytes.Length;
+        FileSize = fileSize;
         FileHeader = fileHeader;
         _container = container;
         _verifyChecksums = options.VerifyChecksums;
@@ -214,7 +215,7 @@ public sealed partial class DwgDocument
 
     /// <summary>Creates a document over a container built in the tests; reads follow <paramref name="options"/>.</summary>
     internal DwgDocument(string path, R2004Container container, DwgFileHeader fileHeader, DwgReaderOptions options)
-        : this(path, null, [], fileHeader, container, options)
+        : this(path, null, [], 0, fileHeader, container, options)
     {
     }
 
@@ -239,11 +240,11 @@ public sealed partial class DwgDocument
             throw new DwgException($"DWG file '{path}' is {info.Length} bytes, exceeding MaxFileBytes ({options.MaxFileBytes}).");
         }
 
-        byte[] fileBytes;
+        BufferedInput input;
         try
         {
             using var stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read);
-            fileBytes = ReadBoundedBytes(stream, options.MaxFileBytes, info.Length);
+            input = ReadBoundedBytes(stream, options.MaxFileBytes, info.Length, options.ReadSectionMap);
         }
         catch (Exception ex) when (ex is not DwgException && IsParseFailure(ex))
         {
@@ -252,7 +253,7 @@ public sealed partial class DwgDocument
 
         try
         {
-            return Parse(path, System.IO.Path.GetFullPath(path), fileBytes, options);
+            return Parse(path, System.IO.Path.GetFullPath(path), input, options);
         }
         catch (Exception ex) when (ex is not DwgException && IsParseFailure(ex))
         {
@@ -262,9 +263,9 @@ public sealed partial class DwgDocument
 
     /// <summary>
     /// Opens and parses a DWG from a stream (a network handle, an archive entry, an already-open file). The
-    /// stream is read to the end into memory once (without closing the caller's stream), so the results are
-    /// identical to <see cref="Open(string, DwgReaderOptions?)"/> on the same bytes; <paramref name="documentName"/>
-    /// names the document in <see cref="Path"/>, error messages and exports (the default is "stream").
+    /// stream is read to the end without closing it. When the section map is disabled, only the header bytes are
+    /// retained during the read. The results match <see cref="Open(string, DwgReaderOptions?)"/> on the same bytes.
+    /// <paramref name="documentName"/> names the document in <see cref="Path"/>, errors and exports (default: "stream").
     /// </summary>
     /// <exception cref="ArgumentException">The stream cannot be read.</exception>
     /// <exception cref="DwgUnsupportedVersionException">The file's container is not implemented yet (R13-R2000, R2007).</exception>
@@ -285,10 +286,10 @@ public sealed partial class DwgDocument
             throw new DwgException($"DWG stream '{name}' is {knownLength} bytes, exceeding MaxFileBytes ({options.MaxFileBytes}).");
         }
 
-        byte[] fileBytes;
+        BufferedInput input;
         try
         {
-            fileBytes = ReadBoundedBytes(stream, options.MaxFileBytes, expectedLength);
+            input = ReadBoundedBytes(stream, options.MaxFileBytes, expectedLength, options.ReadSectionMap);
         }
         catch (Exception ex) when (ex is not DwgException && IsParseFailure(ex))
         {
@@ -297,7 +298,7 @@ public sealed partial class DwgDocument
 
         try
         {
-            return Parse(name, null, fileBytes, options);
+            return Parse(name, null, input, options);
         }
         catch (Exception ex) when (ex is not DwgException && IsParseFailure(ex))
         {
@@ -325,13 +326,13 @@ public sealed partial class DwgDocument
             throw new DwgException($"DWG file '{path}' is {info.Length} bytes, exceeding MaxFileBytes ({options.MaxFileBytes}).");
         }
 
-        byte[] fileBytes;
+        BufferedInput input;
         try
         {
             var stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read, 81920, FileOptions.Asynchronous);
             await using (stream.ConfigureAwait(false))
             {
-                fileBytes = await ReadBoundedBytesAsync(stream, options.MaxFileBytes, info.Length, cancellationToken).ConfigureAwait(false);
+                input = await ReadBoundedBytesAsync(stream, options.MaxFileBytes, info.Length, options.ReadSectionMap, cancellationToken).ConfigureAwait(false);
             }
         }
         catch (Exception ex) when (ex is not DwgException and not OperationCanceledException && IsParseFailure(ex))
@@ -342,7 +343,7 @@ public sealed partial class DwgDocument
         cancellationToken.ThrowIfCancellationRequested();
         try
         {
-            return Parse(path, System.IO.Path.GetFullPath(path), fileBytes, options);
+            return Parse(path, System.IO.Path.GetFullPath(path), input, options);
         }
         catch (Exception ex) when (ex is not DwgException && IsParseFailure(ex))
         {
@@ -372,10 +373,10 @@ public sealed partial class DwgDocument
             throw new DwgException($"DWG stream '{name}' is {knownLength} bytes, exceeding MaxFileBytes ({options.MaxFileBytes}).");
         }
 
-        byte[] fileBytes;
+        BufferedInput input;
         try
         {
-            fileBytes = await ReadBoundedBytesAsync(stream, options.MaxFileBytes, expectedLength, cancellationToken).ConfigureAwait(false);
+            input = await ReadBoundedBytesAsync(stream, options.MaxFileBytes, expectedLength, options.ReadSectionMap, cancellationToken).ConfigureAwait(false);
         }
         catch (Exception ex) when (ex is not DwgException and not OperationCanceledException && IsParseFailure(ex))
         {
@@ -385,7 +386,7 @@ public sealed partial class DwgDocument
         cancellationToken.ThrowIfCancellationRequested();
         try
         {
-            return Parse(name, null, fileBytes, options);
+            return Parse(name, null, input, options);
         }
         catch (Exception ex) when (ex is not DwgException && IsParseFailure(ex))
         {
@@ -416,11 +417,17 @@ public sealed partial class DwgDocument
         return Encoding.UTF8.GetString(ms.ToArray());
     }
 
-    private static byte[] ReadBoundedBytes(Stream stream, long maxFileBytes, long? expectedLength)
+    private const int SharedHeaderBytes = 128;
+    private readonly record struct BufferedInput(byte[] Bytes, long Size, bool ReadSectionMap);
+
+    private static int InputCapacity(long? expectedLength, long maxFileBytes, bool readSectionMap) =>
+        expectedLength is long len and >= 0
+            ? (int)Math.Min(len, Math.Min(maxFileBytes, readSectionMap ? Array.MaxLength : SharedHeaderBytes))
+            : readSectionMap ? 0 : SharedHeaderBytes;
+
+    private static BufferedInput ReadBoundedBytes(Stream stream, long maxFileBytes, long? expectedLength, bool readSectionMap)
     {
-        int capacity = expectedLength is long len and >= 0
-            ? (int)Math.Min(len, Math.Min(maxFileBytes, Array.MaxLength))
-            : 0;
+        int capacity = InputCapacity(expectedLength, maxFileBytes, readSectionMap);
         using var buffer = capacity > 0 ? new MemoryStream(capacity) : new MemoryStream();
         var chunk = new byte[81920];
         long total = 0;
@@ -433,21 +440,25 @@ public sealed partial class DwgDocument
                 throw new DwgException($"DWG input exceeds MaxFileBytes ({maxFileBytes} bytes).");
             }
 
-            buffer.Write(chunk, 0, read);
+            // Still drain and count the stream in header-only mode: reported length is only a hint.
+            int keep = readSectionMap ? read : Math.Min(read, SharedHeaderBytes - (int)buffer.Length);
+            if (keep > 0)
+            {
+                buffer.Write(chunk, 0, keep);
+            }
         }
 
-        return FinishInputBuffer(buffer);
+        return new BufferedInput(FinishInputBuffer(buffer), total, readSectionMap);
     }
 
-    private static async Task<byte[]> ReadBoundedBytesAsync(
+    private static async Task<BufferedInput> ReadBoundedBytesAsync(
         Stream stream,
         long maxFileBytes,
         long? expectedLength,
+        bool readSectionMap,
         CancellationToken cancellationToken)
     {
-        int capacity = expectedLength is long len and >= 0
-            ? (int)Math.Min(len, Math.Min(maxFileBytes, Array.MaxLength))
-            : 0;
+        int capacity = InputCapacity(expectedLength, maxFileBytes, readSectionMap);
         using var buffer = capacity > 0 ? new MemoryStream(capacity) : new MemoryStream();
         var chunk = new byte[81920];
         long total = 0;
@@ -460,10 +471,15 @@ public sealed partial class DwgDocument
                 throw new DwgException($"DWG input exceeds MaxFileBytes ({maxFileBytes} bytes).");
             }
 
-            buffer.Write(chunk, 0, read);
+            // Still drain and count the stream in header-only mode: reported length is only a hint.
+            int keep = readSectionMap ? read : Math.Min(read, SharedHeaderBytes - (int)buffer.Length);
+            if (keep > 0)
+            {
+                buffer.Write(chunk, 0, keep);
+            }
         }
 
-        return FinishInputBuffer(buffer);
+        return new BufferedInput(FinishInputBuffer(buffer), total, readSectionMap);
     }
 
     // This buffer is private and never reused. If it is full, its backing array is already the exact input.
@@ -471,11 +487,11 @@ public sealed partial class DwgDocument
     private static byte[] FinishInputBuffer(MemoryStream buffer) =>
         buffer.Length == buffer.Capacity ? buffer.GetBuffer() : buffer.ToArray();
 
-    private static DwgDocument Parse(string path, string? sourcePath, byte[] fileBytes, DwgReaderOptions options)
+    private static DwgDocument Parse(string path, string? sourcePath, BufferedInput input, DwgReaderOptions options)
     {
         using var _ = DiagnosticSink.Use(options.DiagnosticOutput);
         options.Progress?.Report(new DwgReadProgress("header"));
-        var fileHeader = DwgFileHeader.Parse(fileBytes);
+        var fileHeader = DwgFileHeader.Parse(input.Bytes);
 
         if (fileHeader.Version.Family != DwgContainerFamily.R2004Family)
         {
@@ -486,10 +502,10 @@ public sealed partial class DwgDocument
                     : "the R13-R2000 container is planned."));
         }
 
-        var container = options.ReadSectionMap
-            ? R2004Container.Parse(fileBytes, options.MaxDecompressedBytes, options.MaxSectionBytes)
+        var container = input.ReadSectionMap
+            ? R2004Container.Parse(input.Bytes, options.MaxDecompressedBytes, options.MaxSectionBytes)
             : null;
-        return new DwgDocument(path, sourcePath, fileBytes, fileHeader, container, options);
+        return new DwgDocument(path, sourcePath, container is null ? [] : input.Bytes, input.Size, fileHeader, container, options);
     }
 
     /// <summary>

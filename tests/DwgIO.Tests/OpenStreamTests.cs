@@ -120,6 +120,50 @@ public class OpenStreamTests
         }
     }
 
+    [Fact]
+    public void Open_HeaderOnly_DoesNotAllocateAFileSizedBuffer()
+    {
+        string path = TestFiles.PublicDrawing("primitives-ac1032.dwg");
+        byte[] bytes = File.ReadAllBytes(path);
+        var options = new DwgReaderOptions { ReadSectionMap = false };
+        var expected = DwgDocument.Open(path, options);
+        Array.Resize(ref bytes, 16 * 1024 * 1024);
+        using var stream = new MemoryStream(bytes);
+
+        long before = GC.GetAllocatedBytesForCurrentThread();
+        var actual = DwgDocument.Open(stream, options: options);
+        long allocated = GC.GetAllocatedBytesForCurrentThread() - before;
+
+        Assert.True(allocated < 2 * 1024 * 1024, $"Header-only open allocated {allocated} bytes.");
+        Assert.Equal(bytes.Length, actual.FileSize);
+        Assert.Equal(bytes.Length, stream.Position);
+        Assert.Equal(expected.FileHeader.Codepage, actual.FileHeader.Codepage);
+        Assert.Equal(expected.FileHeader.MaintenanceVersion, actual.FileHeader.MaintenanceVersion);
+        Assert.Equal(expected.FileHeader.PreviewOffset, actual.FileHeader.PreviewOffset);
+        Assert.Empty(actual.Sections);
+        Assert.Throws<DwgException>(() => actual.ReadSection("AcDb:Header"));
+    }
+
+    [Fact]
+    public async Task OpenAsync_HeaderOnly_DrainsPositionedStreamAndChecksActualSize()
+    {
+        string path = TestFiles.PublicDrawing("primitives-ac1032.dwg");
+        byte[] bytes = File.ReadAllBytes(path);
+        byte[] framed = new byte[bytes.Length + 17];
+        bytes.CopyTo(framed, 17);
+        var options = new DwgReaderOptions { ReadSectionMap = false, MaxFileBytes = bytes.Length };
+        using var stream = new LengthHintStream(framed, -7) { Position = 17 };
+        var fromStream = await DwgDocument.OpenAsync(stream, path, options);
+        var fromPath = await DwgDocument.OpenAsync(path, options);
+        Assert.Equal(fromPath.ToJson(), fromStream.ToJson());
+        Assert.Equal(bytes.Length, fromStream.FileSize);
+        Assert.Equal(framed.Length, stream.Position);
+
+        stream.Position = 17;
+        options.MaxFileBytes--;
+        await Assert.ThrowsAsync<DwgException>(() => DwgDocument.OpenAsync(stream, path, options));
+    }
+
     private sealed class LengthHintStream(byte[] bytes, int lengthOffset) : MemoryStream(bytes)
     {
         public override long Length => base.Length + lengthOffset;
