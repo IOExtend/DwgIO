@@ -8,6 +8,7 @@ API between minor releases.
 
 ### Added
 
+- Read the class table without decoding objects with `dwgio classes` or `DwgDocument.ReadClassTable`, including supported AutoCAD 2007 class sections.
 - Inspect stored DWG header variables without opening drawing objects, including supported AutoCAD 2007 files.
 
 - Extract supported raw sections from AutoCAD 2007 (AC1021) files with `dwgio extract` or `DwgDocument.ReadRawSection`. Normal open and entity export still require a supported drawing version.

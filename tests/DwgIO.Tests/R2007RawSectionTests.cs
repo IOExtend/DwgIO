@@ -22,6 +22,8 @@ public sealed class R2007RawSectionTests
         WithFixture((source, target) =>
         {
             Assert.Throws<DwgUnsupportedVersionException>(() => DwgDocument.Open(source));
+            var missingClassTable = Assert.Throws<DwgException>(() => DwgDocument.ReadClassTable(source));
+            Assert.Contains("AcDb:Classes", missingClassTable.Message, StringComparison.Ordinal);
             Assert.Equal("not geometry"u8.ToArray(), DwgDocument.ReadRawSection(source, "AcDb:Test"));
             using var output = new StringWriter();
             using var error = new StringWriter();

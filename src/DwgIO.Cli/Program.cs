@@ -43,6 +43,7 @@ internal static class Program
                 "--version" or "-v" => PrintVersion(output),
                 "--help" or "-h" => PrintHelp(output),
                 "inspect" => Inspect(args, output, error),
+                "classes" => Classes(args, output),
                 "extract" => Extract(args, output, error),
                 "preview" => Preview(args, output, error),
                 "scene" => Scene(args, output, error),
@@ -107,6 +108,7 @@ internal static class Program
 
             Usage:
               dwgio inspect <file.dwg>                 Print version + section table
+              dwgio classes <file.dwg>                 Write the DWG class table as JSON (no entity decoding)
               dwgio <file.dwg> <output> [--unit u] [--mode 2d|3d|auto] [--bg black|slate|light]
                                                        Export metadata, section catalog and entities to JSON,
                                                        or the scene to OBJ (.obj), GLB (.glb) or a standalone
@@ -128,6 +130,20 @@ internal static class Program
 
     private static string Truncate(string text, int maxLength) =>
         text.Length <= maxLength ? text : text[..maxLength] + "…";
+
+    private static readonly JsonSerializerOptions ClassJson = new() { PropertyNamingPolicy = JsonNamingPolicy.CamelCase };
+
+    private static int Classes(string[] args, TextWriter output)
+    {
+        if (args.Length != 2)
+        {
+            PrintUsage(output);
+            return DwgExitCodes.Usage;
+        }
+
+        output.WriteLine(JsonSerializer.Serialize(DwgDocument.ReadClassTable(args[1]), ClassJson));
+        return DwgExitCodes.Ok;
+    }
 
     private static int Inspect(string[] args, TextWriter output, TextWriter error)
     {
