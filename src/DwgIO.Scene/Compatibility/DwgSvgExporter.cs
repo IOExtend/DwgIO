@@ -337,8 +337,9 @@ public static class DwgSvgExporter
         public bool HasObliqueShear { get; init; }
     }
 
-    // Conservative depth of descender ink below the baseline, as a fraction of text height.
-    private const double TextDescenderDepth = 0.25;
+    // Conservative depth of ink that can extend past an alignment-resolved text box,
+    // as a fraction of text height.
+    private const double TextInkOverhang = 0.25;
 
     private readonly record struct OcsProjection(Vector3d X, Vector3d Y, Vector3d Offset, double Scale)
     {
@@ -2627,8 +2628,11 @@ public static class DwgSvgExporter
                         labelX, labelY, label.Height, label.Projection is null ? label.RotationRad : 0, label.Text, label.Column, label.Row);
                     if (label.HasObliqueShear)
                     {
-                        // Descender ink lies below the baseline and is moved sideways by the shear.
-                        textBounds.MaxY = Math.Max(textBounds.MaxY, labelY + label.Height * TextDescenderDepth);
+                        // Ink can extend past both ends of the alignment-resolved box,
+                        // and shearing moves that overhang sideways.
+                        double overhang = label.Height * TextInkOverhang;
+                        textBounds.MinY -= overhang;
+                        textBounds.MaxY += overhang;
                     }
 
                     if (label.Projection is { } m)

@@ -757,6 +757,38 @@ public class DwgSvgExporterTests
         Assert.True(box[0] < 20 - Math.Tan(angle) * descender);
     }
 
+    [Theory]
+    [InlineData("j", 36, 75, 3, "text-before-edge")]
+    [InlineData("\u00C5", 100, 85, 1, "text-after-edge")]
+    [InlineData("j", 36, 75, 2, "central")]
+    [InlineData("j", 36, 75, 0, "alphabetic")]
+    public void Write_ViewBoxIncludesShearedInkAroundAlignedLabels(
+        string value, double height, double slantDegrees, double vertical, string baseline)
+    {
+        double angle = slantDegrees * Math.PI / 180;
+        var label = new DwgEntity
+        {
+            Handle = 1, TypeCode = 1, TypeName = "TEXT", Kind = DwgEntityKind.Text,
+            Geometry = [20, 30, 0, height, 0, 1, angle, 0, vertical], Text = value,
+        };
+
+        var svg = System.Xml.Linq.XDocument.Parse(WriteToString(CreateDocument(label)));
+        var text = Assert.Single(svg.Descendants(XName("text")));
+        Assert.Equal(baseline, (string?)text.Attribute("dominant-baseline"));
+        var m = Assert.IsType<string>((string?)text.Attribute("transform"))[7..^1].Split(' ').Select(Parse).ToArray();
+        var box = svg.Root!.Attribute("viewBox")!.Value.Split(' ').Select(Parse).ToArray();
+
+        double width = height * 0.6;
+        double top = vertical switch { 3 => 0, 2 => -height / 2, _ => -height };
+        double overhang = height * 0.25;
+        foreach (double dx in new[] { 0.0, width })
+            foreach (double dy in new[] { top - overhang, top + height + overhang })
+            {
+                Assert.InRange(m[4] + m[0] * dx + m[2] * dy, box[0], box[0] + box[2]);
+                Assert.InRange(m[5] + m[1] * dx + m[3] * dy, box[1], box[1] + box[3]);
+            }
+    }
+
     [Fact]
     public void Write_ProjectsMTextPlanesWithoutMovingWorldAnchors()
     {
