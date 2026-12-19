@@ -45,6 +45,46 @@ public sealed class DwgClassTableTests
         Assert.Equal(35, result.RootElement.GetArrayLength());
     }
 
+    [Theory]
+    [InlineData(16, "cover 16")]
+    [InlineData(20, "exceeding the 20 stored bytes")]
+    public void ShortStoredClassPageIsAParseError(int storedLength, string reason)
+    {
+        byte[] section = SyntheticClassDrawing.ClassSection(2018,
+            ("ObjectDBX Classes", "AcDbScale", "SCALE"));
+        byte[] file = SyntheticClassDrawing.R2004File(section, storedLength);
+        SyntheticClassDrawing.WithFile(file, path =>
+        {
+            var error = Assert.Throws<DwgException>(() => DwgDocument.ReadClassTable(path));
+            Assert.Contains("AcDb:Classes", error.Message, StringComparison.Ordinal);
+            Assert.Contains(reason, error.Message, StringComparison.Ordinal);
+
+            using var output = new StringWriter();
+            using var cliError = new StringWriter();
+            Assert.Equal(DwgExitCodes.ParseError, Program.Run(["classes", path], output, cliError));
+            Assert.Empty(output.ToString());
+            Assert.Contains("AcDb:Classes", cliError.ToString(), StringComparison.Ordinal);
+        });
+    }
+
+    [Fact]
+    public void StoredZeroClassSizeWordIsAnEmptyClassTable()
+    {
+        byte[] section = new byte[20];
+        Convert.FromHexString("8DA1C4B8C4A9F8C5C0DCF45FE7CFB68A").CopyTo(section, 0);
+        byte[] file = SyntheticClassDrawing.R2004File(section, section.Length);
+        SyntheticClassDrawing.WithFile(file, path =>
+        {
+            Assert.Empty(DwgDocument.ReadClassTable(path));
+
+            using var output = new StringWriter();
+            using var error = new StringWriter();
+            Assert.Equal(DwgExitCodes.Ok, Program.Run(["classes", path], output, error));
+            Assert.Empty(error.ToString());
+            Assert.Equal("[]", output.ToString().Trim());
+        });
+    }
+
     private sealed class AutoCad2007ClassFixtureAttribute : FactAttribute
     {
         public const string Variable = "DWGIO_AC1021_CLASS_FIXTURE";
