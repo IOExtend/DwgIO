@@ -92,7 +92,17 @@ internal static class R2007LzDecoder
                 }
 
                 literalLength = tail & 7;
-                if (literalLength != 0 || dst == destination.Length)
+                if (dst == destination.Length)
+                {
+                    if (literalLength != 0)
+                    {
+                        throw new DwgException("R2007 LZ stream truncated.");
+                    }
+
+                    break;
+                }
+
+                if (literalLength != 0)
                 {
                     break;
                 }

@@ -41,6 +41,23 @@ public sealed class R2007LzDecoderTests
     }
 
     [Fact]
+    public void RejectsATruncatedLiteralTailAfterAFullMatch()
+    {
+        byte[] zeroTail = [0x20, 0, 0, 2, (byte)'B', (byte)'A', 0x81, 0];
+        byte[] decoded = new byte[10];
+        R2007LzDecoder.Decode(zeroTail, decoded);
+        Assert.Equal("ABABABABAB"u8.ToArray(), decoded);
+
+        byte[] oneTail = [0x20, 0, 0, 2, (byte)'B', (byte)'A', 0x81, 1, (byte)'X'];
+        decoded = new byte[11];
+        R2007LzDecoder.Decode(oneTail, decoded);
+        Assert.Equal("ABABABABABX"u8.ToArray(), decoded);
+
+        byte[] truncated = [0x20, 0, 0, 2, (byte)'B', (byte)'A', 0x81, 1];
+        Assert.Throws<DwgException>(() => R2007LzDecoder.Decode(truncated, new byte[10]));
+    }
+
+    [Fact]
     public void RejectsTrailingInput()
     {
         Assert.Throws<DwgException>(() => R2007LzDecoder.Decode([0x20, 0, 0, 1, 42, 1], new byte[1]));
