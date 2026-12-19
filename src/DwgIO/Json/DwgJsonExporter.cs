@@ -94,6 +94,14 @@ public static partial class DwgJsonExporter
         {
             writer.WriteStartObject("appInfoHistory");
             writer.WriteNumber("size", document.AppInfoHistory.Length);
+            if (document.AppInfoHistoryInfo is { } history)
+            {
+                writer.WriteNumber("entryCount", history.EntryCount);
+                if (history.RecordedVersion is not null)
+                {
+                    writer.WriteString("recordedVersion", history.RecordedVersion);
+                }
+            }
             writer.WriteEndObject();
         }
 
