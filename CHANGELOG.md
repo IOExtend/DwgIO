@@ -38,6 +38,7 @@ API between minor releases.
 - The DWG codepage at file offset 0x13 maps every documented value 0–44 to its encoding, for example 27 = DOS 866, 31 = GB2312, 34 = Hebrew, 37 = Thai and 44 = Vietnamese. Values outside the table, which were silently decoded as Windows-1252, still decode as Windows-1252 and now add a diagnostic. `DwgFileHeader.CodepageName` names every value in the table.
 
 ### Added
+- Summarize recognized `AcDb:AppInfoHistory` lists without exporting their embedded property data (#36).
 - `DwgHeaderVariables.PInsBase`, `PExtMin`, `PExtMax`, `PLimMin`, `PLimMax` (paper space), `HyperlinkBase`, and `Handles` (`DwgHeaderHandles`: table control objects, named object and other root dictionaries, `*Model_Space`/`*Paper_Space` block records, the `ByLayer`/`ByBlock`/`Continuous` linetypes and the current layer, styles and material), also in the JSON `headerVariables` object (#27).
 - `test-files/public/primitives-ac1018.dwg`, an original R2004 drawing written by ACadSharp 3.8.35, checked by the public primitives test.
 
