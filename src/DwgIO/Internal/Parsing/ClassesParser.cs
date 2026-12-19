@@ -53,15 +53,15 @@ internal static class ClassesParser
         uint dataSize = BinaryPrimitives.ReadUInt32LittleEndian(bytes.AsSpan(16, 4));
         bool hasSizeHighWord = (year >= 2010 && maintenanceVersion > 3) || year >= 2018;
         int payloadOffset = hasSizeHighWord ? 24 : 20;
-        if (dataSize == 0)
-        {
-            return [];
-        }
-
         if (payloadOffset + (long)dataSize > coveredLength)
         {
             throw new DwgException(
                 $"AcDb:Classes declares {dataSize} bytes at offset {payloadOffset}, exceeding the {coveredLength} stored bytes of the {bytes.Length}-byte section.");
+        }
+
+        if (dataSize == 0)
+        {
+            return [];
         }
 
         byte[] data = bytes[payloadOffset..(payloadOffset + (int)dataSize)];

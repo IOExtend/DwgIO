@@ -68,12 +68,41 @@ public sealed class DwgClassTableTests
         });
     }
 
-    [Fact]
-    public void StoredZeroClassSizeWordIsAnEmptyClassTable()
+    [Theory]
+    [InlineData("AC1024", 4, 20)]
+    [InlineData("AC1024", 4, 23)]
+    [InlineData("AC1032", 0, 20)]
+    [InlineData("AC1032", 0, 23)]
+    public void IncompleteClassHeaderWithZeroSizeIsAParseError(string versionMagic, int maintenanceVersion, int storedLength)
     {
-        byte[] section = new byte[20];
-        Convert.FromHexString("8DA1C4B8C4A9F8C5C0DCF45FE7CFB68A").CopyTo(section, 0);
-        byte[] file = SyntheticClassDrawing.R2004File(section, section.Length);
+        byte[] file = SyntheticClassDrawing.R2004File(
+            EmptyClassSection(24), storedLength, versionMagic, (byte)maintenanceVersion);
+        SyntheticClassDrawing.WithFile(file, path =>
+        {
+            var exception = Assert.Throws<DwgException>(() => DwgDocument.ReadClassTable(path));
+            Assert.Contains("AcDb:Classes", exception.Message, StringComparison.Ordinal);
+            Assert.Contains($"exceeding the {storedLength} stored bytes", exception.Message, StringComparison.Ordinal);
+
+            using var output = new StringWriter();
+            using var error = new StringWriter();
+            Assert.Equal(DwgExitCodes.ParseError, Program.Run(["classes", path], output, error));
+            Assert.Empty(output.ToString());
+            Assert.Contains(exception.Message, error.ToString(), StringComparison.Ordinal);
+
+            var doc = DwgDocument.Open(path);
+            Assert.Empty(doc.Classes);
+            Assert.Contains(doc.Diagnostics, diagnostic => diagnostic.Contains(exception.Message, StringComparison.Ordinal));
+        });
+    }
+
+    [Theory]
+    [InlineData("AC1024", 3, 20)]
+    [InlineData("AC1024", 4, 24)]
+    [InlineData("AC1032", 0, 24)]
+    public void CompleteClassHeaderWithZeroSizeIsAnEmptyClassTable(string versionMagic, int maintenanceVersion, int headerSize)
+    {
+        byte[] file = SyntheticClassDrawing.R2004File(
+            EmptyClassSection(headerSize), headerSize, versionMagic, (byte)maintenanceVersion);
         SyntheticClassDrawing.WithFile(file, path =>
         {
             Assert.Empty(DwgDocument.ReadClassTable(path));
@@ -83,7 +112,18 @@ public sealed class DwgClassTableTests
             Assert.Equal(DwgExitCodes.Ok, Program.Run(["classes", path], output, error));
             Assert.Empty(error.ToString());
             Assert.Equal("[]", output.ToString().Trim());
+
+            var doc = DwgDocument.Open(path);
+            Assert.Empty(doc.Classes);
+            Assert.DoesNotContain(doc.Diagnostics, diagnostic => diagnostic.Contains("AcDb:Classes", StringComparison.Ordinal));
         });
+    }
+
+    private static byte[] EmptyClassSection(int headerSize)
+    {
+        byte[] section = new byte[headerSize];
+        Convert.FromHexString("8DA1C4B8C4A9F8C5C0DCF45FE7CFB68A").CopyTo(section, 0);
+        return section;
     }
 
     [Fact]
