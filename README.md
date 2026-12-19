@@ -81,6 +81,8 @@ dwgio drawing.dwg drawing.glb --unit mm   # binary glTF for viewers and web scen
 ```
 
 Draw model space to SVG (X to the right, Y up, supported entity colours; `--scale` sets pixels per drawing unit).
+TEXT and ATTRIB labels keep their stored oblique angle as a shear about the anchor before the text plane is projected.
+MTEXT, HTML export and scene output do not apply oblique text shear.
 RAY and XLINE are clipped to the SVG viewport without enlarging the extents of finite geometry.
 When the drawing contains only construction lines, their anchors frame the view:
 
