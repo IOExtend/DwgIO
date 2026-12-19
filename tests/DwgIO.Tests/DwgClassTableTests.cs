@@ -1,0 +1,64 @@
+using System.Text.Json;
+using DwgIO.Cli;
+using Xunit;
+
+namespace DwgIO.Tests;
+
+public sealed class DwgClassTableTests
+{
+    [Theory]
+    [InlineData("primitives-ac1024.dwg")]
+    [InlineData("primitives-ac1027.dwg")]
+    [InlineData("primitives-ac1032.dwg")]
+    public void ClassTableMatchesNormalOpenAndCliJson(string fileName)
+    {
+        string path = TestFiles.PublicDrawing(fileName);
+        var classes = DwgDocument.ReadClassTable(path);
+        Assert.Equal(DwgDocument.Open(path).Classes.Select(Values), classes.Select(Values));
+
+        using var output = new StringWriter();
+        using var error = new StringWriter();
+        Assert.Equal(DwgExitCodes.Ok, Program.Run(["classes", path], output, error));
+        Assert.Empty(error.ToString());
+        using var result = JsonDocument.Parse(output.ToString());
+        Assert.Equal(classes.Select(c => c.DxfName),
+            result.RootElement.EnumerateArray().Select(c => c.GetProperty("dxfName").GetString()));
+        Assert.Equal(500, result.RootElement[0].GetProperty("classNumber").GetInt32());
+    }
+    // LibreDWG test/test-data/example_2007.dwg; kept external to the repository.
+    [AutoCad2007ClassFixture]
+    public void Public2007ClassTableDoesNotEnableDrawingOpen()
+    {
+        string path = Environment.GetEnvironmentVariable(AutoCad2007ClassFixtureAttribute.Variable)!;
+        Assert.Throws<DwgUnsupportedVersionException>(() => DwgDocument.Open(path));
+
+        var classes = DwgDocument.ReadClassTable(path);
+        Assert.Equal(35, classes.Count);
+        Assert.Equal(("ACDBDICTIONARYWDFLT", "AcDbDictionaryWithDefault", "ObjectDBX Classes"),
+            (classes[0].DxfName, classes[0].CppClassName, classes[0].AppName));
+
+        using var output = new StringWriter();
+        using var error = new StringWriter();
+        Assert.Equal(DwgExitCodes.Ok, Program.Run(["classes", path], output, error));
+        Assert.Empty(error.ToString());
+        using var result = JsonDocument.Parse(output.ToString());
+        Assert.Equal(35, result.RootElement.GetArrayLength());
+    }
+
+    private sealed class AutoCad2007ClassFixtureAttribute : FactAttribute
+    {
+        public const string Variable = "DWGIO_AC1021_CLASS_FIXTURE";
+
+        public AutoCad2007ClassFixtureAttribute()
+        {
+            if (string.IsNullOrEmpty(Environment.GetEnvironmentVariable(Variable)))
+                Skip = $"Set {Variable} to the LibreDWG example_2007.dwg path to run this test.";
+        }
+    }
+
+    private static object Values(DwgIO.Model.DwgClassInfo item) => new
+    {
+        item.ClassNumber, item.ProxyFlags, item.AppName, item.CppClassName, item.DxfName,
+        item.WasZombie, item.ItemClassId, item.InstanceCount, item.DwgVersion, item.MaintVersion,
+    };
+}
