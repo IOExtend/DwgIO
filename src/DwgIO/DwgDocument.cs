@@ -280,6 +280,39 @@ public sealed partial class DwgDocument
         }
     }
 
+    /// <summary>
+    /// Reads the drawing's class table without decoding its objects. For AutoCAD 2007 (AC1021),
+    /// the class section must be readable by <see cref="ReadRawSection(string, string)"/>.
+    /// This does not enable normal opening or entity export for that version.
+    /// </summary>
+    /// <exception cref="DwgException">The class section is missing, unreadable or invalid.</exception>
+    public static IReadOnlyList<DwgClassInfo> ReadClassTable(string path)
+    {
+        var options = new DwgReaderOptions
+        {
+            ReadObjects = false, ReadHeader = false, ReadClasses = false,
+            ReadMetadata = false, ReadSummaryInfo = false,
+        };
+        var input = ReadFile(path, options);
+        try
+        {
+            const string name = "AcDb:Classes";
+            var header = DwgFileHeader.Parse(input.Bytes);
+            if (header.Version.Family == DwgContainerFamily.R2007)
+            {
+                byte[] bytes = R2007Container.Parse(input.Bytes, options.MaxSectionBytes, options.MaxDecompressedBytes)
+                    .ReadSection(input.Bytes, name);
+                return ClassesParser.Parse(bytes, header.Version.Year, header.Codepage, bytes.Length, header.MaintenanceVersion);
+            }
+
+            return Parse(path, System.IO.Path.GetFullPath(path), input, options).ReadClassTableSection();
+        }
+        catch (Exception ex) when (ex is not DwgException && IsParseFailure(ex))
+        {
+            throw Corrupt(ex);
+        }
+    }
+
     private static BufferedInput ReadFile(string path, DwgReaderOptions options)
     {
         ArgumentException.ThrowIfNullOrEmpty(path);
@@ -559,7 +592,7 @@ public sealed partial class DwgDocument
     /// </summary>
     public byte[] ReadSection(string name) => ReadSection(name, AddDiagnostic);
 
-    internal byte[] ReadSection(string name, Action<string>? reportDiagnostic)
+    internal byte[] ReadSection(string name, Action<string>? reportDiagnostic, List<SectionPageLayout>? pageLayout = null)
     {
         var container = _container
             ?? throw new DwgException("The document was opened without its section map (ReadSectionMap = false).");
@@ -572,12 +605,24 @@ public sealed partial class DwgDocument
             ?? throw new DwgException($"Section '{name}' not found. Available: {string.Join(", ", container.SectionMap.Sections.Select(s => s.Name))}");
         try
         {
-            return container.ReadSection(_fileBytes, entry, _verifyChecksums, reportDiagnostic);
+            return container.ReadSection(_fileBytes, entry, _verifyChecksums, reportDiagnostic, pageLayout);
         }
         catch (Exception ex) when (ex is not DwgException && IsParseFailure(ex))
         {
             throw Corrupt(ex);
         }
+    }
+
+    private IReadOnlyList<DwgClassInfo> ReadClassTableSection()
+    {
+        var pageLayout = new List<SectionPageLayout>();
+        byte[] bytes = ReadSection("AcDb:Classes", AddDiagnostic, pageLayout);
+        return ClassesParser.Parse(
+            bytes,
+            FileHeader.Version.Year,
+            FileHeader.Codepage,
+            CoveredPrefixLength(pageLayout),
+            FileHeader.MaintenanceVersion);
     }
 
     private void AddDiagnostic(string message)
@@ -654,7 +699,13 @@ public sealed partial class DwgDocument
 
         try
         {
-            return ClassesParser.Parse(ReadSectionCore(entry), FileHeader.Version.Year, FileHeader.Codepage);
+            var pageLayout = new List<SectionPageLayout>();
+            return ClassesParser.Parse(
+                ReadSectionCore(entry, pageLayout),
+                FileHeader.Version.Year,
+                FileHeader.Codepage,
+                CoveredPrefixLength(pageLayout),
+                FileHeader.MaintenanceVersion);
         }
         catch (Exception ex) when (IsParseFailure(ex))
         {
@@ -1160,8 +1211,8 @@ public sealed partial class DwgDocument
         }
     }
 
-    private byte[] ReadSectionCore(SectionEntry entry) =>
-        _container!.ReadSection(_fileBytes, entry, _verifyChecksums, AddDiagnostic);
+    private byte[] ReadSectionCore(SectionEntry entry, List<SectionPageLayout>? pageLayout = null) =>
+        _container!.ReadSection(_fileBytes, entry, _verifyChecksums, AddDiagnostic, pageLayout);
 
     private static DwgSectionInfo ToSectionInfo(SectionEntry entry) => new()
     {
