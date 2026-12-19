@@ -42,6 +42,9 @@ Print the version, metadata, object and entity summary and section table of a dr
 dwgio inspect drawing.dwg
 ```
 
+When the drawing header is available, `inspect` reports insertion units, stored model-space
+extents (not a new geometry measurement) and the current layer when a handle was decoded.
+
 Export metadata, the section catalog and the decoded entities to JSON:
 
 ```sh

@@ -187,8 +187,17 @@ internal static class Program
 
         if (doc.HeaderVariables is { } hv)
         {
+            static string Point(DwgPoint3D point) => FormattableString.Invariant($"({point.X}, {point.Y}, {point.Z})");
+
             output.WriteLine(
                 $"Header: insunits={hv.InsUnits}  lunits={hv.LUnits}  pdmode={hv.PdMode}  ltscale={Plain(hv.LtScale)}  handseed={hv.Handseed:X}");
+            output.WriteLine($"  Stored model extents: min={Point(hv.ExtMin)}  max={Point(hv.ExtMax)}");
+            if (hv.Handles.CurrentLayer is not 0)
+            {
+                ulong handle = hv.Handles.CurrentLayer;
+                string name = doc.Layers.FirstOrDefault(layer => layer.Handle == handle)?.Name ?? "unresolved";
+                output.WriteLine($"  Current layer: {name}  (handle={handle:X})");
+            }
         }
 
         if (doc.Preview is { } preview)

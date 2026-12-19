@@ -6,6 +6,10 @@ API between minor releases.
 
 ## [Unreleased]
 
+### Added
+
+- Report stored model-space extents and the current layer in `dwgio inspect` (#27).
+
 ### Fixed
 
 - Leave room for wide Latin capitals in model-space SVG labels instead of clipping them at the viewBox.
