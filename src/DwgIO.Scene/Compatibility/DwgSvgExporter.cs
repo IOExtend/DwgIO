@@ -8,7 +8,9 @@ namespace DwgIO.Scene;
 
 /// <summary>
 /// Draws the model space of a drawing as SVG: LINE, CIRCLE, ARC and POINT entities in the top view, with the
-/// drawing's X to the right and Y up, in the entities' ACI colours. The <c>viewBox</c> is the bounding box of
+/// drawing's X to the right and Y up, in the entities' ACI colours. Single-line TEXT and ATTRIB labels keep
+/// their stored oblique angle as a shear about the anchor before plane projection; MTEXT, HTML and scene
+/// export do not apply oblique text shear. The <c>viewBox</c> is the bounding box of
 /// everything drawn plus a margin, in drawing units with y flipped. Hidden entities do not affect the bounds.
 /// </summary>
 public static class DwgSvgExporter
@@ -332,7 +334,11 @@ public static class DwgSvgExporter
         : SvgShape(ColorIndex, TrueColorRgb)
     {
         public (double A, double B, double C, double D)? Projection { get; init; }
+        public bool HasObliqueShear { get; init; }
     }
+
+    // Conservative depth of descender ink below the baseline, as a fraction of text height.
+    private const double TextDescenderDepth = 0.25;
 
     private readonly record struct OcsProjection(Vector3d X, Vector3d Y, Vector3d Offset, double Scale)
     {
@@ -566,6 +572,7 @@ public static class DwgSvgExporter
                             projection = (u.X, -u.Y, -v.X, v.Y);
                         }
 
+                        bool sheared = false;
                         if (entity.Kind is DwgEntityKind.Text or DwgEntityKind.Attrib && g.Length >= 7 &&
                             TextObliqueShear(g[6]) is double shear)
                         {
@@ -574,6 +581,7 @@ public static class DwgSvgExporter
                             var (a, b, c, d) = projection ??
                                 (Math.Cos(g[4]), -Math.Sin(g[4]), Math.Sin(g[4]), Math.Cos(g[4]));
                             projection = (a, b, c - shear * a, d - shear * b);
+                            sheared = true;
                         }
 
                         if (!IsUsable(x * scale, y * scale))
@@ -591,7 +599,7 @@ public static class DwgSvgExporter
                             row,
                             colorIndex,
                             trueColor)
-                        { Projection = projection });
+                        { Projection = projection, HasObliqueShear = sheared });
                     }
 
                     break;
@@ -2617,6 +2625,12 @@ public static class DwgSvgExporter
                     var (labelX, labelY) = label.Position.RelativeTo(frame);
                     var textBounds = TextPlacement.EstimateBounds(
                         labelX, labelY, label.Height, label.Projection is null ? label.RotationRad : 0, label.Text, label.Column, label.Row);
+                    if (label.HasObliqueShear)
+                    {
+                        // Descender ink lies below the baseline and is moved sideways by the shear.
+                        textBounds.MaxY = Math.Max(textBounds.MaxY, labelY + label.Height * TextDescenderDepth);
+                    }
+
                     if (label.Projection is { } m)
                     {
                         foreach (double x in new[] { textBounds.MinX, textBounds.MaxX })

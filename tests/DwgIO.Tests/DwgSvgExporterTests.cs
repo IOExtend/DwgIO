@@ -731,6 +731,33 @@ public class DwgSvgExporterTests
     }
 
     [Fact]
+    public void Write_ViewBoxIncludesShearedDescenders()
+    {
+        const double angle = 75 * Math.PI / 180;
+        var label = new DwgEntity
+        {
+            Handle = 1, TypeCode = 1, TypeName = "TEXT", Kind = DwgEntityKind.Text,
+            Geometry = [20, 30, 0, 36, 0, 1, angle, 0, 0], Text = "j",
+        };
+
+        var svg = System.Xml.Linq.XDocument.Parse(WriteToString(CreateDocument(label)));
+        var text = Assert.Single(svg.Descendants(XName("text")));
+        var m = Assert.IsType<string>((string?)text.Attribute("transform"))[7..^1].Split(' ').Select(Parse).ToArray();
+        var box = svg.Root!.Attribute("viewBox")!.Value.Split(' ').Select(Parse).ToArray();
+
+        // Descenders extend below the baseline, where the shear moves them left of the baseline box.
+        double descender = 36 * 0.25;
+        foreach (double dx in new[] { 0.0, 36 * 0.6 })
+            foreach (double dy in new[] { -36.0, descender })
+            {
+                Assert.InRange(m[4] + m[0] * dx + m[2] * dy, box[0], box[0] + box[2]);
+                Assert.InRange(m[5] + m[1] * dx + m[3] * dy, box[1], box[1] + box[3]);
+            }
+
+        Assert.True(box[0] < 20 - Math.Tan(angle) * descender);
+    }
+
+    [Fact]
     public void Write_ProjectsMTextPlanesWithoutMovingWorldAnchors()
     {
         var drawing = DwgDocument.Open(TestFiles.PublicDrawing("mtext-plane-ac1032.dwg"));
