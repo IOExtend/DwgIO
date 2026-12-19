@@ -92,33 +92,46 @@ function Test-NuGetPackageAvailable {
     param(
         [Parameter(Mandatory)][string]$PackageId,
         [Parameter(Mandatory)][string]$Version,
+        [Parameter(Mandatory)][string]$RepositoryCommit,
         [Parameter(Mandatory)][string]$FeedBaseUrl
     )
 
-    $url = "$($FeedBaseUrl.TrimEnd('/'))/$($PackageId.ToLowerInvariant())/index.json"
-    try {
-        $response = Invoke-RestMethod -Uri $url -UseBasicParsing -TimeoutSec 30 -ErrorAction Stop
-    } catch {
-        return $false
+    $id = $PackageId.ToLowerInvariant()
+    $url = "$($FeedBaseUrl.TrimEnd('/'))/$id/$($Version.ToLowerInvariant())/$id.nuspec"
+    $response = Invoke-WebRequest -Uri $url -SkipHttpErrorCheck -TimeoutSec 30 -ErrorAction Stop
+    if ($response.StatusCode -eq 404) { return $false }
+    if ($response.StatusCode -ne 200) {
+        throw "Cannot verify NuGet package $PackageId $Version. The feed returned HTTP $($response.StatusCode)."
     }
 
-    if ($null -eq $response -or $null -eq $response.versions) {
-        return $false
+    $manifest = [xml]$response.Content
+    $metadata = $manifest.SelectSingleNode("/*[local-name()='package']/*[local-name()='metadata']")
+    if ($null -eq $metadata) {
+        throw "The NuGet manifest at $url has no package metadata."
+    }
+    $idNode = $metadata.SelectSingleNode("*[local-name()='id']")
+    $versionNode = $metadata.SelectSingleNode("*[local-name()='version']")
+    if ($null -eq $idNode -or $idNode.InnerText -ine $PackageId -or $null -eq $versionNode -or
+        (Get-NuGetNormalizedVersion -Version $versionNode.InnerText) -ine $Version) {
+        throw "The NuGet manifest at $url does not describe $PackageId $Version."
     }
 
-    foreach ($availableVersion in @($response.versions)) {
-        if ([string]::Equals([string]$availableVersion, $Version, [System.StringComparison]::OrdinalIgnoreCase)) {
-            return $true
-        }
+    $commit = $metadata.SelectSingleNode("*[local-name()='repository']/@commit")
+    if ($null -eq $commit -or [string]::IsNullOrWhiteSpace($commit.Value)) {
+        throw "NuGet package $PackageId $Version has no repository commit in its manifest."
+    }
+    if ($commit.Value -ine $RepositoryCommit) {
+        throw "NuGet package $PackageId $Version already belongs to commit $($commit.Value), but this release is for $RepositoryCommit."
     }
 
-    $false
+    $true
 }
 
 function Wait-NuGetPackagesAvailable {
     param(
         [Parameter(Mandatory)][string[]]$PackageIds,
         [Parameter(Mandatory)][string]$Version,
+        [Parameter(Mandatory)][string]$RepositoryCommit,
         [Parameter(Mandatory)][string]$FeedBaseUrl,
         [int]$TimeoutSeconds = 600,
         [int]$PollSeconds = 10
@@ -131,7 +144,7 @@ function Wait-NuGetPackagesAvailable {
     while ($true) {
         $pending = @()
         foreach ($id in $PackageIds) {
-            if (-not (Test-NuGetPackageAvailable -PackageId $id -Version $Version -FeedBaseUrl $FeedBaseUrl)) {
+            if (-not (Test-NuGetPackageAvailable -PackageId $id -Version $Version -RepositoryCommit $RepositoryCommit -FeedBaseUrl $FeedBaseUrl)) {
                 $pending += $id
             }
         }
@@ -153,6 +166,7 @@ function Wait-NuGetPackagesAvailable {
 function Publish-NuGetRelease {
     param(
         [Parameter(Mandatory)][string]$Version,
+        [Parameter(Mandatory)][ValidatePattern('^[0-9a-fA-F]{40}$')][string]$RepositoryCommit,
         [Parameter(Mandatory)][string]$PackagesPath,
         [Parameter(Mandatory)][string]$ApiKey,
         [string]$Source = 'https://api.nuget.org/v3/index.json',
@@ -164,9 +178,12 @@ function Publish-NuGetRelease {
     $nugetVersion = Get-NuGetNormalizedVersion -Version $Version
     $packageIds = @(Get-ExpectedPackageIds)
     $packages = @(Get-ExpectedPackageFiles -PackagesPath $PackagesPath -Version $nugetVersion -PackageIds $packageIds)
+    foreach ($id in $packageIds) {
+        $null = Test-NuGetPackageAvailable -PackageId $id -Version $nugetVersion -RepositoryCommit $RepositoryCommit -FeedBaseUrl $FeedBaseUrl
+    }
     foreach ($package in $packages) {
         Invoke-NuGetPush -PackagePath $package.FullName -ApiKey $ApiKey -Source $Source
     }
 
-    Wait-NuGetPackagesAvailable -PackageIds $packageIds -Version $nugetVersion -FeedBaseUrl $FeedBaseUrl -TimeoutSeconds $AvailabilityTimeoutSeconds -PollSeconds $AvailabilityPollSeconds
+    Wait-NuGetPackagesAvailable -PackageIds $packageIds -Version $nugetVersion -RepositoryCommit $RepositoryCommit -FeedBaseUrl $FeedBaseUrl -TimeoutSeconds $AvailabilityTimeoutSeconds -PollSeconds $AvailabilityPollSeconds
 }

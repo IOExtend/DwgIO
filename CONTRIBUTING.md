@@ -110,10 +110,12 @@ Write commit messages in the imperative mood, for example,
 
 Push a tag matching the package version, such as `v0.4.0`, to run `release.yml`.
 The workflow checks that the tag matches the version and points to the checked-out commit. It builds and tests
-the solution, publishes all four NuGet packages to nuget.org through trusted publishing, and waits for each version
-to be available on the public feed. It then creates or updates the GitHub release with the binary archives, NuGet
-packages, symbols, a source archive and checksums. The release notes come from the version's section of
-`CHANGELOG.md`, so add that section before the tag.
+the solution, then checks any existing packages at the normalized version on nuget.org. Their manifests must
+name the release commit, so retries for that commit work and a version published from another commit stops the
+release. After publishing through trusted publishing, the workflow verifies that all four packages are available
+with the expected commit before creating or updating the GitHub release with the binary archives, NuGet packages,
+symbols, a source archive and checksums. The release notes come from the version's section of `CHANGELOG.md`,
+so add that section before the tag.
 
 ## Licensing contributions
 
