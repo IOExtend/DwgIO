@@ -109,10 +109,11 @@ Write commit messages in the imperative mood, for example,
 ## Releases
 
 Push a tag matching the package version, such as `v0.4.0`, to run `release.yml`.
-The workflow checks that the tag matches the version, builds and tests the solution, and attaches the
-binary archives, NuGet packages, symbols, a source archive and checksums to a GitHub release, then publishes the
-NuGet packages to nuget.org through trusted publishing. The release notes are the section of `CHANGELOG.md` for the
-version, so add that section before the tag.
+The workflow checks that the tag matches the version and points to the checked-out commit. It builds and tests
+the solution, publishes all four NuGet packages to nuget.org through trusted publishing, and waits for each version
+to be available on the public feed. It then creates or updates the GitHub release with the binary archives, NuGet
+packages, symbols, a source archive and checksums. The release notes come from the version's section of
+`CHANGELOG.md`, so add that section before the tag.
 
 ## Licensing contributions
 
