@@ -58,6 +58,17 @@ public sealed partial class DwgDocument
                 FileDepList = TryReadMetadata("AcDb:FileDepList", b => FileDepListParser.Parse(b, fileHeader.Codepage));
                 Preview = ReadOptionalPreview();
                 AppInfoHistory = ReadAppInfoHistory();
+                if (!AppInfoHistory.IsEmpty)
+                {
+                    try
+                    {
+                        AppInfoHistoryInfo = AppInfoHistoryParser.Parse(AppInfoHistory.Span);
+                    }
+                    catch (DwgException ex)
+                    {
+                        AddDiagnostic($"AcDb:AppInfoHistory: {ex.Message}");
+                    }
+                }
                 RevHistory = TryReadMetadata("AcDb:RevHistory", b => RevHistoryParser.Parse(b));
                 AuxHeader = TryReadMetadata("AcDb:AuxHeader", b => AuxHeaderParser.Parse(b));
                 Template = TryReadMetadata("AcDb:Template", b => TemplateParser.Parse(b, fileHeader.Codepage));
@@ -141,8 +152,11 @@ public sealed partial class DwgDocument
     /// <summary>Producer information from <c>AcDb:AppInfo</c>, when present.</summary>
     public DwgAppInfo? AppInfo { get; }
 
-    /// <summary>The decompressed AcDb:AppInfoHistory payload when read. Its record layout is unknown.</summary>
+    /// <summary>The decompressed AcDb:AppInfoHistory payload when read. It may contain personal data.</summary>
     public ReadOnlyMemory<byte> AppInfoHistory { get; }
+
+    /// <summary>A summary of the history payload when its layout is recognized.</summary>
+    public DwgAppInfoHistoryInfo? AppInfoHistoryInfo { get; }
 
     /// <summary>The save references of <c>AcDb:RevHistory</c>, when present.</summary>
     public DwgRevHistory? RevHistory { get; }
