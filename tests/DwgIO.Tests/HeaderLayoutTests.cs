@@ -21,6 +21,7 @@ public class HeaderLayoutTests
 
     [Theory]
     [InlineData(2004)]
+    [InlineData(2007)]
     [InlineData(2010)]
     [InlineData(2013)]
     [InlineData(2018)]
@@ -42,6 +43,7 @@ public class HeaderLayoutTests
 
     [Theory]
     [InlineData(2004)]
+    [InlineData(2007)]
     [InlineData(2010)]
     [InlineData(2013)]
     [InlineData(2018)]
@@ -73,6 +75,7 @@ public class HeaderLayoutTests
 
     [Theory]
     [InlineData(2004)]
+    [InlineData(2007)]
     [InlineData(2010)]
     [InlineData(2013)]
     [InlineData(2018)]
