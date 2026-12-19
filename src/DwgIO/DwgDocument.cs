@@ -1061,7 +1061,7 @@ public sealed partial class DwgDocument
         try
         {
             var info = AppInfoHistoryParser.Parse(data.Span[..Math.Min(coveredLength, data.Length)]);
-            if (info is not null && !complete)
+            if (!complete)
             {
                 AddDiagnostic($"AcDb:AppInfoHistory: the history list was not summarized.{coverage}");
                 return null;

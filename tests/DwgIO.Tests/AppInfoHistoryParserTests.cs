@@ -47,6 +47,30 @@ public sealed class AppInfoHistoryParserTests
         data[0] ^= 1;
 
         Assert.Null(AppInfoHistoryParser.Parse(data));
+
+        var document = CreateDocument(data);
+        Assert.Null(document.AppInfoHistoryInfo);
+        Assert.Empty(document.Diagnostics);
+    }
+
+    [Theory]
+    [InlineData(31)] // The stored page ends just before the signature is complete.
+    [InlineData(32)]
+    public void ShortStoredPageAtSignatureBoundaryRecordsACoverageDiagnostic(int stored)
+    {
+        byte[] complete = WriteHistory(addVersion: true);
+        var document = CreateDocument(complete, stored);
+
+        Assert.Null(document.AppInfoHistoryInfo);
+        var diagnostic = Assert.Single(document.Diagnostics);
+        Assert.StartsWith("AcDb:AppInfoHistory:", diagnostic, StringComparison.Ordinal);
+        Assert.Contains($"cover {stored} of {complete.Length} declared bytes", diagnostic, StringComparison.Ordinal);
+
+        using var parsed = JsonDocument.Parse(document.ToJson());
+        var historyNode = parsed.RootElement.GetProperty("appInfoHistory");
+        Assert.Equal(complete.Length, historyNode.GetProperty("size").GetInt32());
+        Assert.False(historyNode.TryGetProperty("entryCount", out _));
+        Assert.False(historyNode.TryGetProperty("recordedVersion", out _));
     }
 
     [Fact]
