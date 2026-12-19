@@ -65,6 +65,45 @@ public sealed class AppInfoHistoryParserTests
     }
 
     [Fact]
+    public void ShortStoredPageIsNotSummarizedFromTheZeroFilledRemainder()
+    {
+        byte[] complete = WriteHistory(addVersion: true);
+        int stored = complete.Length - 4; // The last version digit and the string terminator are not stored.
+
+        var document = CreateDocument(complete, stored);
+
+        byte[] expectedRaw = new byte[complete.Length];
+        complete.AsSpan(0, stored).CopyTo(expectedRaw);
+        Assert.Equal(expectedRaw, document.AppInfoHistory.ToArray());
+        Assert.Null(document.AppInfoHistoryInfo);
+        var diagnostic = Assert.Single(document.Diagnostics);
+        Assert.StartsWith("AcDb:AppInfoHistory:", diagnostic, StringComparison.Ordinal);
+        Assert.Contains("truncated", diagnostic, StringComparison.Ordinal);
+        Assert.Contains($"cover {stored} of {complete.Length} declared bytes", diagnostic, StringComparison.Ordinal);
+
+        using var parsed = JsonDocument.Parse(document.ToJson());
+        var historyNode = parsed.RootElement.GetProperty("appInfoHistory");
+        Assert.Equal(complete.Length, historyNode.GetProperty("size").GetInt32());
+        Assert.False(historyNode.TryGetProperty("entryCount", out _));
+        Assert.False(historyNode.TryGetProperty("recordedVersion", out _));
+    }
+
+    [Fact]
+    public void CompleteListFollowedByUnstoredDeclaredBytesIsNotSummarized()
+    {
+        byte[] complete = WriteHistory(addVersion: true);
+        byte[] declared = [.. complete, 0, 0, 0, 0];
+
+        var document = CreateDocument(declared, complete.Length);
+
+        Assert.Equal(declared, document.AppInfoHistory.ToArray());
+        Assert.Null(document.AppInfoHistoryInfo);
+        var diagnostic = Assert.Single(document.Diagnostics);
+        Assert.StartsWith("AcDb:AppInfoHistory:", diagnostic, StringComparison.Ordinal);
+        Assert.Contains($"cover {complete.Length} of {declared.Length} declared bytes", diagnostic, StringComparison.Ordinal);
+    }
+
+    [Fact]
     public void CompleteHistorySectionSummarizesInJsonAndInspectWithoutPropertyText()
     {
         byte[] history = WriteHistory(addVersion: true);
@@ -96,13 +135,15 @@ public sealed class AppInfoHistoryParserTests
         Assert.DoesNotContain("prop_set", inspect, StringComparison.Ordinal);
     }
 
-    private static DwgDocument CreateDocument(byte[] history)
+    private static DwgDocument CreateDocument(byte[] history, int? storedLength = null)
     {
-        var page = new byte[0x20 + history.Length];
+        // The section keeps its declared size even when its page stores fewer bytes.
+        int stored = storedLength ?? history.Length;
+        var page = new byte[0x20 + stored];
         BinaryPrimitives.WriteUInt32LittleEndian(page, DataPageHeader.ExpectedPageType);
-        BinaryPrimitives.WriteUInt32LittleEndian(page.AsSpan(8), (uint)history.Length);
+        BinaryPrimitives.WriteUInt32LittleEndian(page.AsSpan(8), (uint)stored);
         DwgCipher.UnmaskPageHeader(page.AsSpan(0, 0x20), 0);
-        history.CopyTo(page, 0x20);
+        history.AsSpan(0, stored).CopyTo(page.AsSpan(0x20));
 
         var entry = new SectionEntry
         {
@@ -113,7 +154,7 @@ public sealed class AppInfoHistoryParserTests
             Compression = 1,
             SectionId = 1,
             Encryption = 0,
-            Pages = [new PageRef { PageNumber = 1, DataSize = (uint)history.Length, StartOffset = 0 }],
+            Pages = [new PageRef { PageNumber = 1, DataSize = (uint)stored, StartOffset = 0 }],
         };
 
         var fileHeader = new DwgFileHeader
