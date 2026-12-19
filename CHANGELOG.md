@@ -8,6 +8,8 @@ API between minor releases.
 
 ### Added
 
+- Inspect stored DWG header variables without opening drawing objects, including supported AutoCAD 2007 files.
+
 - Extract supported raw sections from AutoCAD 2007 (AC1021) files with `dwgio extract` or `DwgDocument.ReadRawSection`. Normal open and entity export still require a supported drawing version.
 
 ## [0.7.0] - 2026-12-19
