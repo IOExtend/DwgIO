@@ -566,6 +566,16 @@ public static class DwgSvgExporter
                             projection = (u.X, -u.Y, -v.X, v.Y);
                         }
 
+                        if (entity.Kind is DwgEntityKind.Text or DwgEntityKind.Attrib && g.Length >= 7 &&
+                            TextObliqueShear(g[6]) is double shear)
+                        {
+                            // Shear about the text anchor, then rotate/project the text plane. SVG local Y
+                            // increases downward, so the glyph top moves forward for a positive DWG angle.
+                            var (a, b, c, d) = projection ??
+                                (Math.Cos(g[4]), -Math.Sin(g[4]), Math.Sin(g[4]), Math.Cos(g[4]));
+                            projection = (a, b, c - shear * a, d - shear * b);
+                        }
+
                         if (!IsUsable(x * scale, y * scale))
                         {
                             Skip(options.ReportDiagnostic, entity, "non-finite text position");
@@ -2762,6 +2772,15 @@ public static class DwgSvgExporter
     }
 
     private static float ParseSvgFloat(string value) => float.Parse(value, CultureInfo.InvariantCulture);
+
+    private static double? TextObliqueShear(double radians)
+    {
+        // AutoCAD permits -85 to +85 degrees, with negative angles also stored as their positive
+        // equivalent. Invalid slants should leave a readable label, not blow up the viewport.
+        if (!double.IsFinite(radians) || Math.Abs(radians) > Math.Tau) return null;
+        double angle = Math.IEEERemainder(radians, Math.Tau);
+        return angle != 0 && Math.Abs(angle) <= 85 * Math.PI / 180 + 1e-12 ? Math.Tan(angle) : null;
+    }
 
     private static string Num(double value)
     {
