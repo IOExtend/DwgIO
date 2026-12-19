@@ -111,6 +111,7 @@ internal static class Program
                                                        Export metadata, section catalog and entities to JSON,
                                                        or the scene to OBJ (.obj), GLB (.glb) or a standalone
                                                        interactive HTML viewer (.html; 3D IOViewer by default)
+              dwgio inspect <file.dwg> --header-only   Print stored header variables without decoding objects
               dwgio extract <file.dwg> <section> <out> Write a named section's decompressed bytes
               dwgio preview <file.dwg> <out>           Write the embedded thumbnail image
               dwgio scene <file.dwg> <out.json> [--unit u]  Export a neutral IOScene scene document
@@ -130,6 +131,12 @@ internal static class Program
 
     private static int Inspect(string[] args, TextWriter output, TextWriter error)
     {
+        if (args.Length == 3 && args[2] == "--header-only")
+        {
+            WriteStoredHeader(DwgDocument.ReadStoredHeaderVariables(args[1]), output);
+            return DwgExitCodes.Ok;
+        }
+
         if (args.Length != 2)
         {
             PrintUsage(output);
@@ -138,6 +145,20 @@ internal static class Program
 
         var doc = DwgDocument.Open(args[1]);
         return InspectDocument(doc, output);
+    }
+
+    private static void WriteStoredHeader(DwgHeaderVariables hv, TextWriter output, string? layerName = null)
+    {
+        static string Point(DwgPoint3D point) => FormattableString.Invariant($"({point.X}, {point.Y}, {point.Z})");
+
+        output.WriteLine(
+            $"Header: insunits={hv.InsUnits}  lunits={hv.LUnits}  pdmode={hv.PdMode}  ltscale={Plain(hv.LtScale)}  handseed={hv.Handseed:X}");
+        output.WriteLine($"  Stored model extents: min={Point(hv.ExtMin)}  max={Point(hv.ExtMax)}");
+        if (hv.Handles.CurrentLayer is not 0)
+        {
+            string layer = layerName is null ? "" : $"{layerName}  ";
+            output.WriteLine($"  Current layer: {layer}(handle={hv.Handles.CurrentLayer:X})");
+        }
     }
 
     /// <summary>Writes the inspect report of an opened document. Internal for the CLI tests.</summary>
@@ -194,17 +215,8 @@ internal static class Program
 
         if (doc.HeaderVariables is { } hv)
         {
-            static string Point(DwgPoint3D point) => FormattableString.Invariant($"({point.X}, {point.Y}, {point.Z})");
-
-            output.WriteLine(
-                $"Header: insunits={hv.InsUnits}  lunits={hv.LUnits}  pdmode={hv.PdMode}  ltscale={Plain(hv.LtScale)}  handseed={hv.Handseed:X}");
-            output.WriteLine($"  Stored model extents: min={Point(hv.ExtMin)}  max={Point(hv.ExtMax)}");
-            if (hv.Handles.CurrentLayer is not 0)
-            {
-                ulong handle = hv.Handles.CurrentLayer;
-                string name = doc.Layers.FirstOrDefault(layer => layer.Handle == handle)?.Name ?? "unresolved";
-                output.WriteLine($"  Current layer: {name}  (handle={handle:X})");
-            }
+            string? name = doc.Layers.FirstOrDefault(layer => layer.Handle == hv.Handles.CurrentLayer)?.Name;
+            WriteStoredHeader(hv, output, name ?? "unresolved");
         }
 
         if (doc.Preview is { } preview)
