@@ -57,7 +57,12 @@ public sealed partial class DwgDocument
                 AppInfo = TryReadMetadata("AcDb:AppInfo", b => AppInfoParser.Parse(b, fileHeader.Codepage));
                 FileDepList = TryReadMetadata("AcDb:FileDepList", b => FileDepListParser.Parse(b, fileHeader.Codepage));
                 Preview = ReadOptionalPreview();
-                AppInfoHistory = ReadAppInfoHistory();
+                var history = ReadAppInfoHistory();
+                AppInfoHistory = history.Data;
+                if (!history.Data.IsEmpty)
+                {
+                    AppInfoHistoryInfo = SummarizeAppInfoHistory(history.Data, history.CoveredLength);
+                }
                 RevHistory = TryReadMetadata("AcDb:RevHistory", b => RevHistoryParser.Parse(b));
                 AuxHeader = TryReadMetadata("AcDb:AuxHeader", b => AuxHeaderParser.Parse(b));
                 Template = TryReadMetadata("AcDb:Template", b => TemplateParser.Parse(b, fileHeader.Codepage));
@@ -141,8 +146,11 @@ public sealed partial class DwgDocument
     /// <summary>Producer information from <c>AcDb:AppInfo</c>, when present.</summary>
     public DwgAppInfo? AppInfo { get; }
 
-    /// <summary>The decompressed AcDb:AppInfoHistory payload when read. Its record layout is unknown.</summary>
+    /// <summary>The decompressed AcDb:AppInfoHistory payload when read. It may contain personal data.</summary>
     public ReadOnlyMemory<byte> AppInfoHistory { get; }
+
+    /// <summary>A summary of the history payload when its layout is recognized.</summary>
+    public DwgAppInfoHistoryInfo? AppInfoHistoryInfo { get; }
 
     /// <summary>The save references of <c>AcDb:RevHistory</c>, when present.</summary>
     public DwgRevHistory? RevHistory { get; }
@@ -214,8 +222,13 @@ public sealed partial class DwgDocument
     }
 
     /// <summary>Creates a document over a container built in the tests; reads follow <paramref name="options"/>.</summary>
-    internal DwgDocument(string path, R2004Container container, DwgFileHeader fileHeader, DwgReaderOptions options)
-        : this(path, null, [], 0, fileHeader, container, options)
+    internal DwgDocument(
+        string path,
+        R2004Container container,
+        DwgFileHeader fileHeader,
+        DwgReaderOptions options,
+        byte[]? fileBytes = null)
+        : this(path, null, fileBytes ?? [], fileBytes?.Length ?? 0, fileHeader, container, options)
     {
     }
 
@@ -1000,21 +1013,66 @@ public sealed partial class DwgDocument
         LayerTrueColorRgb = source.LayerTrueColorRgb,
     };
 
-    private ReadOnlyMemory<byte> ReadAppInfoHistory()
+    private (ReadOnlyMemory<byte> Data, int CoveredLength) ReadAppInfoHistory()
     {
         if (!TryGetReadableSection("AcDb:AppInfoHistory", out var entry))
         {
-            return ReadOnlyMemory<byte>.Empty;
+            return (ReadOnlyMemory<byte>.Empty, 0);
         }
 
         try
         {
-            return ReadSectionCore(entry);
+            var pageLayout = new List<SectionPageLayout>();
+            byte[] bytes = _container!.ReadSection(_fileBytes, entry, _verifyChecksums, AddDiagnostic, pageLayout);
+            return (bytes, CoveredPrefixLength(pageLayout));
         }
         catch (Exception ex) when (IsParseFailure(ex))
         {
             AddDiagnostic($"AcDb:AppInfoHistory: {ex.Message}");
-            return ReadOnlyMemory<byte>.Empty;
+            return (ReadOnlyMemory<byte>.Empty, 0);
+        }
+    }
+
+    /// <summary>The number of leading section bytes that stored pages actually fill; a short page leaves a
+    /// zero-filled remainder in the section buffer.</summary>
+    private static int CoveredPrefixLength(List<SectionPageLayout> pages)
+    {
+        int covered = 0;
+        foreach (var page in pages.OrderBy(p => p.SectionOffset))
+        {
+            if (page.SectionOffset > covered)
+            {
+                break;
+            }
+
+            covered = Math.Max(covered, page.SectionOffset + page.Length);
+        }
+
+        return covered;
+    }
+
+    // Only bytes that pages filled are parsed: zero-filled remainder of the declared size is not stored data.
+    private DwgAppInfoHistoryInfo? SummarizeAppInfoHistory(ReadOnlyMemory<byte> data, int coveredLength)
+    {
+        bool complete = coveredLength >= data.Length;
+        string coverage = complete
+            ? string.Empty
+            : $" The stored pages cover {coveredLength} of {data.Length} declared bytes.";
+        try
+        {
+            var info = AppInfoHistoryParser.Parse(data.Span[..Math.Min(coveredLength, data.Length)]);
+            if (!complete)
+            {
+                AddDiagnostic($"AcDb:AppInfoHistory: the history list was not summarized.{coverage}");
+                return null;
+            }
+
+            return info;
+        }
+        catch (DwgException ex)
+        {
+            AddDiagnostic($"AcDb:AppInfoHistory: {ex.Message}{coverage}");
+            return null;
         }
     }
 

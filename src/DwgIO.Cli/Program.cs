@@ -166,7 +166,14 @@ internal static class Program
 
         if (!doc.AppInfoHistory.IsEmpty)
         {
-            output.WriteLine($"App history: {Count(doc.AppInfoHistory.Length)} bytes (raw)");
+            if (doc.AppInfoHistoryInfo is { } history)
+            {
+                output.WriteLine($"App history: {Count(doc.AppInfoHistory.Length)} bytes, {Count(history.EntryCount)} entries");
+            }
+            else
+            {
+                output.WriteLine($"App history: {Count(doc.AppInfoHistory.Length)} bytes (raw)");
+            }
         }
 
         if (doc.RevHistory is { } revHistory)
