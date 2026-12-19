@@ -6,11 +6,14 @@ $ErrorActionPreference = 'Stop'
 $testVersion = '1.2.3'
 
 function New-TestPackages {
-    param([string[]]$PackageIds = @(Get-ExpectedPackageIds))
+    param(
+        [string[]]$PackageIds = @(Get-ExpectedPackageIds),
+        [string]$Version = $testVersion
+    )
     $dir = Join-Path ([System.IO.Path]::GetTempPath()) ("dwgio-release-test-" + [System.Guid]::NewGuid().ToString('N'))
     New-Item -ItemType Directory -Path $dir | Out-Null
     foreach ($id in $PackageIds) {
-        Set-Content -LiteralPath (Join-Path $dir "$id.$testVersion.nupkg") -Value 'test'
+        Set-Content -LiteralPath (Join-Path $dir "$id.$Version.nupkg") -Value 'test'
     }
     $dir
 }
@@ -72,6 +75,41 @@ try {
         throw "Expected all four packages to be pushed before the availability check, but pushed $($script:pushed.Count)."
     }
     Write-Host 'PASS: accepted push without downloadable package blocks the release'
+
+    # NuGet normalizes the release version for package filenames and the feed check.
+    $rawVersion = '1.2.3+build.7'
+    $normalizedChecks = @(
+        @('1.2.3+build.7', '1.2.3'),
+        @('1.2.3.0', '1.2.3'),
+        @('1.2', '1.2.0'),
+        @('1.2.3-beta.1+meta', '1.2.3-beta.1')
+    )
+    foreach ($case in $normalizedChecks) {
+        $actual = Get-NuGetNormalizedVersion -Version $case[0]
+        if ($actual -cne $case[1]) {
+            throw "Expected NuGet version $($case[0]) to normalize to $($case[1]), got '$actual'."
+        }
+    }
+
+    $dir = New-TestPackages -Version '1.2.3'
+    $tempDirs += $dir
+    $script:pushed = @()
+    $script:checkedVersions = @()
+    function Invoke-NuGetPush { param($PackagePath, $ApiKey, $Source) $script:pushed += (Split-Path -Leaf $PackagePath) }
+    function Test-NuGetPackageAvailable { param($PackageId, $Version, $FeedBaseUrl) $script:checkedVersions += $Version; $true }
+    Publish-NuGetRelease -Version $rawVersion -PackagesPath $dir -ApiKey 'test' -AvailabilityTimeoutSeconds 0
+    if ($script:pushed.Count -ne 4) {
+        throw "Expected all four normalized packages to be pushed, but pushed $($script:pushed.Count)."
+    }
+    if ($script:checkedVersions.Count -ne 4) {
+        throw "Expected the feed check to poll all four package IDs, but polled $($script:checkedVersions.Count)."
+    }
+    foreach ($checkedVersion in $script:checkedVersions) {
+        if ($checkedVersion -cne '1.2.3') {
+            throw "Expected the feed check to use normalized version 1.2.3, got '$checkedVersion'."
+        }
+    }
+    Write-Host 'PASS: build metadata is normalized for package files and feed lookups'
 } finally {
     foreach ($dir in $tempDirs) {
         if (Test-Path -LiteralPath $dir) { Remove-Item -LiteralPath $dir -Recurse -Force }

@@ -3,6 +3,49 @@
     Validates, publishes and waits for the DwgIO NuGet packages.
 #>
 
+function Get-NuGetNormalizedVersion {
+    param(
+        [Parameter(Mandatory)][string]$Version
+    )
+
+    $value = $Version.Trim()
+    $metadata = $value.IndexOf('+')
+    if ($metadata -ge 0) {
+        $value = $value.Substring(0, $metadata)
+    }
+
+    $prerelease = ''
+    $separator = $value.IndexOf('-')
+    if ($separator -ge 0) {
+        $prerelease = $value.Substring($separator)
+        $value = $value.Substring(0, $separator)
+    }
+
+    $parts = $value.Split('.')
+    if ($parts.Length -lt 1 -or $parts.Length -gt 4) {
+        throw "Invalid NuGet version '$Version'."
+    }
+
+    $numbers = @()
+    foreach ($part in $parts) {
+        $number = 0
+        if ($part -notmatch '^[0-9]+$' -or -not [int]::TryParse($part, [ref]$number)) {
+            throw "Invalid NuGet version '$Version'."
+        }
+        $numbers += $number
+    }
+    while ($numbers.Count -lt 3) {
+        $numbers += 0
+    }
+
+    $normalized = "{0}.{1}.{2}" -f $numbers[0], $numbers[1], $numbers[2]
+    if ($numbers.Count -eq 4 -and $numbers[3] -ne 0) {
+        $normalized = "$normalized.$($numbers[3])"
+    }
+
+    "$normalized$prerelease"
+}
+
 function Get-ExpectedPackageIds {
     @('DwgIO', 'DwgIO.Scene.Adapter', 'DwgIO.Scene', 'DwgIO.Cli')
 }
@@ -118,11 +161,12 @@ function Publish-NuGetRelease {
         [int]$AvailabilityPollSeconds = 10
     )
 
+    $nugetVersion = Get-NuGetNormalizedVersion -Version $Version
     $packageIds = @(Get-ExpectedPackageIds)
-    $packages = @(Get-ExpectedPackageFiles -PackagesPath $PackagesPath -Version $Version -PackageIds $packageIds)
+    $packages = @(Get-ExpectedPackageFiles -PackagesPath $PackagesPath -Version $nugetVersion -PackageIds $packageIds)
     foreach ($package in $packages) {
         Invoke-NuGetPush -PackagePath $package.FullName -ApiKey $ApiKey -Source $Source
     }
 
-    Wait-NuGetPackagesAvailable -PackageIds $packageIds -Version $Version -FeedBaseUrl $FeedBaseUrl -TimeoutSeconds $AvailabilityTimeoutSeconds -PollSeconds $AvailabilityPollSeconds
+    Wait-NuGetPackagesAvailable -PackageIds $packageIds -Version $nugetVersion -FeedBaseUrl $FeedBaseUrl -TimeoutSeconds $AvailabilityTimeoutSeconds -PollSeconds $AvailabilityPollSeconds
 }
