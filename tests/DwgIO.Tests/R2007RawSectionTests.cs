@@ -104,6 +104,51 @@ public sealed class R2007RawSectionTests
         });
     }
 
+    [Fact]
+    public void Extract_RejectsNamedPageMapEntryThatDoesNotCoverTheStoredPage()
+    {
+        WithFixture((source, target) =>
+        {
+            var bytes = File.ReadAllBytes(source);
+            RewriteHeaderU64(bytes, 0x40, 3);
+            RewriteSystemPage(bytes, 0x680, 1, data => BinaryPrimitives.WriteUInt64LittleEndian(data.AsSpan(32), 224));
+            File.WriteAllBytes(source, bytes);
+
+            var error = Assert.Throws<DwgException>(() => DwgDocument.ReadRawSection(source, "AcDb:Test"));
+            Assert.Contains("page map", error.Message, StringComparison.Ordinal);
+        });
+    }
+
+    [Theory]
+    [InlineData(1)]
+    [InlineData(2)]
+    [InlineData(4)]
+    public void Extract_RejectsPageMapIdThatDoesNotIdentifyTheStoredPage(long pageMapId)
+    {
+        WithFixture((source, target) =>
+        {
+            var bytes = File.ReadAllBytes(source);
+            RewriteHeaderU64(bytes, 0x40, (ulong)pageMapId);
+            File.WriteAllBytes(source, bytes);
+
+            var error = Assert.Throws<DwgException>(() => DwgDocument.ReadRawSection(source, "AcDb:Test"));
+            Assert.Contains("page map", error.Message, StringComparison.Ordinal);
+        });
+    }
+
+    [Fact]
+    public void Extract_ReadsWhenPageMapIdMatchesTheStoredPage()
+    {
+        WithFixture((source, target) =>
+        {
+            var bytes = File.ReadAllBytes(source);
+            RewriteHeaderU64(bytes, 0x40, 3);
+            File.WriteAllBytes(source, bytes);
+
+            Assert.Equal("not geometry"u8.ToArray(), DwgDocument.ReadRawSection(source, "AcDb:Test"));
+        });
+    }
+
     private static void WithFixture(Action<string, string> test)
     {
         var folder = Directory.CreateTempSubdirectory("dwg-r2007-");
@@ -128,6 +173,10 @@ public sealed class R2007RawSectionTests
     private const int SystemDataBytes = 239;
     private const int SystemParityBytes = 16;
     private const int SystemPolynomial = 0x169;
+
+    private static void RewriteHeaderU64(byte[] file, int offset, ulong value) =>
+        RewriteSystemPage(file, 0x80, 3, data =>
+            BinaryPrimitives.WriteUInt64LittleEndian(data.AsSpan(32 + offset), value));
 
     // Rewrites the section map to a name in the documented character-count layout or the
     // observed byte-count layout, keeping the page reference immediately after the terminator.

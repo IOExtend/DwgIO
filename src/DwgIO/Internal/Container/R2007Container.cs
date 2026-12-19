@@ -78,7 +78,16 @@ internal sealed class R2007Container
         var pageBytes = ReadSystemPage(file.AsSpan(mapOffset), U64(header, 0x50), pageMapSize,
             U64(header, 0x18), maxSectionBytes, out long pageMapEncoded);
         var pageMap = ReadPageMap(pageBytes, file.Length, U64(header, 0x60));
-        if (!pageMap.Values.Any(page => page.FileOffset == mapOffset && page.StoredSize >= pageMapEncoded))
+        long pageMapId = I64(header, 0x40);
+        if (pageMapId != 0)
+        {
+            if (!pageMap.TryGetValue(pageMapId, out var pageMapPage)
+                || pageMapPage.FileOffset != mapOffset || pageMapPage.StoredSize < pageMapEncoded)
+            {
+                throw new DwgException("R2007 page map entry does not cover its stored page.");
+            }
+        }
+        else if (!pageMap.Values.Any(page => page.FileOffset == mapOffset && page.StoredSize >= pageMapEncoded))
         {
             throw new DwgException("R2007 page map entry does not cover its stored page.");
         }
