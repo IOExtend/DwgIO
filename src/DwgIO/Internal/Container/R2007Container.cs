@@ -40,7 +40,7 @@ internal sealed class R2007Container
 
         var envelope = Unstripe(file.AsSpan(HeaderOffset, 3 * EncodedBlockSize), 3, SystemBlockSize);
         var header = new byte[DecodedHeaderSize];
-        long stored = BinaryPrimitives.ReadInt64LittleEndian(envelope.AsSpan(24));
+        int stored = BinaryPrimitives.ReadInt32LittleEndian(envelope.AsSpan(24));
         if (stored == -DecodedHeaderSize)
         {
             envelope.AsSpan(32, header.Length).CopyTo(header);

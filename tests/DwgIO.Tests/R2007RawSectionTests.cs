@@ -1,3 +1,4 @@
+using System.Buffers.Binary;
 using System.IO.Compression;
 using DwgIO.Cli;
 using Xunit;
@@ -52,6 +53,25 @@ public sealed class R2007RawSectionTests
         });
     }
 
+    [Theory]
+    [InlineData(-1)]
+    [InlineData(272)]
+    public void Extract_ReadsStoredHeaderRegardlessOfSecondaryLengthWord(int length2)
+    {
+        WithFixture((source, target) =>
+        {
+            var bytes = File.ReadAllBytes(source);
+            RewriteSystemPage(bytes, 0x80, 3, data =>
+            {
+                BinaryPrimitives.WriteInt32LittleEndian(data.AsSpan(24), -272);
+                BinaryPrimitives.WriteInt32LittleEndian(data.AsSpan(28), length2);
+            });
+            File.WriteAllBytes(source, bytes);
+
+            Assert.Equal("not geometry"u8.ToArray(), DwgDocument.ReadRawSection(source, "AcDb:Test"));
+        });
+    }
+
     private static void WithFixture(Action<string, string> test)
     {
         var folder = Directory.CreateTempSubdirectory("dwg-r2007-");
@@ -71,5 +91,151 @@ public sealed class R2007RawSectionTests
         {
             folder.Delete(recursive: true);
         }
+    }
+
+    private const int SystemDataBytes = 239;
+    private const int SystemParityBytes = 16;
+    private const int SystemPolynomial = 0x169;
+
+    // Rebuilds the interleaved system codewords after changing the unstripped page data.
+    private static void RewriteSystemPage(byte[] file, int offset, int lanes, Action<byte[]> mutate)
+    {
+        var data = new byte[lanes * SystemDataBytes];
+        for (int lane = 0; lane < lanes; lane++)
+        {
+            for (int i = 0; i < SystemDataBytes; i++)
+            {
+                data[(lane * SystemDataBytes) + i] = file[offset + (i * lanes) + lane];
+            }
+        }
+
+        mutate(data);
+
+        var parity = new byte[SystemParityBytes];
+        for (int lane = 0; lane < lanes; lane++)
+        {
+            ComputeSystemParity(data.AsSpan(lane * SystemDataBytes, SystemDataBytes), parity);
+            for (int i = 0; i < SystemDataBytes; i++)
+            {
+                file[offset + (i * lanes) + lane] = data[(lane * SystemDataBytes) + i];
+            }
+
+            for (int i = 0; i < parity.Length; i++)
+            {
+                file[offset + ((SystemDataBytes + i) * lanes) + lane] = parity[i];
+            }
+        }
+    }
+
+    // Solves the parity equations of a system codeword over GF(256).
+    private static void ComputeSystemParity(ReadOnlySpan<byte> data, Span<byte> parity)
+    {
+        var equations = new byte[SystemParityBytes][];
+        for (int r = 0; r < SystemParityBytes; r++)
+        {
+            var row = new byte[SystemParityBytes + 1];
+            equations[r] = row;
+            byte root = Power(2, r + 1);
+            byte coefficient = Power(root, SystemDataBytes);
+            byte term = 1;
+            for (int i = 0; i < data.Length; i++)
+            {
+                row[SystemParityBytes] ^= Multiply(data[i], term);
+                term = Multiply(term, root);
+            }
+
+            for (int j = 0; j < SystemParityBytes; j++)
+            {
+                row[j] = coefficient;
+                coefficient = Multiply(coefficient, root);
+            }
+        }
+
+        for (int column = 0; column < SystemParityBytes; column++)
+        {
+            int pivot = column;
+            while (equations[pivot][column] == 0)
+            {
+                pivot++;
+            }
+
+            if (pivot != column)
+            {
+                (equations[column], equations[pivot]) = (equations[pivot], equations[column]);
+            }
+
+            var current = equations[column];
+            byte scale = Power(current[column], 254);
+            for (int k = column; k <= SystemParityBytes; k++)
+            {
+                current[k] = Multiply(current[k], scale);
+            }
+
+            for (int r = 0; r < SystemParityBytes; r++)
+            {
+                if (r == column)
+                {
+                    continue;
+                }
+
+                var target = equations[r];
+                byte factor = target[column];
+                if (factor == 0)
+                {
+                    continue;
+                }
+
+                for (int k = column; k <= SystemParityBytes; k++)
+                {
+                    target[k] ^= Multiply(factor, current[k]);
+                }
+            }
+        }
+
+        for (int i = 0; i < SystemParityBytes; i++)
+        {
+            parity[i] = equations[i][SystemParityBytes];
+        }
+    }
+
+    private static byte Multiply(byte value, byte factor)
+    {
+        int result = 0;
+        int left = value;
+        int right = factor;
+        while (right != 0)
+        {
+            if ((right & 1) != 0)
+            {
+                result ^= left;
+            }
+
+            left <<= 1;
+            if ((left & 256) != 0)
+            {
+                left ^= SystemPolynomial;
+            }
+
+            right >>= 1;
+        }
+
+        return (byte)result;
+    }
+
+    private static byte Power(byte value, int exponent)
+    {
+        byte result = 1;
+        while (exponent > 0)
+        {
+            if ((exponent & 1) != 0)
+            {
+                result = Multiply(result, value);
+            }
+
+            value = Multiply(value, value);
+            exponent >>= 1;
+        }
+
+        return result;
     }
 }
