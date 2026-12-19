@@ -23,7 +23,7 @@ function Add-TestCommit {
 
     Set-Content -LiteralPath (Join-Path $Repository $Name) -Value $Name
     Invoke-Git $Repository @('add', $Name)
-    Invoke-Git $Repository @('-c', 'user.name=Release Test', '-c', 'user.email=release-test@example.com', 'commit', '--quiet', '-m', "Add $Name")
+    Invoke-Git $Repository @('commit', '--quiet', '-m', "Add $Name")
     ((& git -C $Repository rev-parse HEAD) | Out-String).Trim()
 }
 
@@ -46,6 +46,8 @@ try {
     $source = Join-Path $root 'source'
     New-Item -ItemType Directory -Path $source | Out-Null
     Invoke-Git $source @('init', '--quiet')
+    Invoke-Git $source @('config', 'user.name', 'Release Test')
+    Invoke-Git $source @('config', 'user.email', 'release-test@example.com')
     $taggedCommit = Add-TestCommit -Repository $source -Name 'first.txt'
     Invoke-Git $source @('tag', '-a', 'v1.2.3', '-m', 'Release v1.2.3')
     $laterCommit = Add-TestCommit -Repository $source -Name 'second.txt'
@@ -75,3 +77,5 @@ try {
         Remove-Item -LiteralPath $root -Recurse -Force
     }
 }
+
+exit 0
