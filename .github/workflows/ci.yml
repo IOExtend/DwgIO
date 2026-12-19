@@ -25,6 +25,9 @@ jobs:
       - run: dotnet restore DwgIO.slnx
       - run: dotnet build DwgIO.slnx -c Release --no-restore
       - run: dotnet test DwgIO.slnx -c Release --no-build
+      - name: Test release publishing script
+        shell: pwsh
+        run: ./tools/test-publish-release.ps1
       - run: dotnet pack DwgIO.slnx -c Release --no-build -o artifacts
       - uses: actions/upload-artifact@v7
         with:

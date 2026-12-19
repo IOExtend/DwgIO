@@ -35,6 +35,7 @@ jobs:
           for ($i = $start + 1; $i -lt $changelog.Count -and -not $changelog[$i].StartsWith('## ['); $i++) { $notes += $changelog[$i] }
           $notes | Set-Content -LiteralPath release-notes.md -Encoding utf8
           "RELEASE_TAG=v$version" >> $env:GITHUB_ENV
+          "RELEASE_VERSION=$version" >> $env:GITHUB_ENV
       - run: dotnet restore DwgIO.slnx
       - run: dotnet build DwgIO.slnx -c Release --no-restore
       - run: dotnet test DwgIO.slnx -c Release --no-build
@@ -56,12 +57,8 @@ jobs:
       - name: Publish NuGet packages
         shell: pwsh
         run: |
-          $packages = @(Get-ChildItem artifacts -File -Filter *.nupkg)
-          if ($packages.Count -eq 0) { throw "No NuGet packages were packed." }
-          foreach ($package in $packages) {
-            dotnet nuget push $package.FullName --api-key '${{ steps.nuget-login.outputs.NUGET_API_KEY }}' --source https://api.nuget.org/v3/index.json --skip-duplicate
-            if ($LASTEXITCODE -ne 0) { throw "dotnet nuget push failed for $($package.Name) with exit code $LASTEXITCODE" }
-          }
+          . ./tools/publish-release.ps1
+          Publish-NuGetRelease -Version $env:RELEASE_VERSION -PackagesPath artifacts -ApiKey '${{ steps.nuget-login.outputs.NUGET_API_KEY }}'
       - name: Create or update release
         shell: pwsh
         env:
