@@ -280,6 +280,53 @@ public sealed partial class DwgDocument
         }
     }
 
+    /// <summary>
+    /// Reads the stored <c>AcDb:Header</c> variables without decoding objects or opening the drawing.
+    /// AutoCAD 2007 uses the same raw-section restrictions as <see cref="ReadRawSection"/>.
+    /// Values from other sections, such as <c>MEASUREMENT</c> from <c>AcDb:Template</c>, are not read.
+    /// </summary>
+    /// <exception cref="DwgException">The header section is missing, unreadable or incomplete.</exception>
+    public static DwgHeaderVariables ReadStoredHeaderVariables(string path)
+    {
+        const string name = "AcDb:Header";
+        var options = new DwgReaderOptions
+        {
+            ReadHeader = false, ReadClasses = false, ReadObjects = false,
+            ReadMetadata = false, ReadSummaryInfo = false,
+        };
+        var input = ReadFile(path, options);
+        try
+        {
+            var header = DwgFileHeader.Parse(input.Bytes);
+            byte[] bytes;
+            if (header.Version.Family == DwgContainerFamily.R2007)
+            {
+                bytes = R2007Container.Parse(input.Bytes, options.MaxSectionBytes, options.MaxDecompressedBytes)
+                    .ReadSection(input.Bytes, name);
+            }
+            else
+            {
+                var document = Parse(path, System.IO.Path.GetFullPath(path), input, options);
+                var container = document._container!;
+                var entry = container.SectionMap.FindByName(name)
+                    ?? throw new DwgException($"Section '{name}' not found.");
+                var pages = new List<SectionPageLayout>();
+                bytes = container.ReadSection(input.Bytes, entry, options.VerifyChecksums, document.AddDiagnostic, pages);
+                // Do not parse the zero-filled remainder if the section's stored pages are short.
+                int stored = CoveredPrefixLength(pages);
+                if (stored < bytes.Length)
+                    bytes = bytes[..stored];
+            }
+
+            return HeaderParser.Parse(bytes, header.Version.Year, header.Codepage,
+                maintenanceVersion: header.MaintenanceVersion);
+        }
+        catch (Exception ex) when (ex is not DwgException && IsParseFailure(ex))
+        {
+            throw Corrupt(ex);
+        }
+    }
+
     private static BufferedInput ReadFile(string path, DwgReaderOptions options)
     {
         ArgumentException.ThrowIfNullOrEmpty(path);
