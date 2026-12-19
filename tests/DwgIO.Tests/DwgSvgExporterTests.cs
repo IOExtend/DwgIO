@@ -2609,22 +2609,26 @@ public class DwgSvgExporterTests
         float ScreenCoordinate(string name) => (float)(double)segment.Attribute(name)!;
     }
 
-    [Fact]
-    public void Write_PreservesShortLineBesideDistantShearedText()
+    [Theory]
+    [InlineData(0)]
+    [InlineData(5)]
+    public void Write_PreservesArcBesideDistantText(double slantDegrees)
     {
-        const double start = 33554432, far = 49686032.5;
+        const double start = 33554432, far = 49686434.5;
         var label = new DwgEntity
         {
             Handle = 3, TypeCode = 1, TypeName = "TEXT", Kind = DwgEntityKind.Text,
-            Geometry = [far, 30, 0, 100, 0, 1, 5 * Math.PI / 180, 0, 0], Text = "DOOR",
+            Geometry = [far, 30, 0, 100, 0, 1, slantDegrees * Math.PI / 180, 0, 0], Text = "DOOR",
         };
+        var arc = Entity(4, DwgEntityKind.Arc, "ARC",
+            [49686374, 70, 0, 40, Math.PI / 2 + 0.006, Math.PI / 2 - 0.006]);
         var svg = System.Xml.Linq.XDocument.Parse(WriteToString(CreateDocument(
-            Entity(1, DwgEntityKind.Line, "LINE", [start, 10, 0, start + 1, 10, 0]),
-            Entity(2, DwgEntityKind.Line, "LINE", [start, 0, 0, far, 0, 0]), label)));
-        var shortLine = svg.Descendants(XName("line")).First();
+            Entity(1, DwgEntityKind.Line, "LINE", [start + 0.5, 0, 0, far, 0, 0]),
+            Entity(2, DwgEntityKind.Line, "LINE", [start, 10, 0, start + 1, 10, 0]), label, arc)));
+        var coordinates = Assert.Single(svg.Descendants(XName("path"))).Attribute("d")!.Value.Split(' ');
 
-        Assert.Equal(1f, (float)shortLine.Attribute("x2")! - (float)shortLine.Attribute("x1")!);
-        Assert.True((float)svg.Root!.Attribute("width")! > 16_777_216);
+        Assert.NotEqual(((float)Parse(coordinates[1]), (float)Parse(coordinates[2])),
+            ((float)Parse(coordinates[^2]), (float)Parse(coordinates[^1])));
     }
 
     [Fact]

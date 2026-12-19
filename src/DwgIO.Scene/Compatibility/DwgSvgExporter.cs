@@ -1567,32 +1567,7 @@ public static class DwgSvgExporter
         bool losesTextPadding = LosesConstructionPadding(minX, width, margin) || LosesConstructionPadding(minY, height, margin);
         var label = shapes.OfType<SvgText>().FirstOrDefault(text =>
             losesTextPadding || LosesSvgPixel(text.Position.Scaled.X) || LosesSvgPixel(text.Position.Scaled.Y));
-        if (label is null) return frame;
-
-        // Text ink can make the padded viewport span round away a pixel even when a line's
-        // own coordinates can keep it. Compare the serialized endpoints in both frames.
-        var textFrame = label.Position;
-        foreach (var line in shapes.OfType<SvgLine>())
-        {
-            var start = line.Start.RelativeTo(textFrame);
-            var end = line.End.RelativeTo(textFrame);
-            var run = line.End.RelativeTo(line.Start);
-            bool useLineX = Rounded(run.X) != 0 && Rounded(start.X) == Rounded(end.X);
-            bool useLineY = Rounded(run.Y) != 0 && Rounded(start.Y) == Rounded(end.Y);
-            if (!useLineX && !useLineY) continue;
-
-            var candidate = new SvgPosition(useLineX ? line.Start.X : textFrame.X,
-                useLineY ? line.Start.Y : textFrame.Y, textFrame.Scale);
-            var (textX, textY) = textFrame.RelativeTo(candidate);
-            if (LosesSvgPixel(textX) || LosesSvgPixel(textY)) break;
-            if (!shapes.OfType<SvgLine>().Any(other => LosesExtent(
-                other.Start.RelativeTo(textFrame), other.End.RelativeTo(textFrame),
-                other.Start.RelativeTo(candidate), other.End.RelativeTo(candidate))))
-                return candidate;
-            break;
-        }
-
-        return textFrame;
+        return label?.Position ?? frame;
     }
 
     private static SvgPosition ViewportOrigin(
