@@ -1,3 +1,4 @@
+using System.Buffers.Binary;
 using System.Text.Json;
 using DwgIO.Cli;
 using Xunit;
@@ -114,6 +115,28 @@ public sealed class DwgClassTableTests
             Assert.Equal("SCALE", entry.GetProperty("dxfName").GetString());
             Assert.Equal("AcDbScale", entry.GetProperty("cppClassName").GetString());
             Assert.Equal("ObjectDBX Classes", entry.GetProperty("appName").GetString());
+        });
+    }
+
+    [Fact]
+    public void Synthetic2007ClassTableWithDeclaredBitSizeInsideMaximumClassNumberIsAParseError()
+    {
+        byte[] section = SyntheticClassDrawing.ClassSection(2007,
+            ("ObjectDBX Classes", "AcDbScale", "SCALE"));
+        // End the declared data stream inside the packed maximum class number (bit 40 is zero),
+        // while the stored section still contains the whole class record after it.
+        BinaryPrimitives.WriteInt32LittleEndian(section.AsSpan(20), 41);
+        byte[] file = SyntheticClassDrawing.R2007File(section);
+        SyntheticClassDrawing.WithFile(file, path =>
+        {
+            var exception = Assert.Throws<DwgException>(() => DwgDocument.ReadClassTable(path));
+            Assert.Contains("Bit stream exhausted", exception.Message, StringComparison.Ordinal);
+
+            using var output = new StringWriter();
+            using var error = new StringWriter();
+            Assert.Equal(DwgExitCodes.ParseError, Program.Run(["classes", path], output, error));
+            Assert.Empty(output.ToString());
+            Assert.Contains("Bit stream exhausted", error.ToString(), StringComparison.Ordinal);
         });
     }
 

@@ -76,8 +76,10 @@ internal static class ClassesParser
             throw new DwgException($"AcDb:Classes bit size {totalSizeInBits} is outside the {maxBits}-bit payload.");
         }
 
+        int flagBit = (int)totalSizeInBits - 1;
+        int mainEndBit = flagBit;
         var tailReader = new BitReaderMsb(data);
-        tailReader.SeekBit((int)totalSizeInBits - 1);
+        tailReader.SeekBit(flagBit);
         bool hasStrings = tailReader.ReadBit();
 
         BitReaderMsb? stringReader = null;
@@ -112,11 +114,12 @@ internal static class ClassesParser
                 throw new DwgException($"AcDb:Classes string stream start {stringStart} overlaps the header.");
             }
 
+            mainEndBit = (int)stringStart;
             stringReader = new BitReaderMsb(data, endBit: lengthEnd);
             stringReader.SeekBit((int)stringStart);
         }
 
-        var reader = new BitReaderMsb(data);
+        var reader = new BitReaderMsb(data, endBit: mainEndBit);
         reader.SeekBit(32);
         uint maxClassNumber = reader.ReadPackedShort();
         if (maxClassNumber < FirstClassNumber)
