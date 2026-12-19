@@ -319,7 +319,7 @@ public sealed partial class DwgDocument
             }
 
             return HeaderParser.Parse(bytes, header.Version.Year, header.Codepage,
-                maintenanceVersion: header.MaintenanceVersion);
+                maintenanceVersion: header.MaintenanceVersion, requireTrailer: true);
         }
         catch (Exception ex) when (ex is not DwgException && IsParseFailure(ex))
         {

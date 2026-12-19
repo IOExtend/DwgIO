@@ -17,6 +17,9 @@ public class HeaderLayoutTests
     private static readonly byte[] HeaderStartSentinel =
         [0xCF, 0x7B, 0x1F, 0x23, 0xFD, 0xDE, 0x38, 0xA9, 0x5F, 0x7C, 0x68, 0xB8, 0x4E, 0x6D, 0x33, 0x5F];
 
+    private static readonly byte[] HeaderEndSentinel =
+        [0x30, 0x84, 0xE0, 0xDC, 0x02, 0x21, 0xC7, 0x56, 0xA0, 0x83, 0x97, 0x47, 0xB1, 0x92, 0xCC, 0xA0];
+
     private static readonly HeaderSample Sample = new();
 
     [Theory]
@@ -395,10 +398,11 @@ public class HeaderLayoutTests
 
         byte[] payload = w.ToPayload();
         int offset = year >= 2010 ? 24 : 20;
-        byte[] section = new byte[offset + payload.Length + 2];
+        byte[] section = new byte[offset + payload.Length + 2 + HeaderEndSentinel.Length];
         HeaderStartSentinel.CopyTo(section, 0);
         BinaryPrimitives.WriteUInt32LittleEndian(section.AsSpan(16, 4), (uint)payload.Length);
         payload.CopyTo(section, offset);
+        HeaderEndSentinel.CopyTo(section, offset + payload.Length + 2);
         return section;
     }
 
