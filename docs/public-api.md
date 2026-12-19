@@ -149,6 +149,10 @@ For SOLID and TRACE, `DwgEntity.SolidExtrusion` exposes the stored non-default n
 payload keeps the corners in object coordinates, and JSON includes `solidExtrusion` when the normal is finite.
 The scene and SVG exporters transform the corners and report skipped geometry.
 
+Model-space SVG applies the stored oblique angle of single-line `TEXT` and `ATTRIB` labels as a shear
+about the text anchor before rotating and projecting the text plane. MTEXT, HTML export and scene
+output do not apply oblique text shear.
+
 The CLI uses these exporters and adds a 2D HTML viewer:
 
 - `dwgio drawing.dwg drawing.html` exports the interactive 3D WebGL viewer via [IOViewer](https://github.com/IOExtend/IOViewer). You can also pass `--mode 3d`.
