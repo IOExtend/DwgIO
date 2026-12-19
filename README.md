@@ -40,6 +40,7 @@ Print the version, metadata, object and entity summary and section table of a dr
 
 ```sh
 dwgio inspect drawing.dwg
+dwgio inspect drawing.dwg --header-only
 ```
 
 When the drawing header is available, `inspect` reports insertion units, stored model-space
@@ -185,7 +186,7 @@ The documentation site with the API reference is at <https://ioextend.github.io/
 | Entity decoding: primitives, polylines, splines, text, blocks, hatches and supported dimensions/leaders | partial; see below |
 | IOScene scene conversion (`DwgIO.Scene`): geometry, annotations, blocks, colours and layouts | partial |
 | OBJ, GLB, SVG and standalone 2D/3D HTML viewer export (`DwgIO.Cli`) | done (partial) |
-| AutoCAD 2007 container (AC1021) | raw section extraction and class table only |
+| AutoCAD 2007 container (AC1021) | raw section extraction, class table and stored header inspection |
 | R13 to R2000 container (AC1012 to AC1015) | planned |
 
 ## Supported versions
@@ -196,7 +197,7 @@ The documentation site with the API reference is at <https://ioextend.github.io/
 | AC1014 | R14 | flat section locators | planned |
 | AC1015 | R2000 | flat section locators | planned |
 | AC1018 | R2004 | paged, compressed sections | partial; container opens real drawings, entity parity incomplete |
-| AC1021 | R2007 | Reed-Solomon coded pages | raw section extraction and class table only |
+| AC1021 | R2007 | Reed-Solomon coded pages | raw section extraction, class table and stored header inspection |
 | AC1024 | R2010 | paged, compressed sections | done |
 | AC1027 | R2013 | paged, compressed sections | done |
 | AC1032 | R2018 | paged, compressed sections | done |
@@ -204,7 +205,8 @@ The documentation site with the API reference is at <https://ioextend.github.io/
 ## Limitations
 
 - The library is pre-1.0. The API can change before 1.0.
-- Drawings saved as R13 to R2000 or R2007 are refused by normal open/inspect/export (`DwgUnsupportedVersionException`, exit code 3). For AC1021, `dwgio extract` and `DwgDocument.ReadRawSection` can read contiguous, unencrypted sections with encoding 4 (such as `AcDb:AcDbObjects` in supported files); these return raw bytes, not entities. Reed–Solomon parity is checked, but CRC, repair and alternate page encodings are not supported. For a supported `AcDb:Classes` section, `dwgio classes drawing.dwg` (JSON) and `DwgDocument.ReadClassTable(path)` decode the class table without opening the geometry.
+- Drawings saved as R13 to R2000 or R2007 are refused by normal open/inspect/export (`DwgUnsupportedVersionException`, exit code 3). For AC1021, `dwgio extract` and `DwgDocument.ReadRawSection` can read contiguous, unencrypted sections with encoding 4 (such as `AcDb:AcDbObjects` in supported files); these return raw bytes, not entities. Reed–Solomon parity is checked, but CRC, repair and alternate page encodings are not supported. For a supported `AcDb:Header` or `AcDb:Classes` section, `dwgio inspect drawing.dwg --header-only` / `DwgDocument.ReadStoredHeaderVariables` and `dwgio classes drawing.dwg` (JSON) / `DwgDocument.ReadClassTable(path)` read the stored header or class table without opening the geometry.
+- `dwgio inspect drawing.dwg --header-only` and `DwgDocument.ReadStoredHeaderVariables` read the stored header without opening drawing objects, including supported AC1021 header sections. The current layer is shown by handle only and stored extents are not recomputed.
 - Entity support is partial. LINE, CIRCLE, ARC, POINT, LWPOLYLINE, 2D/3D POLYLINE, ELLIPSE, SPLINE, SOLID/TRACE, 3DFACE, RAY/XLINE, TEXT/MTEXT, ATTRIB/ATTDEF, INSERT/MINSERT, HATCH, DIMENSION and LEADER have decoders, but not every variant or export is supported. RAY/XLINE are clipped to rectangular paper-space viewports in the HTML export, and to the finite drawing view in SVG; they remain undrawn in the unbounded scene model. TEXT and single-line attribute anchors use their stored object coordinate system; SVG projects the text plane, while scene annotations use a position and planar rotation rather than full 3D glyph geometry. Model-space SVG projects MTEXT using its stored plane; edge-on MTEXT is omitted. HTML paper-space viewports project tilted MTEXT baselines using the stored 3D direction. SVG previews fill unshifted two-colour LINEAR gradients with stored RGB endpoints; other SVG gradients and all scene-based gradient hatches still show outlines. Full pattern rendering is not implemented. Unsupported or undecodable bodies are not guaranteed to have geometry; inspect `DwgDocument.Diagnostics`.
 - Sheet labels follow their projected 3D baselines, and a label whose baseline points along the view is omitted. Labels otherwise retain their screen-facing size; glyphs are not skewed.
 - There is no support for writing or modifying DWG files.

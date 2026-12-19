@@ -24,6 +24,12 @@ internal static class HeaderParser
     private static ReadOnlySpan<byte> StartSentinel =>
         [0xCF, 0x7B, 0x1F, 0x23, 0xFD, 0xDE, 0x38, 0xA9, 0x5F, 0x7C, 0x68, 0xB8, 0x4E, 0x6D, 0x33, 0x5F];
 
+    private static ReadOnlySpan<byte> EndSentinel =>
+        [0x30, 0x84, 0xE0, 0xDC, 0x02, 0x21, 0xC7, 0x56, 0xA0, 0x83, 0x97, 0x47, 0xB1, 0x92, 0xCC, 0xA0];
+
+    // The trailing CRC (2 bytes) and end sentinel (16 bytes) after the declared payload.
+    private const int TrailerLength = 18;
+
     /// <summary>Parses a decompressed <c>AcDb:Header</c> section of an R2000 or later drawing.</summary>
     /// <param name="bytes">The section bytes, starting with the sentinel.</param>
     /// <param name="year">Release year of the drawing (2004, 2010, 2013, 2018).</param>
@@ -31,12 +37,15 @@ internal static class HeaderParser
     /// <param name="templateMeasurement"><c>$MEASUREMENT</c> from <c>AcDb:Template</c>, when known.</param>
     /// <param name="maintenanceVersion">Maintenance version from the file header; R2010 and R2013 files store
     /// a second 32-bit size word only when it is above 3.</param>
+    /// <param name="requireTrailer">Requires the two CRC bytes and the 16-byte end sentinel at the declared
+    /// payload boundary; standalone header inspection sets this.</param>
     public static DwgHeaderVariables Parse(
         byte[] bytes,
         int year,
         ushort codepage,
         int? templateMeasurement = null,
-        int maintenanceVersion = 0)
+        int maintenanceVersion = 0,
+        bool requireTrailer = false)
     {
         if (year < 2000)
         {
@@ -67,7 +76,21 @@ internal static class HeaderParser
                 $"{Section} declares {dataSize} bytes at offset {payloadOffset}, exceeding section length {bytes.Length}.");
         }
 
-        byte[] data = bytes[payloadOffset..(payloadOffset + (int)dataSize)];
+        int payloadEnd = payloadOffset + (int)dataSize;
+        if (requireTrailer)
+        {
+            if (bytes.Length - payloadEnd < TrailerLength)
+            {
+                throw new DwgException($"{Section} is missing the two CRC bytes and the expected end sentinel.");
+            }
+
+            if (!bytes.AsSpan(payloadEnd + 2, 16).SequenceEqual(EndSentinel))
+            {
+                throw new DwgException($"{Section} is missing the expected end sentinel.");
+            }
+        }
+
+        byte[] data = bytes[payloadOffset..payloadEnd];
         Encoding encoding = MetadataByteCursor.GetEncoding(codepage);
         var fields = year >= 2007
             ? HeaderFieldReader.ForSeparateStreams(data, year, encoding)
