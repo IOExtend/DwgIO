@@ -72,6 +72,20 @@ public sealed class R2007RawSectionTests
         });
     }
 
+    [Fact]
+    public void Extract_RejectsPageMapEntryThatDoesNotCoverTheStoredPage()
+    {
+        WithFixture((source, target) =>
+        {
+            var bytes = File.ReadAllBytes(source);
+            RewriteSystemPage(bytes, 1664, 1, data => BinaryPrimitives.WriteUInt64LittleEndian(data.AsSpan(32), 224));
+            File.WriteAllBytes(source, bytes);
+
+            var error = Assert.Throws<DwgException>(() => DwgDocument.ReadRawSection(source, "AcDb:Test"));
+            Assert.Contains("page map", error.Message, StringComparison.Ordinal);
+        });
+    }
+
     private static void WithFixture(Action<string, string> test)
     {
         var folder = Directory.CreateTempSubdirectory("dwg-r2007-");

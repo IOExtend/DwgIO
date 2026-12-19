@@ -76,8 +76,13 @@ internal sealed class R2007Container
         }
 
         var pageBytes = ReadSystemPage(file.AsSpan(mapOffset), U64(header, 0x50), pageMapSize,
-            U64(header, 0x18), maxSectionBytes);
+            U64(header, 0x18), maxSectionBytes, out long pageMapEncoded);
         var pageMap = ReadPageMap(pageBytes, file.Length, U64(header, 0x60));
+        if (!pageMap.Values.Any(page => page.FileOffset == mapOffset && page.StoredSize >= pageMapEncoded))
+        {
+            throw new DwgException("R2007 page map entry does not cover its stored page.");
+        }
+
         long mapId = I64(header, 0xc0);
         if (!pageMap.TryGetValue(mapId, out var sectionMapPage))
         {
@@ -85,7 +90,7 @@ internal sealed class R2007Container
         }
 
         var sectionBytes = ReadSystemPage(file.AsSpan(sectionMapPage.FileOffset, sectionMapPage.StoredSize),
-            U64(header, 0xb0), sectionMapSize, U64(header, 0xd8), maxSectionBytes);
+            U64(header, 0xb0), sectionMapSize, U64(header, 0xd8), maxSectionBytes, out _);
         return new R2007Container(ReadSectionMap(sectionBytes, pageMap), maxSectionBytes, maxDecompressedBytes)
         {
             _decompressedBytes = (long)(pageMapSize + sectionMapSize),
@@ -150,7 +155,7 @@ internal sealed class R2007Container
         return result;
     }
 
-    private static byte[] ReadSystemPage(ReadOnlySpan<byte> storage, ulong compressed, ulong plain, ulong repeat, long maxBytes)
+    private static byte[] ReadSystemPage(ReadOnlySpan<byte> storage, ulong compressed, ulong plain, ulong repeat, long maxBytes, out long encodedBytes)
     {
         if (compressed == 0 || compressed > plain || plain > (ulong)Math.Min(maxBytes, Array.MaxLength)
             || repeat == 0 || repeat > (ulong)storage.Length / Align8(compressed))
@@ -159,6 +164,7 @@ internal sealed class R2007Container
         }
 
         int blocks = (int)((Align8(compressed) * repeat + SystemBlockSize - 1) / SystemBlockSize);
+        encodedBytes = (long)blocks * EncodedBlockSize;
         var payload = Unstripe(storage, blocks, SystemBlockSize);
         if (compressed == plain)
         {
