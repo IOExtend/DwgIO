@@ -6,6 +6,10 @@ API between minor releases.
 
 ## [Unreleased]
 
+### Added
+
+- Extract supported raw sections from AutoCAD 2007 (AC1021) files with `dwgio extract` or `DwgDocument.ReadRawSection`. Normal open and entity export still require a supported drawing version.
+
 ## [0.7.0] - 2026-12-19
 
 ### Added
