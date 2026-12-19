@@ -1,5 +1,11 @@
+using System.Buffers.Binary;
 using System.Text;
+using System.Text.Json;
+using DwgIO.Cli;
+using DwgIO.Internal.Cipher;
+using DwgIO.Internal.Container;
 using DwgIO.Internal.Parsing;
+using DwgIO.Model;
 using Xunit;
 
 namespace DwgIO.Tests;
@@ -41,6 +47,119 @@ public sealed class AppInfoHistoryParserTests
         data[0] ^= 1;
 
         Assert.Null(AppInfoHistoryParser.Parse(data));
+    }
+
+    [Fact]
+    public void TruncatedHistorySectionKeepsRawBytesAndRecordsADiagnostic()
+    {
+        byte[] complete = WriteHistory(addVersion: true);
+        byte[] truncated = complete[..^3];
+
+        var document = CreateDocument(truncated);
+
+        Assert.Equal(truncated, document.AppInfoHistory.ToArray());
+        Assert.Null(document.AppInfoHistoryInfo);
+        var diagnostic = Assert.Single(document.Diagnostics);
+        Assert.StartsWith("AcDb:AppInfoHistory:", diagnostic, StringComparison.Ordinal);
+        Assert.Contains("truncated", diagnostic, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void CompleteHistorySectionSummarizesInJsonAndInspectWithoutPropertyText()
+    {
+        byte[] history = WriteHistory(addVersion: true);
+
+        var document = CreateDocument(history);
+
+        Assert.Equal(history, document.AppInfoHistory.ToArray());
+        var info = Assert.IsType<DwgAppInfoHistoryInfo>(document.AppInfoHistoryInfo);
+        Assert.Equal(2, info.EntryCount);
+        Assert.Equal("26.1.0", info.RecordedVersion);
+        Assert.Empty(document.Diagnostics);
+
+        string json = document.ToJson();
+        using (var parsed = JsonDocument.Parse(json))
+        {
+            var historyNode = parsed.RootElement.GetProperty("appInfoHistory");
+            Assert.Equal(history.Length, historyNode.GetProperty("size").GetInt32());
+            Assert.Equal(2, historyNode.GetProperty("entryCount").GetInt32());
+            Assert.Equal("26.1.0", historyNode.GetProperty("recordedVersion").GetString());
+        }
+        Assert.DoesNotContain("synthetic private text", json, StringComparison.Ordinal);
+        Assert.DoesNotContain("prop_set", json, StringComparison.Ordinal);
+
+        using var output = new StringWriter();
+        Assert.Equal(0, Program.InspectDocument(document, output));
+        string inspect = output.ToString();
+        Assert.Contains($"App history: {history.Length} bytes, 2 entries", inspect, StringComparison.Ordinal);
+        Assert.DoesNotContain("synthetic private text", inspect, StringComparison.Ordinal);
+        Assert.DoesNotContain("prop_set", inspect, StringComparison.Ordinal);
+    }
+
+    private static DwgDocument CreateDocument(byte[] history)
+    {
+        var page = new byte[0x20 + history.Length];
+        BinaryPrimitives.WriteUInt32LittleEndian(page, DataPageHeader.ExpectedPageType);
+        BinaryPrimitives.WriteUInt32LittleEndian(page.AsSpan(8), (uint)history.Length);
+        DwgCipher.UnmaskPageHeader(page.AsSpan(0, 0x20), 0);
+        history.CopyTo(page, 0x20);
+
+        var entry = new SectionEntry
+        {
+            Name = "AcDb:AppInfoHistory",
+            Size = (ulong)history.Length,
+            PageCount = 1,
+            MaxPageSize = (uint)history.Length,
+            Compression = 1,
+            SectionId = 1,
+            Encryption = 0,
+            Pages = [new PageRef { PageNumber = 1, DataSize = (uint)history.Length, StartOffset = 0 }],
+        };
+
+        var fileHeader = new DwgFileHeader
+        {
+            Version = DwgVersionInfo.FromMagic("AC1024"u8.ToArray()),
+            MaintenanceVersion = 0,
+            PreviewOffset = 0,
+            Codepage = 30,
+        };
+
+        var container = new R2004Container
+        {
+            Header = new DwgContainerHeader
+            {
+                FileHeader = fileHeader,
+                SecurityFlags = 0,
+                SummaryInfoOffset = 0,
+                VbaProjectOffset = 0,
+                FileId = "AcFssFcAJMB",
+                LastPageNumber = 0,
+                LastPageEndOffset = 0,
+                BackupHeaderOffset = 0,
+                GapCount = 0,
+                PageCount = 0,
+                PageMapPageNumber = 0,
+                PageMapOffset = 0,
+                SectionMapPageNumber = 0,
+                PageTableLength = 0,
+                GapTableLength = 0,
+                StoredCrc32 = 0,
+                HeaderCrcValid = true,
+            },
+            PageMap = new PageMap
+            {
+                Entries = [new PageMapEntry { Number = 1, Size = (uint)page.Length, FileOffset = 0, IsGap = false }],
+            },
+            SectionMap = new SectionMap { Sections = [entry] },
+            MaxDecompressedBytes = 1L << 30,
+        };
+
+        return new DwgDocument(
+            "synthetic.dwg",
+            container,
+            fileHeader,
+            new DwgReaderOptions { ReadSummaryInfo = false, ReadObjects = false },
+            page);
     }
 
     private static byte[] WriteHistory(bool addVersion)

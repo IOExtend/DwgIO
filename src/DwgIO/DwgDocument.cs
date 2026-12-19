@@ -228,8 +228,13 @@ public sealed partial class DwgDocument
     }
 
     /// <summary>Creates a document over a container built in the tests; reads follow <paramref name="options"/>.</summary>
-    internal DwgDocument(string path, R2004Container container, DwgFileHeader fileHeader, DwgReaderOptions options)
-        : this(path, null, [], 0, fileHeader, container, options)
+    internal DwgDocument(
+        string path,
+        R2004Container container,
+        DwgFileHeader fileHeader,
+        DwgReaderOptions options,
+        byte[]? fileBytes = null)
+        : this(path, null, fileBytes ?? [], fileBytes?.Length ?? 0, fileHeader, container, options)
     {
     }
 
