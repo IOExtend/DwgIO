@@ -8,7 +8,9 @@ namespace DwgIO.Scene;
 
 /// <summary>
 /// Draws the model space of a drawing as SVG: LINE, CIRCLE, ARC and POINT entities in the top view, with the
-/// drawing's X to the right and Y up, in the entities' ACI colours. The <c>viewBox</c> is the bounding box of
+/// drawing's X to the right and Y up, in the entities' ACI colours. Single-line TEXT and ATTRIB labels keep
+/// their stored oblique angle as a shear about the anchor before plane projection; MTEXT, HTML and scene
+/// export do not apply oblique text shear. The <c>viewBox</c> is the bounding box of
 /// everything drawn plus a margin, in drawing units with y flipped. Hidden entities do not affect the bounds.
 /// </summary>
 public static class DwgSvgExporter
@@ -332,7 +334,12 @@ public static class DwgSvgExporter
         : SvgShape(ColorIndex, TrueColorRgb)
     {
         public (double A, double B, double C, double D)? Projection { get; init; }
+        public bool HasObliqueShear { get; init; }
     }
+
+    // Conservative depth of ink that can extend past an alignment-resolved text box,
+    // as a fraction of text height.
+    private const double TextInkOverhang = 0.25;
 
     private readonly record struct OcsProjection(Vector3d X, Vector3d Y, Vector3d Offset, double Scale)
     {
@@ -566,6 +573,18 @@ public static class DwgSvgExporter
                             projection = (u.X, -u.Y, -v.X, v.Y);
                         }
 
+                        bool sheared = false;
+                        if (entity.Kind is DwgEntityKind.Text or DwgEntityKind.Attrib && g.Length >= 7 &&
+                            TextObliqueShear(g[6]) is double shear)
+                        {
+                            // Shear about the text anchor, then rotate/project the text plane. SVG local Y
+                            // increases downward, so the glyph top moves forward for a positive DWG angle.
+                            var (a, b, c, d) = projection ??
+                                (Math.Cos(g[4]), -Math.Sin(g[4]), Math.Sin(g[4]), Math.Cos(g[4]));
+                            projection = (a, b, c - shear * a, d - shear * b);
+                            sheared = true;
+                        }
+
                         if (!IsUsable(x * scale, y * scale))
                         {
                             Skip(options.ReportDiagnostic, entity, "non-finite text position");
@@ -581,7 +600,7 @@ public static class DwgSvgExporter
                             row,
                             colorIndex,
                             trueColor)
-                        { Projection = projection });
+                        { Projection = projection, HasObliqueShear = sheared });
                     }
 
                     break;
@@ -2607,6 +2626,20 @@ public static class DwgSvgExporter
                     var (labelX, labelY) = label.Position.RelativeTo(frame);
                     var textBounds = TextPlacement.EstimateBounds(
                         labelX, labelY, label.Height, label.Projection is null ? label.RotationRad : 0, label.Text, label.Column, label.Row);
+                    if (label.HasObliqueShear)
+                    {
+                        // Ink can extend past the alignment-resolved box, and shearing moves
+                        // that overhang sideways. Bound the run by one em per character, from
+                        // the same anchor side, and add the overhang on every side.
+                        double inkWidth = Math.Max(textBounds.MaxX - textBounds.MinX,
+                            label.Height * label.Text.Split('\n').Max(line => line.Length));
+                        double overhang = label.Height * TextInkOverhang;
+                        textBounds.MinX = labelX - inkWidth * label.Column / 2 - overhang;
+                        textBounds.MaxX = labelX + inkWidth * (1 - label.Column / 2.0) + overhang;
+                        textBounds.MinY -= overhang;
+                        textBounds.MaxY += overhang;
+                    }
+
                     if (label.Projection is { } m)
                     {
                         foreach (double x in new[] { textBounds.MinX, textBounds.MaxX })
@@ -2762,6 +2795,15 @@ public static class DwgSvgExporter
     }
 
     private static float ParseSvgFloat(string value) => float.Parse(value, CultureInfo.InvariantCulture);
+
+    private static double? TextObliqueShear(double radians)
+    {
+        // AutoCAD permits -85 to +85 degrees, with negative angles also stored as their positive
+        // equivalent. Invalid slants should leave a readable label, not blow up the viewport.
+        if (!double.IsFinite(radians) || Math.Abs(radians) > Math.Tau) return null;
+        double angle = Math.IEEERemainder(radians, Math.Tau);
+        return angle != 0 && Math.Abs(angle) <= 85 * Math.PI / 180 + 1e-12 ? Math.Tan(angle) : null;
+    }
 
     private static string Num(double value)
     {
