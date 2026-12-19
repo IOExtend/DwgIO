@@ -1,5 +1,6 @@
 using System.Buffers.Binary;
 using System.IO.Compression;
+using System.Text;
 using DwgIO.Cli;
 using Xunit;
 
@@ -86,6 +87,23 @@ public sealed class R2007RawSectionTests
         });
     }
 
+    [Theory]
+    [InlineData("AcDb:Test", false)]
+    [InlineData("AcDb:Test", true)]
+    [InlineData("AcDb:TestX", false)]
+    [InlineData("AcDb:TestX", true)]
+    public void Extract_ReadsSectionNameAfterTerminatorInByteOrCharacterCountLayout(string name, bool characterCount)
+    {
+        WithFixture((source, target) =>
+        {
+            var bytes = File.ReadAllBytes(source);
+            RewriteSectionName(bytes, name, characterCount);
+            File.WriteAllBytes(source, bytes);
+
+            Assert.Equal("not geometry"u8.ToArray(), DwgDocument.ReadRawSection(source, name));
+        });
+    }
+
     private static void WithFixture(Action<string, string> test)
     {
         var folder = Directory.CreateTempSubdirectory("dwg-r2007-");
@@ -110,6 +128,28 @@ public sealed class R2007RawSectionTests
     private const int SystemDataBytes = 239;
     private const int SystemParityBytes = 16;
     private const int SystemPolynomial = 0x169;
+
+    // Rewrites the section map to a name in the documented character-count layout or the
+    // observed byte-count layout, keeping the page reference immediately after the terminator.
+    private static void RewriteSectionName(byte[] file, string name, bool characterCount)
+    {
+        var reference = file.AsSpan(0x580 + 84, 56).ToArray();
+        int nameBytes = (name.Length * 2) + 2;
+        int mapSize = 64 + nameBytes + 56;
+        RewriteSystemPage(file, 0x80, 3, data =>
+        {
+            BinaryPrimitives.WriteUInt64LittleEndian(data.AsSpan(32 + 0xb0), (ulong)mapSize);
+            BinaryPrimitives.WriteUInt64LittleEndian(data.AsSpan(32 + 0xc8), (ulong)mapSize);
+        });
+        RewriteSystemPage(file, 0x580, 1, data =>
+        {
+            Array.Clear(data, 64, SystemDataBytes - 64);
+            Encoding.Unicode.GetBytes(name).CopyTo(data, 64);
+            reference.CopyTo(data, 64 + nameBytes);
+            ulong length = characterCount ? (ulong)name.Length : (ulong)nameBytes;
+            BinaryPrimitives.WriteUInt64LittleEndian(data.AsSpan(32), length);
+        });
+    }
 
     // Rebuilds the interleaved system codewords after changing the unstripped page data.
     private static void RewriteSystemPage(byte[] file, int offset, int lanes, Action<byte[]> mutate)

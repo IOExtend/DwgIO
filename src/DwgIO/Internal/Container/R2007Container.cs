@@ -216,30 +216,17 @@ internal sealed class R2007Container
 
             ulong length = U64(bytes, 0);
             ulong encryption = U64(bytes, 16);
-            ulong nameBytes = U64(bytes, 32);
+            ulong nameLength = U64(bytes, 32);
             ulong encoding = U64(bytes, 48);
             ulong count = U64(bytes, 56);
             bytes = bytes[descriptorSize..];
-            if ((nameBytes & 1) != 0 || nameBytes > (ulong)bytes.Length
-                || count > ((ulong)bytes.Length - nameBytes) / referenceSize)
+            if (!TryReadSectionEntry(bytes, nameLength, count, pages, referenceSize,
+                    out string name, out int consumed, out var references))
             {
                 throw new DwgException("R2007 section map name or reference count is invalid.");
             }
 
-            string name = Encoding.Unicode.GetString(bytes[..(int)nameBytes]).TrimEnd('\0');
-            bytes = bytes[(int)nameBytes..];
-            var references = new List<SectionPage>();
-            for (ulong i = 0; i < count; i++)
-            {
-                if (!pages.TryGetValue(I64(bytes, 16), out var physical))
-                {
-                    throw new DwgException("R2007 section map refers to an unknown page.");
-                }
-
-                references.Add(new SectionPage(physical, U64(bytes, 0), U64(bytes, 24), U64(bytes, 32)));
-                bytes = bytes[referenceSize..];
-            }
-
+            bytes = bytes[consumed..];
             if (name.Length != 0 && !sections.TryAdd(name, new Section(length, encryption, encoding, references)))
             {
                 throw new DwgException($"Duplicate R2007 section name '{name}'.");
@@ -247,6 +234,81 @@ internal sealed class R2007Container
         }
 
         return sections;
+    }
+
+    private static bool TryReadSectionEntry(
+        ReadOnlySpan<byte> bytes,
+        ulong nameLength,
+        ulong count,
+        Dictionary<long, Page> pages,
+        int referenceSize,
+        out string name,
+        out int consumed,
+        out List<SectionPage> references)
+    {
+        name = string.Empty;
+        consumed = 0;
+        references = [];
+
+        // The specification stores a UTF-16 character count followed by a two-byte terminator.
+        // Observed files also store the full byte count including the terminator; try that layout
+        // first when it is even and require the terminator at the end of either name form.
+        Span<ulong> lengths = stackalloc ulong[2];
+        int lengthCount = 0;
+        if ((nameLength & 1) == 0)
+        {
+            lengths[lengthCount++] = nameLength;
+        }
+
+        if (nameLength > 0 && nameLength <= (ulong)bytes.Length / 2)
+        {
+            lengths[lengthCount++] = (nameLength * 2) + 2;
+        }
+
+        for (int candidate = 0; candidate < lengthCount; candidate++)
+        {
+            ulong nameBytes = lengths[candidate];
+            if (nameBytes > (ulong)bytes.Length
+                || count > ((ulong)bytes.Length - nameBytes) / (ulong)referenceSize)
+            {
+                continue;
+            }
+
+            if (nameBytes > 0
+                && (nameBytes < 2 || bytes[(int)nameBytes - 2] != 0 || bytes[(int)nameBytes - 1] != 0))
+            {
+                continue;
+            }
+
+            string sectionName = Encoding.Unicode.GetString(bytes[..(int)nameBytes]).TrimEnd('\0');
+            var parsed = new List<SectionPage>();
+            int offset = (int)nameBytes;
+            int pageCount = (int)count;
+            bool valid = true;
+            for (int i = 0; i < pageCount; i++)
+            {
+                var reference = bytes.Slice(offset + (i * referenceSize), referenceSize);
+                if (!pages.TryGetValue(I64(reference, 16), out var physical))
+                {
+                    valid = false;
+                    break;
+                }
+
+                parsed.Add(new SectionPage(physical, U64(reference, 0), U64(reference, 24), U64(reference, 32)));
+            }
+
+            if (!valid)
+            {
+                continue;
+            }
+
+            name = sectionName;
+            consumed = offset + (pageCount * referenceSize);
+            references = parsed;
+            return true;
+        }
+
+        return false;
     }
 
     // Validate parity before returning the systematic data symbols. Error correction is not attempted.
