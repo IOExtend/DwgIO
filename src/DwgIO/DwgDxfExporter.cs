@@ -15,7 +15,7 @@ public static class DwgDxfExporter
     private const ulong FirstLayerHandle = 0x100;
 
     /// <summary>
-    /// Writes LINE, POINT, CIRCLE, ARC and LWPOLYLINE in drawing units without reprojecting OCS geometry.
+    /// Writes LINE, POINT, CIRCLE, ARC, LWPOLYLINE and ELLIPSE in drawing units without reprojecting OCS geometry.
     /// Full-turn arcs are written as circles. Near-full arcs whose DXF angles round to the same
     /// value are written as two arcs; short arcs with coincident DXF angles are counted as invalid.
     /// The output stream remains open. DXF handles are newly assigned; blocks, sheets, custom
@@ -149,7 +149,7 @@ public static class DwgDxfExporter
     }
 
     private static bool IsSupported(DwgEntity entity) =>
-        entity.Kind is DwgEntityKind.Line or DwgEntityKind.Point or DwgEntityKind.Circle or DwgEntityKind.Arc
+        entity.Kind is DwgEntityKind.Line or DwgEntityKind.Point or DwgEntityKind.Circle or DwgEntityKind.Arc or DwgEntityKind.Ellipse
         || entity is { Kind: DwgEntityKind.Polyline, TypeCode: 0x4D }; // LWPOLYLINE, not legacy POLYLINE_2D.
 
     private static bool IsValidGeometry(DwgEntity entity)
@@ -158,6 +158,7 @@ public static class DwgDxfExporter
         {
             DwgEntityKind.Line or DwgEntityKind.Arc => 6,
             DwgEntityKind.Circle => 4,
+            DwgEntityKind.Ellipse => 12,
             DwgEntityKind.Polyline => 8, // Closed flag, elevation and at least two vertex triples.
             _ => 3,
         };
@@ -185,9 +186,34 @@ public static class DwgDxfExporter
             }
         }
 
+        if (entity.Kind == DwgEntityKind.Ellipse)
+        {
+            return IsValidEllipse(geometry);
+        }
+
         return entity.Kind is not (DwgEntityKind.Circle or DwgEntityKind.Arc)
             || (geometry[3] > 0 && IsUsableNormal(entity.CircularExtrusion));
     }
+
+    private static bool IsValidEllipse(double[] g)
+    {
+        // A DXF major axis must lie in the plane; scale independently before the dot product.
+        double axisScale = MaxComponent(g[3], g[4], g[5]);
+        double normalScale = MaxComponent(g[9], g[10], g[11]);
+        if (axisScale == 0 || normalScale == 0 || g[6] is < 1e-6 or > 1
+            || Math.Abs(g[7]) > Math.Tau || Math.Abs(g[8]) > Math.Tau)
+        {
+            return false;
+        }
+
+        double ax = g[3] / axisScale, ay = g[4] / axisScale, az = g[5] / axisScale;
+        double nx = g[9] / normalScale, ny = g[10] / normalScale, nz = g[11] / normalScale;
+        double normProduct = Math.Sqrt((ax * ax + ay * ay + az * az) * (nx * nx + ny * ny + nz * nz));
+        return Math.Abs(ax * nx + ay * ny + az * nz) <= 1e-6 * normProduct;
+    }
+
+    private static double MaxComponent(double x, double y, double z) =>
+        Math.Max(Math.Abs(x), Math.Max(Math.Abs(y), Math.Abs(z)));
 
     private static bool IsUsableNormal(DwgPoint3D? value) =>
         value is not { } normal
@@ -321,6 +347,7 @@ public static class DwgDxfExporter
             DwgEntityKind.Point => ("POINT", "AcDbPoint"),
             DwgEntityKind.Circle => ("CIRCLE", "AcDbCircle"),
             DwgEntityKind.Polyline => ("LWPOLYLINE", "AcDbPolyline"),
+            DwgEntityKind.Ellipse => ("ELLIPSE", "AcDbEllipse"),
             _ => ("ARC", "AcDbCircle"),
         };
         dxf.Pair(0, type); dxf.Handle(5, handle); dxf.Pair(330, ModelRecord);
@@ -368,6 +395,19 @@ public static class DwgDxfExporter
         if (kind == DwgEntityKind.Line)
         {
             dxf.Vector(11, geometry[3], geometry[4], geometry[5]);
+        }
+        else if (kind == DwgEntityKind.Ellipse)
+        {
+            dxf.Vector(11, geometry[3], geometry[4], geometry[5]);
+            dxf.Vector(210, geometry[9], geometry[10], geometry[11]);
+            dxf.Pair(40, geometry[6]);
+            double from = geometry[7], to = geometry[8];
+            // DWG uses coincident phases for a complete ellipse; canonical DXF is [0, 2π].
+            double startPhase = Math.IEEERemainder(from, Math.Tau);
+            double endPhase = Math.IEEERemainder(to, Math.Tau);
+            bool full = startPhase == endPhase || (Math.Abs(startPhase) == Math.PI && startPhase == -endPhase);
+            dxf.Pair(41, full ? 0 : from);
+            dxf.Pair(42, full ? Math.Tau : to);
         }
         else if (kind is DwgEntityKind.Circle or DwgEntityKind.Arc)
         {
