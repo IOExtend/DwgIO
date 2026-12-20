@@ -118,7 +118,9 @@ The result reports the written count and separate counts for non-model-space,
 invalid and unsupported entities. Coordinates stay in drawing units; absent
 or unrepresentable insertion units are marked unitless rather than assumed.
 When the DWG header is available, the DXF keeps the POINT display mode and
-any finite point size.
+any finite point size. Explicit decoded layer lineweights are written in hundredths
+of a millimetre; default or inherited layer lineweights fall back to the DXF default,
+and per-entity lineweight overrides are not exported.
 
 ## Scene conversion (`DwgIO.Scene`)
 

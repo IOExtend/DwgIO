@@ -25,7 +25,7 @@ public class DwgDxfExporterTests
             [new DwgLayerInfo
             {
                 Handle = 0x7, Name = "План_01", IsOff = true, IsFrozen = true, IsLocked = true,
-                IsPlottable = false, ColorIndex = 31, TrueColorRgb = 0x123456,
+                IsPlottable = false, ColorIndex = 31, TrueColorRgb = 0x123456, LineWeight = 50,
             }]);
 
         using var stream = new MemoryStream();
@@ -51,6 +51,8 @@ public class DwgDxfExporterTests
         Assert.Contains("9\r\n$MEASUREMENT\r\n70\r\n1\r\n", text, StringComparison.Ordinal);
         Assert.Contains("2\r\nПлан_01\r\n70\r\n5\r\n62\r\n-31\r\n", text, StringComparison.Ordinal);
         Assert.Contains("420\r\n1193046\r\n290\r\n0\r\n", text, StringComparison.Ordinal);
+        Assert.Contains("420\r\n1193046\r\n290\r\n0\r\n370\r\n50\r\n", text, StringComparison.Ordinal);
+        Assert.Equal(1, text.Split("\r\n370\r\n", StringSplitOptions.None).Length - 1);
         var groups = Entities(text);
         Assert.Equal(PrimitiveKinds, groups.Select(g => g[0].Single()));
         Assert.Equal("План_01", groups[0][8].Single());

@@ -209,6 +209,13 @@ public static class DwgDxfExporter
             {
                 dxf.Pair(290, 0);
             }
+
+            // The decoder resolves assigned lineweights to hundredths of a millimetre.
+            // An omitted 370 retains the DXF default instead of writing BYLAYER/BYBLOCK on a layer.
+            if (layer.LineWeight >= 0)
+            {
+                dxf.Pair(370, layer.LineWeight);
+            }
         }
 
         dxf.Pair(0, "ENDTAB");
