@@ -18,7 +18,7 @@ internal static class WindowsEntryPath
         {
             using var sourceHandle = File.OpenHandle(source, FileMode.Open, FileAccess.Read, share);
             using var destinationHandle = File.OpenHandle(destination, FileMode.Open, FileAccess.Read, share);
-            return GetNormalizedPath(sourceHandle) is { } sourcePath && sourcePath == GetNormalizedPath(destinationHandle);
+            return GetNormalizedEntryPath(sourceHandle) is { } sourcePath && sourcePath == GetNormalizedEntryPath(destinationHandle);
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
         {
@@ -27,7 +27,7 @@ internal static class WindowsEntryPath
         }
     }
 
-    private static string? GetNormalizedPath(SafeFileHandle handle)
+    private static string? GetNormalizedEntryPath(SafeFileHandle handle)
     {
         var buffer = new char[260];
         // Zero requests FILE_NAME_NORMALIZED with a DOS volume name.
@@ -38,7 +38,14 @@ internal static class WindowsEntryPath
             buffer = new char[length];
             length = GetFinalPathNameByHandleW(handle, buffer, (uint)buffer.Length, 0);
         }
-        return length > 0 && length < buffer.Length ? new string(buffer, 0, (int)length) : null;
+        if (length == 0 || length >= buffer.Length) return null;
+
+        // A stream belongs to the file entry; replacing that entry removes its streams.
+        // Skip the directory prefix so a drive-letter colon is not treated as a stream.
+        var path = buffer.AsSpan(0, (int)length);
+        int nameStart = path.LastIndexOf('\\') + 1;
+        int stream = path[nameStart..].IndexOf(':');
+        return new string(stream < 0 ? path : path[..(nameStart + stream)]);
     }
 
     [DllImport("kernel32.dll", ExactSpelling = true, CharSet = CharSet.Unicode)]

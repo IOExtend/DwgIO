@@ -345,6 +345,44 @@ public class DwgDxfExporterTests
         }
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void Cli_PreservesInputStreamWhenDestinationIsItsContainingFile(bool verbatimDestination)
+    {
+        if (!OperatingSystem.IsWindows()) return;
+        var directory = Directory.CreateTempSubdirectory();
+        try
+        {
+            string container = Path.Combine(directory.FullName, "drawing.dxf");
+            var drive = new DriveInfo(Path.GetPathRoot(container)!);
+            if (drive.DriveFormat != "NTFS") return;
+
+            const string hostContents = "original file";
+            File.WriteAllText(container, hostContents);
+            string source = container + ":drawing.dwg";
+            byte[] original = File.ReadAllBytes(TestFiles.PublicDrawing("primitives-ac1032.dwg"));
+            File.WriteAllBytes(source, original);
+
+            using var output = new StringWriter();
+            using var error = new StringWriter();
+            string other = Path.Combine(directory.FullName, "separate.dxf");
+            Assert.Equal(DwgExitCodes.Ok, Program.Run(["dxf", source, other], output, error));
+            Assert.Equal(original, File.ReadAllBytes(source));
+
+            string destination = verbatimDestination ? @"\\?\" + container : container;
+            int exitCode = Program.Run(["dxf", source, destination], output, error);
+            Assert.Equal(DwgExitCodes.Usage, exitCode);
+            Assert.Contains("must differ from the input file", error.ToString(), StringComparison.Ordinal);
+            Assert.Equal(original, File.ReadAllBytes(source));
+            Assert.Equal(hostContents, File.ReadAllText(container));
+        }
+        finally
+        {
+            directory.Delete(recursive: true);
+        }
+    }
+
     private static List<ILookup<int, string>> Entities(string text)
     {
         string[] lines = text.Split("\r\n");
