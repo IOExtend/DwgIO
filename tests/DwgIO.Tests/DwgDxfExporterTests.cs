@@ -728,6 +728,53 @@ public class DwgDxfExporterTests
         }
     }
 
+    [Theory]
+    [InlineData(0x1F, "SOLID", false)]
+    [InlineData(0x20, "TRACE", false)]
+    [InlineData(0x1F, "SOLID", true)]
+    [InlineData(0x20, "TRACE", true)]
+    public void Write_SolidAndTraceSkipUnsafeWorldCornersAfterStabilizingNormal(
+        ushort typeCode, string type, bool forceOriginalCornerFallback)
+    {
+        var normal = new DwgPoint3D(0.078125, 0.07091688283783973, 4.9988866040453015);
+        double[] corners = [-7.011003225963031e307, -1.7918590843387092e308, 0, 1, 2, 3, -1, 4, 3, 2, -3, 3];
+        Assert.True(double.IsFinite(OcsToWorld(normal.X, normal.Y, normal.Z, corners[0], corners[1], corners[2]).X));
+        if (forceOriginalCornerFallback)
+        {
+            corners[3] = double.MaxValue;
+            corners[4] = -1e307;
+            corners[5] = 0;
+        }
+
+        AssertSolidWithUnsafeCornersIsInvalid(typeCode, type, normal, corners);
+    }
+
+    [Theory]
+    [InlineData(0x1F, "SOLID")]
+    [InlineData(0x20, "TRACE")]
+    public void Write_SolidAndTraceSkipUnsafeWorldCornersWithStableNormal(ushort typeCode, string type)
+    {
+        AssertSolidWithUnsafeCornersIsInvalid(typeCode, type, new DwgPoint3D(1, 1, 0),
+            [double.MaxValue, 0, double.MaxValue, 1, 2, 3, -1, 4, 3, 2, -3, 3]);
+    }
+
+    private static void AssertSolidWithUnsafeCornersIsInvalid(
+        ushort typeCode, string type, DwgPoint3D normal, double[] corners)
+    {
+        var doc = CreateDrawing([
+            new DwgEntity
+            {
+                Handle = 42, Kind = DwgEntityKind.Solid, TypeCode = typeCode, TypeName = type,
+                IsModelSpace = true, Geometry = corners, SolidExtrusion = normal,
+            },
+        ]);
+        using var stream = new MemoryStream();
+        var result = DwgDxfExporter.Write(doc, stream);
+        Assert.Equal(0, result.Written);
+        Assert.Equal(1, result.Invalid);
+        Assert.Empty(Entities(Encoding.UTF8.GetString(stream.ToArray())));
+    }
+
     private static (double X, double Y, double Z) OcsToWorld(
         double nx, double ny, double nz, double x, double y, double z)
     {

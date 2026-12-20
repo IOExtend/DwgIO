@@ -17,9 +17,11 @@ public static class DwgDxfExporter
     private const double OcsAxisNudge = 1e-14;
 
     /// <summary>
-    /// Writes LINE, POINT, CIRCLE, ARC, LWPOLYLINE, ELLIPSE, RAY, XLINE, 3DFACE, SOLID and TRACE in drawing units without reprojecting OCS geometry.
+    /// Writes LINE, POINT, CIRCLE, ARC, LWPOLYLINE, ELLIPSE, RAY, XLINE, 3DFACE, SOLID and TRACE in drawing units.
     /// Full-turn arcs are written as circles. Near-full arcs whose DXF angles round to the same
     /// value are written as two arcs; short arcs with coincident DXF angles are counted as invalid.
+    /// SOLID and TRACE corners may be re-expressed near the OCS axis cutoff. Fills without safely
+    /// representable world corners are counted as invalid.
     /// The output stream remains open. DXF handles are newly assigned; blocks, sheets, custom
     /// linetypes, colour-book references and unsupported entities are not reconstructed.
     /// </summary>
@@ -580,44 +582,76 @@ public static class DwgDxfExporter
             return null;
         }
 
-        if (!adjusted)
+        if (written is (1 or -1, 0, 0) or (0, 1 or -1, 0) or (0, 0, 1 or -1))
         {
+            // This basis only permutes or negates coordinates that are already finite.
             return new SolidPlacement(written, geometry);
         }
 
-        // The direction had to move away from the axis cutoff. Re-express the corners in
-        // the basis a reader derives from the written direction so their world-space
-        // positions stay unchanged.
         var readback = RenormalizeDirection(written.X, written.Y, written.Z);
-        var corners = (double[])geometry.Clone();
-        var sourceX = OcsXAxis(source.X, source.Y, source.Z);
-        var sourceY = OcsYAxis(source, sourceX);
         var targetX = OcsXAxis(readback.X, readback.Y, readback.Z);
         var targetY = OcsYAxis(readback, targetX);
-        for (int i = 0; i < 4; i++)
+        if (adjusted)
         {
-            double x = geometry[3 * i], y = geometry[3 * i + 1], z = geometry[3 * i + 2];
-            double wx = x * sourceX.X + y * sourceY.X + z * source.X;
-            double wy = x * sourceX.Y + y * sourceY.Y + z * source.Y;
-            double wz = x * sourceX.Z + y * sourceY.Z + z * source.Z;
-            corners[3 * i] = wx * targetX.X + wy * targetX.Y + wz * targetX.Z;
-            corners[3 * i + 1] = wx * targetY.X + wy * targetY.Y + wz * targetY.Z;
-            corners[3 * i + 2] = wx * readback.X + wy * readback.Y + wz * readback.Z;
-        }
-
-        foreach (double value in corners)
-        {
-            if (!double.IsFinite(value))
+            // Re-express the corners in the basis a reader derives from the adjusted direction.
+            var corners = (double[])geometry.Clone();
+            var sourceX = OcsXAxis(source.X, source.Y, source.Z);
+            var sourceY = OcsYAxis(source, sourceX);
+            for (int i = 0; i < 4; i++)
             {
-                // Rotating corners at extreme coordinates can overflow. The written unit
-                // direction stays within about 1e-14 of the stored one and selects the same
-                // OCS axis, so the original corners remain a finite, equivalent placement.
-                // Never fall back to the stored extrusion: it may be too large to normalize.
-                return new SolidPlacement(written, geometry);
+                double x = geometry[3 * i], y = geometry[3 * i + 1], z = geometry[3 * i + 2];
+                double wx = x * sourceX.X + y * sourceY.X + z * source.X;
+                double wy = x * sourceX.Y + y * sourceY.Y + z * source.Y;
+                double wz = x * sourceX.Z + y * sourceY.Z + z * source.Z;
+                corners[3 * i] = wx * targetX.X + wy * targetX.Y + wz * targetX.Z;
+                corners[3 * i + 1] = wx * targetY.X + wy * targetY.Y + wz * targetY.Z;
+                corners[3 * i + 2] = wx * readback.X + wy * readback.Y + wz * readback.Z;
+            }
+
+            if (HasSafeWorldCorners(corners, targetX, targetY, readback))
+            {
+                return new SolidPlacement(written, corners);
             }
         }
 
-        return new SolidPlacement(written, corners);
+        // If the reprojection overflows, the original corners are an approximation with the
+        // same OCS axis. Keep them only if they too are safe with the written extrusion.
+        return HasSafeWorldCorners(geometry, targetX, targetY, readback)
+            ? new SolidPlacement(written, geometry)
+            : null;
+    }
+
+    private static bool HasSafeWorldCorners(double[] corners, (double X, double Y, double Z) xAxis,
+        (double X, double Y, double Z) yAxis, (double X, double Y, double Z) normal)
+    {
+        for (int i = 0; i < 4; i++)
+        {
+            double x = corners[3 * i], y = corners[3 * i + 1], z = corners[3 * i + 2];
+            double scale = MaxComponent(x, y, z);
+            if (scale <= double.MaxValue / 4)
+            {
+                continue;
+            }
+
+            if (!double.IsFinite(scale)
+                || !HasSafeWorldComponent(x * xAxis.X, y * yAxis.X, z * normal.X)
+                || !HasSafeWorldComponent(x * xAxis.Y, y * yAxis.Y, z * normal.Y)
+                || !HasSafeWorldComponent(x * xAxis.Z, y * yAxis.Z, z * normal.Z))
+            {
+                return false;
+            }
+        }
+
+        return true;
+    }
+
+    private static bool HasSafeWorldComponent(double a, double b, double c)
+    {
+        // Leave room for readers that round the basis differently or use an almost-unit
+        // extrusion as written. Check partial sums too: readers can add in a different order.
+        const double limit = double.MaxValue * (1 - 1e-12);
+        return Math.Abs(a + b) <= limit && Math.Abs(a + c) <= limit && Math.Abs(b + c) <= limit
+            && Math.Abs(a + b + c) <= limit;
     }
 
     private static bool TryStabilizeOcsDirection((double X, double Y, double Z) direction, bool worldY,

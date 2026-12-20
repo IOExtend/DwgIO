@@ -81,10 +81,11 @@ entities; they are not clipped to line segments. A missing or unusable direction
 3DFACE preserves the stored corner order, including the repeated final corner for triangles,
 and the invisible-edge flags in world coordinates.
 SOLID and TRACE keep their original object-coordinate corners, elevation, extrusion direction,
-and signed thickness. The extrusion is written as a unit direction. If readers that normalize it
-differently could pick another arbitrary OCS axis, the direction moves by about 1e-14 and the corners
-are re-expressed so their world positions stay unchanged (corners too large to re-express are kept as stored,
-which moves them by about 1e-14 of their size); an entity for which no such direction exists is counted as invalid.
+and signed thickness. The extrusion is written as a unit direction. Near the arbitrary OCS axis cutoff,
+the direction moves by about 1e-14 and the corners are re-expressed to preserve their world positions.
+If the re-expressed corners are unsafe, the exporter keeps the stored corners only if a DXF reader can
+safely reconstruct their world coordinates with the adjusted direction. An entity without a stable direction
+or safely representable world corners is skipped and counted as invalid.
 
 Write the decompressed bytes of one named section:
 
