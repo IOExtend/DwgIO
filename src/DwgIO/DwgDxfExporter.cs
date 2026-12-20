@@ -15,7 +15,7 @@ public static class DwgDxfExporter
     private const ulong FirstLayerHandle = 0x100;
 
     /// <summary>
-    /// Writes LINE, POINT, CIRCLE, ARC, LWPOLYLINE and ELLIPSE in drawing units without reprojecting OCS geometry.
+    /// Writes LINE, POINT, CIRCLE, ARC, LWPOLYLINE, ELLIPSE, RAY and XLINE in drawing units without reprojecting OCS geometry.
     /// Full-turn arcs are written as circles. Near-full arcs whose DXF angles round to the same
     /// value are written as two arcs; short arcs with coincident DXF angles are counted as invalid.
     /// The output stream remains open. DXF handles are newly assigned; blocks, sheets, custom
@@ -150,13 +150,14 @@ public static class DwgDxfExporter
 
     private static bool IsSupported(DwgEntity entity) =>
         entity.Kind is DwgEntityKind.Line or DwgEntityKind.Point or DwgEntityKind.Circle or DwgEntityKind.Arc or DwgEntityKind.Ellipse
+            or DwgEntityKind.Ray or DwgEntityKind.XLine
         || entity is { Kind: DwgEntityKind.Polyline, TypeCode: 0x4D }; // LWPOLYLINE, not legacy POLYLINE_2D.
 
     private static bool IsValidGeometry(DwgEntity entity)
     {
         int required = entity.Kind switch
         {
-            DwgEntityKind.Line or DwgEntityKind.Arc => 6,
+            DwgEntityKind.Line or DwgEntityKind.Arc or DwgEntityKind.Ray or DwgEntityKind.XLine => 6,
             DwgEntityKind.Circle => 4,
             DwgEntityKind.Ellipse => 12,
             DwgEntityKind.Polyline => 8, // Closed flag, elevation and at least two vertex triples.
@@ -184,6 +185,11 @@ public static class DwgDxfExporter
             {
                 return false;
             }
+        }
+
+        if (entity.Kind is DwgEntityKind.Ray or DwgEntityKind.XLine)
+        {
+            return MaxComponent(geometry[3], geometry[4], geometry[5]) > 0;
         }
 
         if (entity.Kind == DwgEntityKind.Ellipse)
@@ -385,6 +391,8 @@ public static class DwgDxfExporter
             DwgEntityKind.Circle => ("CIRCLE", "AcDbCircle"),
             DwgEntityKind.Polyline => ("LWPOLYLINE", "AcDbPolyline"),
             DwgEntityKind.Ellipse => ("ELLIPSE", "AcDbEllipse"),
+            DwgEntityKind.Ray => ("RAY", "AcDbRay"),
+            DwgEntityKind.XLine => ("XLINE", "AcDbXline"),
             _ => ("ARC", "AcDbCircle"),
         };
         dxf.Pair(0, type); dxf.Handle(5, handle); dxf.Pair(330, ModelRecord);
@@ -433,13 +441,14 @@ public static class DwgDxfExporter
         {
             dxf.Vector(11, geometry[3], geometry[4], geometry[5]);
         }
+        else if (kind is DwgEntityKind.Ray or DwgEntityKind.XLine)
+        {
+            WriteUnitDirection(dxf, 11, geometry[3], geometry[4], geometry[5]);
+        }
         else if (kind == DwgEntityKind.Ellipse)
         {
             dxf.Vector(11, geometry[3], geometry[4], geometry[5]);
-            double scale = MaxComponent(geometry[9], geometry[10], geometry[11]);
-            double nx = geometry[9] / scale, ny = geometry[10] / scale, nz = geometry[11] / scale;
-            double length = Math.Sqrt(nx * nx + ny * ny + nz * nz);
-            dxf.Vector(210, nx / length, ny / length, nz / length);
+            WriteUnitDirection(dxf, 210, geometry[9], geometry[10], geometry[11]);
             dxf.Pair(40, geometry[6]);
             dxf.Pair(41, start);
             dxf.Pair(42, end);
@@ -459,6 +468,17 @@ public static class DwgDxfExporter
                 dxf.Pair(51, end);
             }
         }
+    }
+
+    private static void WriteUnitDirection(Groups dxf, int code, double x, double y, double z)
+    {
+        // Scale first so squaring the components cannot overflow or underflow the norm.
+        double scale = MaxComponent(x, y, z);
+        x /= scale;
+        y /= scale;
+        z /= scale;
+        double length = Math.Sqrt(x * x + y * y + z * z);
+        dxf.Vector(code, x / length, y / length, z / length);
     }
 
     private static double ToDegrees(double radians)
