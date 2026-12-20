@@ -54,6 +54,42 @@ For MTEXT, `PlainText` turns `\P` into a line break, strips recognized paragraph
 For a SPLINE defined by control points, the reader adds interior knots that can form corners to the uniform
 sample grid. If the combined sample set would exceed the point budget, the reader keeps the uniform grid.
 
+### Entity payloads and compatibility
+
+Keep a single `DwgEntity` with a `Kind` discriminator and named, optional properties for
+type-specific data. Common fields such as handles, layers and colours stay on that entity.
+This keeps inventory and partially decoded entities usable without forcing a subclass per
+DWG type, and lets a reader add structured data without changing an existing consumer's
+array offsets. For example:
+
+- Use `Text` for the stored string and `PlainText` for its display form. `Attrib` and
+  `Dimension` hold their own metadata rather than encoding it in numeric slots.
+- Use `BlockHeaderHandle` to resolve an INSERT or MINSERT against `DwgDocument.Blocks`;
+  the block name belongs to the referenced record, not in the INSERT geometry array.
+- Use `Hatch.Loops` for hatch boundaries and `Viewport` for decoded paper-space viewport data.
+  The existing polyline arrays are still used where documented on `DwgEntity.Geometry`; do not
+  append unrelated fields or use spare numeric slots for future structured data. A sampled SPLINE
+  `Geometry` is not its knot vector or original control points.
+
+The four original `Geometry` layouts are kept unchanged, in drawing units:
+
+| Kind | Array order | Coordinates |
+|---|---|---|
+| `Line` | `[startX, startY, startZ, endX, endY, endZ]` | Drawing/world coordinates (WCS). |
+| `Point` | `[x, y, z]` | WCS. |
+| `Circle` | `[centerX, centerY, centerZ, radius]` | Stored object coordinates (OCS) with `CircularExtrusion`. |
+| `Arc` | `[centerX, centerY, centerZ, radius, startRadians, endRadians]` | Stored OCS with `CircularExtrusion`; angles are measured in that plane. |
+
+An absent `CircularExtrusion` means the default normal `(0, 0, 1)`.
+Do not infer that every `DwgEntity` has a usable array: geometry can be absent even for a known kind.
+
+The decoded-document JSON keeps the `geometry` member in the same order when present
+(with existing number rounding to six decimal places, and `null` for non-finite values).
+Use separate named members for type-specific data, for example `text`, `attrib`, `dimension`
+and `hatch`. Add new data through optional fields rather than changing the shape of an existing
+field. This JSON is a projection, not a complete serialization of the public model: for example,
+`hatch.loopCount` is present, but boundary loops are currently available only through the API.
+
 ## JSON export (`DwgIO.Json`)
 
 | Type | Use |

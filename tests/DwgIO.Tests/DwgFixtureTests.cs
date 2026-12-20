@@ -1,3 +1,4 @@
+using System.Text.Json;
 using DwgIO.Model;
 using Xunit;
 
@@ -66,10 +67,12 @@ public class DwgFixtureTests
 
         Assert.Equal(signature, doc.Version.Magic);
         Assert.Equal(4, doc.Entities.Count(entity => entity.Geometry is not null));
-        AssertGeometry(doc, DwgEntityKind.Line, [1, 2, 3, 4, 6, 8]);
-        AssertGeometry(doc, DwgEntityKind.Arc, [-3, 7, 2, 5, Math.PI / 6, Math.PI / 2]);
-        AssertGeometry(doc, DwgEntityKind.Circle, [7, -2, 1, 4]);
-        AssertGeometry(doc, DwgEntityKind.Point, [-5, -6, 9]);
+        using var json = JsonDocument.Parse(doc.ToJson());
+        var jsonEntities = json.RootElement.GetProperty("entities");
+        AssertGeometry(doc, jsonEntities, DwgEntityKind.Line, [1, 2, 3, 4, 6, 8]);
+        AssertGeometry(doc, jsonEntities, DwgEntityKind.Arc, [-3, 7, 2, 5, Math.PI / 6, Math.PI / 2]);
+        AssertGeometry(doc, jsonEntities, DwgEntityKind.Circle, [7, -2, 1, 4]);
+        AssertGeometry(doc, jsonEntities, DwgEntityKind.Point, [-5, -6, 9]);
 
         // The layer pointer sits in the trailing handle stream, so it resolves only when the reader finds where
         // that stream starts (R2000–R2007: the object size after the type code; R2010+: the leading size).
@@ -95,14 +98,19 @@ public class DwgFixtureTests
         Assert.Equal(summary.CreatedUtc, summary.ModifiedUtc);
     }
 
-    private static void AssertGeometry(DwgDocument document, DwgEntityKind kind, double[] expected)
+    private static void AssertGeometry(DwgDocument document, JsonElement jsonEntities, DwgEntityKind kind, double[] expected)
     {
         var entity = Assert.Single(document.Entities, entity => entity.Kind == kind);
         var geometry = Assert.IsType<double[]>(entity.Geometry);
+        var jsonEntity = Assert.Single(jsonEntities.EnumerateArray(),
+            entry => entry.GetProperty("kind").GetString() == kind.ToString());
+        var jsonGeometry = jsonEntity.GetProperty("geometry");
         Assert.Equal(expected.Length, geometry.Length);
+        Assert.Equal(expected.Length, jsonGeometry.GetArrayLength());
         for (int i = 0; i < expected.Length; i++)
         {
             Assert.Equal(expected[i], geometry[i], precision: 10);
+            Assert.Equal(Math.Round(expected[i], 6), jsonGeometry[i].GetDouble());
         }
     }
 
