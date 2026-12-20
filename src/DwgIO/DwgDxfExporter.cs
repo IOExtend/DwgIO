@@ -444,7 +444,16 @@ public static class DwgDxfExporter
             return;
         }
 
-        dxf.Vector(10, geometry[0], geometry[1], geometry[2]);
+        var corners = geometry;
+        (double X, double Y, double Z)? solidNormal = null;
+        if (kind == DwgEntityKind.Solid && entity.SolidExtrusion is { } solidExtrusion)
+        {
+            var writtenNormal = UnitDirection(solidExtrusion.X, solidExtrusion.Y, solidExtrusion.Z);
+            solidNormal = writtenNormal;
+            corners = SolidCorners(geometry, solidExtrusion, writtenNormal);
+        }
+
+        dxf.Vector(10, corners[0], corners[1], corners[2]);
         if (kind == DwgEntityKind.Line)
         {
             dxf.Vector(11, geometry[3], geometry[4], geometry[5]);
@@ -453,7 +462,7 @@ public static class DwgDxfExporter
         {
             for (int i = 1; i < 4; i++)
             {
-                dxf.Vector(10 + i, geometry[3 * i], geometry[3 * i + 1], geometry[3 * i + 2]);
+                dxf.Vector(10 + i, corners[3 * i], corners[3 * i + 1], corners[3 * i + 2]);
             }
 
             int invisibleEdges = entity.FaceInvisibleEdges & 0x0F;
@@ -469,9 +478,9 @@ public static class DwgDxfExporter
                     dxf.Pair(39, entity.SolidThickness);
                 }
 
-                if (entity.SolidExtrusion is { } normal)
+                if (solidNormal is { } writtenNormal)
                 {
-                    WriteUnitDirection(dxf, 210, normal.X, normal.Y, normal.Z);
+                    dxf.Vector(210, writtenNormal.X, writtenNormal.Y, writtenNormal.Z);
                 }
             }
         }
@@ -506,13 +515,111 @@ public static class DwgDxfExporter
 
     private static void WriteUnitDirection(Groups dxf, int code, double x, double y, double z)
     {
+        var unit = UnitDirection(x, y, z);
+        dxf.Vector(code, unit.X, unit.Y, unit.Z);
+    }
+
+    private static (double X, double Y, double Z) UnitDirection(double x, double y, double z)
+    {
+        double squared = x * x + y * y + z * z;
+        if (double.IsNormal(squared))
+        {
+            // Keep the stored components of an already-unit normal: dividing it by a rounded
+            // length can move a component across the 1/64 OCS arbitrary-axis cutoff.
+            if (Math.Abs(squared - 1.0) <= 1e-12)
+            {
+                return (x, y, z);
+            }
+
+            double directLength = Math.Sqrt(squared);
+            return (x / directLength, y / directLength, z / directLength);
+        }
+
+        return ScaleNormalize(x, y, z);
+    }
+
+    private static (double X, double Y, double Z) RenormalizeDirection(double x, double y, double z)
+    {
+        double squared = x * x + y * y + z * z;
+        if (double.IsNormal(squared))
+        {
+            double directLength = Math.Sqrt(squared);
+            return (x / directLength, y / directLength, z / directLength);
+        }
+
+        return ScaleNormalize(x, y, z);
+    }
+
+    private static (double X, double Y, double Z) ScaleNormalize(double x, double y, double z)
+    {
         // Scale first so squaring the components cannot overflow or underflow the norm.
         double scale = MaxComponent(x, y, z);
         x /= scale;
         y /= scale;
         z /= scale;
         double length = Math.Sqrt(x * x + y * y + z * z);
-        dxf.Vector(code, x / length, y / length, z / length);
+        return (x / length, y / length, z / length);
+    }
+
+    private static double[] SolidCorners(double[] geometry, DwgPoint3D storedNormal,
+        (double X, double Y, double Z) writtenNormal)
+    {
+        var source = RenormalizeDirection(storedNormal.X, storedNormal.Y, storedNormal.Z);
+        var readback = RenormalizeDirection(writtenNormal.X, writtenNormal.Y, writtenNormal.Z);
+        if (UsesWorldYAxis(source.X, source.Y) == UsesWorldYAxis(readback.X, readback.Y))
+        {
+            return geometry;
+        }
+
+        // The stored normal and the written unit direction select different OCS arbitrary
+        // axes. Re-express the corners in the basis a reader derives from the written
+        // direction so their world-space positions stay unchanged.
+        var corners = (double[])geometry.Clone();
+        var sourceX = OcsXAxis(source.X, source.Y, source.Z);
+        var sourceY = OcsYAxis(source, sourceX);
+        var targetX = OcsXAxis(readback.X, readback.Y, readback.Z);
+        var targetY = OcsYAxis(readback, targetX);
+        for (int i = 0; i < 4; i++)
+        {
+            double x = geometry[3 * i], y = geometry[3 * i + 1], z = geometry[3 * i + 2];
+            double wx = x * sourceX.X + y * sourceY.X + z * source.X;
+            double wy = x * sourceX.Y + y * sourceY.Y + z * source.Y;
+            double wz = x * sourceX.Z + y * sourceY.Z + z * source.Z;
+            corners[3 * i] = wx * targetX.X + wy * targetX.Y + wz * targetX.Z;
+            corners[3 * i + 1] = wx * targetY.X + wy * targetY.Y + wz * targetY.Z;
+            corners[3 * i + 2] = wx * readback.X + wy * readback.Y + wz * readback.Z;
+        }
+
+        return corners;
+    }
+
+    private static bool UsesWorldYAxis(double nx, double ny) =>
+        Math.Abs(nx) < 1.0 / 64.0 && Math.Abs(ny) < 1.0 / 64.0;
+
+    private static (double X, double Y, double Z) OcsXAxis(double nx, double ny, double nz)
+    {
+        double x, y, z;
+        if (UsesWorldYAxis(nx, ny))
+        {
+            x = nz; y = 0; z = -nx;
+        }
+        else
+        {
+            x = -ny; y = nx; z = 0;
+        }
+
+        double length = Math.Sqrt(x * x + y * y + z * z);
+        return (x / length, y / length, z / length);
+    }
+
+    private static (double X, double Y, double Z) OcsYAxis((double X, double Y, double Z) normal,
+        (double X, double Y, double Z) xAxis)
+    {
+        double x = normal.Y * xAxis.Z - normal.Z * xAxis.Y;
+        double y = normal.Z * xAxis.X - normal.X * xAxis.Z;
+        double z = normal.X * xAxis.Y - normal.Y * xAxis.X;
+        double length = Math.Sqrt(x * x + y * y + z * z);
+        return (x / length, y / length, z / length);
     }
 
     private static double ToDegrees(double radians)

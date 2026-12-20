@@ -532,6 +532,73 @@ public class DwgDxfExporterTests
                 Assert.Equal(corners[3 * i + axis], Group(10 + i + 10 * axis));
     }
 
+    [Theory]
+    [InlineData(0x1F, "SOLID", 1.0)]
+    [InlineData(0x20, "TRACE", 1.0)]
+    [InlineData(0x1F, "SOLID", 3.0)]
+    [InlineData(0x20, "TRACE", 3.0)]
+    public void Write_SolidAndTracePreserveWorldCornersAtOcsAxisCutoff(ushort typeCode, string type, double scale)
+    {
+        // X is exactly 1/64, the OCS arbitrary-axis cutoff. Renormalizing the stored unit
+        // normal can round X below the cutoff and switch the local X axis from world Z to Y.
+        var normal = new DwgPoint3D((1.0 / 64.0) * scale, 0.015 * scale, 0.9997654021694291 * scale);
+        double[] corners = [4, 0, 3, 1, 2, 3, -1, 4, 3, 2, -3, 3];
+        var doc = CreateDrawing([
+            new DwgEntity
+            {
+                Handle = 42, Kind = DwgEntityKind.Solid, TypeCode = typeCode, TypeName = type,
+                IsModelSpace = true, Geometry = corners, SolidExtrusion = normal, LayerName = "Fill",
+            },
+        ]);
+        using var stream = new MemoryStream();
+        var result = DwgDxfExporter.Write(doc, stream);
+        Assert.Equal(1, result.Written);
+        Assert.Equal(0, result.Invalid);
+        var entity = Assert.Single(Entities(Encoding.UTF8.GetString(stream.ToArray())));
+        Assert.Equal(type, entity[0].Single());
+        double Group(int code) => double.Parse(entity[code].Single(), CultureInfo.InvariantCulture);
+        if (scale == 1.0)
+        {
+            Assert.Equal(normal.X, Group(210));
+            Assert.Equal(normal.Y, Group(220));
+            Assert.Equal(normal.Z, Group(230));
+        }
+
+        for (int i = 0; i < 4; i++)
+        {
+            var expected = OcsToWorld(normal.X, normal.Y, normal.Z,
+                corners[3 * i], corners[3 * i + 1], corners[3 * i + 2]);
+            var actual = OcsToWorld(Group(210), Group(220), Group(230),
+                Group(10 + i), Group(20 + i), Group(30 + i));
+            Assert.Equal(expected.X, actual.X, 12);
+            Assert.Equal(expected.Y, actual.Y, 12);
+            Assert.Equal(expected.Z, actual.Z, 12);
+        }
+    }
+
+    private static (double X, double Y, double Z) OcsToWorld(
+        double nx, double ny, double nz, double x, double y, double z)
+    {
+        double length = Math.Sqrt(nx * nx + ny * ny + nz * nz);
+        nx /= length; ny /= length; nz /= length;
+        double ax, ay, az;
+        if (Math.Abs(nx) < 1.0 / 64.0 && Math.Abs(ny) < 1.0 / 64.0)
+        {
+            ax = nz; ay = 0; az = -nx;
+        }
+        else
+        {
+            ax = -ny; ay = nx; az = 0;
+        }
+
+        double axisLength = Math.Sqrt(ax * ax + ay * ay + az * az);
+        ax /= axisLength; ay /= axisLength; az /= axisLength;
+        double bx = ny * az - nz * ay;
+        double by = nz * ax - nx * az;
+        double bz = nx * ay - ny * ax;
+        return (x * ax + y * bx + z * nx, x * ay + y * by + z * ny, x * az + y * bz + z * nz);
+    }
+
     [Fact]
     public void Write_CountsUnsupportedOutsideAndInvalidEntitiesWithoutReplacingTheirGeometry()
     {
