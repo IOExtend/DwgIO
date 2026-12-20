@@ -73,7 +73,9 @@ references and other geometry are not reconstructed. The CLI reports how many en
 LWPOLYLINE export preserves the original plane, elevation, vertices, closure and bulges.
 Legacy POLYLINE entities are skipped. Polyline widths, thickness, vertex IDs and linetype generation flags are not exported.
 ELLIPSE keeps the world-coordinate centre, major axis and plane, along with the axis ratio
-and the start/end parameters in radians. Full ellipses use the standard DXF parameter range.
+and the start/end parameters in radians. The extrusion is written as a unit direction. Full ellipses use the standard DXF parameter range.
+Near-full arcs with nearly coincident parameters are split into two elliptical arcs; a tiny
+positive sweep of at most 1e-8 radians is counted as invalid rather than silently discarded by readers.
 
 Write the decompressed bytes of one named section:
 
