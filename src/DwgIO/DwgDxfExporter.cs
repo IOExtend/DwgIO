@@ -1,3 +1,4 @@
+using System.Buffers;
 using System.Collections.ObjectModel;
 using System.Globalization;
 using System.Text;
@@ -223,19 +224,23 @@ public static class DwgDxfExporter
     private static bool IsValidText(DwgEntity entity, double[] geometry)
     {
         if (entity.Text is not { Length: > 0 } text || entity.TextPlacement is not { } placement
-            || !FinitePoint(placement.Insert) || !double.IsFinite(placement.Thickness)
-            || (placement.GenerationFlags & ~6) != 0 || !IsUsableNormal(entity.TextExtrusion)
-            || geometry[3] <= 0 || geometry[5] <= 0 || Math.Abs(geometry[6]) >= Math.PI / 2)
+            || !double.IsFinite(placement.Thickness) || (placement.GenerationFlags & ~6) != 0
+            || geometry[3] <= 0 || geometry[5] <= 0 || Math.Abs(SignedTextSlant(geometry[6])) >= Math.PI / 2)
         {
             return false;
         }
 
-        foreach (var rune in text.EnumerateRunes())
+        var remaining = text.AsSpan();
+        while (!remaining.IsEmpty)
         {
-            if (Rune.IsControl(rune) || rune == Rune.ReplacementChar)
+            // Unlike EnumerateRunes, this distinguishes malformed UTF-16 from a literal U+FFFD.
+            if (Rune.DecodeFromUtf16(remaining, out var rune, out int consumed) != OperationStatus.Done
+                || Rune.IsControl(rune))
             {
                 return false;
             }
+
+            remaining = remaining[consumed..];
         }
 
         double h = geometry[7], v = geometry[8];
@@ -244,12 +249,40 @@ public static class DwgDxfExporter
             return false;
         }
 
-        return (h == 0 && v == 0) || (placement.Alignment is { } align && FinitePoint(align)
-            && (h is not (3 or 5) || align != placement.Insert));
+        var normal = (X: 0.0, Y: 0.0, Z: 1.0);
+        if (entity.TextExtrusion is { } stored)
+        {
+            if (!IsUsableNormal(stored))
+            {
+                return false;
+            }
 
-        static bool FinitePoint(DwgPoint3D point) =>
-            double.IsFinite(point.X) && double.IsFinite(point.Y) && double.IsFinite(point.Z);
+            normal = RenormalizeDirection(stored.X, stored.Y, stored.Z);
+            // Reject cutoff-ambiguous directions instead of rotating anchors or the baseline.
+            if (!HasStableOcsAxis(normal.X, normal.Y, normal.Z, UsesWorldYAxis(normal.X, normal.Y)))
+            {
+                return false;
+            }
+
+            normal = RenormalizeDirection(normal.X, normal.Y, normal.Z);
+        }
+
+        var xAxis = OcsXAxis(normal.X, normal.Y, normal.Z);
+        var yAxis = OcsYAxis(normal, xAxis);
+        return SafePoint(placement.Insert) && ((h == 0 && v == 0)
+            || (placement.Alignment is { } align && SafePoint(align) && (h is not (3 or 5) || align != placement.Insert)));
+
+        bool SafePoint(DwgPoint3D point)
+        {
+            double scale = MaxComponent(point.X, point.Y, point.Z);
+            return double.IsFinite(scale) && (scale <= double.MaxValue / 4
+                || (HasSafeWorldComponent(point.X * xAxis.X, point.Y * yAxis.X, point.Z * normal.X)
+                    && HasSafeWorldComponent(point.X * xAxis.Y, point.Y * yAxis.Y, point.Z * normal.Y)
+                    && HasSafeWorldComponent(point.X * xAxis.Z, point.Y * yAxis.Z, point.Z * normal.Z)));
+        }
     }
+
+    private static double SignedTextSlant(double radians) => Math.IEEERemainder(radians, Math.Tau);
 
     private static bool IsValidEllipse(double[] g)
     {
@@ -500,7 +533,7 @@ public static class DwgDxfExporter
             dxf.Vector(10, placement.Insert.X, placement.Insert.Y, placement.Insert.Z);
             dxf.Pair(40, geometry[3]); dxf.Pair(1, entity.Text!);
             dxf.Pair(50, ToDegrees(geometry[4])); dxf.Pair(41, geometry[5]);
-            dxf.Pair(51, geometry[6] * (180 / Math.PI)); dxf.Pair(7, "Standard");
+            dxf.Pair(51, SignedTextSlant(geometry[6]) * (180 / Math.PI)); dxf.Pair(7, "Standard");
             dxf.Pair(71, placement.GenerationFlags); dxf.Pair(72, (int)geometry[7]);
             if ((geometry[7] != 0 || geometry[8] != 0) && placement.Alignment is { } align)
             {
@@ -509,7 +542,8 @@ public static class DwgDxfExporter
 
             if (entity.TextExtrusion is { } textNormal)
             {
-                dxf.Vector(210, textNormal.X, textNormal.Y, textNormal.Z);
+                var normal = RenormalizeDirection(textNormal.X, textNormal.Y, textNormal.Z);
+                dxf.Vector(210, normal.X, normal.Y, normal.Z);
             }
 
             dxf.Pair(100, "AcDbText"); dxf.Pair(73, (int)geometry[8]);
