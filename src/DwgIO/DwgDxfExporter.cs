@@ -58,9 +58,18 @@ public static class DwgDxfExporter
         var units = document.HeaderVariables?.InsUnits ?? DwgInsUnits.Unitless;
         // AC1021 predates the four US survey units.
         dxf.Pair(70, units <= DwgInsUnits.Parsecs ? (int)units : 0);
-        if (document.HeaderVariables?.Measurement is 0 or 1)
+        if (document.HeaderVariables is { } header)
         {
-            dxf.Pair(9, "$MEASUREMENT"); dxf.Pair(70, document.HeaderVariables.Measurement.Value);
+            if (header.Measurement is 0 or 1)
+            {
+                dxf.Pair(9, "$MEASUREMENT"); dxf.Pair(70, header.Measurement.Value);
+            }
+
+            dxf.Pair(9, "$PDMODE"); dxf.Pair(70, header.PdMode);
+            if (double.IsFinite(header.PdSize))
+            {
+                dxf.Pair(9, "$PDSIZE"); dxf.Pair(40, header.PdSize);
+            }
         }
 
         dxf.EndSection();

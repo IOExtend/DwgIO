@@ -81,6 +81,8 @@ decoded model-space LINE, POINT, CIRCLE and ARC. It leaves the stream open.
 The result reports the written count and separate counts for non-model-space,
 invalid and unsupported entities. Coordinates stay in drawing units; absent
 or unrepresentable insertion units are marked unitless rather than assumed.
+When the DWG header is available, the DXF keeps the POINT display mode and
+any finite point size.
 
 ## Scene conversion (`DwgIO.Scene`)
 

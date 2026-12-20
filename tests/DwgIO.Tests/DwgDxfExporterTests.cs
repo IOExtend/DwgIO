@@ -155,6 +155,36 @@ public class DwgDxfExporterTests
         Assert.Single(Entities(text));
         Assert.DoesNotContain("bad", text, StringComparison.Ordinal);
         Assert.Contains("9\r\n$INSUNITS\r\n70\r\n0\r\n", text, StringComparison.Ordinal);
+        Assert.DoesNotContain("$PDMODE", text, StringComparison.Ordinal);
+        Assert.DoesNotContain("$PDSIZE", text, StringComparison.Ordinal);
+    }
+
+    [Theory]
+    [InlineData(-2.5, "-2.5")]
+    [InlineData(double.NaN, null)]
+    [InlineData(double.PositiveInfinity, null)]
+    public void Write_PreservesHiddenPointDisplayModeAndOnlyFiniteSize(double size, string? expectedSize)
+    {
+        var document = CreateDrawing([Entity(DwgEntityKind.Point, [1, 2, 3])],
+            new DwgHeaderVariables { PdMode = 1, PdSize = size });
+
+        using var stream = new MemoryStream();
+        Assert.Equal(1, DwgDxfExporter.Write(document, stream).Written);
+        string text = Encoding.UTF8.GetString(stream.ToArray());
+        string header = text[..text.IndexOf("0\r\nENDSEC\r\n", StringComparison.Ordinal)];
+        Assert.Contains("9\r\n$PDMODE\r\n70\r\n1\r\n", header, StringComparison.Ordinal);
+        if (expectedSize is null)
+        {
+            Assert.DoesNotContain("$PDSIZE", header, StringComparison.Ordinal);
+        }
+        else
+        {
+            Assert.Contains($"9\r\n$PDSIZE\r\n40\r\n{expectedSize}\r\n", header, StringComparison.Ordinal);
+        }
+
+        var point = Assert.Single(Entities(text));
+        Assert.Equal("POINT", point[0].Single());
+        Assert.False(point.Contains(60)); // Visibility comes from the drawing's point style.
     }
 
     [Fact]
