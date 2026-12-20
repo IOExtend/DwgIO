@@ -883,7 +883,7 @@ internal static class Program
         string fullA = Path.GetFullPath(a);
         string fullB = Path.GetFullPath(b);
         return PathsMatch(fullA, fullB)
-            || (OperatingSystem.IsWindows() && WindowsFileIdentity.Matches(fullA, fullB))
+            || (OperatingSystem.IsWindows() && WindowsEntryPath.Matches(fullA, fullB))
             || PathsMatch(ResolvePath(fullA), ResolvePath(fullB));
     }
 
