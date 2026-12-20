@@ -112,6 +112,7 @@ internal static class EntityDecoder
         DwgPoint3D? polylineExtrusion = null;
         DwgPoint3D? circularExtrusion = null;
         DwgPoint3D? solidExtrusion = null;
+        double solidThickness = 0;
         DwgPoint3D? textExtrusion = null;
         DwgPoint3D? mtextXAxis = null;
         DwgPoint3D? mtextExtrusion = null;
@@ -136,7 +137,7 @@ internal static class EntityDecoder
             >= 0x14 and <= 0x1A => DecodeDimension(reader, GetStrings(), info.TypeCode, year, out dimensionData),
             0x1B => WithNoText(DecodePoint(reader)),
             0x1C => WithNoText(DecodeFace3d(reader, out faceInvisibleEdges)),
-            0x1F or 0x20 => WithNoText(DecodeSolidOrTrace(reader, out solidExtrusion)),
+            0x1F or 0x20 => WithNoText(DecodeSolidOrTrace(reader, out solidExtrusion, out solidThickness)),
             0x22 => DecodeViewport(reader, year, out viewportData, out frozenViewportLayerCount),
             0x23 => WithNoText(DecodeEllipse(reader)),
             0x24 => WithNoText(DecodeSpline(reader, year)),
@@ -179,6 +180,7 @@ internal static class EntityDecoder
             PolylineExtrusion = polylineExtrusion,
             CircularExtrusion = circularExtrusion,
             SolidExtrusion = solidExtrusion,
+            SolidThickness = solidThickness,
             TextExtrusion = textExtrusion,
             MTextXAxis = mtextXAxis,
             MTextExtrusion = mtextExtrusion,
@@ -607,9 +609,9 @@ internal static class EntityDecoder
         return (kind, [x, y, z, dx, dy, dz]);
     }
 
-    private static (DwgEntityKind, double[]) DecodeSolidOrTrace(BitReaderMsb reader, out DwgPoint3D? extrusion)
+    private static (DwgEntityKind, double[]) DecodeSolidOrTrace(BitReaderMsb reader, out DwgPoint3D? extrusion, out double thickness)
     {
-        ReadThickness(reader);
+        thickness = ReadThickness(reader);
         double elevation = reader.ReadPackedDouble();
         double x1 = reader.ReadRawDouble();
         double y1 = reader.ReadRawDouble();

@@ -496,6 +496,322 @@ public class DwgDxfExporterTests
                 Assert.Equal(corners[3 * i + axis], double.Parse(face[10 + i + 10 * axis].Single(), CultureInfo.InvariantCulture));
     }
 
+    [Theory]
+    [InlineData(0x1F, "SOLID", -2.5)]
+    [InlineData(0x20, "TRACE", 3.5)]
+    public void Write_SolidAndTracePreserveObjectCoordinatesAndThickness(ushort typeCode, string type, double thickness)
+    {
+        double[] corners = [1, 2, 5, 8, 3, 5, -1, 9, 5, 11, 7, 5];
+        var doc = CreateDrawing([
+            new DwgEntity
+            {
+                Handle = 42, Kind = DwgEntityKind.Solid, TypeCode = typeCode, TypeName = type,
+                IsModelSpace = true, Geometry = corners, SolidThickness = thickness,
+                SolidExtrusion = new DwgPoint3D(0, -3e-200, 4e-200), LayerName = "Fill",
+            },
+            new DwgEntity
+            {
+                Handle = 43, Kind = DwgEntityKind.Solid, TypeCode = typeCode, TypeName = type,
+                IsModelSpace = true, Geometry = corners, SolidThickness = double.NaN,
+            },
+        ]);
+        using var stream = new MemoryStream();
+        var result = DwgDxfExporter.Write(doc, stream);
+        Assert.Equal(1, result.Written);
+        Assert.Equal(1, result.Invalid);
+        var entity = Assert.Single(Entities(Encoding.UTF8.GetString(stream.ToArray())));
+        Assert.Equal(type, entity[0].Single());
+        Assert.Equal("AcDbTrace", entity[100].Last());
+        Assert.Equal("Fill", entity[8].Single());
+        double Group(int code) => double.Parse(entity[code].Single(), CultureInfo.InvariantCulture);
+        Assert.Equal(thickness, Group(39));
+        Assert.Equal(-0.6, Group(220), 14);
+        Assert.Equal(0.8, Group(230), 14);
+        for (int i = 0; i < 4; i++)
+            for (int axis = 0; axis < 3; axis++)
+                Assert.Equal(corners[3 * i + axis], Group(10 + i + 10 * axis));
+    }
+
+    [Theory]
+    [InlineData(0x1F, "SOLID", 1.0)]
+    [InlineData(0x20, "TRACE", 1.0)]
+    [InlineData(0x1F, "SOLID", 3.0)]
+    [InlineData(0x20, "TRACE", 3.0)]
+    public void Write_SolidAndTracePreserveWorldCornersAtOcsAxisCutoff(ushort typeCode, string type, double scale)
+    {
+        // X is exactly 1/64, the OCS arbitrary-axis cutoff. Renormalizing the stored unit
+        // normal can round X below the cutoff and switch the local X axis from world Z to Y.
+        var normal = new DwgPoint3D((1.0 / 64.0) * scale, 0.015 * scale, 0.9997654021694291 * scale);
+        double[] corners = [4, 0, 3, 1, 2, 3, -1, 4, 3, 2, -3, 3];
+        var doc = CreateDrawing([
+            new DwgEntity
+            {
+                Handle = 42, Kind = DwgEntityKind.Solid, TypeCode = typeCode, TypeName = type,
+                IsModelSpace = true, Geometry = corners, SolidExtrusion = normal, LayerName = "Fill",
+            },
+        ]);
+        using var stream = new MemoryStream();
+        var result = DwgDxfExporter.Write(doc, stream);
+        Assert.Equal(1, result.Written);
+        Assert.Equal(0, result.Invalid);
+        var entity = Assert.Single(Entities(Encoding.UTF8.GetString(stream.ToArray())));
+        Assert.Equal(type, entity[0].Single());
+        double Group(int code) => double.Parse(entity[code].Single(), CultureInfo.InvariantCulture);
+        if (scale == 1.0)
+        {
+            // A reader that divides by the largest component first can resolve a normal exactly on
+            // the cutoff differently, so the writer may move it by about 1e-14.
+            Assert.Equal(normal.X, Group(210), 12);
+            Assert.Equal(normal.Y, Group(220), 12);
+            Assert.Equal(normal.Z, Group(230), 12);
+        }
+
+        foreach (var (lx, ly, lz) in ReaderNormalizations(Group(210), Group(220), Group(230)))
+        {
+            for (int i = 0; i < 4; i++)
+            {
+                var expected = OcsToWorld(normal.X, normal.Y, normal.Z,
+                    corners[3 * i], corners[3 * i + 1], corners[3 * i + 2]);
+                var actual = OcsToWorld(lx, ly, lz, Group(10 + i), Group(20 + i), Group(30 + i));
+                Assert.Equal(expected.X, actual.X, 12);
+                Assert.Equal(expected.Y, actual.Y, 12);
+                Assert.Equal(expected.Z, actual.Z, 12);
+            }
+        }
+    }
+
+    [Theory]
+    [InlineData(0x1F, "SOLID", 0.0146484375, 0.014062499999999999, 0.9372800645338398)]
+    [InlineData(0x20, "TRACE", 0.0146484375, 0.014062499999999999, 0.9372800645338398)]
+    // Direct division and reciprocal multiplication agree on the axis; dividing by the largest
+    // component first does not.
+    [InlineData(0x1F, "SOLID", 0.078125, 0.07091688283783973, 4.9988866040453015)]
+    [InlineData(0x20, "TRACE", 0.078125, 0.07091688283783973, 4.9988866040453015)]
+    // The usual length calculations agree, but a reader can treat this stored normal as unit.
+    [InlineData(0x1F, "SOLID", 0.015625, 0.015198828125, 0.9997623992722606)]
+    [InlineData(0x20, "TRACE", 0.015625, 0.015198828125, 0.9997623992722606)]
+    public void Write_SolidAndTraceRoundTripNormalWithIndependentReadback(
+        ushort typeCode, string type, double normalX, double normalY, double normalZ)
+    {
+        var normal = new DwgPoint3D(normalX, normalY, normalZ);
+        double[] corners = [4, 0, 3, 1, 2, 3, -1, 4, 3, 2, -3, 3];
+        var doc = CreateDrawing([
+            new DwgEntity
+            {
+                Handle = 42, Kind = DwgEntityKind.Solid, TypeCode = typeCode, TypeName = type,
+                IsModelSpace = true, Geometry = corners, SolidExtrusion = normal, LayerName = "Fill",
+            },
+        ]);
+        using var stream = new MemoryStream();
+        var result = DwgDxfExporter.Write(doc, stream);
+        Assert.Equal(1, result.Written);
+        Assert.Equal(0, result.Invalid);
+        var entity = Assert.Single(Entities(Encoding.UTF8.GetString(stream.ToArray())));
+        Assert.Equal(type, entity[0].Single());
+        double Group(int code) => double.Parse(entity[code].Single(), CultureInfo.InvariantCulture);
+        double gx = Group(210), gy = Group(220), gz = Group(230);
+
+        // Include readers that use the written unit extrusion directly as well as readers
+        // that normalize it. All must select the same OCS axis as the source drawing.
+        foreach (var (lx, ly, lz) in ReaderNormalizations(gx, gy, gz).Prepend((gx, gy, gz)))
+        {
+            for (int i = 0; i < 4; i++)
+            {
+                var expected = OcsToWorld(normal.X, normal.Y, normal.Z,
+                    corners[3 * i], corners[3 * i + 1], corners[3 * i + 2]);
+                var actual = UnitOcsToWorld(lx, ly, lz,
+                    Group(10 + i), Group(20 + i), Group(30 + i));
+                Assert.Equal(expected.X, actual.X, 12);
+                Assert.Equal(expected.Y, actual.Y, 12);
+                Assert.Equal(expected.Z, actual.Z, 12);
+            }
+        }
+    }
+
+    [Theory]
+    [InlineData(0x1F, "SOLID")]
+    [InlineData(0x20, "TRACE")]
+    public void Write_SolidAndTraceWriteReadableExtrusionForUnsquarableNormalAtExtremeCorner(
+        ushort typeCode, string type)
+    {
+        // The stored extrusion sits on the OCS axis cutoff and is too large to square, and the
+        // first corner is the largest finite coordinate. Whatever extrusion is written must
+        // be one a reader can normalize, and every reader must reopen the corners in place.
+        var normal = new DwgPoint3D(1.5624999999999998e158, 2.7374903633980807e157, 9.998741748447702e159);
+        double[] corners = [double.MaxValue, 0, 0, 1, 2, 3, -1, 4, 3, 2, -3, 3];
+        var doc = CreateDrawing([
+            new DwgEntity
+            {
+                Handle = 42, Kind = DwgEntityKind.Solid, TypeCode = typeCode, TypeName = type,
+                IsModelSpace = true, Geometry = corners, SolidExtrusion = normal, LayerName = "Fill",
+            },
+        ]);
+        using var stream = new MemoryStream();
+        var result = DwgDxfExporter.Write(doc, stream);
+        Assert.Equal(1, result.Written);
+        Assert.Equal(0, result.Invalid);
+        var entity = Assert.Single(Entities(Encoding.UTF8.GetString(stream.ToArray())));
+        Assert.Equal(type, entity[0].Single());
+        double Group(int code) => double.Parse(entity[code].Single(), CultureInfo.InvariantCulture);
+        foreach (int code in new[] { 10, 20, 30, 11, 21, 31, 12, 22, 32, 13, 23, 33, 210, 220, 230 })
+        {
+            Assert.True(double.IsFinite(Group(code)), $"Group {code} is not finite: {Group(code)}");
+        }
+
+        double gx = Group(210), gy = Group(220), gz = Group(230);
+        double squared = gx * gx + gy * gy + gz * gz;
+        Assert.True(double.IsNormal(squared), $"The written extrusion cannot be squared: {squared}");
+        foreach (var (lx, ly, lz) in ReaderNormalizations(gx, gy, gz))
+        {
+            for (int i = 0; i < 4; i++)
+            {
+                var expected = OcsToWorld(normal.X, normal.Y, normal.Z,
+                    corners[3 * i], corners[3 * i + 1], corners[3 * i + 2]);
+                var actual = OcsToWorld(lx, ly, lz, Group(10 + i), Group(20 + i), Group(30 + i));
+                AssertClose(expected.X, actual.X);
+                AssertClose(expected.Y, actual.Y);
+                AssertClose(expected.Z, actual.Z);
+            }
+        }
+    }
+
+    private static void AssertClose(double expected, double actual) =>
+        Assert.True(Math.Abs(actual - expected) <= 1e-12 * Math.Max(1, Math.Abs(expected)),
+            $"{actual:R} is not close to {expected:R}");
+
+    // The normalizations a reader may apply to an extrusion it reads: divide by the length or
+    // multiply by its reciprocal, each with and without first dividing by the largest component.
+    private static IEnumerable<(double X, double Y, double Z)> ReaderNormalizations(double x, double y, double z)
+    {
+        foreach (bool scaleFirst in new[] { false, true })
+        {
+            double sx = x, sy = y, sz = z;
+            if (scaleFirst)
+            {
+                double scale = Math.Max(Math.Abs(x), Math.Max(Math.Abs(y), Math.Abs(z)));
+                sx /= scale; sy /= scale; sz /= scale;
+            }
+
+            double length = Math.Sqrt(sx * sx + sy * sy + sz * sz);
+            yield return (sx / length, sy / length, sz / length);
+            double inverse = 1.0 / length;
+            yield return (sx * inverse, sy * inverse, sz * inverse);
+        }
+    }
+
+    [Theory]
+    [InlineData(0x1F, "SOLID")]
+    [InlineData(0x20, "TRACE")]
+    public void Write_SolidAndTraceKeepExtremeCornersFiniteAtOcsAxisCutoff(ushort typeCode, string type)
+    {
+        var normal = new DwgPoint3D((1.0 / 64.0) * 3, 0.015 * 3, 0.9997654021694291 * 3);
+        double[] corners = [1.35e308, -1.35e308, 0, 1, 2, 3, -1, 4, 3, 2, -3, 3];
+        var doc = CreateDrawing([
+            new DwgEntity
+            {
+                Handle = 42, Kind = DwgEntityKind.Solid, TypeCode = typeCode, TypeName = type,
+                IsModelSpace = true, Geometry = corners, SolidExtrusion = normal, LayerName = "Fill",
+            },
+        ]);
+        using var stream = new MemoryStream();
+        var result = DwgDxfExporter.Write(doc, stream);
+        Assert.Equal(1, result.Written + result.Invalid);
+        if (result.Written == 1)
+        {
+            var entity = Assert.Single(Entities(Encoding.UTF8.GetString(stream.ToArray())));
+            Assert.Equal(type, entity[0].Single());
+            foreach (int code in new[] { 10, 20, 30, 11, 21, 31, 12, 22, 32, 13, 23, 33, 210, 220, 230 })
+            {
+                double value = double.Parse(entity[code].Single(), CultureInfo.InvariantCulture);
+                Assert.True(double.IsFinite(value), $"Group {code} is not finite: {value}");
+            }
+        }
+    }
+
+    [Theory]
+    [InlineData(0x1F, "SOLID", false)]
+    [InlineData(0x20, "TRACE", false)]
+    [InlineData(0x1F, "SOLID", true)]
+    [InlineData(0x20, "TRACE", true)]
+    public void Write_SolidAndTraceSkipUnsafeWorldCornersAfterStabilizingNormal(
+        ushort typeCode, string type, bool forceOriginalCornerFallback)
+    {
+        var normal = new DwgPoint3D(0.078125, 0.07091688283783973, 4.9988866040453015);
+        double[] corners = [-7.011003225963031e307, -1.7918590843387092e308, 0, 1, 2, 3, -1, 4, 3, 2, -3, 3];
+        Assert.True(double.IsFinite(OcsToWorld(normal.X, normal.Y, normal.Z, corners[0], corners[1], corners[2]).X));
+        if (forceOriginalCornerFallback)
+        {
+            corners[3] = double.MaxValue;
+            corners[4] = -1e307;
+            corners[5] = 0;
+        }
+
+        AssertSolidWithUnsafeCornersIsInvalid(typeCode, type, normal, corners);
+    }
+
+    [Theory]
+    [InlineData(0x1F, "SOLID")]
+    [InlineData(0x20, "TRACE")]
+    public void Write_SolidAndTraceSkipUnsafeWorldCornersWithStableNormal(ushort typeCode, string type)
+    {
+        AssertSolidWithUnsafeCornersIsInvalid(typeCode, type, new DwgPoint3D(1, 1, 0),
+            [double.MaxValue, 0, double.MaxValue, 1, 2, 3, -1, 4, 3, 2, -3, 3]);
+    }
+
+    private static void AssertSolidWithUnsafeCornersIsInvalid(
+        ushort typeCode, string type, DwgPoint3D normal, double[] corners)
+    {
+        var doc = CreateDrawing([
+            new DwgEntity
+            {
+                Handle = 42, Kind = DwgEntityKind.Solid, TypeCode = typeCode, TypeName = type,
+                IsModelSpace = true, Geometry = corners, SolidExtrusion = normal,
+            },
+        ]);
+        using var stream = new MemoryStream();
+        var result = DwgDxfExporter.Write(doc, stream);
+        Assert.Equal(0, result.Written);
+        Assert.Equal(1, result.Invalid);
+        Assert.Empty(Entities(Encoding.UTF8.GetString(stream.ToArray())));
+    }
+
+    private static (double X, double Y, double Z) OcsToWorld(
+        double nx, double ny, double nz, double x, double y, double z)
+    {
+        double length = Math.Sqrt(nx * nx + ny * ny + nz * nz);
+        if (!double.IsNormal(length * length))
+        {
+            // A stored extrusion too large or too small to square is scaled first.
+            double scale = Math.Max(Math.Abs(nx), Math.Max(Math.Abs(ny), Math.Abs(nz)));
+            nx /= scale; ny /= scale; nz /= scale;
+            length = Math.Sqrt(nx * nx + ny * ny + nz * nz);
+        }
+
+        nx /= length; ny /= length; nz /= length;
+        return UnitOcsToWorld(nx, ny, nz, x, y, z);
+    }
+
+    private static (double X, double Y, double Z) UnitOcsToWorld(
+        double nx, double ny, double nz, double x, double y, double z)
+    {
+        double ax, ay, az;
+        if (Math.Abs(nx) < 1.0 / 64.0 && Math.Abs(ny) < 1.0 / 64.0)
+        {
+            ax = nz; ay = 0; az = -nx;
+        }
+        else
+        {
+            ax = -ny; ay = nx; az = 0;
+        }
+
+        double axisLength = Math.Sqrt(ax * ax + ay * ay + az * az);
+        ax /= axisLength; ay /= axisLength; az /= axisLength;
+        double bx = ny * az - nz * ay;
+        double by = nz * ax - nx * az;
+        double bz = nx * ay - ny * ax;
+        return (x * ax + y * bx + z * nx, x * ay + y * by + z * ny, x * az + y * bz + z * nz);
+    }
+
     [Fact]
     public void Write_CountsUnsupportedOutsideAndInvalidEntitiesWithoutReplacingTheirGeometry()
     {

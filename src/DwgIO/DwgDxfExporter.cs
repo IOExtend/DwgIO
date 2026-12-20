@@ -13,11 +13,15 @@ public static class DwgDxfExporter
     private const string PaperRecord = "1C";
     private const string LayerTable = "10";
     private const ulong FirstLayerHandle = 0x100;
+    private const double OcsAxisCutoff = 1.0 / 64.0;
+    private const double OcsAxisNudge = 1e-14;
 
     /// <summary>
-    /// Writes LINE, POINT, CIRCLE, ARC, LWPOLYLINE, ELLIPSE, RAY, XLINE and 3DFACE in drawing units without reprojecting OCS geometry.
+    /// Writes LINE, POINT, CIRCLE, ARC, LWPOLYLINE, ELLIPSE, RAY, XLINE, 3DFACE, SOLID and TRACE in drawing units.
     /// Full-turn arcs are written as circles. Near-full arcs whose DXF angles round to the same
     /// value are written as two arcs; short arcs with coincident DXF angles are counted as invalid.
+    /// SOLID and TRACE corners may be re-expressed near the OCS axis cutoff. Fills without safely
+    /// representable world corners are counted as invalid.
     /// The output stream remains open. DXF handles are newly assigned; blocks, sheets, custom
     /// linetypes, colour-book references and unsupported entities are not reconstructed.
     /// </summary>
@@ -151,6 +155,7 @@ public static class DwgDxfExporter
     private static bool IsSupported(DwgEntity entity) =>
         entity.Kind is DwgEntityKind.Line or DwgEntityKind.Point or DwgEntityKind.Circle or DwgEntityKind.Arc or DwgEntityKind.Ellipse
             or DwgEntityKind.Ray or DwgEntityKind.XLine or DwgEntityKind.Face3d
+        || entity is { Kind: DwgEntityKind.Solid, TypeCode: 0x1F or 0x20 }
         || entity is { Kind: DwgEntityKind.Polyline, TypeCode: 0x4D }; // LWPOLYLINE, not legacy POLYLINE_2D.
 
     private static bool IsValidGeometry(DwgEntity entity)
@@ -159,7 +164,7 @@ public static class DwgDxfExporter
         {
             DwgEntityKind.Line or DwgEntityKind.Arc or DwgEntityKind.Ray or DwgEntityKind.XLine => 6,
             DwgEntityKind.Circle => 4,
-            DwgEntityKind.Ellipse or DwgEntityKind.Face3d => 12,
+            DwgEntityKind.Ellipse or DwgEntityKind.Face3d or DwgEntityKind.Solid => 12,
             DwgEntityKind.Polyline => 8, // Closed flag, elevation and at least two vertex triples.
             _ => 3,
         };
@@ -190,6 +195,11 @@ public static class DwgDxfExporter
         if (entity.Kind is DwgEntityKind.Ray or DwgEntityKind.XLine)
         {
             return MaxComponent(geometry[3], geometry[4], geometry[5]) > 0;
+        }
+
+        if (entity.Kind == DwgEntityKind.Solid)
+        {
+            return double.IsFinite(entity.SolidThickness) && IsUsableNormal(entity.SolidExtrusion);
         }
 
         if (entity.Kind == DwgEntityKind.Ellipse)
@@ -376,12 +386,24 @@ public static class DwgDxfExporter
             }
         }
 
-        WritePrimitive(dxf, entity, layer, handle++, kind, start, end);
+        SolidPlacement? solid = null;
+        if (kind == DwgEntityKind.Solid && entity.SolidExtrusion is { } solidExtrusion)
+        {
+            // Decide the written extrusion and corners before any group is written, so an
+            // entity that cannot be read back safely is counted as invalid.
+            solid = PlaceSolid(entity.Geometry!, solidExtrusion);
+            if (solid is null)
+            {
+                return 0;
+            }
+        }
+
+        WritePrimitive(dxf, entity, layer, handle++, kind, start, end, solid);
         return 1;
     }
 
     private static void WritePrimitive(Groups dxf, DwgEntity entity, string layer, ulong handle,
-        DwgEntityKind kind, double start, double end)
+        DwgEntityKind kind, double start, double end, SolidPlacement? solid = null)
     {
         var geometry = entity.Geometry!;
         var (type, subclass) = kind switch
@@ -394,6 +416,7 @@ public static class DwgDxfExporter
             DwgEntityKind.Ray => ("RAY", "AcDbRay"),
             DwgEntityKind.XLine => ("XLINE", "AcDbXline"),
             DwgEntityKind.Face3d => ("3DFACE", "AcDbFace"),
+            DwgEntityKind.Solid => (entity.TypeCode == 0x1F ? "SOLID" : "TRACE", "AcDbTrace"),
             _ => ("ARC", "AcDbCircle"),
         };
         dxf.Pair(0, type); dxf.Handle(5, handle); dxf.Pair(330, ModelRecord);
@@ -437,22 +460,36 @@ public static class DwgDxfExporter
             return;
         }
 
-        dxf.Vector(10, geometry[0], geometry[1], geometry[2]);
+        var corners = solid?.Corners ?? geometry;
+        dxf.Vector(10, corners[0], corners[1], corners[2]);
         if (kind == DwgEntityKind.Line)
         {
             dxf.Vector(11, geometry[3], geometry[4], geometry[5]);
         }
-        else if (kind == DwgEntityKind.Face3d)
+        else if (kind is DwgEntityKind.Face3d or DwgEntityKind.Solid)
         {
             for (int i = 1; i < 4; i++)
             {
-                dxf.Vector(10 + i, geometry[3 * i], geometry[3 * i + 1], geometry[3 * i + 2]);
+                dxf.Vector(10 + i, corners[3 * i], corners[3 * i + 1], corners[3 * i + 2]);
             }
 
             int invisibleEdges = entity.FaceInvisibleEdges & 0x0F;
-            if (invisibleEdges != 0)
+            if (kind == DwgEntityKind.Face3d && invisibleEdges != 0)
             {
                 dxf.Pair(70, invisibleEdges);
+            }
+
+            if (kind == DwgEntityKind.Solid)
+            {
+                if (entity.SolidThickness != 0)
+                {
+                    dxf.Pair(39, entity.SolidThickness);
+                }
+
+                if (solid is { } placement)
+                {
+                    dxf.Vector(210, placement.Normal.X, placement.Normal.Y, placement.Normal.Z);
+                }
             }
         }
         else if (kind is DwgEntityKind.Ray or DwgEntityKind.XLine)
@@ -486,13 +523,244 @@ public static class DwgDxfExporter
 
     private static void WriteUnitDirection(Groups dxf, int code, double x, double y, double z)
     {
+        var unit = UnitDirection(x, y, z);
+        dxf.Vector(code, unit.X, unit.Y, unit.Z);
+    }
+
+    private static (double X, double Y, double Z) UnitDirection(double x, double y, double z)
+    {
+        double squared = x * x + y * y + z * z;
+        if (double.IsNormal(squared))
+        {
+            // Keep the stored components of an already-unit normal: dividing it by a rounded
+            // length can move a component across the 1/64 OCS arbitrary-axis cutoff.
+            if (Math.Abs(squared - 1.0) <= 1e-12)
+            {
+                return (x, y, z);
+            }
+
+            double directLength = Math.Sqrt(squared);
+            return (x / directLength, y / directLength, z / directLength);
+        }
+
+        return ScaleNormalize(x, y, z);
+    }
+
+    private static (double X, double Y, double Z) RenormalizeDirection(double x, double y, double z)
+    {
+        double squared = x * x + y * y + z * z;
+        if (double.IsNormal(squared))
+        {
+            double directLength = Math.Sqrt(squared);
+            return (x / directLength, y / directLength, z / directLength);
+        }
+
+        return ScaleNormalize(x, y, z);
+    }
+
+    private static (double X, double Y, double Z) ScaleNormalize(double x, double y, double z)
+    {
         // Scale first so squaring the components cannot overflow or underflow the norm.
         double scale = MaxComponent(x, y, z);
         x /= scale;
         y /= scale;
         z /= scale;
         double length = Math.Sqrt(x * x + y * y + z * z);
-        dxf.Vector(code, x / length, y / length, z / length);
+        return (x / length, y / length, z / length);
+    }
+
+    private readonly record struct SolidPlacement((double X, double Y, double Z) Normal, double[] Corners);
+
+    private static SolidPlacement? PlaceSolid(double[] geometry, DwgPoint3D storedNormal)
+    {
+        var source = RenormalizeDirection(storedNormal.X, storedNormal.Y, storedNormal.Z);
+        bool worldY = UsesWorldYAxis(source.X, source.Y);
+        if (!TryStabilizeOcsDirection(
+                UnitDirection(storedNormal.X, storedNormal.Y, storedNormal.Z), worldY, out var written, out bool adjusted))
+        {
+            // No unit direction near the stored one selects the same OCS axis for every reader.
+            return null;
+        }
+
+        if (written is (1 or -1, 0, 0) or (0, 1 or -1, 0) or (0, 0, 1 or -1))
+        {
+            // This basis only permutes or negates coordinates that are already finite.
+            return new SolidPlacement(written, geometry);
+        }
+
+        var readback = RenormalizeDirection(written.X, written.Y, written.Z);
+        var targetX = OcsXAxis(readback.X, readback.Y, readback.Z);
+        var targetY = OcsYAxis(readback, targetX);
+        if (adjusted)
+        {
+            // Re-express the corners in the basis a reader derives from the adjusted direction.
+            var corners = (double[])geometry.Clone();
+            var sourceX = OcsXAxis(source.X, source.Y, source.Z);
+            var sourceY = OcsYAxis(source, sourceX);
+            for (int i = 0; i < 4; i++)
+            {
+                double x = geometry[3 * i], y = geometry[3 * i + 1], z = geometry[3 * i + 2];
+                double wx = x * sourceX.X + y * sourceY.X + z * source.X;
+                double wy = x * sourceX.Y + y * sourceY.Y + z * source.Y;
+                double wz = x * sourceX.Z + y * sourceY.Z + z * source.Z;
+                corners[3 * i] = wx * targetX.X + wy * targetX.Y + wz * targetX.Z;
+                corners[3 * i + 1] = wx * targetY.X + wy * targetY.Y + wz * targetY.Z;
+                corners[3 * i + 2] = wx * readback.X + wy * readback.Y + wz * readback.Z;
+            }
+
+            if (HasSafeWorldCorners(corners, targetX, targetY, readback))
+            {
+                return new SolidPlacement(written, corners);
+            }
+        }
+
+        // If the reprojection overflows, the original corners are an approximation with the
+        // same OCS axis. Keep them only if they too are safe with the written extrusion.
+        return HasSafeWorldCorners(geometry, targetX, targetY, readback)
+            ? new SolidPlacement(written, geometry)
+            : null;
+    }
+
+    private static bool HasSafeWorldCorners(double[] corners, (double X, double Y, double Z) xAxis,
+        (double X, double Y, double Z) yAxis, (double X, double Y, double Z) normal)
+    {
+        for (int i = 0; i < 4; i++)
+        {
+            double x = corners[3 * i], y = corners[3 * i + 1], z = corners[3 * i + 2];
+            double scale = MaxComponent(x, y, z);
+            if (scale <= double.MaxValue / 4)
+            {
+                continue;
+            }
+
+            if (!double.IsFinite(scale)
+                || !HasSafeWorldComponent(x * xAxis.X, y * yAxis.X, z * normal.X)
+                || !HasSafeWorldComponent(x * xAxis.Y, y * yAxis.Y, z * normal.Y)
+                || !HasSafeWorldComponent(x * xAxis.Z, y * yAxis.Z, z * normal.Z))
+            {
+                return false;
+            }
+        }
+
+        return true;
+    }
+
+    private static bool HasSafeWorldComponent(double a, double b, double c)
+    {
+        // Leave room for readers that round the basis differently or use an almost-unit
+        // extrusion as written. Check partial sums too: readers can add in a different order.
+        const double limit = double.MaxValue * (1 - 1e-12);
+        return Math.Abs(a + b) <= limit && Math.Abs(a + c) <= limit && Math.Abs(b + c) <= limit
+            && Math.Abs(a + b + c) <= limit;
+    }
+
+    private static bool TryStabilizeOcsDirection((double X, double Y, double Z) direction, bool worldY,
+        out (double X, double Y, double Z) stable, out bool adjusted)
+    {
+        stable = direction;
+        adjusted = false;
+        if (HasStableOcsAxis(direction.X, direction.Y, direction.Z, worldY))
+        {
+            return true;
+        }
+
+        const double lower = OcsAxisCutoff - OcsAxisNudge;
+        const double upper = OcsAxisCutoff + OcsAxisNudge;
+        adjusted = true;
+        for (int attempt = 0; attempt < 2; attempt++)
+        {
+            double x = stable.X, y = stable.Y, z = stable.Z;
+            if (worldY)
+            {
+                if (Math.Abs(x) >= lower)
+                {
+                    x = Math.CopySign(lower, x);
+                }
+
+                if (Math.Abs(y) >= lower)
+                {
+                    y = Math.CopySign(lower, y);
+                }
+            }
+            else if (MaxComponent(x, y, 0) < upper)
+            {
+                if (Math.Abs(x) >= Math.Abs(y))
+                {
+                    x = Math.CopySign(upper, x);
+                }
+                else
+                {
+                    y = Math.CopySign(upper, y);
+                }
+            }
+
+            stable = RenormalizeDirection(x, y, z);
+            if (HasStableOcsAxis(stable.X, stable.Y, stable.Z, worldY))
+            {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    private static bool HasStableOcsAxis(double x, double y, double z, bool worldY)
+    {
+        // A reader normalizes the extrusion by dividing by its length or multiplying by the
+        // reciprocal, and some divide by the largest component first or use the unit direction
+        // as written. Require headroom even when these calculations all happen to agree.
+        double scale = MaxComponent(x, y, z);
+        return scale > 0
+            && HasOcsAxisMargin(x, y, worldY)
+            && NormalizesWithOcsAxisMargin(x, y, z, worldY)
+            && NormalizesWithOcsAxisMargin(x / scale, y / scale, z / scale, worldY);
+    }
+
+    private static bool NormalizesWithOcsAxisMargin(double x, double y, double z, bool worldY)
+    {
+        double squared = x * x + y * y + z * z;
+        if (!double.IsNormal(squared))
+        {
+            return false;
+        }
+
+        double length = Math.Sqrt(squared);
+        double inverseLength = 1.0 / length;
+        return HasOcsAxisMargin(x / length, y / length, worldY)
+            && HasOcsAxisMargin(x * inverseLength, y * inverseLength, worldY);
+    }
+
+    private static bool HasOcsAxisMargin(double nx, double ny, bool worldY) => worldY
+        ? MaxComponent(nx, ny, 0) <= OcsAxisCutoff - OcsAxisNudge / 2
+        : MaxComponent(nx, ny, 0) >= OcsAxisCutoff + OcsAxisNudge / 2;
+
+    private static bool UsesWorldYAxis(double nx, double ny) =>
+        Math.Abs(nx) < OcsAxisCutoff && Math.Abs(ny) < OcsAxisCutoff;
+
+    private static (double X, double Y, double Z) OcsXAxis(double nx, double ny, double nz)
+    {
+        double x, y, z;
+        if (UsesWorldYAxis(nx, ny))
+        {
+            x = nz; y = 0; z = -nx;
+        }
+        else
+        {
+            x = -ny; y = nx; z = 0;
+        }
+
+        double length = Math.Sqrt(x * x + y * y + z * z);
+        return (x / length, y / length, z / length);
+    }
+
+    private static (double X, double Y, double Z) OcsYAxis((double X, double Y, double Z) normal,
+        (double X, double Y, double Z) xAxis)
+    {
+        double x = normal.Y * xAxis.Z - normal.Z * xAxis.Y;
+        double y = normal.Z * xAxis.X - normal.X * xAxis.Z;
+        double z = normal.X * xAxis.Y - normal.Y * xAxis.X;
+        double length = Math.Sqrt(x * x + y * y + z * z);
+        return (x / length, y / length, z / length);
     }
 
     private static double ToDegrees(double radians)
