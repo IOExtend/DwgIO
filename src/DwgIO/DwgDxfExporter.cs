@@ -17,13 +17,13 @@ public static class DwgDxfExporter
     private const double OcsAxisNudge = 1e-14;
 
     /// <summary>
-    /// Writes LINE, POINT, CIRCLE, ARC, LWPOLYLINE, ELLIPSE, RAY, XLINE, 3DFACE, SOLID and TRACE in drawing units.
+    /// Writes LINE, POINT, CIRCLE, ARC, LWPOLYLINE, ELLIPSE, RAY, XLINE, 3DFACE, SOLID, TRACE and TEXT in drawing units.
     /// Full-turn arcs are written as circles. Near-full arcs whose DXF angles round to the same
     /// value are written as two arcs; short arcs with coincident DXF angles are counted as invalid.
     /// SOLID and TRACE corners may be re-expressed near the OCS axis cutoff. Fills without safely
     /// representable world corners are counted as invalid.
     /// The output stream remains open. DXF handles are newly assigned; blocks, sheets, custom
-    /// linetypes, colour-book references and unsupported entities are not reconstructed.
+    /// linetypes, text styles, colour-book references and unsupported entities are not reconstructed.
     /// </summary>
     public static DwgDxfExportResult Write(DwgDocument document, Stream output)
     {
@@ -42,11 +42,13 @@ public static class DwgDxfExporter
         }
 
         layers.TryAdd("0", new DwgLayerInfo { Handle = 0, Name = "0" });
+        bool hasText = false;
         foreach (var entity in document.Entities)
         {
             if (entity.IsModelSpace && IsSupported(entity) && LayerName(entity, layersByHandle) is { } name)
             {
                 layers.TryAdd(name, new DwgLayerInfo { Handle = 0, Name = name });
+                hasText |= entity.Kind == DwgEntityKind.Text && IsValidGeometry(entity);
             }
         }
 
@@ -78,7 +80,7 @@ public static class DwgDxfExporter
 
         dxf.EndSection();
         dxf.Section("TABLES");
-        WriteTables(dxf, layers.Values);
+        WriteTables(dxf, layers.Values, hasText);
         dxf.EndSection();
 
         dxf.Section("BLOCKS");
@@ -155,6 +157,7 @@ public static class DwgDxfExporter
     private static bool IsSupported(DwgEntity entity) =>
         entity.Kind is DwgEntityKind.Line or DwgEntityKind.Point or DwgEntityKind.Circle or DwgEntityKind.Arc or DwgEntityKind.Ellipse
             or DwgEntityKind.Ray or DwgEntityKind.XLine or DwgEntityKind.Face3d
+        || entity is { Kind: DwgEntityKind.Text, TypeCode: 0x01 }
         || entity is { Kind: DwgEntityKind.Solid, TypeCode: 0x1F or 0x20 }
         || entity is { Kind: DwgEntityKind.Polyline, TypeCode: 0x4D }; // LWPOLYLINE, not legacy POLYLINE_2D.
 
@@ -164,6 +167,7 @@ public static class DwgDxfExporter
         {
             DwgEntityKind.Line or DwgEntityKind.Arc or DwgEntityKind.Ray or DwgEntityKind.XLine => 6,
             DwgEntityKind.Circle => 4,
+            DwgEntityKind.Text => 9,
             DwgEntityKind.Ellipse or DwgEntityKind.Face3d or DwgEntityKind.Solid => 12,
             DwgEntityKind.Polyline => 8, // Closed flag, elevation and at least two vertex triples.
             _ => 3,
@@ -197,6 +201,11 @@ public static class DwgDxfExporter
             return MaxComponent(geometry[3], geometry[4], geometry[5]) > 0;
         }
 
+        if (entity.Kind == DwgEntityKind.Text)
+        {
+            return IsValidText(entity, geometry);
+        }
+
         if (entity.Kind == DwgEntityKind.Solid)
         {
             return double.IsFinite(entity.SolidThickness) && IsUsableNormal(entity.SolidExtrusion);
@@ -209,6 +218,37 @@ public static class DwgDxfExporter
 
         return entity.Kind is not (DwgEntityKind.Circle or DwgEntityKind.Arc)
             || (geometry[3] > 0 && IsUsableNormal(entity.CircularExtrusion));
+    }
+
+    private static bool IsValidText(DwgEntity entity, double[] geometry)
+    {
+        if (entity.Text is not { Length: > 0 } text || entity.TextPlacement is not { } placement
+            || !FinitePoint(placement.Insert) || !double.IsFinite(placement.Thickness)
+            || (placement.GenerationFlags & ~6) != 0 || !IsUsableNormal(entity.TextExtrusion)
+            || geometry[3] <= 0 || geometry[5] <= 0 || Math.Abs(geometry[6]) >= Math.PI / 2)
+        {
+            return false;
+        }
+
+        foreach (var rune in text.EnumerateRunes())
+        {
+            if (Rune.IsControl(rune) || rune == Rune.ReplacementChar)
+            {
+                return false;
+            }
+        }
+
+        double h = geometry[7], v = geometry[8];
+        if (h is < 0 or > 5 || v is < 0 or > 3 || h != (int)h || v != (int)v || (h >= 3 && v != 0))
+        {
+            return false;
+        }
+
+        return (h == 0 && v == 0) || (placement.Alignment is { } align && FinitePoint(align)
+            && (h is not (3 or 5) || align != placement.Insert));
+
+        static bool FinitePoint(DwgPoint3D point) =>
+            double.IsFinite(point.X) && double.IsFinite(point.Y) && double.IsFinite(point.Z);
     }
 
     private static bool IsValidEllipse(double[] g)
@@ -236,7 +276,7 @@ public static class DwgDxfExporter
         || (double.IsFinite(normal.X) && double.IsFinite(normal.Y) && double.IsFinite(normal.Z)
             && (normal.X != 0 || normal.Y != 0 || normal.Z != 0));
 
-    private static void WriteTables(Groups dxf, Dictionary<string, DwgLayerInfo>.ValueCollection layers)
+    private static void WriteTables(Groups dxf, Dictionary<string, DwgLayerInfo>.ValueCollection layers, bool hasText)
     {
         dxf.Table("LTYPE", "11", 3);
         WriteLinetype(dxf, "12", "BYBLOCK");
@@ -273,6 +313,17 @@ public static class DwgDxfExporter
         }
 
         dxf.Pair(0, "ENDTAB");
+        if (hasText)
+        {
+            dxf.Table("STYLE", "15", 1);
+            dxf.Pair(0, "STYLE"); dxf.Pair(5, "16"); dxf.Pair(330, "15");
+            dxf.Pair(100, "AcDbSymbolTableRecord"); dxf.Pair(100, "AcDbTextStyleTableRecord");
+            dxf.Pair(2, "Standard"); dxf.Pair(70, 0); dxf.Pair(40, 0); dxf.Pair(41, 1);
+            dxf.Pair(50, 0); dxf.Pair(71, 0); dxf.Pair(42, 1);
+            dxf.Pair(3, "txt"); dxf.Pair(4, string.Empty);
+            dxf.Pair(0, "ENDTAB");
+        }
+
         dxf.Table("BLOCK_RECORD", "1A", 2);
         WriteSpaceRecord(dxf, ModelRecord, "*Model_Space");
         WriteSpaceRecord(dxf, PaperRecord, "*Paper_Space");
@@ -416,6 +467,7 @@ public static class DwgDxfExporter
             DwgEntityKind.Ray => ("RAY", "AcDbRay"),
             DwgEntityKind.XLine => ("XLINE", "AcDbXline"),
             DwgEntityKind.Face3d => ("3DFACE", "AcDbFace"),
+            DwgEntityKind.Text => ("TEXT", "AcDbText"),
             DwgEntityKind.Solid => (entity.TypeCode == 0x1F ? "SOLID" : "TRACE", "AcDbTrace"),
             _ => ("ARC", "AcDbCircle"),
         };
@@ -437,6 +489,33 @@ public static class DwgDxfExporter
         }
 
         dxf.Pair(100, subclass);
+        if (kind == DwgEntityKind.Text)
+        {
+            var placement = entity.TextPlacement!.Value;
+            if (placement.Thickness != 0)
+            {
+                dxf.Pair(39, placement.Thickness);
+            }
+
+            dxf.Vector(10, placement.Insert.X, placement.Insert.Y, placement.Insert.Z);
+            dxf.Pair(40, geometry[3]); dxf.Pair(1, entity.Text!);
+            dxf.Pair(50, ToDegrees(geometry[4])); dxf.Pair(41, geometry[5]);
+            dxf.Pair(51, geometry[6] * (180 / Math.PI)); dxf.Pair(7, "Standard");
+            dxf.Pair(71, placement.GenerationFlags); dxf.Pair(72, (int)geometry[7]);
+            if ((geometry[7] != 0 || geometry[8] != 0) && placement.Alignment is { } align)
+            {
+                dxf.Vector(11, align.X, align.Y, align.Z);
+            }
+
+            if (entity.TextExtrusion is { } textNormal)
+            {
+                dxf.Vector(210, textNormal.X, textNormal.Y, textNormal.Z);
+            }
+
+            dxf.Pair(100, "AcDbText"); dxf.Pair(73, (int)geometry[8]);
+            return;
+        }
+
         if (kind == DwgEntityKind.Polyline)
         {
             dxf.Pair(90, (geometry.Length - 2) / 3);
