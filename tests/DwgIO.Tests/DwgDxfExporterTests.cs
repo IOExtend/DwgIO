@@ -496,6 +496,42 @@ public class DwgDxfExporterTests
                 Assert.Equal(corners[3 * i + axis], double.Parse(face[10 + i + 10 * axis].Single(), CultureInfo.InvariantCulture));
     }
 
+    [Theory]
+    [InlineData(0x1F, "SOLID", -2.5)]
+    [InlineData(0x20, "TRACE", 3.5)]
+    public void Write_SolidAndTracePreserveObjectCoordinatesAndThickness(ushort typeCode, string type, double thickness)
+    {
+        double[] corners = [1, 2, 5, 8, 3, 5, -1, 9, 5, 11, 7, 5];
+        var doc = CreateDrawing([
+            new DwgEntity
+            {
+                Handle = 42, Kind = DwgEntityKind.Solid, TypeCode = typeCode, TypeName = type,
+                IsModelSpace = true, Geometry = corners, SolidThickness = thickness,
+                SolidExtrusion = new DwgPoint3D(0, -3e-200, 4e-200), LayerName = "Fill",
+            },
+            new DwgEntity
+            {
+                Handle = 43, Kind = DwgEntityKind.Solid, TypeCode = typeCode, TypeName = type,
+                IsModelSpace = true, Geometry = corners, SolidThickness = double.NaN,
+            },
+        ]);
+        using var stream = new MemoryStream();
+        var result = DwgDxfExporter.Write(doc, stream);
+        Assert.Equal(1, result.Written);
+        Assert.Equal(1, result.Invalid);
+        var entity = Assert.Single(Entities(Encoding.UTF8.GetString(stream.ToArray())));
+        Assert.Equal(type, entity[0].Single());
+        Assert.Equal("AcDbTrace", entity[100].Last());
+        Assert.Equal("Fill", entity[8].Single());
+        double Group(int code) => double.Parse(entity[code].Single(), CultureInfo.InvariantCulture);
+        Assert.Equal(thickness, Group(39));
+        Assert.Equal(-0.6, Group(220), 14);
+        Assert.Equal(0.8, Group(230), 14);
+        for (int i = 0; i < 4; i++)
+            for (int axis = 0; axis < 3; axis++)
+                Assert.Equal(corners[3 * i + axis], Group(10 + i + 10 * axis));
+    }
+
     [Fact]
     public void Write_CountsUnsupportedOutsideAndInvalidEntitiesWithoutReplacingTheirGeometry()
     {
