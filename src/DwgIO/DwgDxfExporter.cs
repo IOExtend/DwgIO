@@ -247,6 +247,20 @@ public static class DwgDxfExporter
             var geometry = entity.Geometry!;
             double delta = geometry[5] - geometry[4];
             double remainder = (double.IsFinite(delta) ? delta : geometry[5] % Math.Tau - geometry[4] % Math.Tau) % Math.Tau;
+            if (remainder == 0 && delta != 0 && double.IsFinite(delta))
+            {
+                // Keep the rounded whole-turn convention for shifted angles away from the seam.
+                // Near zero the subtraction can erase the endpoint's entire reduced angle.
+                double startPhase = Math.IEEERemainder(geometry[4], Math.Tau);
+                double endPhase = Math.IEEERemainder(geometry[5], Math.Tau);
+                double magnitude = Math.Abs(delta);
+                double step = magnitude - Math.BitDecrement(magnitude);
+                if (Math.Min(Math.Abs(startPhase), Math.Abs(endPhase)) <= step)
+                {
+                    remainder = (endPhase - startPhase) % Math.Tau;
+                }
+            }
+
             if (remainder == 0)
             {
                 // A zero sweep modulo a turn represents a full circle in the DWG model.

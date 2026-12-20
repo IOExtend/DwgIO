@@ -129,6 +129,27 @@ public class DwgDxfExporterTests
         Assert.True(ulong.Parse(lines[handseed + 2], NumberStyles.HexNumber, CultureInfo.InvariantCulture) > handles.Max());
     }
 
+    [Theory]
+    [InlineData(0, 2.220446049250313e-16)]
+    [InlineData(0, 1e-6)]
+    [InlineData(8.881784197001252e-16, 1e-15)]
+    public void Write_ShortArcAcrossWholeTurnOffsetKeepsDistinctAngles(double phase, double end)
+    {
+        var document = CreateDrawing([Entity(DwgEntityKind.Arc, [0, 0, 0, 100, Math.Tau + phase, end])]);
+        using var stream = new MemoryStream();
+        var result = DwgDxfExporter.Write(document, stream);
+        Assert.Equal(1, result.Written);
+        Assert.Equal(0, result.Invalid);
+
+        var arc = Assert.Single(Entities(Encoding.UTF8.GetString(stream.ToArray())));
+        Assert.Equal("ARC", arc[0].Single());
+        double startDegrees = double.Parse(arc[50].Single(), CultureInfo.InvariantCulture);
+        double endDegrees = double.Parse(arc[51].Single(), CultureInfo.InvariantCulture);
+        Assert.Equal(phase * (180 / Math.PI), startDegrees);
+        Assert.Equal(end * (180 / Math.PI), endDegrees);
+        Assert.True(endDegrees > startDegrees);
+    }
+
     [Fact]
     public void Write_CountsUnsupportedOutsideAndInvalidEntitiesWithoutReplacingTheirGeometry()
     {
