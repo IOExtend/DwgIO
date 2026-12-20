@@ -488,7 +488,7 @@ public class DwgDxfExporterTests
         Assert.Equal("Faces", face[8].Single());
         Assert.Equal("1193046", face[420].Single());
         if (flags == 0)
-            Assert.False(face.ContainsKey(70));
+            Assert.Empty(face[70]);
         else
             Assert.Equal(flags.ToString(CultureInfo.InvariantCulture), face[70].Single());
         for (int i = 0; i < 4; i++)
