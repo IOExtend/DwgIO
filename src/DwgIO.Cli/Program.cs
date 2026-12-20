@@ -2,6 +2,7 @@ using System.Globalization;
 using System.Reflection;
 using System.Text;
 using System.Text.Json;
+using DwgIO.Dxf;
 using DwgIO.Export;
 using DwgIO.Json;
 using DwgIO.Model;
@@ -48,6 +49,7 @@ internal static class Program
                 "preview" => Preview(args, output, error),
                 "scene" => Scene(args, output, error),
                 "svg" => Svg(args, output, error),
+                "dxf" => Dxf(args, output, error),
                 "entities" => Entities(args, output, error, stdout),
                 string option when option.StartsWith('-') => UnknownOption(option, output, error),
                 _ => Export(args, output, error, stdout),
@@ -118,6 +120,7 @@ internal static class Program
               dwgio preview <file.dwg> <out>           Write the embedded thumbnail image
               dwgio scene <file.dwg> <out.json> [--unit u]  Export a neutral IOScene scene document
                                                        (u: mm, cm, m (default), ft, in or auto)
+              dwgio dxf <file.dwg> <out.dxf>             Export supported model-space primitives to ASCII DXF
               dwgio svg <file.dwg> <out.svg> [--scale s]    Draw model space to SVG (s: px per unit, default 1)
               dwgio entities <file.dwg> [--type LINE,CIRCLE] [--json]
                                                        List decoded entities, one line each or as JSON
@@ -532,6 +535,42 @@ internal static class Program
             ReportDiagnostic = message => error.WriteLine($"warning: {message}"),
         });
         output.WriteLine($"{doc.Version}  entities={Count(doc.Entities.Count)}  ->  {positional[1]}");
+        return DwgExitCodes.Ok;
+    }
+
+    private static int Dxf(string[] args, TextWriter output, TextWriter error)
+    {
+        if (args.Length != 3 || args[1].StartsWith('-') || args[2].StartsWith('-')
+            || !Path.GetExtension(args[2]).Equals(".dxf", StringComparison.OrdinalIgnoreCase))
+        {
+            error.WriteLine("error: use dwgio dxf <file.dwg> <out.dxf>.");
+            return DwgExitCodes.Usage;
+        }
+
+        if (!CheckOutputDistinct(args[1], args[2], error))
+        {
+            return DwgExitCodes.Usage;
+        }
+
+        var document = DwgDocument.Open(args[1]);
+        DwgDxfExportResult result = null!;
+        AtomicOutput.Write(args[2], stream => result = DwgDxfExporter.Write(document, stream));
+        output.WriteLine($"DXF (model-space primitives): wrote {Count(result.Written)} entities -> {args[2]}");
+        if (result.OutsideModelSpace > 0)
+        {
+            error.WriteLine($"warning: skipped {Count(result.OutsideModelSpace)} entities outside model space.");
+        }
+
+        if (result.Invalid > 0)
+        {
+            error.WriteLine($"warning: skipped {Count(result.Invalid)} entities with invalid geometry or invalid/unresolved layers.");
+        }
+
+        foreach (var (kind, count) in result.UnsupportedByKind)
+        {
+            error.WriteLine($"warning: skipped {Count(count)} unsupported model-space entities ({kind}).");
+        }
+
         return DwgExitCodes.Ok;
     }
 
