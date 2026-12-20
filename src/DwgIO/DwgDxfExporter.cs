@@ -658,23 +658,27 @@ public static class DwgDxfExporter
 
     private static bool HasStableOcsAxis(double x, double y, double z, bool worldY)
     {
-        var direct = RenormalizeDirection(x, y, z);
-        if (UsesWorldYAxis(direct.X, direct.Y) != worldY)
+        // A reader normalizes the extrusion by dividing by its length or multiplying by the
+        // reciprocal, and some divide by the largest component first. All of them must select
+        // the same axis, and the extrusion as written must be squarable.
+        double scale = MaxComponent(x, y, z);
+        return scale > 0
+            && SelectsAxis(x, y, z, worldY)
+            && SelectsAxis(x / scale, y / scale, z / scale, worldY);
+    }
+
+    private static bool SelectsAxis(double x, double y, double z, bool worldY)
+    {
+        double squared = x * x + y * y + z * z;
+        if (!double.IsNormal(squared))
         {
             return false;
         }
 
-        double squared = x * x + y * y + z * z;
-        if (double.IsNormal(squared))
-        {
-            double inverseLength = 1.0 / Math.Sqrt(squared);
-            if (UsesWorldYAxis(x * inverseLength, y * inverseLength) != worldY)
-            {
-                return false;
-            }
-        }
-
-        return true;
+        double length = Math.Sqrt(squared);
+        double inverseLength = 1.0 / length;
+        return UsesWorldYAxis(x / length, y / length) == worldY
+            && UsesWorldYAxis(x * inverseLength, y * inverseLength) == worldY;
     }
 
     private static bool UsesWorldYAxis(double nx, double ny) =>

@@ -559,29 +559,38 @@ public class DwgDxfExporterTests
         double Group(int code) => double.Parse(entity[code].Single(), CultureInfo.InvariantCulture);
         if (scale == 1.0)
         {
-            Assert.Equal(normal.X, Group(210));
-            Assert.Equal(normal.Y, Group(220));
-            Assert.Equal(normal.Z, Group(230));
+            // A reader that divides by the largest component first can resolve a normal exactly on
+            // the cutoff differently, so the writer may move it by about 1e-14.
+            Assert.Equal(normal.X, Group(210), 12);
+            Assert.Equal(normal.Y, Group(220), 12);
+            Assert.Equal(normal.Z, Group(230), 12);
         }
 
-        for (int i = 0; i < 4; i++)
+        foreach (var (lx, ly, lz) in ReaderNormalizations(Group(210), Group(220), Group(230)))
         {
-            var expected = OcsToWorld(normal.X, normal.Y, normal.Z,
-                corners[3 * i], corners[3 * i + 1], corners[3 * i + 2]);
-            var actual = OcsToWorld(Group(210), Group(220), Group(230),
-                Group(10 + i), Group(20 + i), Group(30 + i));
-            Assert.Equal(expected.X, actual.X, 12);
-            Assert.Equal(expected.Y, actual.Y, 12);
-            Assert.Equal(expected.Z, actual.Z, 12);
+            for (int i = 0; i < 4; i++)
+            {
+                var expected = OcsToWorld(normal.X, normal.Y, normal.Z,
+                    corners[3 * i], corners[3 * i + 1], corners[3 * i + 2]);
+                var actual = OcsToWorld(lx, ly, lz, Group(10 + i), Group(20 + i), Group(30 + i));
+                Assert.Equal(expected.X, actual.X, 12);
+                Assert.Equal(expected.Y, actual.Y, 12);
+                Assert.Equal(expected.Z, actual.Z, 12);
+            }
         }
     }
 
     [Theory]
-    [InlineData(0x1F, "SOLID")]
-    [InlineData(0x20, "TRACE")]
-    public void Write_SolidAndTraceRoundTripScaledNormalWithIndependentReadback(ushort typeCode, string type)
+    [InlineData(0x1F, "SOLID", 0.0146484375, 0.014062499999999999, 0.9372800645338398)]
+    [InlineData(0x20, "TRACE", 0.0146484375, 0.014062499999999999, 0.9372800645338398)]
+    // Direct division and reciprocal multiplication agree on the axis; dividing by the largest
+    // component first does not.
+    [InlineData(0x1F, "SOLID", 0.078125, 0.07091688283783973, 4.9988866040453015)]
+    [InlineData(0x20, "TRACE", 0.078125, 0.07091688283783973, 4.9988866040453015)]
+    public void Write_SolidAndTraceRoundTripScaledNormalWithIndependentReadback(
+        ushort typeCode, string type, double normalX, double normalY, double normalZ)
     {
-        var normal = new DwgPoint3D(0.0146484375, 0.014062499999999999, 0.9372800645338398);
+        var normal = new DwgPoint3D(normalX, normalY, normalZ);
         double[] corners = [4, 0, 3, 1, 2, 3, -1, 4, 3, 2, -3, 3];
         var doc = CreateDrawing([
             new DwgEntity
@@ -599,19 +608,11 @@ public class DwgDxfExporterTests
         double Group(int code) => double.Parse(entity[code].Single(), CultureInfo.InvariantCulture);
         double gx = Group(210), gy = Group(220), gz = Group(230);
 
-        // Readers that normalize the written extrusion by reciprocal multiplication or by
-        // scaling first must still select the same OCS arbitrary axis as the stored normal.
-        foreach (bool scaleFirst in new[] { false, true })
+        // Readers normalize the written extrusion by division or by reciprocal multiplication,
+        // with or without scaling by the largest component first. All must select the same
+        // OCS arbitrary axis as the stored normal.
+        foreach (var (lx, ly, lz) in ReaderNormalizations(gx, gy, gz))
         {
-            double lx = gx, ly = gy, lz = gz;
-            if (scaleFirst)
-            {
-                double scale = Math.Max(Math.Abs(lx), Math.Max(Math.Abs(ly), Math.Abs(lz)));
-                lx /= scale; ly /= scale; lz /= scale;
-            }
-
-            double inverse = 1.0 / Math.Sqrt(lx * lx + ly * ly + lz * lz);
-            lx *= inverse; ly *= inverse; lz *= inverse;
             for (int i = 0; i < 4; i++)
             {
                 var expected = OcsToWorld(normal.X, normal.Y, normal.Z,
@@ -622,6 +623,26 @@ public class DwgDxfExporterTests
                 Assert.Equal(expected.Y, actual.Y, 12);
                 Assert.Equal(expected.Z, actual.Z, 12);
             }
+        }
+    }
+
+    // The normalizations a reader may apply to an extrusion it reads: divide by the length or
+    // multiply by its reciprocal, each with and without first dividing by the largest component.
+    private static IEnumerable<(double X, double Y, double Z)> ReaderNormalizations(double x, double y, double z)
+    {
+        foreach (bool scaleFirst in new[] { false, true })
+        {
+            double sx = x, sy = y, sz = z;
+            if (scaleFirst)
+            {
+                double scale = Math.Max(Math.Abs(x), Math.Max(Math.Abs(y), Math.Abs(z)));
+                sx /= scale; sy /= scale; sz /= scale;
+            }
+
+            double length = Math.Sqrt(sx * sx + sy * sy + sz * sz);
+            yield return (sx / length, sy / length, sz / length);
+            double inverse = 1.0 / length;
+            yield return (sx * inverse, sy * inverse, sz * inverse);
         }
     }
 
