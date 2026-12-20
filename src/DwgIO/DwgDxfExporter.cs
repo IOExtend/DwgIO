@@ -382,12 +382,24 @@ public static class DwgDxfExporter
             }
         }
 
-        WritePrimitive(dxf, entity, layer, handle++, kind, start, end);
+        SolidPlacement? solid = null;
+        if (kind == DwgEntityKind.Solid && entity.SolidExtrusion is { } solidExtrusion)
+        {
+            // Decide the written extrusion and corners before any group is written, so an
+            // entity that cannot be read back safely is counted as invalid.
+            solid = PlaceSolid(entity.Geometry!, solidExtrusion);
+            if (solid is null)
+            {
+                return 0;
+            }
+        }
+
+        WritePrimitive(dxf, entity, layer, handle++, kind, start, end, solid);
         return 1;
     }
 
     private static void WritePrimitive(Groups dxf, DwgEntity entity, string layer, ulong handle,
-        DwgEntityKind kind, double start, double end)
+        DwgEntityKind kind, double start, double end, SolidPlacement? solid = null)
     {
         var geometry = entity.Geometry!;
         var (type, subclass) = kind switch
@@ -444,13 +456,7 @@ public static class DwgDxfExporter
             return;
         }
 
-        var corners = geometry;
-        (double X, double Y, double Z)? solidNormal = null;
-        if (kind == DwgEntityKind.Solid && entity.SolidExtrusion is { } solidExtrusion)
-        {
-            (solidNormal, corners) = SolidNormalAndCorners(geometry, solidExtrusion);
-        }
-
+        var corners = solid?.Corners ?? geometry;
         dxf.Vector(10, corners[0], corners[1], corners[2]);
         if (kind == DwgEntityKind.Line)
         {
@@ -476,9 +482,9 @@ public static class DwgDxfExporter
                     dxf.Pair(39, entity.SolidThickness);
                 }
 
-                if (solidNormal is { } writtenNormal)
+                if (solid is { } placement)
                 {
-                    dxf.Vector(210, writtenNormal.X, writtenNormal.Y, writtenNormal.Z);
+                    dxf.Vector(210, placement.Normal.X, placement.Normal.Y, placement.Normal.Z);
                 }
             }
         }
@@ -559,23 +565,28 @@ public static class DwgDxfExporter
         return (x / length, y / length, z / length);
     }
 
-    private static ((double X, double Y, double Z) Normal, double[] Corners) SolidNormalAndCorners(
-        double[] geometry, DwgPoint3D storedNormal)
+    private readonly record struct SolidPlacement((double X, double Y, double Z) Normal, double[] Corners);
+
+    private static SolidPlacement? PlaceSolid(double[] geometry, DwgPoint3D storedNormal)
     {
         var source = RenormalizeDirection(storedNormal.X, storedNormal.Y, storedNormal.Z);
         bool worldY = UsesWorldYAxis(source.X, source.Y);
-        var written = StabilizeOcsDirection(
-            UnitDirection(storedNormal.X, storedNormal.Y, storedNormal.Z), worldY, out bool adjusted);
-        var readback = RenormalizeDirection(written.X, written.Y, written.Z);
-        if (!adjusted && worldY == UsesWorldYAxis(readback.X, readback.Y))
+        if (!TryStabilizeOcsDirection(
+                UnitDirection(storedNormal.X, storedNormal.Y, storedNormal.Z), worldY, out var written, out bool adjusted))
         {
-            return (written, geometry);
+            // No unit direction near the stored one selects the same OCS axis for every reader.
+            return null;
         }
 
-        // The written unit direction and the stored normal select different OCS arbitrary
-        // axes, or the direction had to move away from the axis cutoff. Re-express the
-        // corners in the basis a reader derives from the written direction so their
-        // world-space positions stay unchanged.
+        if (!adjusted)
+        {
+            return new SolidPlacement(written, geometry);
+        }
+
+        // The direction had to move away from the axis cutoff. Re-express the corners in
+        // the basis a reader derives from the written direction so their world-space
+        // positions stay unchanged.
+        var readback = RenormalizeDirection(written.X, written.Y, written.Z);
         var corners = (double[])geometry.Clone();
         var sourceX = OcsXAxis(source.X, source.Y, source.Z);
         var sourceY = OcsYAxis(source, sourceX);
@@ -596,30 +607,33 @@ public static class DwgDxfExporter
         {
             if (!double.IsFinite(value))
             {
-                // Re-expressing corners at extreme coordinates can overflow. Keep the
-                // stored extrusion and corners together instead of emitting non-finite groups.
-                return ((storedNormal.X, storedNormal.Y, storedNormal.Z), geometry);
+                // Rotating corners at extreme coordinates can overflow. The written unit
+                // direction stays within about 1e-14 of the stored one and selects the same
+                // OCS axis, so the original corners remain a finite, equivalent placement.
+                // Never fall back to the stored extrusion: it may be too large to normalize.
+                return new SolidPlacement(written, geometry);
             }
         }
 
-        return (written, corners);
+        return new SolidPlacement(written, corners);
     }
 
-    private static (double X, double Y, double Z) StabilizeOcsDirection(
-        (double X, double Y, double Z) direction, bool worldY, out bool adjusted)
+    private static bool TryStabilizeOcsDirection((double X, double Y, double Z) direction, bool worldY,
+        out (double X, double Y, double Z) stable, out bool adjusted)
     {
+        stable = direction;
+        adjusted = false;
         if (HasStableOcsAxis(direction.X, direction.Y, direction.Z, worldY))
         {
-            adjusted = false;
-            return direction;
+            return true;
         }
 
         const double cutoff = 1.0 / 64.0;
         const double margin = 1e-14;
-        var candidate = direction;
+        adjusted = true;
         for (int attempt = 0; attempt < 2; attempt++)
         {
-            double x = candidate.X, y = candidate.Y, z = candidate.Z;
+            double x = stable.X, y = stable.Y, z = stable.Z;
             if (worldY)
             {
                 if (Math.Abs(x) >= cutoff - margin)
@@ -644,16 +658,14 @@ public static class DwgDxfExporter
                 }
             }
 
-            candidate = RenormalizeDirection(x, y, z);
-            if (HasStableOcsAxis(candidate.X, candidate.Y, candidate.Z, worldY))
+            stable = RenormalizeDirection(x, y, z);
+            if (HasStableOcsAxis(stable.X, stable.Y, stable.Z, worldY))
             {
-                adjusted = true;
-                return candidate;
+                return true;
             }
         }
 
-        adjusted = true;
-        return candidate;
+        return false;
     }
 
     private static bool HasStableOcsAxis(double x, double y, double z, bool worldY)

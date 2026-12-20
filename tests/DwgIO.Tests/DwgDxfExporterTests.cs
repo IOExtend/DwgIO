@@ -626,6 +626,57 @@ public class DwgDxfExporterTests
         }
     }
 
+    [Theory]
+    [InlineData(0x1F, "SOLID")]
+    [InlineData(0x20, "TRACE")]
+    public void Write_SolidAndTraceWriteReadableExtrusionForUnsquarableNormalAtExtremeCorner(
+        ushort typeCode, string type)
+    {
+        // The stored extrusion sits on the OCS axis cutoff and is too large to square, and the
+        // first corner is the largest finite coordinate. Whatever extrusion is written must
+        // be one a reader can normalize, and every reader must reopen the corners in place.
+        var normal = new DwgPoint3D(1.5624999999999998e158, 2.7374903633980807e157, 9.998741748447702e159);
+        double[] corners = [double.MaxValue, 0, 0, 1, 2, 3, -1, 4, 3, 2, -3, 3];
+        var doc = CreateDrawing([
+            new DwgEntity
+            {
+                Handle = 42, Kind = DwgEntityKind.Solid, TypeCode = typeCode, TypeName = type,
+                IsModelSpace = true, Geometry = corners, SolidExtrusion = normal, LayerName = "Fill",
+            },
+        ]);
+        using var stream = new MemoryStream();
+        var result = DwgDxfExporter.Write(doc, stream);
+        Assert.Equal(1, result.Written);
+        Assert.Equal(0, result.Invalid);
+        var entity = Assert.Single(Entities(Encoding.UTF8.GetString(stream.ToArray())));
+        Assert.Equal(type, entity[0].Single());
+        double Group(int code) => double.Parse(entity[code].Single(), CultureInfo.InvariantCulture);
+        foreach (int code in new[] { 10, 20, 30, 11, 21, 31, 12, 22, 32, 13, 23, 33, 210, 220, 230 })
+        {
+            Assert.True(double.IsFinite(Group(code)), $"Group {code} is not finite: {Group(code)}");
+        }
+
+        double gx = Group(210), gy = Group(220), gz = Group(230);
+        double squared = gx * gx + gy * gy + gz * gz;
+        Assert.True(double.IsNormal(squared), $"The written extrusion cannot be squared: {squared}");
+        foreach (var (lx, ly, lz) in ReaderNormalizations(gx, gy, gz))
+        {
+            for (int i = 0; i < 4; i++)
+            {
+                var expected = OcsToWorld(normal.X, normal.Y, normal.Z,
+                    corners[3 * i], corners[3 * i + 1], corners[3 * i + 2]);
+                var actual = OcsToWorld(lx, ly, lz, Group(10 + i), Group(20 + i), Group(30 + i));
+                AssertClose(expected.X, actual.X);
+                AssertClose(expected.Y, actual.Y);
+                AssertClose(expected.Z, actual.Z);
+            }
+        }
+    }
+
+    private static void AssertClose(double expected, double actual) =>
+        Assert.True(Math.Abs(actual - expected) <= 1e-12 * Math.Max(1, Math.Abs(expected)),
+            $"{actual:R} is not close to {expected:R}");
+
     // The normalizations a reader may apply to an extrusion it reads: divide by the length or
     // multiply by its reciprocal, each with and without first dividing by the largest component.
     private static IEnumerable<(double X, double Y, double Z)> ReaderNormalizations(double x, double y, double z)
@@ -679,6 +730,14 @@ public class DwgDxfExporterTests
         double nx, double ny, double nz, double x, double y, double z)
     {
         double length = Math.Sqrt(nx * nx + ny * ny + nz * nz);
+        if (!double.IsNormal(length * length))
+        {
+            // A stored extrusion too large or too small to square is scaled first.
+            double scale = Math.Max(Math.Abs(nx), Math.Max(Math.Abs(ny), Math.Abs(nz)));
+            nx /= scale; ny /= scale; nz /= scale;
+            length = Math.Sqrt(nx * nx + ny * ny + nz * nz);
+        }
+
         nx /= length; ny /= length; nz /= length;
         double ax, ay, az;
         if (Math.Abs(nx) < 1.0 / 64.0 && Math.Abs(ny) < 1.0 / 64.0)
