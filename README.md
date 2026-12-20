@@ -54,7 +54,7 @@ Export metadata, the section catalog and the decoded entities to JSON:
 dwgio drawing.dwg drawing.json
 ```
 
-Export decoded model-space LINE, POINT, CIRCLE, ARC, LWPOLYLINE, ELLIPSE, RAY, XLINE and 3DFACE entities to ASCII DXF
+Export decoded model-space LINE, POINT, CIRCLE, ARC, LWPOLYLINE, ELLIPSE, RAY, XLINE, 3DFACE, SOLID and TRACE entities to ASCII DXF
 (AutoCAD 2007 format, UTF-8):
 
 ```sh
@@ -80,6 +80,8 @@ RAY and XLINE keep their world-coordinate anchors and unit directions as unbound
 entities; they are not clipped to line segments. A missing or unusable direction is counted as invalid.
 3DFACE preserves the stored corner order, including the repeated final corner for triangles,
 and the invisible-edge flags in world coordinates.
+SOLID and TRACE keep their original object-coordinate corners, elevation, extrusion direction,
+and signed thickness.
 
 Write the decompressed bytes of one named section:
 
