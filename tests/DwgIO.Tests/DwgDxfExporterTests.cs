@@ -587,7 +587,10 @@ public class DwgDxfExporterTests
     // component first does not.
     [InlineData(0x1F, "SOLID", 0.078125, 0.07091688283783973, 4.9988866040453015)]
     [InlineData(0x20, "TRACE", 0.078125, 0.07091688283783973, 4.9988866040453015)]
-    public void Write_SolidAndTraceRoundTripScaledNormalWithIndependentReadback(
+    // The usual length calculations agree, but a reader can treat this stored normal as unit.
+    [InlineData(0x1F, "SOLID", 0.015625, 0.015198828125, 0.9997623992722606)]
+    [InlineData(0x20, "TRACE", 0.015625, 0.015198828125, 0.9997623992722606)]
+    public void Write_SolidAndTraceRoundTripNormalWithIndependentReadback(
         ushort typeCode, string type, double normalX, double normalY, double normalZ)
     {
         var normal = new DwgPoint3D(normalX, normalY, normalZ);
@@ -608,16 +611,15 @@ public class DwgDxfExporterTests
         double Group(int code) => double.Parse(entity[code].Single(), CultureInfo.InvariantCulture);
         double gx = Group(210), gy = Group(220), gz = Group(230);
 
-        // Readers normalize the written extrusion by division or by reciprocal multiplication,
-        // with or without scaling by the largest component first. All must select the same
-        // OCS arbitrary axis as the stored normal.
-        foreach (var (lx, ly, lz) in ReaderNormalizations(gx, gy, gz))
+        // Include readers that use the written unit extrusion directly as well as readers
+        // that normalize it. All must select the same OCS axis as the source drawing.
+        foreach (var (lx, ly, lz) in ReaderNormalizations(gx, gy, gz).Prepend((gx, gy, gz)))
         {
             for (int i = 0; i < 4; i++)
             {
                 var expected = OcsToWorld(normal.X, normal.Y, normal.Z,
                     corners[3 * i], corners[3 * i + 1], corners[3 * i + 2]);
-                var actual = OcsToWorld(lx, ly, lz,
+                var actual = UnitOcsToWorld(lx, ly, lz,
                     Group(10 + i), Group(20 + i), Group(30 + i));
                 Assert.Equal(expected.X, actual.X, 12);
                 Assert.Equal(expected.Y, actual.Y, 12);
@@ -739,6 +741,12 @@ public class DwgDxfExporterTests
         }
 
         nx /= length; ny /= length; nz /= length;
+        return UnitOcsToWorld(nx, ny, nz, x, y, z);
+    }
+
+    private static (double X, double Y, double Z) UnitOcsToWorld(
+        double nx, double ny, double nz, double x, double y, double z)
+    {
         double ax, ay, az;
         if (Math.Abs(nx) < 1.0 / 64.0 && Math.Abs(ny) < 1.0 / 64.0)
         {

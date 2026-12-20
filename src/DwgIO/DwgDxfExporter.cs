@@ -13,6 +13,8 @@ public static class DwgDxfExporter
     private const string PaperRecord = "1C";
     private const string LayerTable = "10";
     private const ulong FirstLayerHandle = 0x100;
+    private const double OcsAxisCutoff = 1.0 / 64.0;
+    private const double OcsAxisNudge = 1e-14;
 
     /// <summary>
     /// Writes LINE, POINT, CIRCLE, ARC, LWPOLYLINE, ELLIPSE, RAY, XLINE, 3DFACE, SOLID and TRACE in drawing units without reprojecting OCS geometry.
@@ -628,33 +630,33 @@ public static class DwgDxfExporter
             return true;
         }
 
-        const double cutoff = 1.0 / 64.0;
-        const double margin = 1e-14;
+        const double lower = OcsAxisCutoff - OcsAxisNudge;
+        const double upper = OcsAxisCutoff + OcsAxisNudge;
         adjusted = true;
         for (int attempt = 0; attempt < 2; attempt++)
         {
             double x = stable.X, y = stable.Y, z = stable.Z;
             if (worldY)
             {
-                if (Math.Abs(x) >= cutoff - margin)
+                if (Math.Abs(x) >= lower)
                 {
-                    x = x < 0 ? -(cutoff - margin) : cutoff - margin;
+                    x = Math.CopySign(lower, x);
                 }
 
-                if (Math.Abs(y) >= cutoff - margin)
+                if (Math.Abs(y) >= lower)
                 {
-                    y = y < 0 ? -(cutoff - margin) : cutoff - margin;
+                    y = Math.CopySign(lower, y);
                 }
             }
-            else if (MaxComponent(x, y, 0) < cutoff + margin)
+            else if (MaxComponent(x, y, 0) < upper)
             {
                 if (Math.Abs(x) >= Math.Abs(y))
                 {
-                    x = x < 0 ? -(cutoff + margin) : cutoff + margin;
+                    x = Math.CopySign(upper, x);
                 }
                 else
                 {
-                    y = y < 0 ? -(cutoff + margin) : cutoff + margin;
+                    y = Math.CopySign(upper, y);
                 }
             }
 
@@ -671,15 +673,16 @@ public static class DwgDxfExporter
     private static bool HasStableOcsAxis(double x, double y, double z, bool worldY)
     {
         // A reader normalizes the extrusion by dividing by its length or multiplying by the
-        // reciprocal, and some divide by the largest component first. All of them must select
-        // the same axis, and the extrusion as written must be squarable.
+        // reciprocal, and some divide by the largest component first or use the unit direction
+        // as written. Require headroom even when these calculations all happen to agree.
         double scale = MaxComponent(x, y, z);
         return scale > 0
-            && SelectsAxis(x, y, z, worldY)
-            && SelectsAxis(x / scale, y / scale, z / scale, worldY);
+            && HasOcsAxisMargin(x, y, worldY)
+            && NormalizesWithOcsAxisMargin(x, y, z, worldY)
+            && NormalizesWithOcsAxisMargin(x / scale, y / scale, z / scale, worldY);
     }
 
-    private static bool SelectsAxis(double x, double y, double z, bool worldY)
+    private static bool NormalizesWithOcsAxisMargin(double x, double y, double z, bool worldY)
     {
         double squared = x * x + y * y + z * z;
         if (!double.IsNormal(squared))
@@ -689,12 +692,16 @@ public static class DwgDxfExporter
 
         double length = Math.Sqrt(squared);
         double inverseLength = 1.0 / length;
-        return UsesWorldYAxis(x / length, y / length) == worldY
-            && UsesWorldYAxis(x * inverseLength, y * inverseLength) == worldY;
+        return HasOcsAxisMargin(x / length, y / length, worldY)
+            && HasOcsAxisMargin(x * inverseLength, y * inverseLength, worldY);
     }
 
+    private static bool HasOcsAxisMargin(double nx, double ny, bool worldY) => worldY
+        ? MaxComponent(nx, ny, 0) <= OcsAxisCutoff - OcsAxisNudge / 2
+        : MaxComponent(nx, ny, 0) >= OcsAxisCutoff + OcsAxisNudge / 2;
+
     private static bool UsesWorldYAxis(double nx, double ny) =>
-        Math.Abs(nx) < 1.0 / 64.0 && Math.Abs(ny) < 1.0 / 64.0;
+        Math.Abs(nx) < OcsAxisCutoff && Math.Abs(ny) < OcsAxisCutoff;
 
     private static (double X, double Y, double Z) OcsXAxis(double nx, double ny, double nz)
     {
