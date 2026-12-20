@@ -882,7 +882,9 @@ internal static class Program
     {
         string fullA = Path.GetFullPath(a);
         string fullB = Path.GetFullPath(b);
-        return PathsMatch(fullA, fullB) || PathsMatch(ResolvePath(fullA), ResolvePath(fullB));
+        return PathsMatch(fullA, fullB)
+            || (OperatingSystem.IsWindows() && WindowsFileIdentity.Matches(fullA, fullB))
+            || PathsMatch(ResolvePath(fullA), ResolvePath(fullB));
     }
 
     private static bool PathsMatch(string a, string b)

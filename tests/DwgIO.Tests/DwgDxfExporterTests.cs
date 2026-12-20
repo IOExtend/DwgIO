@@ -110,7 +110,9 @@ public class DwgDxfExporterTests
             Assert.Equal(DwgExitCodes.Usage, Program.Run(["dxf", source, source], output, error));
             Assert.Equal(File.ReadAllBytes(fixture), File.ReadAllBytes(source));
 
-            Assert.Equal(DwgExitCodes.Ok, Program.Run(["dxf", fixture, path], output, error));
+            File.Copy(source, path);
+            Assert.Equal(DwgExitCodes.Ok, Program.Run(["dxf", source, path], output, error));
+            Assert.Equal(File.ReadAllBytes(fixture), File.ReadAllBytes(source));
             Assert.Contains("DXF (model-space primitives)", output.ToString(), StringComparison.Ordinal);
             string[] kinds = Entities(File.ReadAllText(path)).Select(g => g[0].Single()).ToArray();
             Assert.Contains("LINE", kinds);
@@ -120,6 +122,35 @@ public class DwgDxfExporterTests
         finally
         {
             Directory.Delete(directory, recursive: true);
+        }
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void Cli_RejectsVerbatimAliasOfInputWithoutChangingSource(bool aliasAsInput)
+    {
+        if (!OperatingSystem.IsWindows()) return;
+
+        var directory = Directory.CreateTempSubdirectory();
+        try
+        {
+            string source = Path.Combine(directory.FullName, "source.dxf");
+            string alias = @"\\?\" + source;
+            byte[] original = File.ReadAllBytes(TestFiles.PublicDrawing("primitives-ac1032.dwg"));
+            File.WriteAllBytes(source, original);
+
+            using var output = new StringWriter();
+            using var error = new StringWriter();
+            int exitCode = Program.Run(["dxf", aliasAsInput ? alias : source, aliasAsInput ? source : alias], output, error);
+
+            Assert.Equal(original, File.ReadAllBytes(source));
+            Assert.Equal(DwgExitCodes.Usage, exitCode);
+            Assert.Contains("must differ from the input file", error.ToString(), StringComparison.Ordinal);
+        }
+        finally
+        {
+            directory.Delete(recursive: true);
         }
     }
 
