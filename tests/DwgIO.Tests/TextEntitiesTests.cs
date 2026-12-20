@@ -289,7 +289,7 @@ public class TextEntitiesTests
         Assert.Contains("Room 101\\nArea 42 m1/2 and 3/4", html, StringComparison.Ordinal);
     }
 
-    private static byte[] BuildSyntheticTextStream(
+    internal static byte[] BuildSyntheticTextStream(
         bool r2010Plus,
         ulong handle,
         double insX,
@@ -300,12 +300,13 @@ public class TextEntitiesTests
         double widthFactor,
         double obliqueRad,
         string textValue,
-        ulong layerHandle)
+        ulong layerHandle,
+        ushort horizAlign = 0)
     {
         var data = new RecordBitWriter();
         WriteCommonEntityHeader(data, r2010Plus ? 2018 : 2004, 0x01, handle, isModelSpace: true);
 
-        data.WriteRawByte(0xE2); // DataFlags: elevation, oblique, rotation, widthFactor present; align/gen/horiz/vert omitted (0x02|0x20|0x40|0x80)
+        data.WriteRawByte(horizAlign == 0 ? (byte)0xE2 : (byte)0xA2); // Alignment points are omitted; horizontal justification is optional.
         data.WriteRawDouble(elevation);
         data.WriteRawDouble(insX);
         data.WriteRawDouble(insY);
@@ -319,9 +320,11 @@ public class TextEntitiesTests
         if (!r2010Plus)
         {
             WriteAscii(data, textValue);
+            if (horizAlign != 0) WritePackedShort(data, horizAlign);
             return FinalizePreR2010Record(data);
         }
 
+        if (horizAlign != 0) WritePackedShort(data, horizAlign);
         return FinalizeR2018Record(data, textValue, layerHandle);
     }
 

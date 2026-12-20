@@ -2,6 +2,7 @@ using System.Globalization;
 using System.Text;
 using DwgIO.Cli;
 using DwgIO.Dxf;
+using DwgIO.Internal.Parsing;
 using DwgIO.Model;
 using Xunit;
 
@@ -47,6 +48,76 @@ public class DwgDxfExporterTests
         Assert.Equal("0", groups[73].Single());
         Assert.Equal("1", groups[220].Single());
         Assert.Contains("0\r\nSTYLE\r\n", output, StringComparison.Ordinal);
+    }
+
+    [Theory]
+    [InlineData(false, 2, true)]
+    [InlineData(true, 2, true)]
+    [InlineData(false, 3, false)]
+    [InlineData(false, 5, false)]
+    public void Write_DecodesImplicitAlignmentAndSignedSlant(bool positiveTurn, ushort justification, bool expected)
+    {
+        double storedSlant = positiveTurn ? Math.Tau - Math.PI / 12 : -Math.PI / 12;
+        const string label = "Room\uFFFD101";
+        byte[] stream = TextEntitiesTests.BuildSyntheticTextStream(true, 0x50, 0, 0, 0,
+            Math.PI / 4, 2, 1, storedSlant, label, 0x3C, justification);
+        var info = new DwgObjectInfo
+        {
+            StreamOffset = 0, BitsStart = 0, SizeBytes = (uint)stream.Length, TypeCode = 1, Handle = 0x50,
+            StreamHandle = new DwgHandle(0, 1, 0x50), BitsLength = stream.Length,
+        };
+
+        var layer = new DwgLayerInfo { Handle = 0x3C, Name = "Annotations" };
+        var entity = EntityDecoder.Decode(info, stream, year: 2018, layersByHandle: new Dictionary<ulong, DwgLayerInfo> { [layer.Handle] = layer });
+        Assert.NotNull(entity);
+        Assert.Equal(storedSlant, entity.Geometry![6]);
+        Assert.Equal((double)justification, entity.Geometry[7]);
+        Assert.Equal(label, entity.Text);
+        using var output = new MemoryStream();
+        var result = DwgDxfExporter.Write(CreateDrawing([entity]), output);
+        Assert.Equal(expected ? 1 : 0, result.Written);
+        Assert.Equal(expected ? 0 : 1, result.Invalid);
+        if (expected)
+        {
+            var groups = Assert.Single(Entities(Encoding.UTF8.GetString(output.ToArray())));
+            Assert.Equal(label, groups[1].Single());
+            Assert.Equal(("0", "0", "0"), (groups[11].Single(), groups[21].Single(), groups[31].Single()));
+            Assert.Equal("2", groups[72].Single());
+            Assert.Equal(-15, double.Parse(groups[51].Single(), CultureInfo.InvariantCulture), 12);
+        }
+    }
+
+    [Fact]
+    public void Write_UsesSafeTextExtrusionAndRejectsUnrepresentableWorldPlacement()
+    {
+        static DwgEntity Label(string text, DwgPoint3D insert, DwgPoint3D align, DwgPoint3D normal) => new()
+        {
+            Handle = 1, TypeCode = 1, TypeName = "TEXT", Kind = DwgEntityKind.Text, IsModelSpace = true,
+            Text = text, Geometry = [align.X, align.Y, align.Z, 2, Math.PI / 4, 1, 0, 2, 0],
+            TextPlacement = new DwgTextPlacement(insert, align, 0, 0), TextExtrusion = normal,
+        };
+
+        using var output = new MemoryStream();
+        var result = DwgDxfExporter.Write(CreateDrawing([
+            Label("Scaled", new(4, 0, 3), new(5, 0, 3), new(0, 6e199, 8e199)),
+            Label("Tiny", new(4, 0, 3), new(5, 0, 3), new(0, 6e-210, 8e-210)),
+            Label("Overflow insertion", new(4, 1.7e308, 1.7e308), new(5, 0, 3), new(0, 0.6, 0.8)),
+            Label("Overflow alignment", new(4, 0, 3), new(5, 1.7e308, 1.7e308), new(0, 0.6, 0.8)),
+            Label("Axis cutoff", new(4, 0, 3), new(5, 0, 3), new(1.0 / 64, 0, Math.Sqrt(1 - 1.0 / 4096))),
+            Label("Invalid UTF-16 \uD800", new(4, 0, 3), new(5, 0, 3), new(0, 0.6, 0.8)),
+        ]), output);
+
+        Assert.Equal(2, result.Written);
+        Assert.Equal(4, result.Invalid);
+        var entities = Entities(Encoding.UTF8.GetString(output.ToArray()));
+        Assert.Equal(["Scaled", "Tiny"], entities.Select(groups => groups[1].Single()));
+        foreach (var groups in entities)
+        {
+            Assert.Equal("0", groups[210].Single());
+            Assert.Equal(0.6, double.Parse(groups[220].Single(), CultureInfo.InvariantCulture), 14);
+            Assert.Equal(0.8, double.Parse(groups[230].Single(), CultureInfo.InvariantCulture), 14);
+            Assert.Equal("45", groups[50].Single());
+        }
     }
 
     [Fact]
