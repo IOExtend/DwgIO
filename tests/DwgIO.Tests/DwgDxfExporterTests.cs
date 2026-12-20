@@ -625,6 +625,35 @@ public class DwgDxfExporterTests
         }
     }
 
+    [Theory]
+    [InlineData(0x1F, "SOLID")]
+    [InlineData(0x20, "TRACE")]
+    public void Write_SolidAndTraceKeepExtremeCornersFiniteAtOcsAxisCutoff(ushort typeCode, string type)
+    {
+        var normal = new DwgPoint3D((1.0 / 64.0) * 3, 0.015 * 3, 0.9997654021694291 * 3);
+        double[] corners = [1.35e308, -1.35e308, 0, 1, 2, 3, -1, 4, 3, 2, -3, 3];
+        var doc = CreateDrawing([
+            new DwgEntity
+            {
+                Handle = 42, Kind = DwgEntityKind.Solid, TypeCode = typeCode, TypeName = type,
+                IsModelSpace = true, Geometry = corners, SolidExtrusion = normal, LayerName = "Fill",
+            },
+        ]);
+        using var stream = new MemoryStream();
+        var result = DwgDxfExporter.Write(doc, stream);
+        Assert.Equal(1, result.Written + result.Invalid);
+        if (result.Written == 1)
+        {
+            var entity = Assert.Single(Entities(Encoding.UTF8.GetString(stream.ToArray())));
+            Assert.Equal(type, entity[0].Single());
+            foreach (int code in new[] { 10, 20, 30, 11, 21, 31, 12, 22, 32, 13, 23, 33, 210, 220, 230 })
+            {
+                double value = double.Parse(entity[code].Single(), CultureInfo.InvariantCulture);
+                Assert.True(double.IsFinite(value), $"Group {code} is not finite: {value}");
+            }
+        }
+    }
+
     private static (double X, double Y, double Z) OcsToWorld(
         double nx, double ny, double nz, double x, double y, double z)
     {

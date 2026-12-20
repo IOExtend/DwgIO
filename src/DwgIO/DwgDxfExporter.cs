@@ -592,6 +592,16 @@ public static class DwgDxfExporter
             corners[3 * i + 2] = wx * readback.X + wy * readback.Y + wz * readback.Z;
         }
 
+        foreach (double value in corners)
+        {
+            if (!double.IsFinite(value))
+            {
+                // Re-expressing corners at extreme coordinates can overflow. Keep the
+                // stored extrusion and corners together instead of emitting non-finite groups.
+                return ((storedNormal.X, storedNormal.Y, storedNormal.Z), geometry);
+            }
+        }
+
         return (written, corners);
     }
 
