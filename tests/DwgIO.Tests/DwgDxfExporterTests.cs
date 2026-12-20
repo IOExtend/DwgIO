@@ -264,6 +264,35 @@ public class DwgDxfExporterTests
     }
 
     [Fact]
+    public void Write_ExportsOnlyLightweightPolylines()
+    {
+        var document = CreateDrawing([
+            Entity(DwgEntityKind.Polyline, [0, 0, 0, 0, 0, 8, 0, 0], "Lightweight"),
+            new DwgEntity
+            {
+                Handle = 0x2B, TypeCode = 0x0F, TypeName = "POLYLINE_2D", Kind = DwgEntityKind.Polyline,
+                IsModelSpace = true, LayerName = "LegacyFit",
+                // Assembled legacy geometry can mix frame points and fitted samples.
+                Geometry = [0, 0, 0, 0, 0, 4, 8, 0, 8, 0, 0, 0, 0, 0, 4, 4, 0, 8, 0, 0],
+            },
+        ]);
+        using var stream = new MemoryStream();
+        var result = DwgDxfExporter.Write(document, stream);
+
+        Assert.Equal(1, result.Written);
+        Assert.Equal(0, result.Invalid);
+        Assert.Equal(new KeyValuePair<DwgEntityKind, int>(DwgEntityKind.Polyline, 1),
+            Assert.Single(result.UnsupportedByKind));
+        string text = Encoding.UTF8.GetString(stream.ToArray());
+        var entity = Assert.Single(Entities(text));
+        Assert.Equal("LWPOLYLINE", entity[0].Single());
+        Assert.Equal("Lightweight", entity[8].Single());
+        Assert.Equal(["0", "8"], entity[10]);
+        Assert.Equal(["0", "0"], entity[20]);
+        Assert.DoesNotContain("LegacyFit", text, StringComparison.Ordinal);
+    }
+
+    [Fact]
     public void Write_LwPolylineSkipsInvalidGeometryBeforeWritingAnyEntityGroups()
     {
         var document = CreateDrawing([
@@ -473,7 +502,8 @@ public class DwgDxfExporterTests
         DwgPoint3D? normal = null, uint? rgb = null, bool modelSpace = true, bool invisible = false) =>
         new()
         {
-            Handle = 0x2A, TypeCode = 0, TypeName = kind.ToString().ToUpperInvariant(), Kind = kind,
+            Handle = 0x2A, TypeCode = kind == DwgEntityKind.Polyline ? (ushort)0x4D : (ushort)0,
+            TypeName = kind == DwgEntityKind.Polyline ? "LWPOLYLINE" : kind.ToString().ToUpperInvariant(), Kind = kind,
             Geometry = geometry, LayerName = layer, CircularExtrusion = normal, PolylineExtrusion = normal,
             IsModelSpace = modelSpace, IsInvisible = invisible, TrueColorRgb = rgb, ColorIndex = 256,
         };

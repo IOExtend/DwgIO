@@ -40,7 +40,7 @@ public static class DwgDxfExporter
         layers.TryAdd("0", new DwgLayerInfo { Handle = 0, Name = "0" });
         foreach (var entity in document.Entities)
         {
-            if (entity.IsModelSpace && IsSupported(entity.Kind) && LayerName(entity, layersByHandle) is { } name)
+            if (entity.IsModelSpace && IsSupported(entity) && LayerName(entity, layersByHandle) is { } name)
             {
                 layers.TryAdd(name, new DwgLayerInfo { Handle = 0, Name = name });
             }
@@ -94,7 +94,7 @@ public static class DwgDxfExporter
             {
                 outsideModelSpace++;
             }
-            else if (!IsSupported(entity.Kind))
+            else if (!IsSupported(entity))
             {
                 skipped[entity.Kind] = skipped.GetValueOrDefault(entity.Kind) + 1;
             }
@@ -148,9 +148,9 @@ public static class DwgDxfExporter
         return entity.LayerHandle is ulong handle && handle != 0 ? layersByHandle.GetValueOrDefault(handle) : "0";
     }
 
-    private static bool IsSupported(DwgEntityKind kind) =>
-        kind is DwgEntityKind.Line or DwgEntityKind.Point or DwgEntityKind.Circle or DwgEntityKind.Arc
-            or DwgEntityKind.Polyline;
+    private static bool IsSupported(DwgEntity entity) =>
+        entity.Kind is DwgEntityKind.Line or DwgEntityKind.Point or DwgEntityKind.Circle or DwgEntityKind.Arc
+        || entity is { Kind: DwgEntityKind.Polyline, TypeCode: 0x4D }; // LWPOLYLINE, not legacy POLYLINE_2D.
 
     private static bool IsValidGeometry(DwgEntity entity)
     {

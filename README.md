@@ -69,7 +69,7 @@ to the same value are skipped and counted as invalid.
 Handles are generated for the new file. Blocks, paper space, custom linetypes, colour-book
 references and other geometry are not reconstructed. The CLI reports how many entities it skipped.
 LWPOLYLINE export preserves the original plane, elevation, vertices, closure and bulges.
-Polyline widths, thickness, vertex IDs and linetype generation flags are not exported.
+Legacy POLYLINE entities are skipped. Polyline widths, thickness, vertex IDs and linetype generation flags are not exported.
 
 Write the decompressed bytes of one named section:
 
