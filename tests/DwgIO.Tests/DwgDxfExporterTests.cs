@@ -1,0 +1,166 @@
+using System.Globalization;
+using System.Text;
+using DwgIO.Cli;
+using DwgIO.Dxf;
+using DwgIO.Model;
+using Xunit;
+
+namespace DwgIO.Tests;
+
+public class DwgDxfExporterTests
+{
+    private static readonly string[] PrimitiveKinds = ["LINE", "POINT", "ARC", "CIRCLE"];
+
+    [Fact]
+    public void Write_PreservesGeometryUnitsAndLayers_InAnInvariantUtf8Stream()
+    {
+        var document = CreateDrawing(
+            [
+                Entity(DwgEntityKind.Line, [1.5, -2.125, 3, 4, 5.25, 6], "план_01", invisible: true),
+                Entity(DwgEntityKind.Point, [10125.125, -2, 1e-7]),
+                Entity(DwgEntityKind.Arc, [2, 3, 4, 5, -Math.PI / 2, Math.Tau + Math.PI / 2], normal: new(0, 1, 0)),
+                Entity(DwgEntityKind.Circle, [7, 2, 3, 2.5], normal: new(0, 0, -1), rgb: 0x133759),
+            ],
+            new DwgHeaderVariables { InsUnits = DwgInsUnits.Millimeters, Measurement = 1 },
+            [new DwgLayerInfo
+            {
+                Handle = 0x7, Name = "План_01", IsOff = true, IsFrozen = true, IsLocked = true,
+                IsPlottable = false, ColorIndex = 31, TrueColorRgb = 0x123456,
+            }]);
+
+        using var stream = new MemoryStream();
+        var old = CultureInfo.CurrentCulture;
+        try
+        {
+            CultureInfo.CurrentCulture = CultureInfo.GetCultureInfo("fr-FR");
+            var result = DwgDxfExporter.Write(document, stream);
+            Assert.Equal(4, result.Written);
+            Assert.Equal(0, result.Invalid);
+            Assert.Empty(result.UnsupportedByKind);
+        }
+        finally
+        {
+            CultureInfo.CurrentCulture = old;
+        }
+
+        Assert.True(stream.CanWrite);
+        string text = Encoding.UTF8.GetString(stream.ToArray());
+        Assert.StartsWith("0\r\nSECTION\r\n2\r\nHEADER\r\n", text, StringComparison.Ordinal);
+        Assert.EndsWith("0\r\nEOF\r\n", text, StringComparison.Ordinal);
+        Assert.Contains("9\r\n$INSUNITS\r\n70\r\n4\r\n", text, StringComparison.Ordinal);
+        Assert.Contains("9\r\n$MEASUREMENT\r\n70\r\n1\r\n", text, StringComparison.Ordinal);
+        Assert.Contains("2\r\nПлан_01\r\n70\r\n5\r\n62\r\n-31\r\n", text, StringComparison.Ordinal);
+        Assert.Contains("420\r\n1193046\r\n290\r\n0\r\n", text, StringComparison.Ordinal);
+        var groups = Entities(text);
+        Assert.Equal(PrimitiveKinds, groups.Select(g => g[0].Single()));
+        Assert.Equal("План_01", groups[0][8].Single());
+        Assert.Equal("1", groups[0][60].Single());
+        Assert.Equal("1.5", groups[0][10].Single());
+        Assert.Equal("-2.125", groups[0][20].Single());
+        Assert.Equal("6", groups[0][31].Single());
+        Assert.Equal(1e-7, double.Parse(groups[1][30].Single(), CultureInfo.InvariantCulture));
+        Assert.Equal("2", groups[2][10].Single()); // ARC center is still in its stored OCS.
+        Assert.Equal("1", groups[2][220].Single());
+        Assert.Equal("270", groups[2][50].Single());
+        Assert.Equal("90", groups[2][51].Single());
+        Assert.Equal("-1", groups[3][230].Single());
+        Assert.Equal("1259353", groups[3][420].Single());
+    }
+
+    [Fact]
+    public void Write_CountsUnsupportedOutsideAndInvalidEntitiesWithoutReplacingTheirGeometry()
+    {
+        var document = CreateDrawing(
+            [
+                Entity(DwgEntityKind.Point, [1, 2, 3], "0"),
+                Entity(DwgEntityKind.Line, [1, 2], "0"),
+                Entity(DwgEntityKind.Line, [1, 2, 3, 4, 5, double.NaN], "0"),
+                Entity(DwgEntityKind.Circle, [1, 2, 3, 0]),
+                Entity(DwgEntityKind.Circle, [1, 2, 3, 4], normal: new(0, 0, 0)),
+                Entity(DwgEntityKind.Point, [1, 2, 3], "bad\n0\nLINE"),
+                Entity(DwgEntityKind.Point, [1, 2, 3], "paper", modelSpace: false),
+                Entity(DwgEntityKind.Insert, [1, 2, 3]),
+                Entity(DwgEntityKind.Insert, [1, 2, 3]),
+            ]);
+
+        using var stream = new MemoryStream();
+        var result = DwgDxfExporter.Write(document, stream);
+        Assert.Equal(1, result.Written);
+        Assert.Equal(5, result.Invalid);
+        Assert.Equal(1, result.OutsideModelSpace);
+        Assert.Equal(2, Assert.Single(result.UnsupportedByKind).Value);
+        string text = Encoding.UTF8.GetString(stream.ToArray());
+        Assert.Single(Entities(text));
+        Assert.DoesNotContain("bad", text, StringComparison.Ordinal);
+        Assert.Contains("9\r\n$INSUNITS\r\n70\r\n0\r\n", text, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void Cli_ExportsKnownPrimitivesAndRejectsInputAsTheOutput()
+    {
+        string directory = Directory.CreateTempSubdirectory().FullName;
+        string source = Path.Combine(directory, "sample.dxf");
+        string path = Path.Combine(directory, "output.dxf");
+        try
+        {
+            string fixture = TestFiles.PublicDrawing("primitives-ac1032.dwg");
+            File.Copy(fixture, source);
+            using var output = new StringWriter();
+            using var error = new StringWriter();
+            Assert.Equal(DwgExitCodes.Usage, Program.Run(["dxf", source, source], output, error));
+            Assert.Equal(File.ReadAllBytes(fixture), File.ReadAllBytes(source));
+
+            Assert.Equal(DwgExitCodes.Ok, Program.Run(["dxf", fixture, path], output, error));
+            Assert.Contains("DXF (model-space primitives)", output.ToString(), StringComparison.Ordinal);
+            string[] kinds = Entities(File.ReadAllText(path)).Select(g => g[0].Single()).ToArray();
+            Assert.Contains("LINE", kinds);
+            Assert.Contains("CIRCLE", kinds);
+            Assert.Contains("ARC", kinds);
+        }
+        finally
+        {
+            Directory.Delete(directory, recursive: true);
+        }
+    }
+
+    private static List<ILookup<int, string>> Entities(string text)
+    {
+        string[] lines = text.Split("\r\n");
+        int start = Array.FindIndex(lines, line => line == "ENTITIES") + 1;
+        Assert.True(start > 0);
+        var result = new List<ILookup<int, string>>();
+        while (lines[start + 1] != "ENDSEC")
+        {
+            int end = start + 2;
+            while (lines[end] != "0")
+            {
+                end += 2;
+            }
+
+            result.Add(Enumerable.Range(0, (end - start) / 2)
+                .Select(i => (Code: int.Parse(lines[start + 2 * i], CultureInfo.InvariantCulture), Value: lines[start + 2 * i + 1]))
+                .ToLookup(pair => pair.Code, pair => pair.Value));
+            start = end;
+        }
+
+        return result;
+    }
+
+    private static DwgDocument CreateDrawing(DwgEntity[] entities, DwgHeaderVariables? header = null, DwgLayerInfo[]? layers = null) =>
+        new("synthetic.dwg", new DwgFileHeader
+        {
+            Version = new DwgVersionInfo { Magic = "AC1032", Release = "R2018", Year = 2018, Family = DwgContainerFamily.R2004Family },
+            MaintenanceVersion = 0,
+            PreviewOffset = 0,
+            Codepage = 30,
+        }, entities, headerVariables: header, layers: layers);
+
+    private static DwgEntity Entity(DwgEntityKind kind, double[] geometry, string? layer = null,
+        DwgPoint3D? normal = null, uint? rgb = null, bool modelSpace = true, bool invisible = false) =>
+        new()
+        {
+            Handle = 0x2A, TypeCode = 0, TypeName = kind.ToString().ToUpperInvariant(), Kind = kind,
+            Geometry = geometry, LayerName = layer, CircularExtrusion = normal,
+            IsModelSpace = modelSpace, IsInvisible = invisible, TrueColorRgb = rgb, ColorIndex = 256,
+        };
+}
