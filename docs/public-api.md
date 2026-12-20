@@ -120,7 +120,9 @@ or unrepresentable insertion units are marked unitless rather than assumed.
 LWPOLYLINE preserves its OCS vertices, elevation, closure, extrusion and bulges;
 widths, thickness, vertex IDs and linetype generation flags are not exported.
 ELLIPSE keeps the world-coordinate centre, major axis and plane, along with the axis ratio
-and the start/end parameters in radians. Full ellipses use the standard DXF parameter range.
+and the start/end parameters in radians. The extrusion is written as a unit direction. Full ellipses use the standard DXF parameter range.
+Near-full arcs with nearly coincident parameters are split into two elliptical arcs; a tiny
+positive sweep of at most 1e-8 radians is counted as invalid rather than silently discarded by readers.
 When the DWG header is available, the DXF keeps the POINT display mode and
 any finite point size. Explicit decoded layer lineweights are written in hundredths
 of a millimetre; default or inherited layer lineweights fall back to the DXF default,
