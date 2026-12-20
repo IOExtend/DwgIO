@@ -113,10 +113,12 @@ When history bytes are available, `appInfoHistory` reports `size`. It also repor
 ## Partial DXF export (`DwgIO.Dxf`)
 
 `DwgDxfExporter.Write(document, stream)` writes UTF-8 ASCII DXF (AC1021) for
-decoded model-space LINE, POINT, CIRCLE and ARC. It leaves the stream open.
+decoded model-space LINE, POINT, CIRCLE, ARC and LWPOLYLINE. It leaves the stream open.
 The result reports the written count and separate counts for non-model-space,
 invalid and unsupported entities. Coordinates stay in drawing units; absent
 or unrepresentable insertion units are marked unitless rather than assumed.
+LWPOLYLINE preserves its OCS vertices, elevation, closure, extrusion and bulges;
+widths, thickness, vertex IDs and linetype generation flags are not exported.
 When the DWG header is available, the DXF keeps the POINT display mode and
 any finite point size.
 
