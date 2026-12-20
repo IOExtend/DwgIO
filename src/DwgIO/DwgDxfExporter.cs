@@ -448,9 +448,7 @@ public static class DwgDxfExporter
         (double X, double Y, double Z)? solidNormal = null;
         if (kind == DwgEntityKind.Solid && entity.SolidExtrusion is { } solidExtrusion)
         {
-            var writtenNormal = UnitDirection(solidExtrusion.X, solidExtrusion.Y, solidExtrusion.Z);
-            solidNormal = writtenNormal;
-            corners = SolidCorners(geometry, solidExtrusion, writtenNormal);
+            (solidNormal, corners) = SolidNormalAndCorners(geometry, solidExtrusion);
         }
 
         dxf.Vector(10, corners[0], corners[1], corners[2]);
@@ -561,19 +559,23 @@ public static class DwgDxfExporter
         return (x / length, y / length, z / length);
     }
 
-    private static double[] SolidCorners(double[] geometry, DwgPoint3D storedNormal,
-        (double X, double Y, double Z) writtenNormal)
+    private static ((double X, double Y, double Z) Normal, double[] Corners) SolidNormalAndCorners(
+        double[] geometry, DwgPoint3D storedNormal)
     {
         var source = RenormalizeDirection(storedNormal.X, storedNormal.Y, storedNormal.Z);
-        var readback = RenormalizeDirection(writtenNormal.X, writtenNormal.Y, writtenNormal.Z);
-        if (UsesWorldYAxis(source.X, source.Y) == UsesWorldYAxis(readback.X, readback.Y))
+        bool worldY = UsesWorldYAxis(source.X, source.Y);
+        var written = StabilizeOcsDirection(
+            UnitDirection(storedNormal.X, storedNormal.Y, storedNormal.Z), worldY, out bool adjusted);
+        var readback = RenormalizeDirection(written.X, written.Y, written.Z);
+        if (!adjusted && worldY == UsesWorldYAxis(readback.X, readback.Y))
         {
-            return geometry;
+            return (written, geometry);
         }
 
-        // The stored normal and the written unit direction select different OCS arbitrary
-        // axes. Re-express the corners in the basis a reader derives from the written
-        // direction so their world-space positions stay unchanged.
+        // The written unit direction and the stored normal select different OCS arbitrary
+        // axes, or the direction had to move away from the axis cutoff. Re-express the
+        // corners in the basis a reader derives from the written direction so their
+        // world-space positions stay unchanged.
         var corners = (double[])geometry.Clone();
         var sourceX = OcsXAxis(source.X, source.Y, source.Z);
         var sourceY = OcsYAxis(source, sourceX);
@@ -590,7 +592,79 @@ public static class DwgDxfExporter
             corners[3 * i + 2] = wx * readback.X + wy * readback.Y + wz * readback.Z;
         }
 
-        return corners;
+        return (written, corners);
+    }
+
+    private static (double X, double Y, double Z) StabilizeOcsDirection(
+        (double X, double Y, double Z) direction, bool worldY, out bool adjusted)
+    {
+        if (HasStableOcsAxis(direction.X, direction.Y, direction.Z, worldY))
+        {
+            adjusted = false;
+            return direction;
+        }
+
+        const double cutoff = 1.0 / 64.0;
+        const double margin = 1e-14;
+        var candidate = direction;
+        for (int attempt = 0; attempt < 2; attempt++)
+        {
+            double x = candidate.X, y = candidate.Y, z = candidate.Z;
+            if (worldY)
+            {
+                if (Math.Abs(x) >= cutoff - margin)
+                {
+                    x = x < 0 ? -(cutoff - margin) : cutoff - margin;
+                }
+
+                if (Math.Abs(y) >= cutoff - margin)
+                {
+                    y = y < 0 ? -(cutoff - margin) : cutoff - margin;
+                }
+            }
+            else if (MaxComponent(x, y, 0) < cutoff + margin)
+            {
+                if (Math.Abs(x) >= Math.Abs(y))
+                {
+                    x = x < 0 ? -(cutoff + margin) : cutoff + margin;
+                }
+                else
+                {
+                    y = y < 0 ? -(cutoff + margin) : cutoff + margin;
+                }
+            }
+
+            candidate = RenormalizeDirection(x, y, z);
+            if (HasStableOcsAxis(candidate.X, candidate.Y, candidate.Z, worldY))
+            {
+                adjusted = true;
+                return candidate;
+            }
+        }
+
+        adjusted = true;
+        return candidate;
+    }
+
+    private static bool HasStableOcsAxis(double x, double y, double z, bool worldY)
+    {
+        var direct = RenormalizeDirection(x, y, z);
+        if (UsesWorldYAxis(direct.X, direct.Y) != worldY)
+        {
+            return false;
+        }
+
+        double squared = x * x + y * y + z * z;
+        if (double.IsNormal(squared))
+        {
+            double inverseLength = 1.0 / Math.Sqrt(squared);
+            if (UsesWorldYAxis(x * inverseLength, y * inverseLength) != worldY)
+            {
+                return false;
+            }
+        }
+
+        return true;
     }
 
     private static bool UsesWorldYAxis(double nx, double ny) =>

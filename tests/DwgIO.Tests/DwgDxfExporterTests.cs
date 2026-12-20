@@ -576,6 +576,55 @@ public class DwgDxfExporterTests
         }
     }
 
+    [Theory]
+    [InlineData(0x1F, "SOLID")]
+    [InlineData(0x20, "TRACE")]
+    public void Write_SolidAndTraceRoundTripScaledNormalWithIndependentReadback(ushort typeCode, string type)
+    {
+        var normal = new DwgPoint3D(0.0146484375, 0.014062499999999999, 0.9372800645338398);
+        double[] corners = [4, 0, 3, 1, 2, 3, -1, 4, 3, 2, -3, 3];
+        var doc = CreateDrawing([
+            new DwgEntity
+            {
+                Handle = 42, Kind = DwgEntityKind.Solid, TypeCode = typeCode, TypeName = type,
+                IsModelSpace = true, Geometry = corners, SolidExtrusion = normal, LayerName = "Fill",
+            },
+        ]);
+        using var stream = new MemoryStream();
+        var result = DwgDxfExporter.Write(doc, stream);
+        Assert.Equal(1, result.Written);
+        Assert.Equal(0, result.Invalid);
+        var entity = Assert.Single(Entities(Encoding.UTF8.GetString(stream.ToArray())));
+        Assert.Equal(type, entity[0].Single());
+        double Group(int code) => double.Parse(entity[code].Single(), CultureInfo.InvariantCulture);
+        double gx = Group(210), gy = Group(220), gz = Group(230);
+
+        // Readers that normalize the written extrusion by reciprocal multiplication or by
+        // scaling first must still select the same OCS arbitrary axis as the stored normal.
+        foreach (bool scaleFirst in new[] { false, true })
+        {
+            double lx = gx, ly = gy, lz = gz;
+            if (scaleFirst)
+            {
+                double scale = Math.Max(Math.Abs(lx), Math.Max(Math.Abs(ly), Math.Abs(lz)));
+                lx /= scale; ly /= scale; lz /= scale;
+            }
+
+            double inverse = 1.0 / Math.Sqrt(lx * lx + ly * ly + lz * lz);
+            lx *= inverse; ly *= inverse; lz *= inverse;
+            for (int i = 0; i < 4; i++)
+            {
+                var expected = OcsToWorld(normal.X, normal.Y, normal.Z,
+                    corners[3 * i], corners[3 * i + 1], corners[3 * i + 2]);
+                var actual = OcsToWorld(lx, ly, lz,
+                    Group(10 + i), Group(20 + i), Group(30 + i));
+                Assert.Equal(expected.X, actual.X, 12);
+                Assert.Equal(expected.Y, actual.Y, 12);
+                Assert.Equal(expected.Z, actual.Z, 12);
+            }
+        }
+    }
+
     private static (double X, double Y, double Z) OcsToWorld(
         double nx, double ny, double nz, double x, double y, double z)
     {
