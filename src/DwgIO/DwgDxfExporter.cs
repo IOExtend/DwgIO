@@ -15,7 +15,7 @@ public static class DwgDxfExporter
     private const ulong FirstLayerHandle = 0x100;
 
     /// <summary>
-    /// Writes LINE, POINT, CIRCLE and ARC in drawing units without reprojecting OCS geometry.
+    /// Writes LINE, POINT, CIRCLE, ARC and LWPOLYLINE in drawing units without reprojecting OCS geometry.
     /// Full-turn arcs are written as circles. Near-full arcs whose DXF angles round to the same
     /// value are written as two arcs; short arcs with coincident DXF angles are counted as invalid.
     /// The output stream remains open. DXF handles are newly assigned; blocks, sheets, custom
@@ -149,7 +149,8 @@ public static class DwgDxfExporter
     }
 
     private static bool IsSupported(DwgEntityKind kind) =>
-        kind is DwgEntityKind.Line or DwgEntityKind.Point or DwgEntityKind.Circle or DwgEntityKind.Arc;
+        kind is DwgEntityKind.Line or DwgEntityKind.Point or DwgEntityKind.Circle or DwgEntityKind.Arc
+            or DwgEntityKind.Polyline;
 
     private static bool IsValidGeometry(DwgEntity entity)
     {
@@ -157,11 +158,23 @@ public static class DwgDxfExporter
         {
             DwgEntityKind.Line or DwgEntityKind.Arc => 6,
             DwgEntityKind.Circle => 4,
+            DwgEntityKind.Polyline => 8, // Closed flag, elevation and at least two vertex triples.
             _ => 3,
         };
         if (entity.Geometry is not { } geometry || geometry.Length < required)
         {
             return false;
+        }
+
+        if (entity.Kind == DwgEntityKind.Polyline)
+        {
+            if ((geometry.Length - 2) % 3 != 0 || geometry[0] is not (0 or 1)
+                || !IsUsableNormal(entity.PolylineExtrusion))
+            {
+                return false;
+            }
+
+            required = geometry.Length;
         }
 
         for (int i = 0; i < required; i++)
@@ -172,15 +185,14 @@ public static class DwgDxfExporter
             }
         }
 
-        if (entity.Kind is DwgEntityKind.Line or DwgEntityKind.Point)
-        {
-            return true;
-        }
-
-        return geometry[3] > 0 && (entity.CircularExtrusion is not { } normal
-            || (double.IsFinite(normal.X) && double.IsFinite(normal.Y) && double.IsFinite(normal.Z)
-                && (normal.X != 0 || normal.Y != 0 || normal.Z != 0)));
+        return entity.Kind is not (DwgEntityKind.Circle or DwgEntityKind.Arc)
+            || (geometry[3] > 0 && IsUsableNormal(entity.CircularExtrusion));
     }
+
+    private static bool IsUsableNormal(DwgPoint3D? value) =>
+        value is not { } normal
+        || (double.IsFinite(normal.X) && double.IsFinite(normal.Y) && double.IsFinite(normal.Z)
+            && (normal.X != 0 || normal.Y != 0 || normal.Z != 0));
 
     private static void WriteTables(Groups dxf, Dictionary<string, DwgLayerInfo>.ValueCollection layers)
     {
@@ -301,6 +313,7 @@ public static class DwgDxfExporter
             DwgEntityKind.Line => ("LINE", "AcDbLine"),
             DwgEntityKind.Point => ("POINT", "AcDbPoint"),
             DwgEntityKind.Circle => ("CIRCLE", "AcDbCircle"),
+            DwgEntityKind.Polyline => ("LWPOLYLINE", "AcDbPolyline"),
             _ => ("ARC", "AcDbCircle"),
         };
         dxf.Pair(0, type); dxf.Handle(5, handle); dxf.Pair(330, ModelRecord);
@@ -321,6 +334,29 @@ public static class DwgDxfExporter
         }
 
         dxf.Pair(100, subclass);
+        if (kind == DwgEntityKind.Polyline)
+        {
+            dxf.Pair(90, (geometry.Length - 2) / 3);
+            dxf.Pair(70, (int)geometry[0]);
+            dxf.Pair(38, geometry[1]);
+            for (int i = 2; i < geometry.Length; i += 3)
+            {
+                dxf.Pair(10, geometry[i]);
+                dxf.Pair(20, geometry[i + 1]);
+                if (geometry[i + 2] != 0)
+                {
+                    dxf.Pair(42, geometry[i + 2]);
+                }
+            }
+
+            if (entity.PolylineExtrusion is { } extrusion)
+            {
+                dxf.Vector(210, extrusion.X, extrusion.Y, extrusion.Z);
+            }
+
+            return;
+        }
+
         dxf.Vector(10, geometry[0], geometry[1], geometry[2]);
         if (kind == DwgEntityKind.Line)
         {
