@@ -1,4 +1,6 @@
+using System.ComponentModel;
 using System.Globalization;
+using System.Runtime.InteropServices;
 using System.Text.Json;
 using DwgIO.Cli;
 using IOScene;
@@ -245,6 +247,38 @@ public class CoreStandardTests : IDisposable
         Assert.Equal(DwgExitCodes.Usage, exitSvg);
         Assert.Equal(original, File.ReadAllBytes(copy));
     }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void Cli_ReplacesSeparateWindowsHardLinkWithoutChangingInput(bool sameName)
+    {
+        if (!OperatingSystem.IsWindows()) return;
+
+        string source = Path.Combine(_directory, "source.json");
+        string destination = sameName
+            ? Path.Combine(Directory.CreateDirectory(Path.Combine(_directory, "exports")).FullName, "source.json")
+            : Path.Combine(_directory, "export.json");
+        byte[] original = File.ReadAllBytes(TestFiles.PublicDrawing("primitives-ac1032.dwg"));
+        File.WriteAllBytes(source, original);
+        if (!CreateHardLink(destination, source, IntPtr.Zero))
+        {
+            throw new Win32Exception(Marshal.GetLastWin32Error());
+        }
+
+        using var output = new StringWriter();
+        using var error = new StringWriter();
+        int exitCode = Program.Run([source, destination], output, error);
+        Assert.Equal(original, File.ReadAllBytes(source));
+        Assert.True(exitCode == DwgExitCodes.Ok, error.ToString());
+        using var json = JsonDocument.Parse(File.ReadAllText(destination));
+        Assert.True(json.RootElement.GetProperty("entityCount").GetInt32() > 0);
+    }
+
+    [DllImport("kernel32.dll", EntryPoint = "CreateHardLinkW", ExactSpelling = true, CharSet = CharSet.Unicode, SetLastError = true)]
+    [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool CreateHardLink(string newFileName, string existingFileName, IntPtr securityAttributes);
 
     [Theory]
     [InlineData(false)]

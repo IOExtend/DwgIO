@@ -1,0 +1,386 @@
+using System.Collections.ObjectModel;
+using System.Globalization;
+using System.Text;
+using DwgIO.Model;
+
+namespace DwgIO.Dxf;
+
+/// <summary>Writes supported decoded model-space geometry to an ASCII DXF (UTF-8, AC1021).</summary>
+public static class DwgDxfExporter
+{
+    private static readonly Encoding Utf8 = new UTF8Encoding(encoderShouldEmitUTF8Identifier: false, throwOnInvalidBytes: true);
+    private const string ModelRecord = "1B";
+    private const string PaperRecord = "1C";
+    private const string LayerTable = "10";
+    private const ulong FirstLayerHandle = 0x100;
+
+    /// <summary>
+    /// Writes LINE, POINT, CIRCLE and ARC in drawing units without reprojecting OCS geometry.
+    /// Full-turn arcs are written as circles. Near-full arcs whose DXF angles round to the same
+    /// value are written as two arcs; short arcs with coincident DXF angles are counted as invalid.
+    /// The output stream remains open. DXF handles are newly assigned; blocks, sheets, custom
+    /// linetypes, colour-book references and unsupported entities are not reconstructed.
+    /// </summary>
+    public static DwgDxfExportResult Write(DwgDocument document, Stream output)
+    {
+        ArgumentNullException.ThrowIfNull(document);
+        ArgumentNullException.ThrowIfNull(output);
+
+        var layers = new Dictionary<string, DwgLayerInfo>(StringComparer.OrdinalIgnoreCase);
+        var layersByHandle = new Dictionary<ulong, string>();
+        foreach (var layer in document.Layers)
+        {
+            if (IsLayerName(layer.Name))
+            {
+                layers.TryAdd(layer.Name, layer);
+                layersByHandle.TryAdd(layer.Handle, layer.Name);
+            }
+        }
+
+        layers.TryAdd("0", new DwgLayerInfo { Handle = 0, Name = "0" });
+        foreach (var entity in document.Entities)
+        {
+            if (entity.IsModelSpace && IsSupported(entity.Kind) && LayerName(entity, layersByHandle) is { } name)
+            {
+                layers.TryAdd(name, new DwgLayerInfo { Handle = 0, Name = name });
+            }
+        }
+
+        using var writer = new StreamWriter(output, Utf8, bufferSize: 8192, leaveOpen: true) { NewLine = "\r\n" };
+        var dxf = new Groups(writer);
+
+        dxf.Section("HEADER");
+        dxf.Pair(9, "$ACADVER"); dxf.Pair(1, "AC1021");
+        dxf.Pair(9, "$HANDSEED");
+        // A source entity can use two handles if its arc must be split.
+        dxf.Handle(5, FirstLayerHandle + (ulong)layers.Count + 2UL * (ulong)document.Entities.Count);
+        dxf.Pair(9, "$INSUNITS");
+        var units = document.HeaderVariables?.InsUnits ?? DwgInsUnits.Unitless;
+        // AC1021 predates the four US survey units.
+        dxf.Pair(70, units <= DwgInsUnits.Parsecs ? (int)units : 0);
+        if (document.HeaderVariables is { } header)
+        {
+            if (header.Measurement is 0 or 1)
+            {
+                dxf.Pair(9, "$MEASUREMENT"); dxf.Pair(70, header.Measurement.Value);
+            }
+
+            dxf.Pair(9, "$PDMODE"); dxf.Pair(70, header.PdMode);
+            if (double.IsFinite(header.PdSize))
+            {
+                dxf.Pair(9, "$PDSIZE"); dxf.Pair(40, header.PdSize);
+            }
+        }
+
+        dxf.EndSection();
+        dxf.Section("TABLES");
+        WriteTables(dxf, layers.Values);
+        dxf.EndSection();
+
+        dxf.Section("BLOCKS");
+        WriteSpaceBlock(dxf, ModelRecord, "*Model_Space", "1D", "1E");
+        WriteSpaceBlock(dxf, PaperRecord, "*Paper_Space", "1F", "20");
+        dxf.EndSection();
+
+        int written = 0;
+        int outsideModelSpace = 0;
+        int invalid = 0;
+        var skipped = new SortedDictionary<DwgEntityKind, int>();
+        ulong handle = FirstLayerHandle + (ulong)layers.Count;
+        dxf.Section("ENTITIES");
+        foreach (var entity in document.Entities)
+        {
+            if (!entity.IsModelSpace)
+            {
+                outsideModelSpace++;
+            }
+            else if (!IsSupported(entity.Kind))
+            {
+                skipped[entity.Kind] = skipped.GetValueOrDefault(entity.Kind) + 1;
+            }
+            else if (LayerName(entity, layersByHandle) is not { } layer || !IsValidGeometry(entity))
+            {
+                invalid++;
+            }
+            else
+            {
+                int count = WriteEntity(dxf, entity, layers[layer].Name, ref handle);
+                written += count;
+                if (count == 0)
+                {
+                    invalid++;
+                }
+            }
+        }
+
+        dxf.EndSection();
+        dxf.Pair(0, "EOF");
+        return new DwgDxfExportResult(written, outsideModelSpace, invalid,
+            new ReadOnlyDictionary<DwgEntityKind, int>(skipped));
+    }
+
+    private static bool IsLayerName(string name)
+    {
+        if (name.Length is 0 or > 255 || string.IsNullOrWhiteSpace(name) || !name.AsSpan().Trim().SequenceEqual(name))
+        {
+            return false;
+        }
+
+        foreach (var rune in name.EnumerateRunes())
+        {
+            if (Rune.IsControl(rune) || rune.Value == Rune.ReplacementChar.Value
+                || (rune.IsAscii && "<>/\\\":;?*|=`".Contains((char)rune.Value, StringComparison.Ordinal)))
+            {
+                return false;
+            }
+        }
+
+        return true;
+    }
+
+    private static string? LayerName(DwgEntity entity, Dictionary<ulong, string> layersByHandle)
+    {
+        if (entity.LayerName is { } explicitName)
+        {
+            return IsLayerName(explicitName) ? explicitName : null;
+        }
+
+        return entity.LayerHandle is ulong handle && handle != 0 ? layersByHandle.GetValueOrDefault(handle) : "0";
+    }
+
+    private static bool IsSupported(DwgEntityKind kind) =>
+        kind is DwgEntityKind.Line or DwgEntityKind.Point or DwgEntityKind.Circle or DwgEntityKind.Arc;
+
+    private static bool IsValidGeometry(DwgEntity entity)
+    {
+        int required = entity.Kind switch
+        {
+            DwgEntityKind.Line or DwgEntityKind.Arc => 6,
+            DwgEntityKind.Circle => 4,
+            _ => 3,
+        };
+        if (entity.Geometry is not { } geometry || geometry.Length < required)
+        {
+            return false;
+        }
+
+        for (int i = 0; i < required; i++)
+        {
+            if (!double.IsFinite(geometry[i]))
+            {
+                return false;
+            }
+        }
+
+        if (entity.Kind is DwgEntityKind.Line or DwgEntityKind.Point)
+        {
+            return true;
+        }
+
+        return geometry[3] > 0 && (entity.CircularExtrusion is not { } normal
+            || (double.IsFinite(normal.X) && double.IsFinite(normal.Y) && double.IsFinite(normal.Z)
+                && (normal.X != 0 || normal.Y != 0 || normal.Z != 0)));
+    }
+
+    private static void WriteTables(Groups dxf, Dictionary<string, DwgLayerInfo>.ValueCollection layers)
+    {
+        dxf.Table("LTYPE", "11", 3);
+        WriteLinetype(dxf, "12", "BYBLOCK");
+        WriteLinetype(dxf, "13", "BYLAYER");
+        WriteLinetype(dxf, "14", "CONTINUOUS");
+        dxf.Pair(0, "ENDTAB");
+
+        dxf.Table("LAYER", LayerTable, layers.Count);
+        ulong layerHandle = FirstLayerHandle;
+        foreach (var layer in layers)
+        {
+            dxf.Pair(0, "LAYER"); dxf.Handle(5, layerHandle++); dxf.Pair(330, LayerTable);
+            dxf.Pair(100, "AcDbSymbolTableRecord"); dxf.Pair(100, "AcDbLayerTableRecord");
+            dxf.Pair(2, layer.Name);
+            dxf.Pair(70, (layer.IsFrozen ? 1 : 0) | (layer.IsFrozenInNewViewports ? 2 : 0) | (layer.IsLocked ? 4 : 0));
+            dxf.Pair(62, (layer.IsOff ? -1 : 1) * (layer.ColorIndex is >= 1 and <= 255 ? layer.ColorIndex : 7));
+            dxf.Pair(6, "CONTINUOUS");
+            if (layer.TrueColorRgb is <= 0xFFFFFF and uint rgb)
+            {
+                dxf.Pair(420, (int)rgb);
+            }
+
+            if (!layer.IsPlottable)
+            {
+                dxf.Pair(290, 0);
+            }
+        }
+
+        dxf.Pair(0, "ENDTAB");
+        dxf.Table("BLOCK_RECORD", "1A", 2);
+        WriteSpaceRecord(dxf, ModelRecord, "*Model_Space");
+        WriteSpaceRecord(dxf, PaperRecord, "*Paper_Space");
+        dxf.Pair(0, "ENDTAB");
+    }
+
+    private static void WriteLinetype(Groups dxf, string handle, string name)
+    {
+        dxf.Pair(0, "LTYPE"); dxf.Pair(5, handle); dxf.Pair(330, "11");
+        dxf.Pair(100, "AcDbSymbolTableRecord"); dxf.Pair(100, "AcDbLinetypeTableRecord");
+        dxf.Pair(2, name); dxf.Pair(70, 0); dxf.Pair(3, string.Empty); dxf.Pair(72, 65);
+        dxf.Pair(73, 0); dxf.Pair(40, 0);
+    }
+
+    private static void WriteSpaceRecord(Groups dxf, string handle, string name)
+    {
+        dxf.Pair(0, "BLOCK_RECORD"); dxf.Pair(5, handle); dxf.Pair(330, "1A");
+        dxf.Pair(100, "AcDbSymbolTableRecord"); dxf.Pair(100, "AcDbBlockTableRecord");
+        dxf.Pair(2, name);
+    }
+
+    private static void WriteSpaceBlock(Groups dxf, string owner, string name, string begin, string end)
+    {
+        dxf.Pair(0, "BLOCK"); dxf.Pair(5, begin); dxf.Pair(330, owner);
+        dxf.Pair(100, "AcDbEntity"); dxf.Pair(8, "0"); dxf.Pair(100, "AcDbBlockBegin");
+        dxf.Pair(2, name); dxf.Pair(70, 0); dxf.Vector(10, 0, 0, 0);
+        dxf.Pair(3, name); dxf.Pair(1, string.Empty);
+        dxf.Pair(0, "ENDBLK"); dxf.Pair(5, end); dxf.Pair(330, owner);
+        dxf.Pair(100, "AcDbEntity"); dxf.Pair(8, "0"); dxf.Pair(100, "AcDbBlockEnd");
+    }
+
+    private static int WriteEntity(Groups dxf, DwgEntity entity, string layer, ref ulong handle)
+    {
+        var kind = entity.Kind;
+        double start = 0, end = 0;
+        if (kind == DwgEntityKind.Arc)
+        {
+            var geometry = entity.Geometry!;
+            double from = geometry[4], to = geometry[5];
+            double delta = to - from;
+            double remainder = (double.IsFinite(delta) ? delta : to % Math.Tau - from % Math.Tau) % Math.Tau;
+            if (remainder == 0 && delta != 0 && double.IsFinite(delta))
+            {
+                // The rounded difference is a whole turn. Recover the subtraction's
+                // low part using the larger-magnitude operand first (FastTwoSum).
+                remainder = (Math.Abs(to) >= Math.Abs(from) ? (to - delta) - from : (-from - delta) + to) % Math.Tau;
+            }
+
+            if (remainder == 0)
+            {
+                // A zero sweep modulo a turn represents a full circle in the DWG model.
+                kind = DwgEntityKind.Circle;
+            }
+            else
+            {
+                double sweep = remainder < 0 ? remainder + Math.Tau : remainder;
+                start = ToDegrees(geometry[4]);
+                end = ToDegrees(geometry[5]);
+                if (sweep <= Math.PI && start == end)
+                {
+                    return 0; // A short arc cannot be represented by these DXF angles.
+                }
+
+                // Some readers collapse nearly coincident angles to zero sweep, using
+                // relative comparisons. Allow for that across the full 0–360° range.
+                const double angleTolerance = 1e-6;
+                if (sweep > Math.PI && Math.Abs(Math.IEEERemainder(end - start, 360)) <= angleTolerance)
+                {
+                    double middle = (start + sweep * (90 / Math.PI)) % 360;
+                    WritePrimitive(dxf, entity, layer, handle++, kind, start, middle);
+                    WritePrimitive(dxf, entity, layer, handle++, kind, middle, end);
+                    return 2;
+                }
+            }
+        }
+
+        WritePrimitive(dxf, entity, layer, handle++, kind, start, end);
+        return 1;
+    }
+
+    private static void WritePrimitive(Groups dxf, DwgEntity entity, string layer, ulong handle,
+        DwgEntityKind kind, double start, double end)
+    {
+        var geometry = entity.Geometry!;
+        var (type, subclass) = kind switch
+        {
+            DwgEntityKind.Line => ("LINE", "AcDbLine"),
+            DwgEntityKind.Point => ("POINT", "AcDbPoint"),
+            DwgEntityKind.Circle => ("CIRCLE", "AcDbCircle"),
+            _ => ("ARC", "AcDbCircle"),
+        };
+        dxf.Pair(0, type); dxf.Handle(5, handle); dxf.Pair(330, ModelRecord);
+        dxf.Pair(100, "AcDbEntity"); dxf.Pair(8, layer);
+        if (entity.IsInvisible)
+        {
+            dxf.Pair(60, 1);
+        }
+
+        if (entity.ColorIndex is >= 0 and <= 255)
+        {
+            dxf.Pair(62, entity.ColorIndex);
+        }
+
+        if (entity.TrueColorRgb is <= 0xFFFFFF and uint rgb)
+        {
+            dxf.Pair(420, (int)rgb);
+        }
+
+        dxf.Pair(100, subclass);
+        dxf.Vector(10, geometry[0], geometry[1], geometry[2]);
+        if (kind == DwgEntityKind.Line)
+        {
+            dxf.Vector(11, geometry[3], geometry[4], geometry[5]);
+        }
+        else if (kind is DwgEntityKind.Circle or DwgEntityKind.Arc)
+        {
+            dxf.Pair(40, geometry[3]);
+            if (entity.CircularExtrusion is { } normal)
+            {
+                dxf.Vector(210, normal.X, normal.Y, normal.Z);
+            }
+
+            if (kind == DwgEntityKind.Arc)
+            {
+                dxf.Pair(100, "AcDbArc");
+                dxf.Pair(50, start);
+                dxf.Pair(51, end);
+            }
+        }
+    }
+
+    private static double ToDegrees(double radians)
+    {
+        double degrees = (radians % Math.Tau) * (180 / Math.PI);
+        if (degrees < 0) degrees += 360;
+        return degrees == 360 ? 0 : degrees;
+    }
+
+    private sealed class Groups(TextWriter writer)
+    {
+        public void Pair(int code, string value)
+        {
+            writer.WriteLine(code.ToString(CultureInfo.InvariantCulture));
+            writer.WriteLine(value);
+        }
+
+        public void Pair(int code, int value) => Pair(code, value.ToString(CultureInfo.InvariantCulture));
+        public void Pair(int code, double value) => Pair(code, value.ToString("R", CultureInfo.InvariantCulture));
+        public void Handle(int code, ulong value) => Pair(code, value.ToString("X", CultureInfo.InvariantCulture));
+        public void Section(string name) { Pair(0, "SECTION"); Pair(2, name); }
+        public void EndSection() => Pair(0, "ENDSEC");
+
+        public void Table(string name, string handle, int count)
+        {
+            Pair(0, "TABLE"); Pair(2, name); Pair(5, handle); Pair(330, "0");
+            Pair(100, "AcDbSymbolTable"); Pair(70, count <= short.MaxValue ? count : 0);
+        }
+
+        public void Vector(int code, double x, double y, double z)
+        {
+            Pair(code, x); Pair(code + 10, y); Pair(code + 20, z);
+        }
+    }
+}
+
+/// <summary>Counts for a partial decoded-geometry DXF export.</summary>
+/// <param name="Written">Number of entities written.</param>
+/// <param name="OutsideModelSpace">Number of entities omitted because they do not belong directly to model space.</param>
+/// <param name="Invalid">Number of supported model-space entities omitted for invalid geometry or unresolved/invalid layers.</param>
+/// <param name="UnsupportedByKind">Counts of other model-space entities omitted, by decoded kind.</param>
+public sealed record DwgDxfExportResult(int Written, int OutsideModelSpace, int Invalid,
+    IReadOnlyDictionary<DwgEntityKind, int> UnsupportedByKind);

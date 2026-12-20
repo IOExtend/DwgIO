@@ -54,6 +54,21 @@ Export metadata, the section catalog and the decoded entities to JSON:
 dwgio drawing.dwg drawing.json
 ```
 
+Export decoded model-space LINE, POINT, CIRCLE and ARC entities to ASCII DXF
+(AutoCAD 2007 format, UTF-8):
+
+```sh
+dwgio dxf drawing.dwg drawing.dxf
+```
+
+This is a partial export, not a full DWG-to-DXF conversion. Source coordinates and circular
+entity planes are kept, along with supported insertion units, layer names, colours and visibility.
+Exact full-turn arcs are written as circles. Near-full arcs with DXF end angles close enough
+for readers to treat as coincident are written as two arcs. Short arcs whose DXF angles round
+to the same value are skipped and counted as invalid.
+Handles are generated for the new file. Blocks, paper space, custom linetypes, colour-book
+references and other geometry are not reconstructed. The CLI reports how many entities it skipped.
+
 Write the decompressed bytes of one named section:
 
 ```sh

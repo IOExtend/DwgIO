@@ -110,6 +110,16 @@ and `objects`, the numbers `pageCount` and `entityCount`, the `entities` array a
 out. In `objects`, `byType` keeps hexadecimal keys and `byTypeName` gives the same counts by readable name.
 When history bytes are available, `appInfoHistory` reports `size`. It also reports `entryCount` for a recognized list and `recordedVersion` if that list contains a version entry. The summary omits embedded property data; `IncludeSectionContents` is a separate, explicit option that can include the raw section bytes.
 
+## Partial DXF export (`DwgIO.Dxf`)
+
+`DwgDxfExporter.Write(document, stream)` writes UTF-8 ASCII DXF (AC1021) for
+decoded model-space LINE, POINT, CIRCLE and ARC. It leaves the stream open.
+The result reports the written count and separate counts for non-model-space,
+invalid and unsupported entities. Coordinates stay in drawing units; absent
+or unrepresentable insertion units are marked unitless rather than assumed.
+When the DWG header is available, the DXF keeps the POINT display mode and
+any finite point size.
+
 ## Scene conversion (`DwgIO.Scene`)
 
 Install `DwgIO.Scene.Adapter` to turn a drawing into a neutral [IOScene](https://www.nuget.org/packages/IOScene)
