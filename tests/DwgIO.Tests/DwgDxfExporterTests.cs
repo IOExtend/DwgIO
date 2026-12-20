@@ -457,6 +457,45 @@ public class DwgDxfExporterTests
         }
     }
 
+    [Theory]
+    [InlineData(false, 0)]
+    [InlineData(false, 5)]
+    [InlineData(true, 10)]
+    [InlineData(true, 15)]
+    public void Write_3dFacePreservesCornersAndInvisibleEdges(bool triangle, byte flags)
+    {
+        double[] corners = [1, 2, 0, 5, -7, 3, 11, 13, -17, 19, -23, 29];
+        if (triangle)
+        {
+            Array.Copy(corners, 6, corners, 9, 3);
+        }
+
+        var doc = CreateDrawing([
+            Entity(DwgEntityKind.Face3d, corners, "Faces", rgb: 0x123456, faceInvisibleEdges: flags),
+            Entity(DwgEntityKind.Face3d, [1, 2, 0]),
+            Entity(DwgEntityKind.Face3d, [1, 2, 0, 5, -7, 3, 11, 13, -17, 19, -23, double.NaN]),
+            Entity(DwgEntityKind.Face3d, corners, modelSpace: false),
+        ]);
+        using var stream = new MemoryStream();
+        var result = DwgDxfExporter.Write(doc, stream);
+        Assert.Equal(1, result.Written);
+        Assert.Equal(2, result.Invalid);
+        Assert.Equal(1, result.OutsideModelSpace);
+        Assert.Empty(result.UnsupportedByKind);
+        var face = Assert.Single(Entities(Encoding.UTF8.GetString(stream.ToArray())));
+        Assert.Equal("3DFACE", face[0].Single());
+        Assert.Equal("AcDbFace", face[100].Last());
+        Assert.Equal("Faces", face[8].Single());
+        Assert.Equal("1193046", face[420].Single());
+        if (flags == 0)
+            Assert.False(face.ContainsKey(70));
+        else
+            Assert.Equal(flags.ToString(CultureInfo.InvariantCulture), face[70].Single());
+        for (int i = 0; i < 4; i++)
+            for (int axis = 0; axis < 3; axis++)
+                Assert.Equal(corners[3 * i + axis], double.Parse(face[10 + i + 10 * axis].Single(), CultureInfo.InvariantCulture));
+    }
+
     [Fact]
     public void Write_CountsUnsupportedOutsideAndInvalidEntitiesWithoutReplacingTheirGeometry()
     {
@@ -645,12 +684,12 @@ public class DwgDxfExporterTests
         }, entities, headerVariables: header, layers: layers);
 
     private static DwgEntity Entity(DwgEntityKind kind, double[] geometry, string? layer = null,
-        DwgPoint3D? normal = null, uint? rgb = null, bool modelSpace = true, bool invisible = false) =>
+        DwgPoint3D? normal = null, uint? rgb = null, bool modelSpace = true, bool invisible = false, byte faceInvisibleEdges = 0) =>
         new()
         {
             Handle = 0x2A, TypeCode = kind == DwgEntityKind.Polyline ? (ushort)0x4D : (ushort)0,
             TypeName = kind == DwgEntityKind.Polyline ? "LWPOLYLINE" : kind.ToString().ToUpperInvariant(), Kind = kind,
             Geometry = geometry, LayerName = layer, CircularExtrusion = normal, PolylineExtrusion = normal,
-            IsModelSpace = modelSpace, IsInvisible = invisible, TrueColorRgb = rgb, ColorIndex = 256,
+            FaceInvisibleEdges = faceInvisibleEdges, IsModelSpace = modelSpace, IsInvisible = invisible, TrueColorRgb = rgb, ColorIndex = 256,
         };
 }
