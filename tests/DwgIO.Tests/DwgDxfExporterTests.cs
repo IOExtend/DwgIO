@@ -414,6 +414,49 @@ public class DwgDxfExporterTests
         Assert.Equal("LINE", Assert.Single(Entities(Encoding.UTF8.GetString(stream.ToArray())))[0].Single());
     }
 
+    [Theory]
+    [InlineData(1e-200)]
+    [InlineData(1e200)]
+    public void Write_ConstructionLinesPreserveAnchorsAndSignedDirections(double scale)
+    {
+        var document = CreateDrawing([
+            Entity(DwgEntityKind.Ray, [11, -13, 17, -2 * scale, 3 * scale, -6 * scale], "Rays", rgb: 0x123456),
+            Entity(DwgEntityKind.XLine, [-19, 23, -29, 2 * scale, -3 * scale, 6 * scale], "Axes", invisible: true),
+            Entity(DwgEntityKind.Ray, [0, 0, 0, 0, -0.0, 0]),
+            Entity(DwgEntityKind.XLine, [0, 0, 0, 1, double.PositiveInfinity, 0]),
+            Entity(DwgEntityKind.Ray, [0, 0, 0, 1, 2]),
+            Entity(DwgEntityKind.XLine, [0, 0, 0, 1, 0, 0], modelSpace: false),
+        ]);
+        using var stream = new MemoryStream();
+        var result = DwgDxfExporter.Write(document, stream);
+        Assert.Equal(2, result.Written);
+        Assert.Equal(3, result.Invalid);
+        Assert.Equal(1, result.OutsideModelSpace);
+        Assert.Empty(result.UnsupportedByKind);
+
+        var entities = Entities(Encoding.UTF8.GetString(stream.ToArray())).ToArray();
+        Assert.Equal(2, entities.Length);
+        var ray = entities[0];
+        var xline = entities[1];
+        Assert.Equal("RAY", ray[0].Single());
+        Assert.Equal("XLINE", xline[0].Single());
+        Assert.Equal("AcDbRay", ray[100].Last());
+        Assert.Equal("AcDbXline", xline[100].Last());
+        Assert.Equal("Rays", ray[8].Single());
+        Assert.Equal("Axes", xline[8].Single());
+        Assert.Equal("1193046", ray[420].Single());
+        Assert.Equal("1", xline[60].Single());
+        foreach (var (code, expectedRay, expectedXline) in new (int, double, double)[]
+        {
+            (10, 11, -19), (20, -13, 23), (30, 17, -29),
+            (11, -2.0 / 7, 2.0 / 7), (21, 3.0 / 7, -3.0 / 7), (31, -6.0 / 7, 6.0 / 7),
+        })
+        {
+            Assert.Equal(expectedRay, double.Parse(ray[code].Single(), CultureInfo.InvariantCulture), 14);
+            Assert.Equal(expectedXline, double.Parse(xline[code].Single(), CultureInfo.InvariantCulture), 14);
+        }
+    }
+
     [Fact]
     public void Write_CountsUnsupportedOutsideAndInvalidEntitiesWithoutReplacingTheirGeometry()
     {
