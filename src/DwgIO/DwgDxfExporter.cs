@@ -17,7 +17,7 @@ public static class DwgDxfExporter
     /// <summary>
     /// Writes LINE, POINT, CIRCLE and ARC in drawing units without reprojecting OCS geometry.
     /// Full-turn arcs are written as circles. Near-full arcs whose DXF angles round to the same
-    /// value are written as two arcs.
+    /// value are written as two arcs; short arcs with coincident DXF angles are counted as invalid.
     /// The output stream remains open. DXF handles are newly assigned; blocks, sheets, custom
     /// linetypes, colour-book references and unsupported entities are not reconstructed.
     /// </summary>
@@ -104,7 +104,12 @@ public static class DwgDxfExporter
             }
             else
             {
-                written += WriteEntity(dxf, entity, layers[layer].Name, ref handle);
+                int count = WriteEntity(dxf, entity, layers[layer].Name, ref handle);
+                written += count;
+                if (count == 0)
+                {
+                    invalid++;
+                }
             }
         }
 
@@ -271,8 +276,13 @@ public static class DwgDxfExporter
                 double sweep = remainder < 0 ? remainder + Math.Tau : remainder;
                 start = ToDegrees(geometry[4]);
                 end = ToDegrees(geometry[5]);
-                if (sweep > Math.PI && start == end)
+                if (start == end)
                 {
+                    if (sweep <= Math.PI)
+                    {
+                        return 0; // A short arc cannot be represented by these DXF angles.
+                    }
+
                     // Equal DXF angles would read as zero sweep. Split in the original OCS.
                     double middle = (start + sweep * (90 / Math.PI)) % 360;
                     WritePrimitive(dxf, entity, layer, handle++, kind, start, middle);

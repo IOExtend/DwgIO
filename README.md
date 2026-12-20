@@ -64,7 +64,7 @@ dwgio dxf drawing.dwg drawing.dxf
 This is a partial export, not a full DWG-to-DXF conversion. Source coordinates and circular
 entity planes are kept, along with supported insertion units, layer names, colours and visibility.
 Full-turn arcs are written as circles. Near-full arcs that would round to coincident DXF angles
-are written as two arcs.
+are written as two arcs. Short arcs with coincident DXF angles are skipped and counted as invalid.
 Handles are generated for the new file. Blocks, paper space, custom linetypes, colour-book
 references and other geometry are not reconstructed. The CLI reports how many entities it skipped.
 

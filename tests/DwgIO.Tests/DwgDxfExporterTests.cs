@@ -151,6 +151,20 @@ public class DwgDxfExporterTests
     }
 
     [Fact]
+    public void Write_ReportsShortArcWithCoincidentDxfAnglesAsInvalid()
+    {
+        double start = 27.0 / 17;
+        double end = Math.BitIncrement(start);
+        var document = CreateDrawing([Entity(DwgEntityKind.Arc, [0, 0, 0, 1e17, start, end])]);
+        using var stream = new MemoryStream();
+        var result = DwgDxfExporter.Write(document, stream);
+
+        Assert.Equal(1, result.Invalid);
+        Assert.Equal(0, result.Written);
+        Assert.Empty(Entities(Encoding.UTF8.GetString(stream.ToArray())));
+    }
+
+    [Fact]
     public void Write_CountsUnsupportedOutsideAndInvalidEntitiesWithoutReplacingTheirGeometry()
     {
         var document = CreateDrawing(
