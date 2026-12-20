@@ -12,6 +12,58 @@ public class DwgDxfExporterTests
     private static readonly string[] PrimitiveKinds = ["LINE", "POINT", "ARC", "CIRCLE"];
 
     [Fact]
+    public void Write_PreservesNativeTextPlacementAndRejectsUnrepresentableLabels()
+    {
+        static DwgEntity Label(string text, DwgPoint3D? align) => new()
+        {
+            Handle = 1, TypeCode = 1, TypeName = "TEXT", Kind = DwgEntityKind.Text, IsModelSpace = true,
+            Text = text, Geometry = [3, 5, 7, 2, Math.PI / 4, 1.25, -Math.PI / 12, 5, 0],
+            TextExtrusion = new(0, 1, 0),
+            TextPlacement = new DwgTextPlacement(new(3, 5, 7), align, -0.5, 6),
+        };
+        using var stream = new MemoryStream();
+        var result = DwgDxfExporter.Write(CreateDrawing([
+            Label("Ось %%c", new(13, 15, 7)),
+            Label("Missing alignment", null),
+            Label("broken\r\nlabel", new(13, 15, 7)),
+        ]), stream);
+
+        Assert.Equal(1, result.Written);
+        Assert.Equal(2, result.Invalid);
+        string output = Encoding.UTF8.GetString(stream.ToArray());
+        var groups = Assert.Single(Entities(output));
+        Assert.Equal("TEXT", groups[0].Single());
+        Assert.Equal("Ось %%c", groups[1].Single());
+        Assert.Equal("Standard", groups[7].Single());
+        Assert.Equal("3", groups[10].Single());
+        Assert.Equal("13", groups[11].Single());
+        Assert.Equal("7", groups[31].Single());
+        Assert.Equal("-0.5", groups[39].Single());
+        Assert.Equal("45", groups[50].Single());
+        Assert.Equal(-15, double.Parse(groups[51].Single(), CultureInfo.InvariantCulture), 12);
+        Assert.Equal("1.25", groups[41].Single());
+        Assert.Equal("6", groups[71].Single());
+        Assert.Equal("5", groups[72].Single());
+        Assert.Equal("0", groups[73].Single());
+        Assert.Equal("1", groups[220].Single());
+        Assert.Contains("0\r\nSTYLE\r\n", output, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void Write_UsesTheStoredAlignmentPointOfPublicRightAlignedText()
+    {
+        var document = DwgDocument.Open(TestFiles.PublicDrawing("text-aligned-ac1032.dwg"));
+        using var output = new MemoryStream();
+        DwgDxfExporter.Write(document, output);
+        var groups = Assert.Single(Entities(Encoding.UTF8.GetString(output.ToArray())), entity => entity[0].Single() == "TEXT");
+
+        Assert.Equal("Right aligned", groups[1].Single());
+        Assert.Equal("20", groups[11].Single());
+        Assert.Equal("10", groups[21].Single());
+        Assert.Equal("2", groups[72].Single());
+    }
+
+    [Fact]
     public void Write_PreservesGeometryUnitsAndLayers_InAnInvariantUtf8Stream()
     {
         var document = CreateDrawing(
