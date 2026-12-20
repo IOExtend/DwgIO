@@ -228,6 +228,60 @@ public class DwgDxfExporterTests
         Assert.Empty(Entities(Encoding.UTF8.GetString(stream.ToArray())));
     }
 
+    [Theory]
+    [InlineData(0, 7, 0.6, 0.8)]
+    [InlineData(1, -3, 0, -1)]
+    public void Write_LwPolylinePreservesOcsVerticesAndBulges(int closed, int elevation, double ny, double nz)
+    {
+        var document = CreateDrawing([
+            Entity(DwgEntityKind.Polyline, [closed, elevation, 2, 3, 0.5, 6, 3, 0, 4, 8, -1],
+                "Contour", normal: new(0, ny, nz), rgb: 0x345678),
+        ]);
+        using var stream = new MemoryStream();
+        var result = DwgDxfExporter.Write(document, stream);
+
+        Assert.Equal(1, result.Written);
+        Assert.Equal(0, result.Invalid);
+        Assert.Empty(result.UnsupportedByKind);
+        string text = Encoding.UTF8.GetString(stream.ToArray());
+        var entity = Assert.Single(Entities(text));
+        Assert.Equal("LWPOLYLINE", entity[0].Single());
+        Assert.Equal("Contour", entity[8].Single());
+        Assert.Equal("3430008", entity[420].Single());
+        Assert.Equal("AcDbPolyline", entity[100].Last());
+        Assert.Equal("3", entity[90].Single());
+        Assert.Equal(closed.ToString(CultureInfo.InvariantCulture), entity[70].Single());
+        Assert.Equal(elevation.ToString(CultureInfo.InvariantCulture), entity[38].Single());
+        Assert.Equal(["2", "6", "4"], entity[10]);
+        Assert.Equal(["3", "3", "8"], entity[20]);
+        Assert.Empty(entity[30]);
+        Assert.Equal(["0.5", "-1"], entity[42]);
+        Assert.Contains("10\r\n2\r\n20\r\n3\r\n42\r\n0.5\r\n10\r\n6\r\n20\r\n3\r\n10\r\n4\r\n20\r\n8\r\n42\r\n-1\r\n",
+            text, StringComparison.Ordinal);
+        Assert.Equal("0", entity[210].Single());
+        Assert.Equal(ny, double.Parse(entity[220].Single(), CultureInfo.InvariantCulture));
+        Assert.Equal(nz, double.Parse(entity[230].Single(), CultureInfo.InvariantCulture));
+    }
+
+    [Fact]
+    public void Write_LwPolylineSkipsInvalidGeometryBeforeWritingAnyEntityGroups()
+    {
+        var document = CreateDrawing([
+            Entity(DwgEntityKind.Polyline, [1, 7, 2, 3, 0]),
+            Entity(DwgEntityKind.Polyline, [1, 7, 2, 3, 0, 4, 8, 0, 99]),
+            Entity(DwgEntityKind.Polyline, [1, 7, 2, 3, 0, 4, 8, double.NaN]),
+            Entity(DwgEntityKind.Polyline, [1, 7, 2, 3, 0, 4, 8, 0], normal: new(0, 0, 0)),
+            Entity(DwgEntityKind.Line, [0, 0, 0, 1, 1, 1]),
+        ]);
+        using var stream = new MemoryStream();
+        var result = DwgDxfExporter.Write(document, stream);
+
+        Assert.Equal(4, result.Invalid);
+        Assert.Equal(1, result.Written);
+        Assert.Empty(result.UnsupportedByKind);
+        Assert.Equal("LINE", Assert.Single(Entities(Encoding.UTF8.GetString(stream.ToArray())))[0].Single());
+    }
+
     [Fact]
     public void Write_CountsUnsupportedOutsideAndInvalidEntitiesWithoutReplacingTheirGeometry()
     {
@@ -420,7 +474,7 @@ public class DwgDxfExporterTests
         new()
         {
             Handle = 0x2A, TypeCode = 0, TypeName = kind.ToString().ToUpperInvariant(), Kind = kind,
-            Geometry = geometry, LayerName = layer, CircularExtrusion = normal,
+            Geometry = geometry, LayerName = layer, CircularExtrusion = normal, PolylineExtrusion = normal,
             IsModelSpace = modelSpace, IsInvisible = invisible, TrueColorRgb = rgb, ColorIndex = 256,
         };
 }
