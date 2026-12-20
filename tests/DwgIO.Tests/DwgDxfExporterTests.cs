@@ -68,6 +68,44 @@ public class DwgDxfExporterTests
     }
 
     [Fact]
+    public void Write_FullTurnArcsReadBackAsCirclesWhilePartialArcKeepsItsSweep()
+    {
+        var document = CreateDrawing(
+            [
+                Entity(DwgEntityKind.Arc, [2, 3, 4, 5, 0, Math.Tau], normal: new(0, 1, 0)),
+                Entity(DwgEntityKind.Arc, [2, 3, 4, 5, 0.7, 0.7], normal: new(0, 1, 0)),
+                Entity(DwgEntityKind.Arc, [2, 3, 4, 5, 0.37, 0.37 + Math.Tau], normal: new(0, 1, 0)),
+                Entity(DwgEntityKind.Arc, [2, 3, 4, 5, -Math.PI / 2, 0], normal: new(0, 1, 0)),
+            ]);
+
+        using var stream = new MemoryStream();
+        var result = DwgDxfExporter.Write(document, stream);
+        Assert.Equal(4, result.Written);
+        Assert.Equal(0, result.Invalid);
+
+        var entities = Entities(Encoding.UTF8.GetString(stream.ToArray()));
+        Assert.Equal(["CIRCLE", "CIRCLE", "CIRCLE", "ARC"], entities.Select(g => g[0].Single()));
+        foreach (var groups in entities)
+        {
+            Assert.Equal(("2", "3", "4", "5"), (groups[10].Single(), groups[20].Single(), groups[30].Single(), groups[40].Single()));
+            Assert.Equal(("0", "1", "0"), (groups[210].Single(), groups[220].Single(), groups[230].Single()));
+        }
+
+        foreach (var circle in entities.Take(3))
+        {
+            Assert.Contains("AcDbCircle", circle[100]);
+            Assert.DoesNotContain("AcDbArc", circle[100]);
+            Assert.False(circle.Contains(50));
+            Assert.False(circle.Contains(51));
+        }
+
+        var arc = entities[3];
+        Assert.Contains("AcDbArc", arc[100]);
+        Assert.Equal("270", arc[50].Single());
+        Assert.Equal("0", arc[51].Single());
+    }
+
+    [Fact]
     public void Write_CountsUnsupportedOutsideAndInvalidEntitiesWithoutReplacingTheirGeometry()
     {
         var document = CreateDrawing(

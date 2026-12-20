@@ -16,6 +16,7 @@ public static class DwgDxfExporter
 
     /// <summary>
     /// Writes LINE, POINT, CIRCLE and ARC in drawing units without reprojecting OCS geometry.
+    /// Full-turn arcs are written as circles.
     /// The output stream remains open. DXF handles are newly assigned; blocks, sheets, custom
     /// linetypes, colour-book references and unsupported entities are not reconstructed.
     /// </summary>
@@ -229,7 +230,16 @@ public static class DwgDxfExporter
 
     private static void WriteEntity(Groups dxf, DwgEntity entity, string layer, ulong handle)
     {
-        var (type, subclass) = entity.Kind switch
+        var geometry = entity.Geometry!;
+        var kind = entity.Kind;
+        // A zero sweep modulo a turn represents a full circle in the DWG model.
+        // DXF readers can interpret equal ARC endpoints as a zero-length arc.
+        if (kind == DwgEntityKind.Arc && (geometry[5] - geometry[4]) % Math.Tau == 0)
+        {
+            kind = DwgEntityKind.Circle;
+        }
+
+        var (type, subclass) = kind switch
         {
             DwgEntityKind.Line => ("LINE", "AcDbLine"),
             DwgEntityKind.Point => ("POINT", "AcDbPoint"),
@@ -254,13 +264,12 @@ public static class DwgDxfExporter
         }
 
         dxf.Pair(100, subclass);
-        var geometry = entity.Geometry!;
         dxf.Vector(10, geometry[0], geometry[1], geometry[2]);
-        if (entity.Kind == DwgEntityKind.Line)
+        if (kind == DwgEntityKind.Line)
         {
             dxf.Vector(11, geometry[3], geometry[4], geometry[5]);
         }
-        else if (entity.Kind is DwgEntityKind.Circle or DwgEntityKind.Arc)
+        else if (kind is DwgEntityKind.Circle or DwgEntityKind.Arc)
         {
             dxf.Pair(40, geometry[3]);
             if (entity.CircularExtrusion is { } normal)
@@ -268,7 +277,7 @@ public static class DwgDxfExporter
                 dxf.Vector(210, normal.X, normal.Y, normal.Z);
             }
 
-            if (entity.Kind == DwgEntityKind.Arc)
+            if (kind == DwgEntityKind.Arc)
             {
                 dxf.Pair(100, "AcDbArc");
                 dxf.Pair(50, ToDegrees(geometry[4]));
