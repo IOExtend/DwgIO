@@ -54,7 +54,7 @@ Export metadata, the section catalog and the decoded entities to JSON:
 dwgio drawing.dwg drawing.json
 ```
 
-Export decoded model-space LINE, POINT, CIRCLE, ARC, LWPOLYLINE and ELLIPSE entities to ASCII DXF
+Export decoded model-space LINE, POINT, CIRCLE, ARC, LWPOLYLINE, ELLIPSE, RAY and XLINE entities to ASCII DXF
 (AutoCAD 2007 format, UTF-8):
 
 ```sh
@@ -76,6 +76,8 @@ ELLIPSE keeps the world-coordinate centre, major axis and plane, along with the 
 and the start/end parameters in radians. The extrusion is written as a unit direction. Full ellipses use the standard DXF parameter range.
 Near-full arcs with nearly coincident parameters are split into two elliptical arcs; a tiny
 positive sweep of at most 1e-8 radians is counted as invalid rather than silently discarded by readers.
+RAY and XLINE keep their world-coordinate anchors and unit directions as unbounded DXF
+entities; they are not clipped to line segments. A missing or unusable direction is counted as invalid.
 
 Write the decompressed bytes of one named section:
 
