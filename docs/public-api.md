@@ -113,7 +113,7 @@ When history bytes are available, `appInfoHistory` reports `size`. It also repor
 ## Partial DXF export (`DwgIO.Dxf`)
 
 `DwgDxfExporter.Write(document, stream)` writes UTF-8 ASCII DXF (AC1021) for
-decoded model-space LINE, POINT, CIRCLE, ARC, LWPOLYLINE, ELLIPSE, RAY, XLINE and 3DFACE. It leaves the stream open.
+decoded model-space LINE, POINT, CIRCLE, ARC, LWPOLYLINE, ELLIPSE, RAY, XLINE, 3DFACE, SOLID and TRACE. It leaves the stream open.
 The result reports the written count and separate counts for non-model-space,
 invalid and unsupported entities. Coordinates stay in drawing units; absent
 or unrepresentable insertion units are marked unitless rather than assumed.
@@ -127,6 +127,8 @@ RAY and XLINE keep their world-coordinate anchors and unit directions as unbound
 entities; they are not clipped to line segments. A missing or unusable direction is counted as invalid.
 3DFACE preserves the stored corner order, including the repeated final corner for triangles,
 and the invisible-edge flags in world coordinates.
+SOLID and TRACE keep their original object-coordinate corners, elevation, extrusion direction,
+and signed thickness.
 When the DWG header is available, the DXF keeps the POINT display mode and
 any finite point size. Explicit decoded layer lineweights are written in hundredths
 of a millimetre; default or inherited layer lineweights fall back to the DXF default,
