@@ -15,7 +15,7 @@ public static class DwgDxfExporter
     private const ulong FirstLayerHandle = 0x100;
 
     /// <summary>
-    /// Writes LINE, POINT, CIRCLE, ARC and LWPOLYLINE in drawing units without reprojecting OCS geometry.
+    /// Writes LINE, POINT, CIRCLE, ARC, LWPOLYLINE and ELLIPSE in drawing units without reprojecting OCS geometry.
     /// Full-turn arcs are written as circles. Near-full arcs whose DXF angles round to the same
     /// value are written as two arcs; short arcs with coincident DXF angles are counted as invalid.
     /// The output stream remains open. DXF handles are newly assigned; blocks, sheets, custom
@@ -52,7 +52,7 @@ public static class DwgDxfExporter
         dxf.Section("HEADER");
         dxf.Pair(9, "$ACADVER"); dxf.Pair(1, "AC1021");
         dxf.Pair(9, "$HANDSEED");
-        // A source entity can use two handles if its arc must be split.
+        // A source entity can use two handles if its arc or ellipse must be split.
         dxf.Handle(5, FirstLayerHandle + (ulong)layers.Count + 2UL * (ulong)document.Entities.Count);
         dxf.Pair(9, "$INSUNITS");
         var units = document.HeaderVariables?.InsUnits ?? DwgInsUnits.Unitless;
@@ -149,7 +149,7 @@ public static class DwgDxfExporter
     }
 
     private static bool IsSupported(DwgEntity entity) =>
-        entity.Kind is DwgEntityKind.Line or DwgEntityKind.Point or DwgEntityKind.Circle or DwgEntityKind.Arc
+        entity.Kind is DwgEntityKind.Line or DwgEntityKind.Point or DwgEntityKind.Circle or DwgEntityKind.Arc or DwgEntityKind.Ellipse
         || entity is { Kind: DwgEntityKind.Polyline, TypeCode: 0x4D }; // LWPOLYLINE, not legacy POLYLINE_2D.
 
     private static bool IsValidGeometry(DwgEntity entity)
@@ -158,6 +158,7 @@ public static class DwgDxfExporter
         {
             DwgEntityKind.Line or DwgEntityKind.Arc => 6,
             DwgEntityKind.Circle => 4,
+            DwgEntityKind.Ellipse => 12,
             DwgEntityKind.Polyline => 8, // Closed flag, elevation and at least two vertex triples.
             _ => 3,
         };
@@ -185,9 +186,34 @@ public static class DwgDxfExporter
             }
         }
 
+        if (entity.Kind == DwgEntityKind.Ellipse)
+        {
+            return IsValidEllipse(geometry);
+        }
+
         return entity.Kind is not (DwgEntityKind.Circle or DwgEntityKind.Arc)
             || (geometry[3] > 0 && IsUsableNormal(entity.CircularExtrusion));
     }
+
+    private static bool IsValidEllipse(double[] g)
+    {
+        // A DXF major axis must lie in the plane; scale independently before the dot product.
+        double axisScale = MaxComponent(g[3], g[4], g[5]);
+        double normalScale = MaxComponent(g[9], g[10], g[11]);
+        if (axisScale == 0 || normalScale == 0 || g[6] is < 1e-6 or > 1
+            || Math.Abs(g[7]) > Math.Tau || Math.Abs(g[8]) > Math.Tau)
+        {
+            return false;
+        }
+
+        double ax = g[3] / axisScale, ay = g[4] / axisScale, az = g[5] / axisScale;
+        double nx = g[9] / normalScale, ny = g[10] / normalScale, nz = g[11] / normalScale;
+        double normProduct = Math.Sqrt((ax * ax + ay * ay + az * az) * (nx * nx + ny * ny + nz * nz));
+        return Math.Abs(ax * nx + ay * ny + az * nz) <= 1e-6 * normProduct;
+    }
+
+    private static double MaxComponent(double x, double y, double z) =>
+        Math.Max(Math.Abs(x), Math.Max(Math.Abs(y), Math.Abs(z)));
 
     private static bool IsUsableNormal(DwgPoint3D? value) =>
         value is not { } normal
@@ -307,6 +333,43 @@ public static class DwgDxfExporter
             }
         }
 
+        if (kind == DwgEntityKind.Ellipse)
+        {
+            var geometry = entity.Geometry!;
+            start = geometry[7];
+            end = geometry[8];
+            double startPhase = Math.IEEERemainder(start, Math.Tau);
+            double endPhase = Math.IEEERemainder(end, Math.Tau);
+            double signedGap = endPhase - startPhase;
+            // Compute the local gap at the phase boundary without subtracting a full turn
+            // from an already rounded difference.
+            if (signedGap > Math.PI)
+                signedGap = (endPhase - Math.PI) - (startPhase + Math.PI);
+            else if (signedGap < -Math.PI)
+                signedGap = (endPhase + Math.PI) - (startPhase - Math.PI);
+
+            // Some DXF readers treat near-coincident parameters as a zero sweep.
+            // The tolerance covers relative comparisons across the 0–2π range.
+            const double parameterTolerance = 1e-8;
+            if (signedGap == 0)
+            {
+                start = 0;
+                end = Math.Tau;
+            }
+            else if (signedGap > 0 && signedGap <= parameterTolerance)
+            {
+                return 0;
+            }
+            else if (signedGap < 0 && signedGap >= -parameterTolerance)
+            {
+                double middle = (startPhase + (Math.Tau + signedGap) / 2) % Math.Tau;
+                if (middle < 0) middle += Math.Tau;
+                WritePrimitive(dxf, entity, layer, handle++, kind, start, middle);
+                WritePrimitive(dxf, entity, layer, handle++, kind, middle, end);
+                return 2;
+            }
+        }
+
         WritePrimitive(dxf, entity, layer, handle++, kind, start, end);
         return 1;
     }
@@ -321,6 +384,7 @@ public static class DwgDxfExporter
             DwgEntityKind.Point => ("POINT", "AcDbPoint"),
             DwgEntityKind.Circle => ("CIRCLE", "AcDbCircle"),
             DwgEntityKind.Polyline => ("LWPOLYLINE", "AcDbPolyline"),
+            DwgEntityKind.Ellipse => ("ELLIPSE", "AcDbEllipse"),
             _ => ("ARC", "AcDbCircle"),
         };
         dxf.Pair(0, type); dxf.Handle(5, handle); dxf.Pair(330, ModelRecord);
@@ -368,6 +432,17 @@ public static class DwgDxfExporter
         if (kind == DwgEntityKind.Line)
         {
             dxf.Vector(11, geometry[3], geometry[4], geometry[5]);
+        }
+        else if (kind == DwgEntityKind.Ellipse)
+        {
+            dxf.Vector(11, geometry[3], geometry[4], geometry[5]);
+            double scale = MaxComponent(geometry[9], geometry[10], geometry[11]);
+            double nx = geometry[9] / scale, ny = geometry[10] / scale, nz = geometry[11] / scale;
+            double length = Math.Sqrt(nx * nx + ny * ny + nz * nz);
+            dxf.Vector(210, nx / length, ny / length, nz / length);
+            dxf.Pair(40, geometry[6]);
+            dxf.Pair(41, start);
+            dxf.Pair(42, end);
         }
         else if (kind is DwgEntityKind.Circle or DwgEntityKind.Arc)
         {

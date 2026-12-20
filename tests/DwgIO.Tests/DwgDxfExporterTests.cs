@@ -313,6 +313,107 @@ public class DwgDxfExporterTests
         Assert.Equal("LINE", Assert.Single(Entities(Encoding.UTF8.GetString(stream.ToArray())))[0].Single());
     }
 
+    [Theory]
+    [InlineData(0, Math.Tau, 0, Math.Tau)]
+    [InlineData(-Math.PI, Math.PI, 0, Math.Tau)]
+    [InlineData(0.7, 0.7, 0, Math.Tau)]
+    [InlineData(5.75, 0.25, 5.75, 0.25)]
+    [InlineData(-1.5, 0.75, -1.5, 0.75)]
+    public void Write_EllipsePreservesWorldGeometryAndRadianParameters(double from, double to,
+        double expectedFrom, double expectedTo)
+    {
+        var document = CreateDrawing([
+            Entity(DwgEntityKind.Ellipse, [7, 3, -5, 4, 4, -3, 0.5, from, to, 0, 0.6, 0.8], "Contour"),
+        ]);
+        using var stream = new MemoryStream();
+        var result = DwgDxfExporter.Write(document, stream);
+
+        Assert.Equal(1, result.Written);
+        Assert.Equal(0, result.Invalid);
+        Assert.Empty(result.UnsupportedByKind);
+        var entity = Assert.Single(Entities(Encoding.UTF8.GetString(stream.ToArray())));
+        Assert.Equal("ELLIPSE", entity[0].Single());
+        Assert.Equal("Contour", entity[8].Single());
+        Assert.Equal("AcDbEllipse", entity[100].Last());
+        foreach (var (code, value) in new (int, double)[]
+        {
+            (10, 7), (20, 3), (30, -5), (11, 4), (21, 4), (31, -3), (210, 0), (220, 0.6),
+            (230, 0.8), (40, 0.5), (41, expectedFrom), (42, expectedTo),
+        })
+        {
+            double actual = double.Parse(entity[code].Single(), CultureInfo.InvariantCulture);
+            if (code is 210 or 220 or 230)
+                Assert.Equal(value, actual, 14);
+            else
+                Assert.Equal(value, actual);
+        }
+    }
+
+    [Theory]
+    [InlineData(4 + 2e-9, 4)]
+    [InlineData(-Math.PI + 2e-9, Math.PI)]
+    public void Write_EllipsePreservesAlmostFullSweepAndRejectsReverseTinySweep(double from, double to)
+    {
+        var document = CreateDrawing([
+            Entity(DwgEntityKind.Ellipse, [0, 0, 0, 100, 0, 0, 0.5, from, to, 0, 0, 1]),
+            Entity(DwgEntityKind.Ellipse, [0, 0, 0, 1e12, 0, 0, 0.5, to, from, 0, 0, 1]),
+        ]);
+        using var stream = new MemoryStream();
+        var result = DwgDxfExporter.Write(document, stream);
+        Assert.Equal(2, result.Written);
+        Assert.Equal(1, result.Invalid);
+        var parts = Entities(Encoding.UTF8.GetString(stream.ToArray())).ToArray();
+        Assert.Equal(2, parts.Length);
+        double Param(int i, int code) => double.Parse(parts[i][code].Single(), CultureInfo.InvariantCulture);
+        Assert.Equal(from, Param(0, 41));
+        Assert.Equal(to, Param(1, 42));
+        Assert.Equal(Param(0, 42), Param(1, 41));
+        Assert.NotEqual(parts[0][5].Single(), parts[1][5].Single());
+        double Sweep(int i) => (Param(i, 42) - Param(i, 41) + Math.Tau) % Math.Tau;
+        Assert.InRange(Sweep(0), 3.14, Math.PI);
+        Assert.InRange(Sweep(1), 3.14, Math.PI);
+        Assert.Equal(Math.Tau - 2e-9, Sweep(0) + Sweep(1), 13);
+    }
+
+    [Theory]
+    [InlineData(1e-200)]
+    [InlineData(1e200)]
+    public void Write_EllipseNormalizesScaledExtrusion(double scale)
+    {
+        var document = CreateDrawing([
+            Entity(DwgEntityKind.Ellipse, [0, 0, 0, 0, 0, 100, 0.5, 0, 1, scale, 2 * scale, 0]),
+        ]);
+        using var stream = new MemoryStream();
+        var result = DwgDxfExporter.Write(document, stream);
+        Assert.Equal(1, result.Written);
+        Assert.Equal(0, result.Invalid);
+        var entity = Assert.Single(Entities(Encoding.UTF8.GetString(stream.ToArray())));
+        double Normal(int code) => double.Parse(entity[code].Single(), CultureInfo.InvariantCulture);
+        Assert.Equal(1 / Math.Sqrt(5), Normal(210), 14);
+        Assert.Equal(2 / Math.Sqrt(5), Normal(220), 14);
+        Assert.Equal(0, Normal(230));
+    }
+
+    [Fact]
+    public void Write_EllipseCountsInvalidAxesRatioAndParametersBeforeWriting()
+    {
+        var document = CreateDrawing([
+            Entity(DwgEntityKind.Ellipse, [0, 0, 0, 0, 0, 0, 0.5, 0, 1, 0, 0, 1]),
+            Entity(DwgEntityKind.Ellipse, [0, 0, 0, 1, 0, 0, 0.5, 0, 1, 0, 0, 0]),
+            Entity(DwgEntityKind.Ellipse, [0, 0, 0, 0, 0, 3, 0.5, 0, 1, 0, 0, 1]),
+            Entity(DwgEntityKind.Ellipse, [0, 0, 0, 1, 0, 0, 1.1, 0, 1, 0, 0, 1]),
+            Entity(DwgEntityKind.Ellipse, [0, 0, 0, 1, 0, 0, 0.5, double.PositiveInfinity, 1, 0, 0, 1]),
+            Entity(DwgEntityKind.Line, [0, 0, 0, 1, 2, 3]),
+        ]);
+        using var stream = new MemoryStream();
+        var result = DwgDxfExporter.Write(document, stream);
+
+        Assert.Equal(5, result.Invalid);
+        Assert.Equal(1, result.Written);
+        Assert.Empty(result.UnsupportedByKind);
+        Assert.Equal("LINE", Assert.Single(Entities(Encoding.UTF8.GetString(stream.ToArray())))[0].Single());
+    }
+
     [Fact]
     public void Write_CountsUnsupportedOutsideAndInvalidEntitiesWithoutReplacingTheirGeometry()
     {
