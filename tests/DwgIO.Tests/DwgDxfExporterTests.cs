@@ -75,7 +75,7 @@ public class DwgDxfExporterTests
             [
                 Entity(DwgEntityKind.Arc, [2, 3, 4, 5, 0, Math.Tau], normal: new(0, 1, 0)),
                 Entity(DwgEntityKind.Arc, [2, 3, 4, 5, 0.7, 0.7], normal: new(0, 1, 0)),
-                Entity(DwgEntityKind.Arc, [2, 3, 4, 5, 0.37, 0.37 + Math.Tau], normal: new(0, 1, 0)),
+                Entity(DwgEntityKind.Arc, [2, 3, 4, 5, 0.375, 0.375 + Math.Tau], normal: new(0, 1, 0)),
                 Entity(DwgEntityKind.Arc, [2, 3, 4, 5, -Math.PI / 2, 0], normal: new(0, 1, 0)),
                 Entity(DwgEntityKind.Arc, [2, 3, 4, 5, Math.BitIncrement(end), end], normal: new(0, 1, 0), rgb: 0x123456),
             ]);
@@ -148,6 +148,70 @@ public class DwgDxfExporterTests
         Assert.Equal(phase * (180 / Math.PI), startDegrees);
         Assert.Equal(end * (180 / Math.PI), endDegrees);
         Assert.True(endDegrees > startDegrees);
+    }
+
+    [Theory]
+    [InlineData(0, "CIRCLE")]
+    [InlineData(2.220446049250313e-16, "ARC")]
+    public void Write_DistinguishesShortArcFromExactWholeTurnAwayFromZero(double gap, string kind)
+    {
+        const double phase = 0.125;
+        const double radius = 1e17;
+        var document = CreateDrawing([Entity(DwgEntityKind.Arc, [0, 0, 0, radius, Math.Tau + phase, phase + gap])]);
+        using var stream = new MemoryStream();
+        var result = DwgDxfExporter.Write(document, stream);
+        Assert.Equal(1, result.Written);
+        Assert.Equal(0, result.Invalid);
+
+        var entity = Assert.Single(Entities(Encoding.UTF8.GetString(stream.ToArray())));
+        Assert.Equal(kind, entity[0].Single());
+        double readRadius = double.Parse(entity[40].Single(), CultureInfo.InvariantCulture);
+        Assert.Equal(radius, readRadius);
+        if (gap != 0)
+        {
+            double start = double.Parse(entity[50].Single(), CultureInfo.InvariantCulture);
+            double end = double.Parse(entity[51].Single(), CultureInfo.InvariantCulture);
+            double chord = 2 * readRadius * Math.Sin((end - start) * (Math.PI / 360));
+            Assert.InRange(chord, 20, 25);
+        }
+    }
+
+    [Theory]
+    [InlineData(45, 1e-12, 2)]
+    [InlineData(350, 1e-9, 2)]
+    [InlineData(45, 1e-6, 1)]
+    public void Write_NearFullArcRetainsItsSweepWhenReopened(double startDegrees, double gap, int expectedArcs)
+    {
+        double start = startDegrees * (Math.PI / 180);
+        var document = CreateDrawing([Entity(DwgEntityKind.Arc, [0, 0, 0, 100, start, start - gap])]);
+        using var stream = new MemoryStream();
+        var result = DwgDxfExporter.Write(document, stream);
+        Assert.Equal(0, result.Invalid);
+
+        var arcs = Entities(Encoding.UTF8.GetString(stream.ToArray()));
+        double sweep = 0;
+        double previousEnd = startDegrees;
+        foreach (var arc in arcs)
+        {
+            Assert.Equal("ARC", arc[0].Single());
+            Assert.Equal("100", arc[40].Single());
+            double from = double.Parse(arc[50].Single(), CultureInfo.InvariantCulture);
+            double to = double.Parse(arc[51].Single(), CultureInfo.InvariantCulture);
+            Assert.Equal(previousEnd, from, 12);
+            double delta = to - from;
+            // Reopen using a reader that treats close angles as equal.
+            double tolerance = Math.Max(1e-10, 1e-9 * Math.Max(from, to));
+            if (Math.Abs(delta) > tolerance)
+            {
+                sweep += delta < 0 ? delta + 360 : delta;
+            }
+            previousEnd = to;
+        }
+
+        Assert.Equal(360 - gap * (180 / Math.PI), sweep, 12);
+        Assert.Equal((start - gap) * (180 / Math.PI), previousEnd, 12);
+        Assert.Equal(expectedArcs, arcs.Count);
+        Assert.Equal(expectedArcs, result.Written);
     }
 
     [Fact]
