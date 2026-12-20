@@ -70,21 +70,24 @@ public class DwgDxfExporterTests
     [Fact]
     public void Write_FullTurnArcsReadBackAsCirclesWhilePartialArcKeepsItsSweep()
     {
+        double end = 27.0 / 17;
         var document = CreateDrawing(
             [
                 Entity(DwgEntityKind.Arc, [2, 3, 4, 5, 0, Math.Tau], normal: new(0, 1, 0)),
                 Entity(DwgEntityKind.Arc, [2, 3, 4, 5, 0.7, 0.7], normal: new(0, 1, 0)),
                 Entity(DwgEntityKind.Arc, [2, 3, 4, 5, 0.37, 0.37 + Math.Tau], normal: new(0, 1, 0)),
                 Entity(DwgEntityKind.Arc, [2, 3, 4, 5, -Math.PI / 2, 0], normal: new(0, 1, 0)),
+                Entity(DwgEntityKind.Arc, [2, 3, 4, 5, Math.BitIncrement(end), end], normal: new(0, 1, 0), rgb: 0x123456),
             ]);
 
         using var stream = new MemoryStream();
         var result = DwgDxfExporter.Write(document, stream);
-        Assert.Equal(4, result.Written);
         Assert.Equal(0, result.Invalid);
 
-        var entities = Entities(Encoding.UTF8.GetString(stream.ToArray()));
-        Assert.Equal(["CIRCLE", "CIRCLE", "CIRCLE", "ARC"], entities.Select(g => g[0].Single()));
+        string text = Encoding.UTF8.GetString(stream.ToArray());
+        var entities = Entities(text);
+        Assert.Equal(entities.Count, result.Written);
+        Assert.Equal(["CIRCLE", "CIRCLE", "CIRCLE", "ARC"], entities.Take(4).Select(g => g[0].Single()));
         foreach (var groups in entities)
         {
             Assert.Equal(("2", "3", "4", "5"), (groups[10].Single(), groups[20].Single(), groups[30].Single(), groups[40].Single()));
@@ -103,6 +106,27 @@ public class DwgDxfExporterTests
         Assert.Contains("AcDbArc", arc[100]);
         Assert.Equal("270", arc[50].Single());
         Assert.Equal("0", arc[51].Single());
+
+        var nearFull = entities.Skip(4).ToArray();
+        Assert.All(nearFull, groups =>
+        {
+            Assert.Equal("ARC", groups[0].Single());
+            Assert.Equal("1193046", groups[420].Single());
+        });
+        double[] starts = nearFull.Select(g => double.Parse(g[50].Single(), CultureInfo.InvariantCulture)).ToArray();
+        double[] ends = nearFull.Select(g => double.Parse(g[51].Single(), CultureInfo.InvariantCulture)).ToArray();
+        var sweeps = starts.Zip(ends, (start, finish) => (finish - start + 360) % 360).ToArray();
+        Assert.All(sweeps, sweep => Assert.InRange(sweep, double.Epsilon, Math.BitDecrement(360)));
+        Assert.Equal(360, sweeps.Sum(), 10);
+        Assert.Equal(end * (180 / Math.PI), starts[0], 10);
+        Assert.Equal(starts[0], ends[^1], 10);
+        Assert.Equal(starts.Skip(1), ends.SkipLast(1));
+
+        ulong[] handles = entities.Select(g => ulong.Parse(g[5].Single(), NumberStyles.HexNumber, CultureInfo.InvariantCulture)).ToArray();
+        Assert.Equal(handles.Length, handles.Distinct().Count());
+        string[] lines = text.Split("\r\n");
+        int handseed = Array.IndexOf(lines, "$HANDSEED");
+        Assert.True(ulong.Parse(lines[handseed + 2], NumberStyles.HexNumber, CultureInfo.InvariantCulture) > handles.Max());
     }
 
     [Fact]

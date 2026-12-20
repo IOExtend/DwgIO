@@ -16,7 +16,8 @@ public static class DwgDxfExporter
 
     /// <summary>
     /// Writes LINE, POINT, CIRCLE and ARC in drawing units without reprojecting OCS geometry.
-    /// Full-turn arcs are written as circles.
+    /// Full-turn arcs are written as circles. Near-full arcs whose DXF angles round to the same
+    /// value are written as two arcs.
     /// The output stream remains open. DXF handles are newly assigned; blocks, sheets, custom
     /// linetypes, colour-book references and unsupported entities are not reconstructed.
     /// </summary>
@@ -51,7 +52,8 @@ public static class DwgDxfExporter
         dxf.Section("HEADER");
         dxf.Pair(9, "$ACADVER"); dxf.Pair(1, "AC1021");
         dxf.Pair(9, "$HANDSEED");
-        dxf.Handle(5, FirstLayerHandle + (ulong)layers.Count + (ulong)document.Entities.Count);
+        // A source entity can use two handles if its arc must be split.
+        dxf.Handle(5, FirstLayerHandle + (ulong)layers.Count + 2UL * (ulong)document.Entities.Count);
         dxf.Pair(9, "$INSUNITS");
         var units = document.HeaderVariables?.InsUnits ?? DwgInsUnits.Unitless;
         // AC1021 predates the four US survey units.
@@ -93,8 +95,7 @@ public static class DwgDxfExporter
             }
             else
             {
-                WriteEntity(dxf, entity, layers[layer].Name, handle++);
-                written++;
+                written += WriteEntity(dxf, entity, layers[layer].Name, ref handle);
             }
         }
 
@@ -228,17 +229,44 @@ public static class DwgDxfExporter
         dxf.Pair(100, "AcDbEntity"); dxf.Pair(8, "0"); dxf.Pair(100, "AcDbBlockEnd");
     }
 
-    private static void WriteEntity(Groups dxf, DwgEntity entity, string layer, ulong handle)
+    private static int WriteEntity(Groups dxf, DwgEntity entity, string layer, ref ulong handle)
     {
-        var geometry = entity.Geometry!;
         var kind = entity.Kind;
-        // A zero sweep modulo a turn represents a full circle in the DWG model.
-        // DXF readers can interpret equal ARC endpoints as a zero-length arc.
-        if (kind == DwgEntityKind.Arc && (geometry[5] - geometry[4]) % Math.Tau == 0)
+        double start = 0, end = 0;
+        if (kind == DwgEntityKind.Arc)
         {
-            kind = DwgEntityKind.Circle;
+            var geometry = entity.Geometry!;
+            double delta = geometry[5] - geometry[4];
+            double remainder = (double.IsFinite(delta) ? delta : geometry[5] % Math.Tau - geometry[4] % Math.Tau) % Math.Tau;
+            if (remainder == 0)
+            {
+                // A zero sweep modulo a turn represents a full circle in the DWG model.
+                kind = DwgEntityKind.Circle;
+            }
+            else
+            {
+                double sweep = remainder < 0 ? remainder + Math.Tau : remainder;
+                start = ToDegrees(geometry[4]);
+                end = ToDegrees(geometry[5]);
+                if (sweep > Math.PI && start == end)
+                {
+                    // Equal DXF angles would read as zero sweep. Split in the original OCS.
+                    double middle = (start + sweep * (90 / Math.PI)) % 360;
+                    WritePrimitive(dxf, entity, layer, handle++, kind, start, middle);
+                    WritePrimitive(dxf, entity, layer, handle++, kind, middle, end);
+                    return 2;
+                }
+            }
         }
 
+        WritePrimitive(dxf, entity, layer, handle++, kind, start, end);
+        return 1;
+    }
+
+    private static void WritePrimitive(Groups dxf, DwgEntity entity, string layer, ulong handle,
+        DwgEntityKind kind, double start, double end)
+    {
+        var geometry = entity.Geometry!;
         var (type, subclass) = kind switch
         {
             DwgEntityKind.Line => ("LINE", "AcDbLine"),
@@ -280,8 +308,8 @@ public static class DwgDxfExporter
             if (kind == DwgEntityKind.Arc)
             {
                 dxf.Pair(100, "AcDbArc");
-                dxf.Pair(50, ToDegrees(geometry[4]));
-                dxf.Pair(51, ToDegrees(geometry[5]));
+                dxf.Pair(50, start);
+                dxf.Pair(51, end);
             }
         }
     }
@@ -289,7 +317,8 @@ public static class DwgDxfExporter
     private static double ToDegrees(double radians)
     {
         double degrees = (radians % Math.Tau) * (180 / Math.PI);
-        return degrees < 0 ? degrees + 360 : degrees;
+        if (degrees < 0) degrees += 360;
+        return degrees == 360 ? 0 : degrees;
     }
 
     private sealed class Groups(TextWriter writer)
