@@ -15,7 +15,7 @@ public static class DwgDxfExporter
     private const ulong FirstLayerHandle = 0x100;
 
     /// <summary>
-    /// Writes LINE, POINT, CIRCLE, ARC, LWPOLYLINE, ELLIPSE, RAY and XLINE in drawing units without reprojecting OCS geometry.
+    /// Writes LINE, POINT, CIRCLE, ARC, LWPOLYLINE, ELLIPSE, RAY, XLINE and 3DFACE in drawing units without reprojecting OCS geometry.
     /// Full-turn arcs are written as circles. Near-full arcs whose DXF angles round to the same
     /// value are written as two arcs; short arcs with coincident DXF angles are counted as invalid.
     /// The output stream remains open. DXF handles are newly assigned; blocks, sheets, custom
@@ -150,7 +150,7 @@ public static class DwgDxfExporter
 
     private static bool IsSupported(DwgEntity entity) =>
         entity.Kind is DwgEntityKind.Line or DwgEntityKind.Point or DwgEntityKind.Circle or DwgEntityKind.Arc or DwgEntityKind.Ellipse
-            or DwgEntityKind.Ray or DwgEntityKind.XLine
+            or DwgEntityKind.Ray or DwgEntityKind.XLine or DwgEntityKind.Face3d
         || entity is { Kind: DwgEntityKind.Polyline, TypeCode: 0x4D }; // LWPOLYLINE, not legacy POLYLINE_2D.
 
     private static bool IsValidGeometry(DwgEntity entity)
@@ -159,7 +159,7 @@ public static class DwgDxfExporter
         {
             DwgEntityKind.Line or DwgEntityKind.Arc or DwgEntityKind.Ray or DwgEntityKind.XLine => 6,
             DwgEntityKind.Circle => 4,
-            DwgEntityKind.Ellipse => 12,
+            DwgEntityKind.Ellipse or DwgEntityKind.Face3d => 12,
             DwgEntityKind.Polyline => 8, // Closed flag, elevation and at least two vertex triples.
             _ => 3,
         };
@@ -393,6 +393,7 @@ public static class DwgDxfExporter
             DwgEntityKind.Ellipse => ("ELLIPSE", "AcDbEllipse"),
             DwgEntityKind.Ray => ("RAY", "AcDbRay"),
             DwgEntityKind.XLine => ("XLINE", "AcDbXline"),
+            DwgEntityKind.Face3d => ("3DFACE", "AcDbFace"),
             _ => ("ARC", "AcDbCircle"),
         };
         dxf.Pair(0, type); dxf.Handle(5, handle); dxf.Pair(330, ModelRecord);
@@ -440,6 +441,19 @@ public static class DwgDxfExporter
         if (kind == DwgEntityKind.Line)
         {
             dxf.Vector(11, geometry[3], geometry[4], geometry[5]);
+        }
+        else if (kind == DwgEntityKind.Face3d)
+        {
+            for (int i = 1; i < 4; i++)
+            {
+                dxf.Vector(10 + i, geometry[3 * i], geometry[3 * i + 1], geometry[3 * i + 2]);
+            }
+
+            int invisibleEdges = entity.FaceInvisibleEdges & 0x0F;
+            if (invisibleEdges != 0)
+            {
+                dxf.Pair(70, invisibleEdges);
+            }
         }
         else if (kind is DwgEntityKind.Ray or DwgEntityKind.XLine)
         {
