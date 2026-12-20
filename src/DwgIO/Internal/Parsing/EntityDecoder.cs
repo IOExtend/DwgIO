@@ -442,11 +442,12 @@ internal static class EntityDecoder
         string text = strings.Read(reader, "TEXT", year);
 
         int generation = (dataFlags & 0x20) == 0 ? (short)reader.ReadPackedShort() : 0;
-        placement = new DwgTextPlacement(new(insX, insY, elevation),
-            hasAlign ? new DwgPoint3D(alignX, alignY, elevation) : null, thickness, generation);
-
         short horizAlign = (dataFlags & 0x40) == 0 ? (short)reader.ReadPackedShort() : (short)0;
         short vertAlign = (dataFlags & 0x80) == 0 ? (short)reader.ReadPackedShort() : (short)0;
+        // An omitted alignment pair defaults to the insertion point.
+        placement = new DwgTextPlacement(new(insX, insY, elevation),
+            hasAlign || horizAlign != 0 || vertAlign != 0 ? new DwgPoint3D(alignX, alignY, elevation) : null,
+            thickness, generation);
 
         // When alignment is specified (neither Left/Baseline nor Aligned/Fit), AutoCAD anchors at alignmentPt.
         bool useAlign = hasAlign && (horizAlign != 0 || vertAlign != 0) && horizAlign is not (3 or 5);
