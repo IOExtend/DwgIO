@@ -54,7 +54,7 @@ Export metadata, the section catalog and the decoded entities to JSON:
 dwgio drawing.dwg drawing.json
 ```
 
-Export decoded model-space LINE, POINT, CIRCLE, ARC and LWPOLYLINE entities to ASCII DXF
+Export decoded model-space LINE, POINT, CIRCLE, ARC, LWPOLYLINE and ELLIPSE entities to ASCII DXF
 (AutoCAD 2007 format, UTF-8):
 
 ```sh
@@ -72,6 +72,8 @@ Handles are generated for the new file. Blocks, paper space, custom linetypes, c
 references and other geometry are not reconstructed. The CLI reports how many entities it skipped.
 LWPOLYLINE export preserves the original plane, elevation, vertices, closure and bulges.
 Legacy POLYLINE entities are skipped. Polyline widths, thickness, vertex IDs and linetype generation flags are not exported.
+ELLIPSE keeps the world-coordinate centre, major axis and plane, along with the axis ratio
+and the start/end parameters in radians. Full ellipses use the standard DXF parameter range.
 
 Write the decompressed bytes of one named section:
 
