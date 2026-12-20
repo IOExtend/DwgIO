@@ -709,13 +709,14 @@ public class ClassesAndEntitiesTests : IDisposable
     }
 
     [Theory]
-    [InlineData(0x1F, 0.6, 0.8)]
-    [InlineData(0x20, 0.0, -1.0)]
-    public void PlanarSolid_ProjectsStoredCornersIntoSceneAndSvg(ushort type, double normalY, double normalZ)
+    [InlineData(0x1F, 0.6, 0.8, -2.5)]
+    [InlineData(0x20, 0.0, -1.0, 3.5)]
+    public void PlanarSolid_ProjectsStoredCornersIntoSceneAndSvg(ushort type, double normalY, double normalZ, double thickness)
     {
         byte[] stream = BuildStream(type, w =>
         {
-            w.WriteBit(true);
+            w.WriteBit(false);
+            WritePackedDouble(w, thickness);
             WritePackedDouble(w, 3);
             foreach (double value in new double[] { 0, 0, 4, 0, 0, 2, 4, 2 })
                 w.WriteRawDouble(value);
@@ -727,6 +728,7 @@ public class ClassesAndEntitiesTests : IDisposable
         var entity = Assert.IsType<DwgEntity>(EntityDecoder.Decode(
             Assert.Single(ObjectStreamWalker.Walk(stream, true)), stream, 2018));
         Assert.Equal(new DwgPoint3D(0, normalY, normalZ), entity.SolidExtrusion);
+        Assert.Equal(thickness, entity.SolidThickness);
         Assert.Equal(new double[] { 0, 0, 3, 4, 0, 3, 0, 2, 3, 4, 2, 3 }, entity.Geometry!);
         var doc = new DwgDocument("solid-ocs.dwg", new DwgFileHeader
         {
