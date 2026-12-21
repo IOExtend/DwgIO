@@ -282,7 +282,11 @@ public class DwgDxfExporterTests
     [InlineData(5, 8, 3e307, 1e-4, 85, false)]
     [InlineData(5, 8, 3e306, 1e-4, 85, true)]
     [InlineData(3, 8, 3e307, 1e-4, 85, true)] // ALIGNED reduces the height; FIT keeps it.
-    public void Write_CountsTextWithAnOverflowingFittedOutlineAsInvalid(
+    [InlineData(3, 3e-162, 1e170, 1, 0, false)]
+    [InlineData(5, 3e-162, 1e170, 1, 0, false)]
+    [InlineData(3, 3e-162, 2, 1, 0, true)]
+    [InlineData(5, 3e-162, 2, 1, 0, true)]
+    public void Write_RejectsTextWhenFittedOutlineCannotBeRepresented(
         int justification, double span, double height, double widthFactor, double slantDegrees, bool expected)
     {
         var label = PlainLabel("WWWW", [0, 0, 0, height, 0, widthFactor, slantDegrees * (Math.PI / 180), justification, 0],
