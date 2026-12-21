@@ -17,6 +17,9 @@ public static class DwgDxfExporter
     private const int TextGroupByteLimit = 2049;
     private const double OcsAxisCutoff = 1.0 / 64.0;
     private const double OcsAxisNudge = 1e-14;
+    // The relative distance from the cutoff that a direction kept as is must have. Readers'
+    // normalization roundings differ by a few units in the last place (about 1e-15 relative).
+    private const double OcsAxisHeadroom = 1e-14;
     // The largest coordinate a world or OCS point may reach, leaving room for rounding differences between readers.
     private const double WorldLimit = double.MaxValue * (1 - 1e-12);
     // A stabilized extrusion may rotate the OCS basis slightly. Reject a polyline when that
@@ -1244,23 +1247,20 @@ public static class DwgDxfExporter
     {
         // More accurate multiplication or a correctly rounded norm can move a component
         // across the cutoff when every double normalization order happens to agree.
+        // Normalizing first by the largest component rounds again. Instead of testing each
+        // rounding order, require the exact ratio to keep a relative headroom from the cutoff.
         var (x2High, x2Low) = Square(x);
         var (y2High, y2Low) = Square(y);
         var (z2High, z2Low) = Square(z);
         var squared = Add(Add((x2High, x2Low), (y2High, y2Low)), (z2High, z2Low));
-        // Compare |x| and |y| with the cutoff times the norm by squaring both sides.
-        // The cutoff squared, 1/4096, is an exact power of two.
+        // Compare |x| and |y| with the cutoff times the norm by squaring both sides, which
+        // doubles the relative headroom. The cutoff squared, 1/4096, is an exact power of two.
         var limit = (High: squared.High / 4096, Low: squared.Low / 4096);
-        int xOrder = Compare((x2High, x2Low), limit);
-        int yOrder = Compare((y2High, y2Low), limit);
-        if (xOrder == 0 || yOrder == 0)
-        {
-            // Exactly on the cutoff, a correctly rounded reader can round either way.
-            return false;
-        }
-
-        bool accurateWorldY = xOrder < 0 && yOrder < 0;
-        return accurateWorldY == worldY;
+        var below = (High: limit.High * (1 - 2 * OcsAxisHeadroom), Low: limit.Low * (1 - 2 * OcsAxisHeadroom));
+        var above = (High: limit.High * (1 + 2 * OcsAxisHeadroom), Low: limit.Low * (1 + 2 * OcsAxisHeadroom));
+        return worldY
+            ? Compare((x2High, x2Low), below) < 0 && Compare((y2High, y2Low), below) < 0
+            : Compare((x2High, x2Low), above) > 0 || Compare((y2High, y2Low), above) > 0;
 
         static (double High, double Low) Square(double value)
         {

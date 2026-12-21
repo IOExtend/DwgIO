@@ -1035,6 +1035,56 @@ public class DwgDxfExporterTests
         }
     }
 
+    [Fact]
+    public void Write_LwPolylineAvoidsScaledNormalizationAxisFlipForUnitExtrusion()
+    {
+        // The exact ratio and every double normalization order stay below the cutoff, but
+        // dividing by the largest component first and then by a correctly rounded norm
+        // rounds X up to the cutoff, which selects the other OCS axis.
+        var normal = new DwgPoint3D(0.015624999999999998, 0.00437842800891961, 0.9998683357038419);
+        double[] geometry = [0, 3, 4, 0, 0, 0, 3, 0];
+        var start = OcsToWorld(normal.X, normal.Y, normal.Z, 4, 0, 3);
+        var end = OcsToWorld(normal.X, normal.Y, normal.Z, 0, 3, 3);
+        var document = CreateDrawing([
+            Entity(DwgEntityKind.Polyline, geometry, normal: normal),
+            Entity(DwgEntityKind.Line, [start.X, start.Y, start.Z, end.X, end.Y, end.Z]),
+        ]);
+        using var stream = new MemoryStream();
+        var result = DwgDxfExporter.Write(document, stream);
+
+        Assert.Equal(2, result.Written);
+        Assert.Equal(0, result.Invalid);
+        AssertPolylineMatchesLine(Encoding.UTF8.GetString(stream.ToArray()));
+    }
+
+    [Fact]
+    public void Write_LwPolylineWritesUnitExtrusionWhenStoredTripleLacksAxisHeadroom()
+    {
+        // The unit direction keeps just enough headroom above the cutoff, but the stored triple,
+        // which readers normalize themselves, falls a little short of it. The unit direction is
+        // written instead, so no reader normalization can reach the other OCS axis.
+        var normal = new DwgPoint3D(0.03488215200146445, 0.018431075641284708, 2.232109100973281);
+        double[] geometry = [0, 3, 4, 0, 0, 0, 3, 0];
+        var start = OcsToWorld(normal.X, normal.Y, normal.Z, 4, 0, 3);
+        var end = OcsToWorld(normal.X, normal.Y, normal.Z, 0, 3, 3);
+        var document = CreateDrawing([
+            Entity(DwgEntityKind.Polyline, geometry, normal: normal),
+            Entity(DwgEntityKind.Line, [start.X, start.Y, start.Z, end.X, end.Y, end.Z]),
+        ]);
+        using var stream = new MemoryStream();
+        var result = DwgDxfExporter.Write(document, stream);
+
+        Assert.Equal(2, result.Written);
+        Assert.Equal(0, result.Invalid);
+        string dxf = Encoding.UTF8.GetString(stream.ToArray());
+        var polyline = Assert.Single(Entities(dxf), g => g[0].Single() == "LWPOLYLINE");
+        double Group(int code) => double.Parse(polyline[code].Single(), CultureInfo.InvariantCulture);
+        double gx = Group(210), gy = Group(220), gz = Group(230);
+        Assert.NotEqual(normal.X, gx);
+        Assert.True(Math.Abs(gx * gx + gy * gy + gz * gz - 1) < 1e-12);
+        AssertPolylineMatchesLine(dxf);
+    }
+
     [Theory]
     [InlineData(1e200)]
     [InlineData(1e-200)]
