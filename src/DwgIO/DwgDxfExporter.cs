@@ -735,8 +735,20 @@ public static class DwgDxfExporter
             // a rounding difference can rotate the entire polyline into another OCS basis.
             var source = RenormalizeDirection(storedNormal.X, storedNormal.Y, storedNormal.Z);
             if (!TryStabilizeOcsDirection(UnitDirection(storedNormal.X, storedNormal.Y, storedNormal.Z),
-                    UsesWorldYAxis(source.X, source.Y), out var written, out bool adjusted)
-                || !HasSafePolylineVertices(entity.Geometry!, source, written, adjusted))
+                    UsesWorldYAxis(source.X, source.Y), allowConsistentAxis: true, out var written, out bool adjusted))
+            {
+                return 0;
+            }
+
+            if (!adjusted && IsSafelyNormalizable(storedNormal.X, storedNormal.Y, storedNormal.Z))
+            {
+                // Keep a safely normalizable stored extrusion as written. Readers normalize
+                // it once from the stored drawing instead of re-normalizing a rounded unit
+                // direction, which would move distant vertices on a rounding difference.
+                written = (storedNormal.X, storedNormal.Y, storedNormal.Z);
+            }
+
+            if (!HasSafePolylineVertices(entity.Geometry!, source, written))
             {
                 return 0;
             }
@@ -980,7 +992,8 @@ public static class DwgDxfExporter
         var source = RenormalizeDirection(storedNormal.X, storedNormal.Y, storedNormal.Z);
         bool worldY = UsesWorldYAxis(source.X, source.Y);
         if (!TryStabilizeOcsDirection(
-                UnitDirection(storedNormal.X, storedNormal.Y, storedNormal.Z), worldY, out var written, out bool adjusted))
+                UnitDirection(storedNormal.X, storedNormal.Y, storedNormal.Z), worldY,
+                allowConsistentAxis: false, out var written, out bool adjusted))
         {
             // No unit direction near the stored one selects the same OCS axis for every reader.
             return null;
@@ -1026,7 +1039,7 @@ public static class DwgDxfExporter
     }
 
     private static bool HasSafePolylineVertices(double[] geometry, (double X, double Y, double Z) source,
-        (double X, double Y, double Z) written, bool adjusted)
+        (double X, double Y, double Z) written)
     {
         // Readers may normalize the written extrusion. Check the world vertices they derive
         // from that basis before writing any groups, so unsafe geometry counts as invalid.
@@ -1051,13 +1064,9 @@ public static class DwgDxfExporter
             }
         }
 
-        if (!adjusted)
-        {
-            return true;
-        }
-
-        // A nudge changes the OCS basis. Keep its world-space displacement within a small
-        // fraction of the polyline's extent instead of rotating distant vertices into place.
+        // An adjusted or re-normalized extrusion changes the OCS basis. Keep its
+        // world-space displacement within a small fraction of the polyline's extent
+        // instead of rotating distant vertices into place.
         var sourceX = OcsXAxis(source.X, source.Y, source.Z);
         var sourceY = OcsYAxis(source, sourceX);
         double minX = double.PositiveInfinity, minY = double.PositiveInfinity, minZ = double.PositiveInfinity;
@@ -1121,12 +1130,12 @@ public static class DwgDxfExporter
     }
 
     private static bool TryStabilizeOcsDirection((double X, double Y, double Z) direction, bool worldY,
-        out (double X, double Y, double Z) stable, out bool adjusted)
+        bool allowConsistentAxis, out (double X, double Y, double Z) stable, out bool adjusted)
     {
         stable = direction;
         adjusted = false;
         if (HasStableOcsAxis(direction.X, direction.Y, direction.Z, worldY)
-            || HasConsistentOcsAxis(direction.X, direction.Y, direction.Z, worldY))
+            || (allowConsistentAxis && HasConsistentOcsAxis(direction.X, direction.Y, direction.Z, worldY)))
         {
             return true;
         }
@@ -1218,9 +1227,70 @@ public static class DwgDxfExporter
         double scaledLength = Math.Sqrt(scaledSquared);
         double scaledInverse = 1.0 / scaledLength;
         return HasOcsAxis(sx / scaledLength, sy / scaledLength) == worldY
-            && HasOcsAxis(sx * scaledInverse, sy * scaledInverse) == worldY;
+            && HasOcsAxis(sx * scaledInverse, sy * scaledInverse) == worldY
+            && AccuratelyNormalizesToOcsAxis(x, y, z, worldY);
 
         static bool HasOcsAxis(double nx, double ny) => UsesWorldYAxis(nx, ny);
+    }
+
+    private static bool IsSafelyNormalizable(double x, double y, double z)
+    {
+        if (!double.IsFinite(x) || !double.IsFinite(y) || !double.IsFinite(z))
+        {
+            return false;
+        }
+
+        // A reader that squares the components needs a normal norm to normalize them.
+        double squared = x * x + y * y + z * z;
+        return double.IsNormal(squared);
+    }
+
+    private static bool AccuratelyNormalizesToOcsAxis(double x, double y, double z, bool worldY)
+    {
+        // More accurate multiplication or a correctly rounded norm can move a component
+        // across the cutoff when every double normalization order happens to agree.
+        var (x2High, x2Low) = Square(x);
+        var (y2High, y2Low) = Square(y);
+        var (z2High, z2Low) = Square(z);
+        var squared = Add(Add((x2High, x2Low), (y2High, y2Low)), (z2High, z2Low));
+        // Compare |x| and |y| with the cutoff times the norm by squaring both sides.
+        // The cutoff squared, 1/4096, is an exact power of two.
+        var limit = (High: squared.High / 4096, Low: squared.Low / 4096);
+        int xOrder = Compare((x2High, x2Low), limit);
+        int yOrder = Compare((y2High, y2Low), limit);
+        if (xOrder == 0 || yOrder == 0)
+        {
+            // Exactly on the cutoff, a correctly rounded reader can round either way.
+            return false;
+        }
+
+        bool accurateWorldY = xOrder < 0 && yOrder < 0;
+        return accurateWorldY == worldY;
+
+        static (double High, double Low) Square(double value)
+        {
+            double high = value * value;
+            return (high, Math.FusedMultiplyAdd(value, value, -high));
+        }
+
+        static (double High, double Low) Add((double High, double Low) left, (double High, double Low) right)
+        {
+            double sum = left.High + right.High;
+            double virtualRight = sum - left.High;
+            double error = (left.High - (sum - virtualRight)) + (right.High - virtualRight);
+            var (high, low) = TwoSum(sum, left.Low + right.Low + error);
+            return (high, low);
+        }
+
+        static (double High, double Low) TwoSum(double left, double right)
+        {
+            double sum = left + right;
+            double virtualRight = sum - left;
+            return (sum, (left - (sum - virtualRight)) + (right - virtualRight));
+        }
+
+        static int Compare((double High, double Low) value, (double High, double Low) limit) =>
+            value.High != limit.High ? value.High.CompareTo(limit.High) : value.Low.CompareTo(limit.Low);
     }
 
     private static bool NormalizesWithOcsAxisMargin(double x, double y, double z, bool worldY)

@@ -891,6 +891,132 @@ public class DwgDxfExporterTests
     }
 
     [Fact]
+    public void Write_LwPolylineKeepsSafelyNormalizableStoredExtrusionForDistantVertices()
+    {
+        // Stored extrusions that readers can normalize keep their original components. Writing
+        // an already normalized vector makes a second reader normalization shift distant vertices.
+        var normal = new DwgPoint3D(25, 21, 26);
+        const double far = 1e14;
+        var start = OcsToWorld(normal.X, normal.Y, normal.Z, far, 0, 0);
+        var end = OcsToWorld(normal.X, normal.Y, normal.Z, far, 0.003, 0);
+        var document = CreateDrawing([
+            Entity(DwgEntityKind.Polyline, [0, 0, far, 0, 0, far, 0.003, 0], normal: normal),
+            Entity(DwgEntityKind.Line, [start.X, start.Y, start.Z, end.X, end.Y, end.Z]),
+        ]);
+        using var stream = new MemoryStream();
+        var result = DwgDxfExporter.Write(document, stream);
+
+        Assert.Equal(2, result.Written);
+        Assert.Equal(0, result.Invalid);
+        var entities = Entities(Encoding.UTF8.GetString(stream.ToArray()));
+        var polyline = Assert.Single(entities, g => g[0].Single() == "LWPOLYLINE");
+        var line = Assert.Single(entities, g => g[0].Single() == "LINE");
+        double Parse(string value) => double.Parse(value, CultureInfo.InvariantCulture);
+        double Group(ILookup<int, string> entity, int code) => Parse(entity[code].Single());
+        Assert.Equal(25, Group(polyline, 210));
+        Assert.Equal(21, Group(polyline, 220));
+        Assert.Equal(26, Group(polyline, 230));
+        double[] xs = polyline[10].Select(Parse).ToArray();
+        double[] ys = polyline[20].Select(Parse).ToArray();
+        double elevation = Group(polyline, 38);
+        var lineEnds = new[]
+        {
+            (X: Group(line, 10), Y: Group(line, 20), Z: Group(line, 30)),
+            (X: Group(line, 11), Y: Group(line, 21), Z: Group(line, 31)),
+        };
+        double gx = Group(polyline, 210), gy = Group(polyline, 220), gz = Group(polyline, 230);
+        for (int i = 0; i < 2; i++)
+        {
+            var actual = OcsToWorld(gx, gy, gz, xs[i], ys[i], elevation);
+            Assert.True(Math.Abs(actual.X - lineEnds[i].X) < 1e-6, $"X {actual.X:R} != {lineEnds[i].X:R}");
+            Assert.True(Math.Abs(actual.Y - lineEnds[i].Y) < 1e-6, $"Y {actual.Y:R} != {lineEnds[i].Y:R}");
+            Assert.True(Math.Abs(actual.Z - lineEnds[i].Z) < 1e-6, $"Z {actual.Z:R} != {lineEnds[i].Z:R}");
+        }
+
+        foreach (var (x, y, z) in ReaderNormalizations(gx, gy, gz))
+        {
+            for (int i = 0; i < 2; i++)
+            {
+                var actual = UnitOcsToWorld(x, y, z, xs[i], ys[i], elevation);
+                Assert.True(Math.Abs(actual.X - lineEnds[i].X) < 1e-6, $"X {actual.X:R} != {lineEnds[i].X:R}");
+                Assert.True(Math.Abs(actual.Y - lineEnds[i].Y) < 1e-6, $"Y {actual.Y:R} != {lineEnds[i].Y:R}");
+                Assert.True(Math.Abs(actual.Z - lineEnds[i].Z) < 1e-6, $"Z {actual.Z:R} != {lineEnds[i].Z:R}");
+            }
+        }
+    }
+
+    [Fact]
+    public void Write_LwPolylineAvoidsAccurateNormalizationAxisFlipAtCutoff()
+    {
+        // Every double normalization order keeps X exactly on the cutoff, but a correctly
+        // rounded norm puts it below and changes the OCS axis. The writing must leave headroom.
+        var normal = new DwgPoint3D(0.015625, 0.004020192071725226, 0.9998698402445724);
+        double[] geometry = [0, 0, 4, 0, 0, 0, 3, 0];
+        var document = CreateDrawing([Entity(DwgEntityKind.Polyline, geometry, normal: normal)]);
+        using var stream = new MemoryStream();
+        var result = DwgDxfExporter.Write(document, stream);
+
+        Assert.Equal(1, result.Written);
+        Assert.Equal(0, result.Invalid);
+        var entity = Assert.Single(Entities(Encoding.UTF8.GetString(stream.ToArray())));
+        double Parse(string value) => double.Parse(value, CultureInfo.InvariantCulture);
+        double Group(int code) => Parse(entity[code].Single());
+        double gx = Group(210), gy = Group(220), gz = Group(230);
+        Assert.True(Math.Abs(gx) > 1.0 / 64.0, $"Written X {gx:R} has no headroom above the cutoff");
+        double[] xs = entity[10].Select(Parse).ToArray();
+        double[] ys = entity[20].Select(Parse).ToArray();
+        double elevation = Group(38);
+        foreach (var (x, y, z) in AccurateReaderNormalizations(gx, gy, gz))
+        {
+            for (int i = 0; i < 2; i++)
+            {
+                var expected = OcsToWorld(normal.X, normal.Y, normal.Z, geometry[2 + 3 * i], geometry[3 + 3 * i], geometry[1]);
+                var actual = UnitOcsToWorld(x, y, z, xs[i], ys[i], elevation);
+                AssertClose(expected.X, actual.X);
+                AssertClose(expected.Y, actual.Y);
+                AssertClose(expected.Z, actual.Z);
+            }
+        }
+    }
+
+    [Theory]
+    [InlineData(0x1F, "SOLID")]
+    [InlineData(0x20, "TRACE")]
+    public void Write_SolidAndTraceAvoidAccurateNormalizationAxisFlipAtCutoff(ushort typeCode, string type)
+    {
+        var normal = new DwgPoint3D(0.015625, 0.004020192071725226, 0.9998698402445724);
+        double[] corners = [4, 0, 3, 1, 2, 3, -1, 4, 3, 2, -3, 3];
+        var document = CreateDrawing([
+            new DwgEntity
+            {
+                Handle = 42, Kind = DwgEntityKind.Solid, TypeCode = typeCode, TypeName = type,
+                IsModelSpace = true, Geometry = corners, SolidExtrusion = normal, LayerName = "Fill",
+            },
+        ]);
+        using var stream = new MemoryStream();
+        var result = DwgDxfExporter.Write(document, stream);
+
+        Assert.Equal(1, result.Written);
+        Assert.Equal(0, result.Invalid);
+        var entity = Assert.Single(Entities(Encoding.UTF8.GetString(stream.ToArray())));
+        Assert.Equal(type, entity[0].Single());
+        double Group(int code) => double.Parse(entity[code].Single(), CultureInfo.InvariantCulture);
+        double gx = Group(210), gy = Group(220), gz = Group(230);
+        foreach (var (x, y, z) in AccurateReaderNormalizations(gx, gy, gz))
+        {
+            for (int i = 0; i < 4; i++)
+            {
+                var expected = OcsToWorld(normal.X, normal.Y, normal.Z,
+                    corners[3 * i], corners[3 * i + 1], corners[3 * i + 2]);
+                var actual = UnitOcsToWorld(x, y, z, Group(10 + i), Group(20 + i), Group(30 + i));
+                AssertClose(expected.X, actual.X);
+                AssertClose(expected.Y, actual.Y);
+                AssertClose(expected.Z, actual.Z);
+            }
+        }
+    }
+
+    [Fact]
     public void Write_ExportsOnlyLightweightPolylines()
     {
         var document = CreateDrawing([
@@ -1321,6 +1447,42 @@ public class DwgDxfExporterTests
             yield return (sx / length, sy / length, sz / length);
             double inverse = 1.0 / length;
             yield return (sx * inverse, sy * inverse, sz * inverse);
+        }
+    }
+
+    // Normalizations from a reader that rounds the length and its products more accurately.
+    private static IEnumerable<(double X, double Y, double Z)> AccurateReaderNormalizations(double x, double y, double z)
+    {
+        var direct = AccurateNormalize(x, y, z);
+        yield return direct;
+        double scale = Math.Max(Math.Abs(x), Math.Max(Math.Abs(y), Math.Abs(z)));
+        if (scale > 0 && double.IsFinite(scale))
+        {
+            yield return AccurateNormalize(x / scale, y / scale, z / scale);
+        }
+    }
+
+    private static (double X, double Y, double Z) AccurateNormalize(double x, double y, double z)
+    {
+        var squared = Add(Add(Square(x), Square(y)), Square(z));
+        double length = Math.Sqrt(squared.High);
+        length += (Math.FusedMultiplyAdd(-length, length, squared.High) + squared.Low) / (2 * length);
+        return (x / length, y / length, z / length);
+
+        static (double High, double Low) Square(double value)
+        {
+            double high = value * value;
+            return (high, Math.FusedMultiplyAdd(value, value, -high));
+        }
+
+        static (double High, double Low) Add((double High, double Low) left, (double High, double Low) right)
+        {
+            double sum = left.High + right.High;
+            double virtualRight = sum - left.High;
+            double error = (left.High - (sum - virtualRight)) + (right.High - virtualRight);
+            double lowSum = left.Low + right.Low + error;
+            double high = sum + lowSum;
+            return (high, lowSum - (high - sum));
         }
     }
 
