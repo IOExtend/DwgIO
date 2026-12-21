@@ -137,7 +137,8 @@ public sealed class DwgEntity
     /// <summary>TEXT/ATTRIB/ATTDEF extrusion normal. Null indicates default (0, 0, 1); stored anchor remains in OCS.</summary>
     public DwgPoint3D? TextExtrusion { get; init; }
 
-    // Keep the raw positions separate from Geometry, which exposes the display anchor.
+    // Keep the raw positions separate from the display anchor in Geometry.
+    // Only TEXT entities allocate the raw placement.
     internal DwgTextPlacement? TextPlacement { get; init; }
 
     /// <summary>Stored MTEXT baseline direction in drawing coordinates when it has a nonzero Z component.
@@ -483,4 +484,4 @@ public sealed class DwgEntity
     }
 }
 
-internal readonly record struct DwgTextPlacement(DwgPoint3D Insert, DwgPoint3D? Alignment, double Thickness, int GenerationFlags);
+internal sealed record DwgTextPlacement(DwgPoint3D Insert, DwgPoint3D? Alignment, double Thickness, int GenerationFlags);
