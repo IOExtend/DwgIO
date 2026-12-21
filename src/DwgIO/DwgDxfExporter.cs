@@ -230,7 +230,7 @@ public static class DwgDxfExporter
             return false;
         }
 
-        var remaining = text.AsSpan();
+        var remaining = DecodeUnicodeEscapes(text).AsSpan();
         while (!remaining.IsEmpty)
         {
             // Unlike EnumerateRunes, this distinguishes malformed UTF-16 from a literal U+FFFD.
@@ -300,8 +300,51 @@ public static class DwgDxfExporter
     private static double SignedTextSlant(double radians) => Math.IEEERemainder(radians, Math.Tau);
 
     // In a DXF string group "^ " is a caret and "^I" a tab; a bare caret would swallow the next character.
+    // Recognized \U+XXXX escapes are written as UTF-8 characters, while %% formatting is kept verbatim.
     private static string EncodeText(string text) =>
-        text.Replace("^", "^ ", StringComparison.Ordinal).Replace("\t", "^I", StringComparison.Ordinal);
+        DecodeUnicodeEscapes(text).Replace("^", "^ ", StringComparison.Ordinal).Replace("\t", "^I", StringComparison.Ordinal);
+
+    private static string DecodeUnicodeEscapes(string text)
+    {
+        if (text.IndexOf("\\U+", StringComparison.OrdinalIgnoreCase) < 0)
+        {
+            return text;
+        }
+
+        var sb = new StringBuilder(text.Length);
+        for (int i = 0; i < text.Length; i++)
+        {
+            if (TryReadUnicodeEscape(text, i, out char decoded, out int last))
+            {
+                sb.Append(decoded);
+                i = last;
+            }
+            else
+            {
+                sb.Append(text[i]);
+            }
+        }
+
+        return sb.ToString();
+    }
+
+    private static bool TryReadUnicodeEscape(string text, int index, out char decoded, out int last)
+    {
+        if (index + 6 < text.Length
+            && text[index] == '\\'
+            && text[index + 1] is 'U' or 'u'
+            && text[index + 2] == '+'
+            && ushort.TryParse(text.AsSpan(index + 3, 4), NumberStyles.HexNumber, CultureInfo.InvariantCulture, out ushort code))
+        {
+            decoded = (char)code;
+            last = index + 6;
+            return true;
+        }
+
+        decoded = default;
+        last = index;
+        return false;
+    }
 
     private static bool IsValidEllipse(double[] g)
     {

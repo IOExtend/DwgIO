@@ -82,7 +82,8 @@ entities; they are not clipped to line segments. A missing or unusable direction
 and the invisible-edge flags in world coordinates.
 TEXT keeps its stored insertion, alignment and orientation, and uses the DXF Standard text style.
 The extrusion is normalized; text with unsafe world placement or an ambiguous OCS basis is counted as invalid.
-Carets are escaped and tabs are written as `^I`, so the text reads back unchanged; text with line breaks or other
+Carets are escaped, tabs are written as `^I`, and recognized DWG Unicode escapes are written as UTF-8,
+so the text reads back unchanged; text whose characters include line breaks or other
 control characters is counted as invalid. ALIGNED and FIT text needs two anchors whose span a reader can measure.
 Original fonts, MTEXT and block attributes are not exported.
 SOLID and TRACE keep their original object-coordinate corners, elevation, extrusion direction,

@@ -153,10 +153,44 @@ public class DwgDxfExporterTests
     }
 
     [Theory]
+    [InlineData(@"10\U+00B0Room %%c", "10°Room %%c")]
+    [InlineData(@"10\u+00b0Room", "10°Room")]
+    [InlineData(@"\U+005E2\U+0009x", "^ 2^Ix")]
+    public void Write_WritesUnicodeEscapesAsUtf8WithoutStrippingFormatting(string text, string stored)
+    {
+        using var stream = new MemoryStream();
+        var result = DwgDxfExporter.Write(CreateDrawing([PlainLabel(text)]), stream);
+
+        Assert.Equal(1, result.Written);
+        Assert.Equal(0, result.Invalid);
+        var groups = Assert.Single(Entities(Encoding.UTF8.GetString(stream.ToArray())));
+        Assert.Equal(stored, groups[1].Single());
+    }
+
+    [Fact]
+    public void Write_UnicodeEscapedLabelMatchesLiteralLabelAfterReopening()
+    {
+        using var stream = new MemoryStream();
+        var result = DwgDxfExporter.Write(CreateDrawing([
+            PlainLabel(@"10\U+00B0Room"),
+            PlainLabel("10°Room"),
+        ]), stream);
+
+        Assert.Equal(2, result.Written);
+        Assert.Equal(0, result.Invalid);
+        var labels = Entities(Encoding.UTF8.GetString(stream.ToArray())).Select(groups => groups[1].Single()).ToArray();
+        Assert.Equal(["10°Room", "10°Room"], labels);
+    }
+
+    [Theory]
     [InlineData("line\nbreak")]
     [InlineData("line\rbreak")]
+    [InlineData(@"line\U+000Abreak")]
+    [InlineData(@"line\U+000Dbreak")]
     [InlineData("nul\0char")]
+    [InlineData(@"nul\U+0000char")]
     [InlineData("del\u007Fchar")]
+    [InlineData(@"del\U+007Fchar")]
     public void Write_CountsTextWithLineBreaksAndOtherControlCharactersAsInvalid(string text)
     {
         using var stream = new MemoryStream();
