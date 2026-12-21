@@ -156,6 +156,10 @@ public class DwgDxfExporterTests
     [InlineData(@"10\U+00B0Room %%c", "10°Room %%c")]
     [InlineData(@"10\u+00b0Room", "10°Room")]
     [InlineData(@"\U+005E2\U+0009x", "^ 2^Ix")]
+    [InlineData(@"%%%\U+0064Room", "%%%dRoom")]
+    [InlineData(@"%%\U+0051Room", "%%QRoom")]
+    [InlineData("%%%dRoom", "%%%dRoom")]
+    [InlineData("%%QRoom", "%%QRoom")]
     public void Write_WritesUnicodeEscapesAsUtf8WithoutStrippingFormatting(string text, string stored)
     {
         using var stream = new MemoryStream();
@@ -165,6 +169,7 @@ public class DwgDxfExporterTests
         Assert.Equal(0, result.Invalid);
         var groups = Assert.Single(Entities(Encoding.UTF8.GetString(stream.ToArray())));
         Assert.Equal(stored, groups[1].Single());
+        Assert.Equal(PlainLabel(text).PlainText, PlainLabel(ReadDxfText(groups[1].Single())).PlainText);
     }
 
     [Fact]
@@ -286,6 +291,7 @@ public class DwgDxfExporterTests
     [InlineData(@"10%\U+0025dRoom")]
     [InlineData(@"10\U+0025%dRoom")]
     [InlineData(@"10%%\U+0064Room")] // The code letter comes from an escape.
+    [InlineData(@"%%\U+004BRoom")] // The DXF strikethrough toggle is also a code.
     [InlineData(@"%%\U+0030\U+0036\U+0035")] // %%065 is a character code.
     [InlineData(@"%%06\U+0035")] // Only the last digit of the code comes from an escape.
     [InlineData(@"\U+0025%%d")] // %%%d is no longer the degree code after the escaped percent sign.

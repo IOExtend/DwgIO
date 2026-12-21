@@ -387,18 +387,23 @@ public static class DwgDxfExporter
 
     // Decoding must not create a formatting code the source does not contain: a reader would turn
     // "\U+0025\U+0025d" written as "%%d" into a degree sign, and "\U+005CU+00B0" written as "\U+00B0"
-    // into another escape. A %% code (one character, or three digits) or an escape that includes a
-    // character an escape produced cannot be told from source formatting in a string group.
+    // into another escape. Only recognized tokens consume characters; a token such as %%%
+    // consumes all three percent signs before the reader examines the following character.
     private static bool FormsTokenFromEscape(string decoded, bool[] fromEscape)
     {
-        for (int i = 0; i < decoded.Length; i++)
+        for (int i = 0; i < decoded.Length;)
         {
             int length = 0;
-            if (decoded[i] == '%' && i + 1 < decoded.Length && decoded[i + 1] == '%')
+            if (decoded[i] == '%' && i + 2 < decoded.Length && decoded[i + 1] == '%')
             {
-                length = i + 5 <= decoded.Length && decoded.AsSpan(i + 2, 3).IndexOfAnyExceptInRange('0', '9') < 0
-                    ? 5
-                    : Math.Min(3, decoded.Length - i);
+                if (char.ToLowerInvariant(decoded[i + 2]) is 'c' or 'd' or 'k' or 'o' or 'p' or 'u' or '%')
+                {
+                    length = 3;
+                }
+                else if (i + 5 <= decoded.Length && decoded.AsSpan(i + 2, 3).IndexOfAnyExceptInRange('0', '9') < 0)
+                {
+                    length = 5;
+                }
             }
             else if (TryReadUnicodeEscape(decoded, i, out _, out int last))
             {
@@ -412,6 +417,8 @@ public static class DwgDxfExporter
                     return true;
                 }
             }
+
+            i += Math.Max(1, length);
         }
 
         return false;
