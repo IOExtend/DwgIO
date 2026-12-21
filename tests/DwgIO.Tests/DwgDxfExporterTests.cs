@@ -11,6 +11,7 @@ namespace DwgIO.Tests;
 public class DwgDxfExporterTests
 {
     private static readonly string[] PrimitiveKinds = ["LINE", "POINT", "ARC", "CIRCLE"];
+    private static readonly int[] PolylineDxfCoordinateCodes = [10, 20, 30];
 
     [Fact]
     public void Write_PreservesNativeTextPlacementAndRejectsUnrepresentableLabels()
@@ -1458,6 +1459,79 @@ public class DwgDxfExporterTests
             directory.Delete(recursive: true);
         }
     }
+
+    [Theory]
+    [InlineData(0)]
+    [InlineData(1)]
+    public void Write_Polyline3dPreservesWorldVerticesAndSubentityHandles(int closed)
+    {
+        double[] coordinates = [2.5, -3, 8, 3, 9, -2, -4, 0, 11];
+        var document = CreateDrawing([
+            Polyline3d([closed, ..coordinates]),
+            Entity(DwgEntityKind.Line, [1, 2, 3, 4, 5, 6]),
+        ]);
+        using var stream = new MemoryStream();
+        var result = DwgDxfExporter.Write(document, stream);
+        Assert.Equal(2, result.Written);
+        Assert.Equal(0, result.Invalid);
+        Assert.Empty(result.UnsupportedByKind);
+
+        string text = Encoding.UTF8.GetString(stream.ToArray());
+        var records = Entities(text);
+        Assert.Equal(["POLYLINE", "VERTEX", "VERTEX", "VERTEX", "SEQEND", "LINE"],
+            records.Select(r => r[0].Single()));
+        var parent = records[0];
+        Assert.Equal("AcDb3dPolyline", parent[100].Last());
+        Assert.Equal((8 | closed).ToString(CultureInfo.InvariantCulture), parent[70].Single());
+        Assert.Equal("Terrain", parent[8].Single());
+        Assert.Equal("3", parent[62].Single());
+        Assert.Equal("1", parent[60].Single());
+        string parentId = parent[5].Single();
+        for (int i = 1; i <= 4; i++)
+        {
+            Assert.Equal(parentId, records[i][330].Single());
+            Assert.Equal("Terrain", records[i][8].Single());
+        }
+
+        var vertices = records.Skip(1).Take(3);
+        Assert.All(vertices, vertex =>
+        {
+            Assert.Equal("32", vertex[70].Single());
+            Assert.Equal("AcDb3dPolylineVertex", vertex[100].Last());
+        });
+        Assert.Equal(coordinates, vertices.SelectMany(r => PolylineDxfCoordinateCodes
+            .Select(code => double.Parse(r[code].Single(), CultureInfo.InvariantCulture))));
+
+        ulong[] handles = records.Select(r => ulong.Parse(r[5].Single(), NumberStyles.HexNumber, CultureInfo.InvariantCulture)).ToArray();
+        Assert.Equal(handles.Length, handles.Distinct().Count());
+        string[] lines = text.Split("\r\n");
+        int seed = Array.IndexOf(lines, "$HANDSEED");
+        Assert.True(ulong.Parse(lines[seed + 2], NumberStyles.HexNumber, CultureInfo.InvariantCulture) > handles.Max());
+    }
+
+    [Fact]
+    public void Write_RejectsIncompleteAndNonfinitePolyline3dWithoutStrayRecords()
+    {
+        var document = CreateDrawing([
+            Polyline3d([1]),
+            Polyline3d([0, 1, 2, 3, 4, 5, 6, 7]),
+            Polyline3d([2, 1, 2, 3, 4, 5, 6]),
+            Polyline3d([0, 1, 2, 3, 4, 5, double.NaN]),
+            Entity(DwgEntityKind.Line, [1, 2, 3, 4, 5, 6]),
+        ]);
+        using var stream = new MemoryStream();
+        var result = DwgDxfExporter.Write(document, stream);
+        Assert.Equal(1, result.Written);
+        Assert.Equal(4, result.Invalid);
+        Assert.Empty(result.UnsupportedByKind);
+        Assert.Equal("LINE", Assert.Single(Entities(Encoding.UTF8.GetString(stream.ToArray())))[0].Single());
+    }
+
+    private static DwgEntity Polyline3d(double[] geometry) => new()
+    {
+        Handle = 0x90, TypeCode = 0x10, TypeName = "POLYLINE_3D", Kind = DwgEntityKind.Polyline3d,
+        IsInvisible = true, ColorIndex = 3, LayerName = "Terrain", Geometry = geometry,
+    };
 
     private static List<ILookup<int, string>> Entities(string text)
     {
