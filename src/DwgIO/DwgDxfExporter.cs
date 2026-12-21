@@ -19,6 +19,9 @@ public static class DwgDxfExporter
     private const double OcsAxisNudge = 1e-14;
     // The largest coordinate a world or OCS point may reach, leaving room for rounding differences between readers.
     private const double WorldLimit = double.MaxValue * (1 - 1e-12);
+    // A stabilized extrusion may rotate the OCS basis slightly. Reject a polyline when that
+    // moves its vertices more than this fraction of its own world-space extent.
+    private const double OcsDisplacementRatio = 1e-9;
 
     /// <summary>
     /// Writes LINE, POINT, CIRCLE, ARC, LWPOLYLINE, plain 3D POLYLINE, ELLIPSE, RAY, XLINE, 3DFACE, SOLID, TRACE and TEXT in drawing units.
@@ -732,7 +735,8 @@ public static class DwgDxfExporter
             // a rounding difference can rotate the entire polyline into another OCS basis.
             var source = RenormalizeDirection(storedNormal.X, storedNormal.Y, storedNormal.Z);
             if (!TryStabilizeOcsDirection(UnitDirection(storedNormal.X, storedNormal.Y, storedNormal.Z),
-                    UsesWorldYAxis(source.X, source.Y), out var written, out _))
+                    UsesWorldYAxis(source.X, source.Y), out var written, out bool adjusted)
+                || !HasSafePolylineVertices(entity.Geometry!, source, written, adjusted))
             {
                 return 0;
             }
@@ -1021,6 +1025,68 @@ public static class DwgDxfExporter
             : null;
     }
 
+    private static bool HasSafePolylineVertices(double[] geometry, (double X, double Y, double Z) source,
+        (double X, double Y, double Z) written, bool adjusted)
+    {
+        // Readers may normalize the written extrusion. Check the world vertices they derive
+        // from that basis before writing any groups, so unsafe geometry counts as invalid.
+        if (written is (1 or -1, 0, 0) or (0, 1 or -1, 0) or (0, 0, 1 or -1))
+        {
+            // This basis only permutes or negates coordinates that are already finite.
+            return true;
+        }
+
+        var readback = RenormalizeDirection(written.X, written.Y, written.Z);
+        var xAxis = OcsXAxis(readback.X, readback.Y, readback.Z);
+        var yAxis = OcsYAxis(readback, xAxis);
+        double elevation = geometry[1];
+        for (int i = 2; i < geometry.Length; i += 3)
+        {
+            double x = geometry[i], y = geometry[i + 1];
+            if (!HasSafeWorldComponent(x * xAxis.X, y * yAxis.X, elevation * readback.X)
+                || !HasSafeWorldComponent(x * xAxis.Y, y * yAxis.Y, elevation * readback.Y)
+                || !HasSafeWorldComponent(x * xAxis.Z, y * yAxis.Z, elevation * readback.Z))
+            {
+                return false;
+            }
+        }
+
+        if (!adjusted)
+        {
+            return true;
+        }
+
+        // A nudge changes the OCS basis. Keep its world-space displacement within a small
+        // fraction of the polyline's extent instead of rotating distant vertices into place.
+        var sourceX = OcsXAxis(source.X, source.Y, source.Z);
+        var sourceY = OcsYAxis(source, sourceX);
+        double minX = double.PositiveInfinity, minY = double.PositiveInfinity, minZ = double.PositiveInfinity;
+        double maxX = double.NegativeInfinity, maxY = double.NegativeInfinity, maxZ = double.NegativeInfinity;
+        double displacement = 0;
+        for (int i = 2; i < geometry.Length; i += 3)
+        {
+            double x = geometry[i], y = geometry[i + 1];
+            var original = WorldPoint(x, y, elevation, sourceX, sourceY, source);
+            var moved = WorldPoint(x, y, elevation, xAxis, yAxis, readback);
+            minX = Math.Min(minX, original.X); maxX = Math.Max(maxX, original.X);
+            minY = Math.Min(minY, original.Y); maxY = Math.Max(maxY, original.Y);
+            minZ = Math.Min(minZ, original.Z); maxZ = Math.Max(maxZ, original.Z);
+            displacement = Math.Max(displacement, Math.Abs(moved.X - original.X));
+            displacement = Math.Max(displacement, Math.Abs(moved.Y - original.Y));
+            displacement = Math.Max(displacement, Math.Abs(moved.Z - original.Z));
+        }
+
+        double extent = Math.Max(maxX - minX, Math.Max(maxY - minY, maxZ - minZ));
+        return displacement <= OcsDisplacementRatio * Math.Max(1, extent);
+    }
+
+    private static (double X, double Y, double Z) WorldPoint(double x, double y, double z,
+        (double X, double Y, double Z) xAxis, (double X, double Y, double Z) yAxis,
+        (double X, double Y, double Z) normal) =>
+        (x * xAxis.X + y * yAxis.X + z * normal.X,
+         x * xAxis.Y + y * yAxis.Y + z * normal.Y,
+         x * xAxis.Z + y * yAxis.Z + z * normal.Z);
+
     private static bool HasSafeWorldCorners(double[] corners, (double X, double Y, double Z) xAxis,
         (double X, double Y, double Z) yAxis, (double X, double Y, double Z) normal)
     {
@@ -1059,7 +1125,8 @@ public static class DwgDxfExporter
     {
         stable = direction;
         adjusted = false;
-        if (HasStableOcsAxis(direction.X, direction.Y, direction.Z, worldY))
+        if (HasStableOcsAxis(direction.X, direction.Y, direction.Z, worldY)
+            || HasConsistentOcsAxis(direction.X, direction.Y, direction.Z, worldY))
         {
             return true;
         }
@@ -1114,6 +1181,46 @@ public static class DwgDxfExporter
             && HasOcsAxisMargin(x, y, worldY)
             && NormalizesWithOcsAxisMargin(x, y, z, worldY)
             && NormalizesWithOcsAxisMargin(x / scale, y / scale, z / scale, worldY);
+    }
+
+    private static bool HasConsistentOcsAxis(double x, double y, double z, bool worldY)
+    {
+        // Every normalization order may agree on the OCS axis even without the extra margin.
+        // Keeping the direction then avoids rotating the basis and moving distant vertices.
+        double scale = MaxComponent(x, y, z);
+        if (!(scale > 0) || !double.IsFinite(x) || !double.IsFinite(y) || !double.IsFinite(z)
+            || UsesWorldYAxis(x, y) != worldY)
+        {
+            return false;
+        }
+
+        double squared = x * x + y * y + z * z;
+        if (!double.IsNormal(squared))
+        {
+            return false;
+        }
+
+        double length = Math.Sqrt(squared);
+        double inverseLength = 1.0 / length;
+        if (HasOcsAxis(x / length, y / length) != worldY
+            || HasOcsAxis(x * inverseLength, y * inverseLength) != worldY)
+        {
+            return false;
+        }
+
+        double sx = x / scale, sy = y / scale, sz = z / scale;
+        double scaledSquared = sx * sx + sy * sy + sz * sz;
+        if (!double.IsNormal(scaledSquared))
+        {
+            return false;
+        }
+
+        double scaledLength = Math.Sqrt(scaledSquared);
+        double scaledInverse = 1.0 / scaledLength;
+        return HasOcsAxis(sx / scaledLength, sy / scaledLength) == worldY
+            && HasOcsAxis(sx * scaledInverse, sy * scaledInverse) == worldY;
+
+        static bool HasOcsAxis(double nx, double ny) => UsesWorldYAxis(nx, ny);
     }
 
     private static bool NormalizesWithOcsAxisMargin(double x, double y, double z, bool worldY)

@@ -796,6 +796,101 @@ public class DwgDxfExporterTests
     }
 
     [Fact]
+    public void Write_LwPolylineKeepsDistantEndpointsCoincidentWithLine()
+    {
+        const double nx = 0.015625000000002, ny = 0.015, nz = 0.9997654021694291;
+        var start = OcsToWorld(nx, ny, nz, 1e12, 0, 0);
+        var end = OcsToWorld(nx, ny, nz, 1e12, 0.01, 0);
+        var document = CreateDrawing([
+            Entity(DwgEntityKind.Polyline, [0, 0, 1e12, 0, 0, 1e12, 0.01, 0], normal: new(nx, ny, nz)),
+            Entity(DwgEntityKind.Line, [start.X, start.Y, start.Z, end.X, end.Y, end.Z]),
+        ]);
+        using var stream = new MemoryStream();
+        var result = DwgDxfExporter.Write(document, stream);
+
+        Assert.Equal(2, result.Written);
+        Assert.Equal(0, result.Invalid);
+        var entities = Entities(Encoding.UTF8.GetString(stream.ToArray()));
+        var polyline = Assert.Single(entities, g => g[0].Single() == "LWPOLYLINE");
+        var line = Assert.Single(entities, g => g[0].Single() == "LINE");
+        double Parse(string value) => double.Parse(value, CultureInfo.InvariantCulture);
+        double Group(ILookup<int, string> entity, int code) => Parse(entity[code].Single());
+        var written = (X: Group(polyline, 210), Y: Group(polyline, 220), Z: Group(polyline, 230));
+        double[] xs = polyline[10].Select(Parse).ToArray();
+        double[] ys = polyline[20].Select(Parse).ToArray();
+        var lineEnds = new[]
+        {
+            (X: Group(line, 10), Y: Group(line, 20), Z: Group(line, 30)),
+            (X: Group(line, 11), Y: Group(line, 21), Z: Group(line, 31)),
+        };
+        foreach (var (x, y, z) in ReaderNormalizations(written.X, written.Y, written.Z).Prepend(written))
+        {
+            for (int i = 0; i < 2; i++)
+            {
+                var actual = UnitOcsToWorld(x, y, z, xs[i], ys[i], Group(polyline, 38));
+                Assert.True(Math.Abs(actual.X - lineEnds[i].X) < 1e-6, $"X {actual.X:R} != {lineEnds[i].X:R}");
+                Assert.True(Math.Abs(actual.Y - lineEnds[i].Y) < 1e-6, $"Y {actual.Y:R} != {lineEnds[i].Y:R}");
+                Assert.True(Math.Abs(actual.Z - lineEnds[i].Z) < 1e-6, $"Z {actual.Z:R} != {lineEnds[i].Z:R}");
+            }
+        }
+    }
+
+    [Theory]
+    [InlineData(0.015625, 0.015, 0.9997654021694291)]
+    public void Write_LwPolylineRejectsNudgeThatMovesDistantVerticesTooFar(double nx, double ny, double nz)
+    {
+        var document = CreateDrawing([
+            Entity(DwgEntityKind.Polyline, [0, 0, 1e12, 0, 0, 1e12, 0.01, 0], normal: new(nx, ny, nz)),
+        ]);
+        using var stream = new MemoryStream();
+        var result = DwgDxfExporter.Write(document, stream);
+
+        Assert.Equal(0, result.Written);
+        Assert.Equal(1, result.Invalid);
+        Assert.Empty(Entities(Encoding.UTF8.GetString(stream.ToArray())));
+    }
+
+    [Theory]
+    [InlineData(-1.7918590843387092e308, false)]
+    [InlineData(-1.79185908433e308, true)]
+    public void Write_LwPolylineRejectsOrKeepsFiniteWorldVerticesAfterStabilizingNormal(
+        double firstY, bool written)
+    {
+        var normal = new DwgPoint3D(0.078125, 0.07091688283783973, 4.9988866040453015);
+        double[] geometry = [0, 0, -7.011003225963031e307, firstY, 0, -7.011003225963031e307, -1.79e308, 0];
+        var document = CreateDrawing([
+            Entity(DwgEntityKind.Polyline, geometry, normal: normal),
+        ]);
+        using var stream = new MemoryStream();
+        var result = DwgDxfExporter.Write(document, stream);
+
+        Assert.Equal(written ? 1 : 0, result.Written);
+        Assert.Equal(written ? 0 : 1, result.Invalid);
+        if (!written)
+        {
+            Assert.Empty(Entities(Encoding.UTF8.GetString(stream.ToArray())));
+            return;
+        }
+
+        var entity = Assert.Single(Entities(Encoding.UTF8.GetString(stream.ToArray())));
+        double Parse(string value) => double.Parse(value, CultureInfo.InvariantCulture);
+        double Group(int code) => Parse(entity[code].Single());
+        var writtenNormal = (X: Group(210), Y: Group(220), Z: Group(230));
+        double[] xs = entity[10].Select(Parse).ToArray();
+        double[] ys = entity[20].Select(Parse).ToArray();
+        foreach (var (x, y, z) in ReaderNormalizations(writtenNormal.X, writtenNormal.Y, writtenNormal.Z).Prepend(writtenNormal))
+        {
+            for (int i = 0; i < 2; i++)
+            {
+                var actual = UnitOcsToWorld(x, y, z, xs[i], ys[i], Group(38));
+                Assert.True(double.IsFinite(actual.X), $"X {actual.X:R}");
+                Assert.True(double.IsFinite(actual.Y), $"Y {actual.Y:R}");
+                Assert.True(double.IsFinite(actual.Z), $"Z {actual.Z:R}");
+            }
+        }
+    }
+
+    [Fact]
     public void Write_ExportsOnlyLightweightPolylines()
     {
         var document = CreateDrawing([
