@@ -734,17 +734,20 @@ public static class DwgDxfExporter
             // DXF readers normalize extrusion differently. At the arbitrary-axis cutoff,
             // a rounding difference can rotate the entire polyline into another OCS basis.
             var source = RenormalizeDirection(storedNormal.X, storedNormal.Y, storedNormal.Z);
+            bool worldY = UsesWorldYAxis(source.X, source.Y);
             if (!TryStabilizeOcsDirection(UnitDirection(storedNormal.X, storedNormal.Y, storedNormal.Z),
-                    UsesWorldYAxis(source.X, source.Y), allowConsistentAxis: true, out var written, out bool adjusted))
+                    worldY, allowConsistentAxis: true, out var written, out bool adjusted))
             {
                 return 0;
             }
 
-            if (!adjusted && IsSafelyNormalizable(storedNormal.X, storedNormal.Y, storedNormal.Z))
+            if (!adjusted && NormalizesToOcsAxisInEveryOrder(storedNormal.X, storedNormal.Y, storedNormal.Z, worldY))
             {
-                // Keep a safely normalizable stored extrusion as written. Readers normalize
-                // it once from the stored drawing instead of re-normalizing a rounded unit
-                // direction, which would move distant vertices on a rounding difference.
+                // Keep a stored extrusion as written when every reader normalization of that
+                // triple, not only of the unit direction, selects the same OCS axis. Readers
+                // then normalize it once from the stored drawing instead of re-normalizing a
+                // rounded unit direction, which would move distant vertices on a rounding
+                // difference. Otherwise the checked unit direction is written.
                 written = (storedNormal.X, storedNormal.Y, storedNormal.Z);
             }
 
@@ -1192,17 +1195,21 @@ public static class DwgDxfExporter
             && NormalizesWithOcsAxisMargin(x / scale, y / scale, z / scale, worldY);
     }
 
-    private static bool HasConsistentOcsAxis(double x, double y, double z, bool worldY)
+    private static bool HasConsistentOcsAxis(double x, double y, double z, bool worldY) =>
+        // The direction as written must agree too: some readers use it without normalizing.
+        UsesWorldYAxis(x, y) == worldY && NormalizesToOcsAxisInEveryOrder(x, y, z, worldY);
+
+    private static bool NormalizesToOcsAxisInEveryOrder(double x, double y, double z, bool worldY)
     {
         // Every normalization order may agree on the OCS axis even without the extra margin.
         // Keeping the direction then avoids rotating the basis and moving distant vertices.
         double scale = MaxComponent(x, y, z);
-        if (!(scale > 0) || !double.IsFinite(x) || !double.IsFinite(y) || !double.IsFinite(z)
-            || UsesWorldYAxis(x, y) != worldY)
+        if (!(scale > 0) || !double.IsFinite(x) || !double.IsFinite(y) || !double.IsFinite(z))
         {
             return false;
         }
 
+        // A reader that squares the components needs a normal norm to normalize them.
         double squared = x * x + y * y + z * z;
         if (!double.IsNormal(squared))
         {
@@ -1231,18 +1238,6 @@ public static class DwgDxfExporter
             && AccuratelyNormalizesToOcsAxis(x, y, z, worldY);
 
         static bool HasOcsAxis(double nx, double ny) => UsesWorldYAxis(nx, ny);
-    }
-
-    private static bool IsSafelyNormalizable(double x, double y, double z)
-    {
-        if (!double.IsFinite(x) || !double.IsFinite(y) || !double.IsFinite(z))
-        {
-            return false;
-        }
-
-        // A reader that squares the components needs a normal norm to normalize them.
-        double squared = x * x + y * y + z * z;
-        return double.IsNormal(squared);
     }
 
     private static bool AccuratelyNormalizesToOcsAxis(double x, double y, double z, bool worldY)

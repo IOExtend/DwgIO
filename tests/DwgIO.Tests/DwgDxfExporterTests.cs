@@ -979,6 +979,115 @@ public class DwgDxfExporterTests
         }
     }
 
+    [Fact]
+    public void Write_LwPolylineDoesNotRetainStoredExtrusionWhoseReciprocalNormalizationChangesAxis()
+    {
+        // Dividing by the length keeps X at the cutoff, but multiplying by the reciprocal puts it
+        // below. Keeping the stored triple would let readers choose different OCS bases.
+        var normal = new DwgPoint3D(0.03403896004609065, 0.017985548808279718, 2.178153243049792);
+        double[] geometry = [0, 3, 4, 0, 0, 0, 3, 0];
+        var start = OcsToWorld(normal.X, normal.Y, normal.Z, 4, 0, 3);
+        var end = OcsToWorld(normal.X, normal.Y, normal.Z, 0, 3, 3);
+        var document = CreateDrawing([
+            Entity(DwgEntityKind.Polyline, geometry, normal: normal),
+            Entity(DwgEntityKind.Line, [start.X, start.Y, start.Z, end.X, end.Y, end.Z]),
+        ]);
+        using var stream = new MemoryStream();
+        var result = DwgDxfExporter.Write(document, stream);
+
+        Assert.Equal(2, result.Written);
+        Assert.Equal(0, result.Invalid);
+        AssertPolylineMatchesLine(Encoding.UTF8.GetString(stream.ToArray()));
+    }
+
+    [Fact]
+    public void Write_LwPolylineKeepsExtremeVerticesFiniteWhenStoredExtrusionIsNotRetained()
+    {
+        // The same extrusion with vertices near the largest double: a different OCS basis from
+        // the stored triple would overflow the world X coordinate.
+        var normal = new DwgPoint3D(0.03403896004609065, 0.017985548808279718, 2.178153243049792);
+        double[] geometry = [0, 0.5 * double.MaxValue, 0.995 * double.MaxValue, 0, 0, 0, 0, 0];
+        var document = CreateDrawing([Entity(DwgEntityKind.Polyline, geometry, normal: normal)]);
+        using var stream = new MemoryStream();
+        var result = DwgDxfExporter.Write(document, stream);
+
+        Assert.Equal(1, result.Written + result.Invalid);
+        if (result.Written == 0)
+        {
+            Assert.Empty(Entities(Encoding.UTF8.GetString(stream.ToArray())));
+            return;
+        }
+
+        var entity = Assert.Single(Entities(Encoding.UTF8.GetString(stream.ToArray())));
+        double Parse(string value) => double.Parse(value, CultureInfo.InvariantCulture);
+        double Group(int code) => Parse(entity[code].Single());
+        double[] xs = entity[10].Select(Parse).ToArray();
+        double[] ys = entity[20].Select(Parse).ToArray();
+        foreach (var (x, y, z) in AllReaderNormalizations(Group(210), Group(220), Group(230)))
+        {
+            for (int i = 0; i < 2; i++)
+            {
+                var actual = UnitOcsToWorld(x, y, z, xs[i], ys[i], Group(38));
+                Assert.True(double.IsFinite(actual.X), $"X {actual.X:R}");
+                Assert.True(double.IsFinite(actual.Y), $"Y {actual.Y:R}");
+                Assert.True(double.IsFinite(actual.Z), $"Z {actual.Z:R}");
+            }
+        }
+    }
+
+    [Theory]
+    [InlineData(1e200)]
+    [InlineData(1e-200)]
+    public void Write_LwPolylineWritesUnitExtrusionWhenStoredTripleCannotBeSquared(double scale)
+    {
+        // Readers that square the stored components overflow or underflow to a zero length.
+        var normal = new DwgPoint3D(25 * scale, 21 * scale, 26 * scale);
+        double[] geometry = [0, 2, 4, 0, 0, 0, 3, 0];
+        var start = OcsToWorld(normal.X, normal.Y, normal.Z, 4, 0, 2);
+        var end = OcsToWorld(normal.X, normal.Y, normal.Z, 0, 3, 2);
+        var document = CreateDrawing([
+            Entity(DwgEntityKind.Polyline, geometry, normal: normal),
+            Entity(DwgEntityKind.Line, [start.X, start.Y, start.Z, end.X, end.Y, end.Z]),
+        ]);
+        using var stream = new MemoryStream();
+        var result = DwgDxfExporter.Write(document, stream);
+
+        Assert.Equal(2, result.Written);
+        Assert.Equal(0, result.Invalid);
+        string dxf = Encoding.UTF8.GetString(stream.ToArray());
+        var polyline = Assert.Single(Entities(dxf), g => g[0].Single() == "LWPOLYLINE");
+        double Group(int code) => double.Parse(polyline[code].Single(), CultureInfo.InvariantCulture);
+        double gx = Group(210), gy = Group(220), gz = Group(230);
+        Assert.True(Math.Abs(gx * gx + gy * gy + gz * gz - 1) < 1e-12);
+        AssertPolylineMatchesLine(dxf);
+    }
+
+    private static void AssertPolylineMatchesLine(string dxf)
+    {
+        var entities = Entities(dxf);
+        var polyline = Assert.Single(entities, g => g[0].Single() == "LWPOLYLINE");
+        var line = Assert.Single(entities, g => g[0].Single() == "LINE");
+        double Parse(string value) => double.Parse(value, CultureInfo.InvariantCulture);
+        double Group(ILookup<int, string> entity, int code) => Parse(entity[code].Single());
+        double[] xs = polyline[10].Select(Parse).ToArray();
+        double[] ys = polyline[20].Select(Parse).ToArray();
+        var lineEnds = new[]
+        {
+            (X: Group(line, 10), Y: Group(line, 20), Z: Group(line, 30)),
+            (X: Group(line, 11), Y: Group(line, 21), Z: Group(line, 31)),
+        };
+        foreach (var (x, y, z) in AllReaderNormalizations(Group(polyline, 210), Group(polyline, 220), Group(polyline, 230)))
+        {
+            for (int i = 0; i < 2; i++)
+            {
+                var actual = UnitOcsToWorld(x, y, z, xs[i], ys[i], Group(polyline, 38));
+                AssertClose(lineEnds[i].X, actual.X);
+                AssertClose(lineEnds[i].Y, actual.Y);
+                AssertClose(lineEnds[i].Z, actual.Z);
+            }
+        }
+    }
+
     [Theory]
     [InlineData(0x1F, "SOLID")]
     [InlineData(0x20, "TRACE")]
@@ -1449,6 +1558,10 @@ public class DwgDxfExporterTests
             yield return (sx * inverse, sy * inverse, sz * inverse);
         }
     }
+
+    // The written triple as it is, plus every ordinary and accurate reader normalization of it.
+    private static IEnumerable<(double X, double Y, double Z)> AllReaderNormalizations(double x, double y, double z) =>
+        ReaderNormalizations(x, y, z).Concat(AccurateReaderNormalizations(x, y, z)).Prepend((x, y, z));
 
     // Normalizations from a reader that rounds the length and its products more accurately.
     private static IEnumerable<(double X, double Y, double Z)> AccurateReaderNormalizations(double x, double y, double z)
