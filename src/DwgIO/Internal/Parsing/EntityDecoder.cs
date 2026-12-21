@@ -15,6 +15,15 @@ internal static class EntityDecoder
     /// <summary>Owned vertex references of a 3D polyline, in stored order, with its trailing SEQEND reference.</summary>
     internal readonly record struct OwnedVertexList(ulong[]? Handles, ulong Terminator, bool Failed);
 
+    /// <summary>One stored VERTEX_3D: owner reference, world point and DXF 70 role flags.</summary>
+    internal readonly record struct Vertex3d(ulong? Owner, DwgPoint3D Point, byte RoleFlags)
+    {
+        private const byte FitRoleMask = 1 | 2 | 8 | 16;
+
+        /// <summary>Whether the stored role marks a curve-fit or spline-fit vertex, tangent or frame control point.</summary>
+        public bool IsFittedRole => (RoleFlags & FitRoleMask) != 0;
+    }
+
     /// <summary>Name for a fixed type code, via <see cref="DwgObjectTypes.Name"/>.</summary>
     public static string TypeName(ushort typeCode) => DwgObjectTypes.Name(typeCode);
 
@@ -148,6 +157,8 @@ internal static class EntityDecoder
         DwgPoint3D? mtextXAxis = null;
         DwgPoint3D? mtextExtrusion = null;
         byte faceInvisibleEdges = 0;
+        bool polyline3dFitted = false;
+        byte vertex3dFlags = 0;
         (DwgEntityKind kind, double[]? geometry, string? text)? body = info.TypeCode switch
         {
             0x01 => DecodeText(reader, GetStrings(), year, out textExtrusion, out textPlacement),
@@ -159,9 +170,9 @@ internal static class EntityDecoder
             0x07 => WithNoText(DecodeInsert(reader, year, isMInsert: false, out ownedAttributeCount)),
             0x08 => WithNoText(DecodeInsert(reader, year, isMInsert: true, out ownedAttributeCount)),
             0x0A => WithNoText(DecodeVertex2d(reader, year)),
-            0x0B => WithNoText(DecodeVertex3d(reader, objectDataEndBit, handleStreamUnreadable)),
+            0x0B => WithNoText(DecodeVertex3d(reader, objectDataEndBit, handleStreamUnreadable, out vertex3dFlags)),
             0x0F => WithNoText(DecodePolyline2d(reader, year, out polylineExtrusion)),
-            0x10 => WithNoText(DecodePolyline3d(reader, year, objectDataEndBit, out ownedVertexCount)),
+            0x10 => WithNoText(DecodePolyline3d(reader, year, objectDataEndBit, out ownedVertexCount, out polyline3dFitted)),
             0x11 => WithNoText(DecodeArc(reader, out circularExtrusion)),
             0x12 => WithNoText(DecodeCircle(reader, out circularExtrusion)),
             0x13 => WithNoText(DecodeLine(reader)),
@@ -209,6 +220,7 @@ internal static class EntityDecoder
             Kind = body?.kind ?? DwgEntityKind.Unknown,
             Geometry = body?.geometry,
             PolylineExtrusion = polylineExtrusion,
+            IsPolyline3dFitted = polyline3dFitted,
             CircularExtrusion = circularExtrusion,
             SolidExtrusion = solidExtrusion,
             SolidThickness = solidThickness,
@@ -217,6 +229,7 @@ internal static class EntityDecoder
             MTextXAxis = mtextXAxis,
             MTextExtrusion = mtextExtrusion,
             FaceInvisibleEdges = faceInvisibleEdges,
+            Vertex3dFlags = vertex3dFlags,
             Text = body?.text,
             ColorIndex = colorIndex,
             TrueColorRgb = trueColorRgb,
@@ -871,11 +884,13 @@ internal static class EntityDecoder
         return (DwgEntityKind.Unknown, [x, y, z, bulge]);
     }
 
-    private static (DwgEntityKind, double[]) DecodePolyline3d(BitReaderMsb reader, int year, int dataEndBit, out uint ownedVertexCount)
+    private static (DwgEntityKind, double[]) DecodePolyline3d(BitReaderMsb reader, int year, int dataEndBit,
+        out uint ownedVertexCount, out bool fitted)
     {
         byte splineFlags = reader.ReadRawByte();
         byte flags = reader.ReadRawByte();
-        _ = splineFlags;
+        // The stored curve type bits mark curve-fit (5) and spline-fit (6) paths.
+        fitted = (splineFlags & 0x03) != 0;
         ownedVertexCount = year >= 2004 ? reader.ReadPackedInt() : 0;
         if (year >= 2004 && reader.PositionBit > dataEndBit)
         {
@@ -885,15 +900,17 @@ internal static class EntityDecoder
         return (DwgEntityKind.Polyline3d, [(flags & 1) != 0 ? 1.0 : 0.0]);
     }
 
-    private static (DwgEntityKind, double[]) DecodeVertex3d(BitReaderMsb reader, int dataEndBit, bool handleStreamUnreadable)
+    private static (DwgEntityKind, double[]) DecodeVertex3d(BitReaderMsb reader, int dataEndBit,
+        bool handleStreamUnreadable, out byte roleFlags)
     {
+        roleFlags = 0;
         if (handleStreamUnreadable)
         {
             // Without the record's own handle-stream size there is no way to tell where the position ends.
             throw new DwgException("VERTEX_3D handle stream size is missing or larger than the record.");
         }
 
-        _ = reader.ReadRawByte(); // flags
+        roleFlags = reader.ReadRawByte(); // DXF 70 vertex role flags.
         double x = reader.ReadPackedDouble();
         double y = reader.ReadPackedDouble();
         double z = reader.ReadPackedDouble();

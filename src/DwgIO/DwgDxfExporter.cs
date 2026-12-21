@@ -21,7 +21,8 @@ public static class DwgDxfExporter
     private const double WorldLimit = double.MaxValue * (1 - 1e-12);
 
     /// <summary>
-    /// Writes LINE, POINT, CIRCLE, ARC, LWPOLYLINE, 3D POLYLINE, ELLIPSE, RAY, XLINE, 3DFACE, SOLID, TRACE and TEXT in drawing units.
+    /// Writes LINE, POINT, CIRCLE, ARC, LWPOLYLINE, plain 3D POLYLINE, ELLIPSE, RAY, XLINE, 3DFACE, SOLID, TRACE and TEXT in drawing units.
+    /// Curve-fit and spline-fit 3D polylines are reported as unsupported.
     /// Full-turn arcs are written as circles. Near-full arcs whose DXF angles round to the same
     /// value are written as two arcs; short arcs with coincident DXF angles are counted as invalid.
     /// SOLID and TRACE corners may be re-expressed near the OCS axis cutoff. Fills without safely
@@ -168,7 +169,7 @@ public static class DwgDxfExporter
             or DwgEntityKind.Ray or DwgEntityKind.XLine or DwgEntityKind.Face3d
         || entity is { Kind: DwgEntityKind.Text, TypeCode: 0x01 }
         || entity is { Kind: DwgEntityKind.Solid, TypeCode: 0x1F or 0x20 }
-        || entity is { Kind: DwgEntityKind.Polyline3d, TypeCode: 0x10 }
+        || entity is { Kind: DwgEntityKind.Polyline3d, TypeCode: 0x10, IsPolyline3dFitted: false }
         || entity is { Kind: DwgEntityKind.Polyline, TypeCode: 0x4D }; // LWPOLYLINE, not legacy POLYLINE_2D.
 
     private static bool IsValidGeometry(DwgEntity entity, out string? encodedText)

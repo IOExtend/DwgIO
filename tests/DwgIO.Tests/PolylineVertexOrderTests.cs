@@ -1,4 +1,6 @@
 using System.Buffers.Binary;
+using System.Text;
+using DwgIO.Dxf;
 using DwgIO.Internal.Cipher;
 using DwgIO.Internal.Container;
 using DwgIO.Internal.Parsing;
@@ -55,9 +57,10 @@ public class PolylineVertexOrderTests
     [Fact]
     public void Polyline3dUsesReferenceOrderNotVertexHandleOrder()
     {
-        var payload = DwgDocument.AssemblePolyline3d(9, 1, [12, 14, 10, 11], 0x20, Vertices(), SeqEnds(9));
+        var payload = DwgDocument.AssemblePolyline3d(9, 1, [12, 14, 10, 11], 0x20, Vertices(), SeqEnds(9), out bool fitted);
 
         Assert.NotNull(payload);
+        Assert.False(fitted);
         Assert.Equal([1, 2, 7, 3, 4, 0, 0, 0, 1, 9, 1, -1, 2], payload);
     }
 
@@ -66,14 +69,14 @@ public class PolylineVertexOrderTests
     {
         var vertices = Vertices();
         var seqEnds = SeqEnds(9);
-        Assert.NotNull(DwgDocument.AssemblePolyline3d(9, 0, [12, 14], 0x20, vertices, seqEnds));
-        Assert.Null(DwgDocument.AssemblePolyline3d(9, 0, [12, 99], 0x20, vertices, seqEnds));
-        Assert.Null(DwgDocument.AssemblePolyline3d(9, 0, [12, 12], 0x20, vertices, seqEnds));
-        Assert.Null(DwgDocument.AssemblePolyline3d(9, 0, [12, 13], 0x20, vertices, seqEnds));
-        Assert.Null(DwgDocument.AssemblePolyline3d(9, 0, [12], 0x20, vertices, seqEnds));
-        Assert.Null(DwgDocument.AssemblePolyline3d(9, 0, [12, 14], 0x20, vertices, SeqEnds(19)));
-        Assert.Null(DwgDocument.AssemblePolyline3d(9, 0, [12, 14], 0x21, vertices, seqEnds));
-        Assert.Null(DwgDocument.AssemblePolyline3d(9, 0, [12, 14], 0, vertices, seqEnds));
+        Assert.NotNull(DwgDocument.AssemblePolyline3d(9, 0, [12, 14], 0x20, vertices, seqEnds, out _));
+        Assert.Null(DwgDocument.AssemblePolyline3d(9, 0, [12, 99], 0x20, vertices, seqEnds, out _));
+        Assert.Null(DwgDocument.AssemblePolyline3d(9, 0, [12, 12], 0x20, vertices, seqEnds, out _));
+        Assert.Null(DwgDocument.AssemblePolyline3d(9, 0, [12, 13], 0x20, vertices, seqEnds, out _));
+        Assert.Null(DwgDocument.AssemblePolyline3d(9, 0, [12], 0x20, vertices, seqEnds, out _));
+        Assert.Null(DwgDocument.AssemblePolyline3d(9, 0, [12, 14], 0x20, vertices, SeqEnds(19), out _));
+        Assert.Null(DwgDocument.AssemblePolyline3d(9, 0, [12, 14], 0x21, vertices, seqEnds, out _));
+        Assert.Null(DwgDocument.AssemblePolyline3d(9, 0, [12, 14], 0, vertices, seqEnds, out _));
     }
 
     [Fact]
@@ -419,6 +422,65 @@ public class PolylineVertexOrderTests
             new Dictionary<ulong, ulong?> { [0x20] = null }));
     }
 
+    [Theory]
+    [InlineData(1, 32, 32)]
+    [InlineData(2, 32, 32)]
+    [InlineData(0, 40, 48)]
+    [InlineData(0, 33, 32)]
+    [InlineData(1, 40, 48)]
+    public void DocumentKeepsPolyline3dFitMarkersAndDxfExportReportsFittedPolylinesAsUnsupported(
+        byte splineFlags, byte fittedVertexFlags, byte frameFlags)
+    {
+        static RecordBitWriter Build(byte polylineSplineFlags, byte vertexRoleFlags, byte frameRoleFlags)
+        {
+            var stream = NewObjectStream();
+            WritePolyline3d(stream, 8, [0x51, 0x52, 0x53, 0x54, 0x55, 0x56, 0x57, 0x58, 0x5A],
+                handle: 0x50, layer: 0, splineFlags: polylineSplineFlags, closedFlags: 0, omitOwner: true);
+            // Five fitted vertices and three frame control points.
+            WriteVertex3d(stream, 0x51, 0, 0, 0, owner: 0x50, flags: vertexRoleFlags);
+            WriteVertex3d(stream, 0x52, 2, 4, 0, owner: 0x50, flags: vertexRoleFlags);
+            WriteVertex3d(stream, 0x53, 4, 6, 0, owner: 0x50, flags: vertexRoleFlags);
+            WriteVertex3d(stream, 0x54, 6, 6, 0, owner: 0x50, flags: vertexRoleFlags);
+            WriteVertex3d(stream, 0x55, 8, 4, 0, owner: 0x50, flags: vertexRoleFlags);
+            WriteVertex3d(stream, 0x56, 0, 0, 0, owner: 0x50, flags: frameRoleFlags);
+            WriteVertex3d(stream, 0x57, 5, 12, 0, owner: 0x50, flags: frameRoleFlags);
+            WriteVertex3d(stream, 0x58, 10, 0, 0, owner: 0x50, flags: frameRoleFlags);
+            WriteSeqEnd(stream, 0x5A, 0x50);
+            return stream;
+        }
+
+        var fitted = OpenSyntheticObjectStream(Build(splineFlags, fittedVertexFlags, frameFlags), strict: true);
+        var control = OpenSyntheticObjectStream(Build(0, 32, 32), strict: true);
+        Assert.Empty(fitted.Diagnostics);
+        Assert.Empty(control.Diagnostics);
+
+        var fittedPolyline = Assert.Single(fitted.Entities, e => e.Kind == DwgEntityKind.Polyline3d);
+        var controlPolyline = Assert.Single(control.Entities, e => e.Kind == DwgEntityKind.Polyline3d);
+        Assert.True(fittedPolyline.IsPolyline3dFitted);
+        Assert.False(controlPolyline.IsPolyline3dFitted);
+        Assert.Equal(controlPolyline.Geometry, fittedPolyline.Geometry);
+        Assert.Equal(8, (fittedPolyline.Geometry!.Length - 1) / 3);
+
+        using var fittedStream = new MemoryStream();
+        var fittedResult = DwgDxfExporter.Write(fitted, fittedStream);
+        Assert.Equal(0, fittedResult.Written);
+        Assert.Equal(0, fittedResult.Invalid);
+        Assert.Equal(DwgEntityKind.Polyline3d, Assert.Single(fittedResult.UnsupportedByKind).Key);
+        Assert.Equal(1, fittedResult.UnsupportedByKind[DwgEntityKind.Polyline3d]);
+        string fittedText = Encoding.UTF8.GetString(fittedStream.ToArray());
+        Assert.DoesNotContain("\r\nPOLYLINE\r\n", fittedText, StringComparison.Ordinal);
+        Assert.DoesNotContain("\r\nVERTEX\r\n", fittedText, StringComparison.Ordinal);
+
+        using var controlStream = new MemoryStream();
+        var controlResult = DwgDxfExporter.Write(control, controlStream);
+        Assert.Equal(1, controlResult.Written);
+        Assert.Equal(0, controlResult.Invalid);
+        Assert.Empty(controlResult.UnsupportedByKind);
+        string controlText = Encoding.UTF8.GetString(controlStream.ToArray());
+        Assert.Contains("\r\nPOLYLINE\r\n", controlText, StringComparison.Ordinal);
+        Assert.Equal(8, controlText.Split("\r\nVERTEX\r\n").Length - 1);
+    }
+
     private static (byte[] Payload, DwgObjectInfo Info) BuildPolyline3dPayload(
         ulong[] vertexHandles, ulong terminator, byte declaredCount, bool omitLastCountBit = false)
     {
@@ -569,9 +631,15 @@ public class PolylineVertexOrderTests
         bool badOwnerLength = false,
         bool omitOwner = false)
     {
+        int handleCount = (omitOwner ? 0 : 1) + 1 + extraHandles.Length;
+        int handleSizeBytes = handleCount * 16 < 0x80 ? 1 : 2;
         stream.WriteRecord(p =>
         {
-            p.WriteRawByte(0); // Handle stream length, filled below.
+            for (int i = 0; i < handleSizeBytes; i++)
+            {
+                p.WriteRawByte(0); // Handle stream length, filled below.
+            }
+
             p.WriteTwoBits(0);
             p.WriteRawByte((byte)typeCode);
             p.WriteHandle(0, 1, handle);
@@ -609,22 +677,30 @@ public class PolylineVertexOrderTests
                 p.WriteHandle(3, 1, extra);
             }
 
-            p.PatchRawByte(0, (byte)(p.BytesUsed * 8 - handleStart));
-            if (zeroHandleStream)
+            int bits = zeroHandleStream ? 0 : p.BytesUsed * 8 - handleStart;
+            for (int i = 0; i < handleSizeBytes; i++)
             {
-                p.PatchRawByte(0, 0);
+                byte b = (byte)(bits & 0x7F);
+                bits >>= 7;
+                if (i < handleSizeBytes - 1)
+                {
+                    b |= 0x80;
+                }
+
+                p.PatchRawByte(i, b);
             }
-        });
+        }, handleSizeBytes);
     }
 
     private static void WritePolyline3d(RecordBitWriter stream, byte declaredCount, ulong[] handles,
         bool omitLastCountBit = false, ulong handle = 0x30, ulong owner = 0x20, ulong layer = 0x22,
-        bool zeroHandleStream = false, bool badOwnerLength = false)
+        bool zeroHandleStream = false, bool badOwnerLength = false, byte splineFlags = 0,
+        byte closedFlags = 1, bool omitOwner = false)
     {
         WriteEntityRecord(stream, 0x10, handle, owner, layer, p =>
         {
-            p.WriteRawByte(0); // Spline flags.
-            p.WriteRawByte(1); // Closed.
+            p.WriteRawByte(splineFlags);
+            p.WriteRawByte(closedFlags);
             p.WriteTwoBits(1); // Owned-object count is a byte here.
             if (omitLastCountBit)
             {
@@ -634,16 +710,16 @@ public class PolylineVertexOrderTests
             {
                 p.WriteRawByte(declaredCount);
             }
-        }, handles, zeroHandleStream, badOwnerLength);
+        }, handles, zeroHandleStream, badOwnerLength, omitOwner);
     }
 
     private static void WriteVertex3d(RecordBitWriter stream, ulong handle, double x, double y, double z,
         ulong owner = 0x30, bool omitLastZBit = false, bool zeroHandleStream = false,
-        bool badOwnerLength = false, bool omitOwner = false)
+        bool badOwnerLength = false, bool omitOwner = false, byte flags = 0)
     {
         WriteEntityRecord(stream, 0x0B, handle, owner, 0x22, p =>
         {
-            p.WriteRawByte(0); // Flags.
+            p.WriteRawByte(flags);
             p.WriteTwoBits(0);
             p.WriteRawDouble(x);
             p.WriteTwoBits(0);
@@ -743,13 +819,13 @@ public class PolylineVertexOrderTests
             page);
     }
 
-    private static Dictionary<ulong, (ulong? Owner, DwgPoint3D Point)> Vertices() => new()
+    private static Dictionary<ulong, EntityDecoder.Vertex3d> Vertices() => new()
     {
-        [10] = (9, new(0, 1, 9)),
-        [11] = (9, new(1, -1, 2)),
-        [12] = (9, new(2, 7, 3)),
-        [13] = (19, new(3, 1, 2)),
-        [14] = (null, new(4, 0, 0)),
+        [10] = new(9, new(0, 1, 9), 32),
+        [11] = new(9, new(1, -1, 2), 32),
+        [12] = new(9, new(2, 7, 3), 32),
+        [13] = new(19, new(3, 1, 2), 32),
+        [14] = new(null, new(4, 0, 0), 32),
     };
 
     private static Dictionary<ulong, ulong?> SeqEnds(ulong owner) => new()
