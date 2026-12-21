@@ -21,7 +21,7 @@ public static class DwgDxfExporter
     private const double WorldLimit = double.MaxValue * (1 - 1e-12);
 
     /// <summary>
-    /// Writes LINE, POINT, CIRCLE, ARC, LWPOLYLINE, ELLIPSE, RAY, XLINE, 3DFACE, SOLID, TRACE and TEXT in drawing units.
+    /// Writes LINE, POINT, CIRCLE, ARC, LWPOLYLINE, 3D POLYLINE, ELLIPSE, RAY, XLINE, 3DFACE, SOLID, TRACE and TEXT in drawing units.
     /// Full-turn arcs are written as circles. Near-full arcs whose DXF angles round to the same
     /// value are written as two arcs; short arcs with coincident DXF angles are counted as invalid.
     /// SOLID and TRACE corners may be re-expressed near the OCS axis cutoff. Fills without safely
@@ -47,12 +47,17 @@ public static class DwgDxfExporter
 
         layers.TryAdd("0", new DwgLayerInfo { Handle = 0, Name = "0" });
         bool hasText = false;
+        ulong extraVertexHandles = 0;
         foreach (var entity in document.Entities)
         {
             if (entity.IsModelSpace && IsSupported(entity) && LayerName(entity, layersByHandle) is { } name)
             {
                 layers.TryAdd(name, new DwgLayerInfo { Handle = 0, Name = name });
                 hasText = hasText || (entity.Kind == DwgEntityKind.Text && IsValidGeometry(entity, out _));
+                if (entity.Kind == DwgEntityKind.Polyline3d && entity.Geometry is { Length: >= 7 } vertices)
+                {
+                    extraVertexHandles += (ulong)((vertices.Length - 1) / 3);
+                }
             }
         }
 
@@ -62,8 +67,8 @@ public static class DwgDxfExporter
         dxf.Section("HEADER");
         dxf.Pair(9, "$ACADVER"); dxf.Pair(1, "AC1021");
         dxf.Pair(9, "$HANDSEED");
-        // A source entity can use two handles if its arc or ellipse must be split.
-        dxf.Handle(5, FirstLayerHandle + (ulong)layers.Count + 2UL * (ulong)document.Entities.Count);
+        // Reserve two handles per source (split arc/ellipse or POLYLINE + SEQEND), plus 3D vertices.
+        dxf.Handle(5, FirstLayerHandle + (ulong)layers.Count + 2UL * (ulong)document.Entities.Count + extraVertexHandles);
         dxf.Pair(9, "$INSUNITS");
         var units = document.HeaderVariables?.InsUnits ?? DwgInsUnits.Unitless;
         // AC1021 predates the four US survey units.
@@ -163,6 +168,7 @@ public static class DwgDxfExporter
             or DwgEntityKind.Ray or DwgEntityKind.XLine or DwgEntityKind.Face3d
         || entity is { Kind: DwgEntityKind.Text, TypeCode: 0x01 }
         || entity is { Kind: DwgEntityKind.Solid, TypeCode: 0x1F or 0x20 }
+        || entity is { Kind: DwgEntityKind.Polyline3d, TypeCode: 0x10 }
         || entity is { Kind: DwgEntityKind.Polyline, TypeCode: 0x4D }; // LWPOLYLINE, not legacy POLYLINE_2D.
 
     private static bool IsValidGeometry(DwgEntity entity, out string? encodedText)
@@ -174,6 +180,7 @@ public static class DwgDxfExporter
             DwgEntityKind.Circle => 4,
             DwgEntityKind.Text => 9,
             DwgEntityKind.Ellipse or DwgEntityKind.Face3d or DwgEntityKind.Solid => 12,
+            DwgEntityKind.Polyline3d => 7, // Closed flag and at least two XYZ vertices.
             DwgEntityKind.Polyline => 8, // Closed flag, elevation and at least two vertex triples.
             _ => 3,
         };
@@ -186,6 +193,16 @@ public static class DwgDxfExporter
         {
             if ((geometry.Length - 2) % 3 != 0 || geometry[0] is not (0 or 1)
                 || !IsUsableNormal(entity.PolylineExtrusion))
+            {
+                return false;
+            }
+
+            required = geometry.Length;
+        }
+
+        if (entity.Kind == DwgEntityKind.Polyline3d)
+        {
+            if ((geometry.Length - 1) % 3 != 0 || geometry[0] is not (0 or 1))
             {
                 return false;
             }
@@ -592,6 +609,12 @@ public static class DwgDxfExporter
     private static int WriteEntity(Groups dxf, DwgEntity entity, string layer, ref ulong handle, string? encodedText)
     {
         var kind = entity.Kind;
+        if (kind == DwgEntityKind.Polyline3d)
+        {
+            WritePolyline3d(dxf, entity, layer, ref handle);
+            return 1;
+        }
+
         double start = 0, end = 0;
         if (kind == DwgEntityKind.Arc)
         {
@@ -687,6 +710,49 @@ public static class DwgDxfExporter
         return 1;
     }
 
+    private static void WritePolyline3d(Groups dxf, DwgEntity entity, string layer, ref ulong handle)
+    {
+        var geometry = entity.Geometry!;
+        ulong polylineHandle = handle++;
+        BeginModelEntity(dxf, entity, layer, polylineHandle, "POLYLINE");
+        dxf.Pair(100, "AcDb3dPolyline");
+        dxf.Pair(66, 1); // Readers use this legacy flag to recognize the following sequence.
+        dxf.Vector(10, 0, 0, 0);
+        dxf.Pair(70, 8 | (int)geometry[0]);
+
+        for (int i = 1; i < geometry.Length; i += 3)
+        {
+            dxf.Pair(0, "VERTEX"); dxf.Handle(5, handle++); dxf.Handle(330, polylineHandle);
+            dxf.Pair(100, "AcDbEntity"); dxf.Pair(8, layer);
+            dxf.Pair(100, "AcDbVertex"); dxf.Pair(100, "AcDb3dPolylineVertex");
+            dxf.Vector(10, geometry[i], geometry[i + 1], geometry[i + 2]);
+            dxf.Pair(70, 32);
+        }
+
+        dxf.Pair(0, "SEQEND"); dxf.Handle(5, handle++); dxf.Handle(330, polylineHandle);
+        dxf.Pair(100, "AcDbEntity"); dxf.Pair(8, layer);
+    }
+
+    private static void BeginModelEntity(Groups dxf, DwgEntity entity, string layer, ulong handle, string type)
+    {
+        dxf.Pair(0, type); dxf.Handle(5, handle); dxf.Pair(330, ModelRecord);
+        dxf.Pair(100, "AcDbEntity"); dxf.Pair(8, layer);
+        if (entity.IsInvisible)
+        {
+            dxf.Pair(60, 1);
+        }
+
+        if (entity.ColorIndex is >= 0 and <= 255)
+        {
+            dxf.Pair(62, entity.ColorIndex);
+        }
+
+        if (entity.TrueColorRgb is <= 0xFFFFFF and uint rgb)
+        {
+            dxf.Pair(420, (int)rgb);
+        }
+    }
+
     private static void WritePrimitive(Groups dxf, DwgEntity entity, string layer, ulong handle,
         DwgEntityKind kind, double start, double end, SolidPlacement? solid = null, string? encodedText = null)
     {
@@ -705,22 +771,7 @@ public static class DwgDxfExporter
             DwgEntityKind.Solid => (entity.TypeCode == 0x1F ? "SOLID" : "TRACE", "AcDbTrace"),
             _ => ("ARC", "AcDbCircle"),
         };
-        dxf.Pair(0, type); dxf.Handle(5, handle); dxf.Pair(330, ModelRecord);
-        dxf.Pair(100, "AcDbEntity"); dxf.Pair(8, layer);
-        if (entity.IsInvisible)
-        {
-            dxf.Pair(60, 1);
-        }
-
-        if (entity.ColorIndex is >= 0 and <= 255)
-        {
-            dxf.Pair(62, entity.ColorIndex);
-        }
-
-        if (entity.TrueColorRgb is <= 0xFFFFFF and uint rgb)
-        {
-            dxf.Pair(420, (int)rgb);
-        }
+        BeginModelEntity(dxf, entity, layer, handle, type);
 
         dxf.Pair(100, subclass);
         if (kind == DwgEntityKind.Text)
