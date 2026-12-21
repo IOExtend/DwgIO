@@ -758,6 +758,43 @@ public class DwgDxfExporterTests
         Assert.Equal(nz, double.Parse(entity[230].Single(), CultureInfo.InvariantCulture));
     }
 
+    [Theory]
+    [InlineData(0.015625, 0.015, 0.9997654021694291)]
+    [InlineData(0.015625, 0.015198828125, 0.9997623992722606)]
+    public void Write_LwPolylinePreservesWorldVerticesAcrossReaderNormalizations(double nx, double ny, double nz)
+    {
+        double[] geometry = [1, 7, 2, 3, 0.5, 6, 3, 0, 4, 8, -1];
+        var document = CreateDrawing([
+            Entity(DwgEntityKind.Polyline, geometry, normal: new(nx, ny, nz)),
+        ]);
+        using var stream = new MemoryStream();
+        var result = DwgDxfExporter.Write(document, stream);
+
+        Assert.Equal(1, result.Written);
+        Assert.Equal(0, result.Invalid);
+        var entity = Assert.Single(Entities(Encoding.UTF8.GetString(stream.ToArray())));
+        double Parse(string value) => double.Parse(value, CultureInfo.InvariantCulture);
+        double Group(int code) => Parse(entity[code].Single());
+        Assert.Equal(1, Group(70));
+        Assert.Equal(7, Group(38));
+        Assert.Equal(["0.5", "-1"], entity[42]);
+
+        var written = (X: Group(210), Y: Group(220), Z: Group(230));
+        var xs = entity[10].Select(Parse).ToArray();
+        var ys = entity[20].Select(Parse).ToArray();
+        foreach (var (x, y, z) in ReaderNormalizations(written.X, written.Y, written.Z).Prepend(written))
+        {
+            for (int i = 0; i < 3; i++)
+            {
+                var expected = OcsToWorld(nx, ny, nz, geometry[2 + 3 * i], geometry[3 + 3 * i], geometry[1]);
+                var actual = UnitOcsToWorld(x, y, z, xs[i], ys[i], Group(38));
+                Assert.Equal(expected.X, actual.X, 10);
+                Assert.Equal(expected.Y, actual.Y, 10);
+                Assert.Equal(expected.Z, actual.Z, 10);
+            }
+        }
+    }
+
     [Fact]
     public void Write_ExportsOnlyLightweightPolylines()
     {
