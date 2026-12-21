@@ -271,7 +271,8 @@ public static class DwgDxfExporter
         var xAxis = OcsXAxis(normal.X, normal.Y, normal.Z);
         var yAxis = OcsYAxis(normal, xAxis);
         return SafePoint(placement.Insert) && ((h == 0 && v == 0)
-            || (placement.Alignment is { } align && SafePoint(align) && (h is not (3 or 5) || align != placement.Insert)));
+            || (placement.Alignment is { } align && SafePoint(align)
+                && (h is not (3 or 5) || HasUsableBaseline(placement.Insert, align))));
 
         bool SafePoint(DwgPoint3D point)
         {
@@ -282,6 +283,19 @@ public static class DwgDxfExporter
                     && HasSafeWorldComponent(point.X * xAxis.Z, point.Y * yAxis.Z, point.Z * normal.Z)));
         }
     }
+
+    // ALIGNED and FIT text is stretched along the span between its two anchors, so a reader needs a
+    // span whose length it can measure. Check it in the plane and in space: a reader may use either.
+    private static bool HasUsableBaseline(DwgPoint3D from, DwgPoint3D to)
+    {
+        double dx = to.X - from.X, dy = to.Y - from.Y, dz = to.Z - from.Z;
+        return HasMeasurableLength(dx * dx + dy * dy) && HasMeasurableLength(dx * dx + dy * dy + dz * dz);
+    }
+
+    // Zero, subnormal and overflowed squares give a zero or infinite span; keep headroom for
+    // readers that add the squares in another order.
+    private static bool HasMeasurableLength(double squared) =>
+        double.IsNormal(squared) && squared <= double.MaxValue / 4;
 
     private static double SignedTextSlant(double radians) => Math.IEEERemainder(radians, Math.Tau);
 

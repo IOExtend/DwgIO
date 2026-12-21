@@ -167,11 +167,61 @@ public class DwgDxfExporterTests
         Assert.Empty(Entities(Encoding.UTF8.GetString(stream.ToArray())));
     }
 
-    private static DwgEntity PlainLabel(string text) => new()
+    [Theory]
+    [InlineData(3, -4, 4, true)]
+    [InlineData(5, -4, 4, true)]
+    [InlineData(3, -1e308, 1e308, false)]
+    [InlineData(5, -1e308, 1e308, false)]
+    [InlineData(5, -1e200, 1e200, false)]
+    [InlineData(3, 0, 1e-200, false)]
+    [InlineData(5, 0, double.Epsilon, false)]
+    [InlineData(3, 2, 2, false)]
+    [InlineData(5, 2, 2, false)]
+    public void Write_RequiresAMeasurableBaselineForAlignedAndFitText(int justification, double from, double to, bool expected)
+    {
+        var label = PlainLabel("Fitted", [from, 0, 0, 2, 0, 1, 0, justification, 0],
+            new DwgTextPlacement(new(from, 0, 0), new(to, 0, 0), 0, 0));
+        using var stream = new MemoryStream();
+        var result = DwgDxfExporter.Write(CreateDrawing([label]), stream);
+
+        Assert.Equal(expected ? 1 : 0, result.Written);
+        Assert.Equal(expected ? 0 : 1, result.Invalid);
+        var entities = Entities(Encoding.UTF8.GetString(stream.ToArray()));
+        if (!expected)
+        {
+            Assert.Empty(entities);
+            return;
+        }
+
+        // A reader measures the written span; it must be finite and nonzero.
+        var groups = Assert.Single(entities);
+        double Group(int code) => double.Parse(groups[code].Single(), CultureInfo.InvariantCulture);
+        double dx = Group(11) - Group(10), dy = Group(21) - Group(20), dz = Group(31) - Group(30);
+        Assert.True(double.IsNormal(dx * dx + dy * dy + dz * dz));
+    }
+
+    [Theory]
+    [InlineData(3, 3, 5, 7, 3, 5, 9)] // The anchors differ only along the extrusion.
+    [InlineData(5, 3, 5, 7, 3, 5, 9)]
+    [InlineData(3, 0, 0, -1e308, 1, 0, 1e308)] // The planar span is 1; the span in space overflows.
+    [InlineData(5, 0, 0, -1e308, 1, 0, 1e308)]
+    public void Write_CountsAlignedAndFitTextWithoutABaselineInPlaneAndSpaceAsInvalid(
+        int justification, double x1, double y1, double z1, double x2, double y2, double z2)
+    {
+        var label = PlainLabel("Raised", [x1, y1, z1, 2, 0, 1, 0, justification, 0],
+            new DwgTextPlacement(new(x1, y1, z1), new(x2, y2, z2), 0, 0));
+        using var stream = new MemoryStream();
+        var result = DwgDxfExporter.Write(CreateDrawing([label]), stream);
+
+        Assert.Equal(0, result.Written);
+        Assert.Equal(1, result.Invalid);
+    }
+
+    private static DwgEntity PlainLabel(string text, double[]? geometry = null, DwgTextPlacement? placement = null) => new()
     {
         Handle = 1, TypeCode = 1, TypeName = "TEXT", Kind = DwgEntityKind.Text, IsModelSpace = true,
-        Text = text, Geometry = [3, 5, 7, 2, 0, 1, 0, 0, 0],
-        TextPlacement = new DwgTextPlacement(new(3, 5, 7), null, 0, 0),
+        Text = text, Geometry = geometry ?? [3, 5, 7, 2, 0, 1, 0, 0, 0],
+        TextPlacement = placement ?? new DwgTextPlacement(new(3, 5, 7), null, 0, 0),
     };
 
     // Reads a DXF string group like an application: "^ " is a caret and "^X" the control character X ^ 0x40.
