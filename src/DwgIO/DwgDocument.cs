@@ -986,7 +986,7 @@ public sealed partial class DwgDocument
         int year = FileHeader.Version.Year;
         var entities = new List<DwgEntity>();
         var polylineVerticesByOwner = new Dictionary<ulong, List<(double X, double Y, double Z, double Bulge)>>();
-        var vertices3d = new Dictionary<ulong, (ulong? Owner, DwgPoint3D Point)>();
+        var vertices3d = new Dictionary<ulong, EntityDecoder.Vertex3d>();
         var vertexLists3d = new Dictionary<ulong, EntityDecoder.OwnedVertexList>();
         var seqEndsByHandle = new Dictionary<ulong, ulong?>();
         ulong? activePolylineHandle = null;
@@ -1017,7 +1017,8 @@ public sealed partial class DwgDocument
                     {
                         if (!ownerReadFailed)
                         {
-                            vertices3d[entity.Handle] = (entity.OwnerHandle, new DwgPoint3D(xyz[0], xyz[1], xyz[2]));
+                            vertices3d[entity.Handle] = new EntityDecoder.Vertex3d(
+                                entity.OwnerHandle, new DwgPoint3D(xyz[0], xyz[1], xyz[2]), entity.Vertex3dFlags);
                         }
                         entity = WithGeometry(entity, null);
                     }
@@ -1096,9 +1097,9 @@ public sealed partial class DwgDocument
                         {
                             if (handles.Length >= 2
                                 && AssemblePolyline3d(entity.Handle, entity.Geometry![0], handles, references.Terminator,
-                                    vertices3d, seqEndsByHandle) is { } ordered)
+                                    vertices3d, seqEndsByHandle, out bool fittedVertices) is { } ordered)
                             {
-                                entities[i] = WithGeometry(entity, ordered);
+                                entities[i] = WithGeometry(entity, ordered, fittedVertices, [.. handles, references.Terminator]);
                             }
                         }
                         else
@@ -1191,9 +1192,10 @@ public sealed partial class DwgDocument
     }
 
     internal static double[]? AssemblePolyline3d(ulong owner, double closed, ReadOnlySpan<ulong> handles,
-        ulong terminator, IReadOnlyDictionary<ulong, (ulong? Owner, DwgPoint3D Point)> vertices,
-        IReadOnlyDictionary<ulong, ulong?> seqEndsByHandle)
+        ulong terminator, IReadOnlyDictionary<ulong, EntityDecoder.Vertex3d> vertices,
+        IReadOnlyDictionary<ulong, ulong?> seqEndsByHandle, out bool fitted)
     {
+        fitted = false;
         if (handles.Length < 2 || handles.Length > vertices.Count
             || !ArePolyline3dReferencesConsistent(owner, handles, terminator, vertices, seqEndsByHandle))
         {
@@ -1205,6 +1207,7 @@ public sealed partial class DwgDocument
         for (int i = 0; i < handles.Length; i++)
         {
             var vertex = vertices[handles[i]];
+            fitted |= vertex.IsFittedRole;
             int o = 1 + i * 3;
             payload[o] = vertex.Point.X;
             payload[o + 1] = vertex.Point.Y;
@@ -1215,7 +1218,7 @@ public sealed partial class DwgDocument
     }
 
     internal static bool ArePolyline3dReferencesConsistent(ulong owner, ReadOnlySpan<ulong> handles,
-        ulong terminator, IReadOnlyDictionary<ulong, (ulong? Owner, DwgPoint3D Point)> vertices,
+        ulong terminator, IReadOnlyDictionary<ulong, EntityDecoder.Vertex3d> vertices,
         IReadOnlyDictionary<ulong, ulong?> seqEndsByHandle)
     {
         if (terminator == 0 || !seqEndsByHandle.TryGetValue(terminator, out ulong? seqEndOwner)
@@ -1237,7 +1240,8 @@ public sealed partial class DwgDocument
         return true;
     }
 
-    private static DwgEntity WithGeometry(DwgEntity source, double[]? geometry) => new()
+    private static DwgEntity WithGeometry(DwgEntity source, double[]? geometry, bool fitted = false,
+        ulong[]? polyline3dChildHandles = null) => new()
     {
         Handle = source.Handle,
         TypeCode = source.TypeCode,
@@ -1245,6 +1249,8 @@ public sealed partial class DwgDocument
         Kind = source.Kind,
         Geometry = geometry,
         PolylineExtrusion = source.PolylineExtrusion,
+        IsPolyline3dFitted = source.IsPolyline3dFitted || fitted,
+        Polyline3dChildHandles = polyline3dChildHandles,
         Text = source.Text,
         IsInvisible = source.IsInvisible,
         IsModelSpace = source.IsModelSpace,

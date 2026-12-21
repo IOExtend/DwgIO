@@ -92,14 +92,14 @@ internal sealed class RecordBitWriter
 
     /// <summary>Writes one object record: size prefix (15-bit words, little-endian), the bit-level payload
     /// produced by <paramref name="fill"/> and a two-byte CRC placeholder. Returns the record's start offset.</summary>
-    public int WriteRecord(Action<RecordBitWriter> fill)
+    public int WriteRecord(Action<RecordBitWriter> fill, int handleSizeBytes = 1)
     {
         int recordStart = BytesUsed;
         var payload = new RecordBitWriter();
         fill(payload);
         byte[] payloadBytes = payload.ToArray();
-        // The R2010+ handle-stream size VarUInt (the payload's first byte here) is not counted by the prefix.
-        uint declared = (uint)(payloadBytes.Length - 1);
+        // The R2010+ handle-stream size VarUInt at the start of the payload is not counted by the prefix.
+        uint declared = (uint)(payloadBytes.Length - handleSizeBytes);
         WriteSizePrefix(declared);
         foreach (byte b in payloadBytes)
         {

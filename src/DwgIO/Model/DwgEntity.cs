@@ -121,6 +121,11 @@ public sealed class DwgEntity
     /// <summary>The stored POLYLINE_2D or LWPOLYLINE extrusion normal. Null indicates the default normal (0, 0, 1).</summary>
     public DwgPoint3D? PolylineExtrusion { get; init; }
 
+    /// <summary>Whether a stored <c>POLYLINE_3D</c> carries a curve-fit or spline-fit marker, from its stored curve
+    /// type or a fitted child vertex role. Fitted 3D polylines keep their stored vertices but are reported as
+    /// unsupported by DXF export until their fitted geometry can be reconstructed.</summary>
+    public bool IsPolyline3dFitted { get; init; }
+
     /// <summary>ARC/CIRCLE extrusion normal. A non-default value puts the center and angles in that object's coordinate system;
     /// null indicates the default normal (0, 0, 1). The geometry array retains its stored coordinates.</summary>
     public DwgPoint3D? CircularExtrusion { get; init; }
@@ -140,6 +145,9 @@ public sealed class DwgEntity
     // Keep the raw positions separate from the display anchor in Geometry.
     // Only TEXT entities allocate the raw placement.
     internal DwgTextPlacement? TextPlacement { get; init; }
+
+    /// <summary>Stored VERTEX_3D role flags, read while the vertex is folded into its owning 3D polyline.</summary>
+    internal byte Vertex3dFlags { get; init; }
 
     /// <summary>Stored MTEXT baseline direction in drawing coordinates when it has a nonzero Z component.
     /// The MTEXT anchor is already in drawing coordinates, not OCS.</summary>
@@ -166,6 +174,10 @@ public sealed class DwgEntity
     internal ulong? AttributeOwnerHandle { get; set; }
 
     internal ulong[]? OwnedAttributeHandles { get; init; }
+
+    /// <summary>For a <c>POLYLINE_3D</c> assembled from its owned records: the validated <c>VERTEX_3D</c> handles in
+    /// stored order, then the trailing <c>SEQEND</c> handle. Null when the polyline was not assembled.</summary>
+    internal ulong[]? Polyline3dChildHandles { get; init; }
 
     /// <summary>Referenced <c>BLOCK_RECORD</c> handle when the entity is an <c>INSERT</c> or <c>MINSERT</c>.</summary>
     public ulong? BlockHeaderHandle { get; init; }
