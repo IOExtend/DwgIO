@@ -134,8 +134,8 @@ Carets are escaped, tabs are written as `^I`, and recognized DWG Unicode escapes
 so the text reads back unchanged; text whose characters include line breaks or other
 control characters is counted as invalid, as is text in which an escape would form a `%%` code or another
 escape that the source does not contain. Text longer than 2,049 bytes after encoding is counted as invalid.
-ALIGNED and FIT text needs two anchors whose span a reader can measure,
-also after the anchors are converted to world coordinates.
+ALIGNED and FIT text needs a measurable span between its anchors in both object and world coordinates.
+The exporter also checks the fitted scale and outline reach, including slant, for overflow.
 Original fonts, MTEXT and block attributes are not exported.
 SOLID and TRACE keep their original object-coordinate corners, elevation, extrusion direction,
 and signed thickness. The extrusion is written as a unit direction. Near the arbitrary OCS axis cutoff,

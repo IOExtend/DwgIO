@@ -275,6 +275,41 @@ public class DwgDxfExporterTests
     }
 
     [Theory]
+    [InlineData(3, 1e154, 1e-160, 1, 0, false)]
+    [InlineData(5, 1e154, 1e-160, 1, 0, false)]
+    [InlineData(3, 1e154, 1e-150, 1, 0, true)]
+    [InlineData(5, 1e154, 1e-150, 1, 0, true)]
+    [InlineData(5, 8, 3e307, 1e-4, 85, false)]
+    [InlineData(5, 8, 3e306, 1e-4, 85, true)]
+    [InlineData(3, 8, 3e307, 1e-4, 85, true)] // ALIGNED reduces the height; FIT keeps it.
+    public void Write_CountsTextWithAnOverflowingFittedOutlineAsInvalid(
+        int justification, double span, double height, double widthFactor, double slantDegrees, bool expected)
+    {
+        var label = PlainLabel("WWWW", [0, 0, 0, height, 0, widthFactor, slantDegrees * (Math.PI / 180), justification, 0],
+            new DwgTextPlacement(new(0, 0, 0), new(span, 0, 0), 0, 0));
+        using var stream = new MemoryStream();
+        var result = DwgDxfExporter.Write(CreateDrawing([label]), stream);
+
+        Assert.Equal(expected ? 1 : 0, result.Written);
+        Assert.Equal(expected ? 0 : 1, result.Invalid);
+        var entities = Entities(Encoding.UTF8.GetString(stream.ToArray()));
+        if (!expected)
+        {
+            Assert.Empty(entities);
+            return;
+        }
+
+        var groups = Assert.Single(entities);
+        double Group(int code) => double.Parse(groups[code].Single(), CultureInfo.InvariantCulture);
+        Assert.Equal("WWWW", groups[1].Single());
+        Assert.Equal(span, Group(11) - Group(10));
+        Assert.Equal(height, Group(40));
+        Assert.Equal(widthFactor, Group(41));
+        Assert.Equal(slantDegrees, Group(51), 12);
+        Assert.Equal(justification, Group(72));
+    }
+
+    [Theory]
     [InlineData(3, 3, 5, 7, 3, 5, 9)] // The anchors differ only along the extrusion.
     [InlineData(5, 3, 5, 7, 3, 5, 9)]
     [InlineData(3, 0, 0, -1e308, 1, 0, 1e308)] // The planar span is 1; the span in space overflows.

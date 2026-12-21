@@ -241,9 +241,6 @@ public static class DwgDxfExporter
             return false;
         }
 
-        // The glyphs must stay finite wherever the text is anchored; SafePoint bounds how far they reach.
-        double reach = TextReach(geometry[3], geometry[5], geometry[6], decoded.Length);
-
         var remaining = decoded.AsSpan();
         while (!remaining.IsEmpty)
         {
@@ -290,9 +287,45 @@ public static class DwgDxfExporter
 
         var xAxis = OcsXAxis(normal.X, normal.Y, normal.Z);
         var yAxis = OcsYAxis(normal, xAxis);
-        return SafeAnchor(placement.Insert) && ((h == 0 && v == 0)
-            || (placement.Alignment is { } align && SafeAnchor(align)
-                && (h is not (3 or 5) || HasUsableBaseline(placement.Insert, align, xAxis, yAxis, normal))));
+        double height = geometry[3], widthFactor = geometry[5];
+        double lean = Math.Abs(Math.Tan(SignedTextSlant(geometry[6])));
+        // Allow two text heights per glyph advance and two for its rise or fall. A reader may
+        // lay out the stored size before fitting, so bound the stored outline as well.
+        double reach = height * (widthFactor * (2 * decoded.Length + 2 * lean) + 2);
+        if (h == 0 && v == 0)
+        {
+            return SafeAnchor(placement.Insert);
+        }
+
+        if (placement.Alignment is not { } align)
+        {
+            return false;
+        }
+
+        if (h is 3 or 5)
+        {
+            if (!TryGetLongestTextSpan(placement.Insert, align, xAxis, yAxis, normal, out double span))
+            {
+                return false;
+            }
+
+            // The reader measures the advance in its own Standard font. Allow headroom for a narrow
+            // glyph and for readers that fit with or without the stored width factor in the advance.
+            double narrowAdvance = height * Math.Min(widthFactor, 1) / 64;
+            double stretch = span / narrowAdvance;
+            if (!double.IsFinite(stretch))
+            {
+                return false;
+            }
+
+            // FIT changes the advance but keeps the height; ALIGNED scales both. The slant can
+            // shift the tall edge by its full height times tan(slant), even for narrow text.
+            double fittedHeight = h == 3 ? height * stretch : height;
+            double fittedReach = span + fittedHeight * (2 + 2 * lean);
+            reach = Math.Max(reach, fittedReach);
+        }
+
+        return SafeAnchor(placement.Insert) && SafeAnchor(align);
 
         bool SafeAnchor(DwgPoint3D point) =>
             SafePoint(point) && SafePoint(new DwgPoint3D(point.X, point.Y, point.Z + placement.Thickness));
@@ -309,25 +342,17 @@ public static class DwgDxfExporter
         }
     }
 
-    // A bound on the distance from the anchor to any outline point of the text. A glyph advances at most two
-    // text heights times the width factor, the slant leans it by tan(slant) per unit of height, and it rises
-    // or falls at most two heights. ALIGNED and FIT text is fitted to a span, which already has a finite
-    // squared length (see HasUsableBaseline), so the stored size is the only part that can overflow.
-    private static double TextReach(double height, double widthFactor, double slant, int length)
-    {
-        double lean = Math.Abs(Math.Tan(SignedTextSlant(slant)));
-        return height * (widthFactor * (2 * length + 2 * lean) + 2);
-    }
-
     // ALIGNED and FIT text is stretched along the span between its two anchors, so a reader needs a
     // span whose length it can measure. Check it in the plane and in space, first as stored and then
     // between the world points a reader derives from the anchors: rounding there can merge two anchors
     // that differ in the OCS. A reader may sum the three terms of a world coordinate in any order.
-    private static bool HasUsableBaseline(DwgPoint3D from, DwgPoint3D to, (double X, double Y, double Z) xAxis,
-        (double X, double Y, double Z) yAxis, (double X, double Y, double Z) normal)
+    private static bool TryGetLongestTextSpan(DwgPoint3D from, DwgPoint3D to, (double X, double Y, double Z) xAxis,
+        (double X, double Y, double Z) yAxis, (double X, double Y, double Z) normal, out double span)
     {
+        span = 0;
         double dx = to.X - from.X, dy = to.Y - from.Y, dz = to.Z - from.Z;
-        if (!HasMeasurableLength(dx * dx + dy * dy) || !HasMeasurableLength(dx * dx + dy * dy + dz * dz))
+        double planarSquared = dx * dx + dy * dy, longestSquared = planarSquared + dz * dz;
+        if (!HasMeasurableLength(planarSquared) || !HasMeasurableLength(longestSquared))
         {
             return false;
         }
@@ -339,12 +364,17 @@ public static class DwgDxfExporter
             double wz = WorldComponent(to, xAxis.Z, yAxis.Z, normal.Z, order) - WorldComponent(from, xAxis.Z, yAxis.Z, normal.Z, order);
             double u = wx * xAxis.X + wy * xAxis.Y + wz * xAxis.Z;
             double v = wx * yAxis.X + wy * yAxis.Y + wz * yAxis.Z;
-            if (!HasMeasurableLength(u * u + v * v) || !HasMeasurableLength(wx * wx + wy * wy + wz * wz))
+            planarSquared = u * u + v * v;
+            double spatialSquared = wx * wx + wy * wy + wz * wz;
+            if (!HasMeasurableLength(planarSquared) || !HasMeasurableLength(spatialSquared))
             {
                 return false;
             }
+
+            longestSquared = Math.Max(longestSquared, Math.Max(planarSquared, spatialSquared));
         }
 
+        span = Math.Sqrt(longestSquared);
         return true;
     }
 
