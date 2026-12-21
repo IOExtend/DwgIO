@@ -206,9 +206,15 @@ public class DwgDxfExporterTests
     [InlineData(5, -4, 4, true)]
     [InlineData(3, 0, 1e154, true)]
     [InlineData(5, 0, 1e154, true)]
+    [InlineData(3, 0, 1e-155, true)] // The squared span 1e-310 is subnormal but still a span.
+    [InlineData(5, 0, 1e-155, true)]
+    [InlineData(3, 0, 1e-160, true)]
+    [InlineData(5, 0, 1e-160, true)]
     [InlineData(3, -1e308, 1e308, false)]
     [InlineData(5, -1e308, 1e308, false)]
     [InlineData(5, -1e200, 1e200, false)]
+    [InlineData(3, 0, 1e-170, false)] // The square rounds to zero.
+    [InlineData(5, 0, 1e-170, false)]
     [InlineData(3, 0, 1e-200, false)]
     [InlineData(5, 0, double.Epsilon, false)]
     [InlineData(3, 2, 2, false)]
@@ -233,7 +239,8 @@ public class DwgDxfExporterTests
         var groups = Assert.Single(entities);
         double Group(int code) => double.Parse(groups[code].Single(), CultureInfo.InvariantCulture);
         double dx = Group(11) - Group(10), dy = Group(21) - Group(20), dz = Group(31) - Group(30);
-        Assert.True(double.IsNormal(dx * dx + dy * dy + dz * dz));
+        double squared = dx * dx + dy * dy + dz * dz;
+        Assert.True(squared > 0 && double.IsFinite(squared));
     }
 
     [Theory]
