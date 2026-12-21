@@ -986,6 +986,8 @@ public sealed partial class DwgDocument
         int year = FileHeader.Version.Year;
         var entities = new List<DwgEntity>();
         var polylineVerticesByOwner = new Dictionary<ulong, List<(double X, double Y, double Z, double Bulge)>>();
+        var vertices3d = new Dictionary<ulong, (ulong? Owner, DwgPoint3D Point)>();
+        var vertexLists3d = new Dictionary<ulong, ulong[]>();
         ulong? activePolylineHandle = null;
 
         foreach (var info in Objects)
@@ -999,11 +1001,20 @@ public sealed partial class DwgDocument
 
             try
             {
-                if (EntityDecoder.Decode(info, _objectStreamBytes, year, isEntity, layersByHandle, FileHeader.Codepage) is { } entity)
+                if (EntityDecoder.Decode(info, _objectStreamBytes, year, out var orderedHandles, isEntity, layersByHandle, FileHeader.Codepage) is { } entity)
                 {
                     if (entity.TypeCode is 0x0F or 0x10)
                     {
                         activePolylineHandle = entity.Handle;
+                        if (orderedHandles is not null)
+                        {
+                            vertexLists3d[entity.Handle] = orderedHandles;
+                        }
+                    }
+                    else if (year >= 2004 && entity.TypeCode == 0x0B && entity.Geometry is { Length: >= 4 } xyz)
+                    {
+                        vertices3d[entity.Handle] = (entity.OwnerHandle, new DwgPoint3D(xyz[0], xyz[1], xyz[2]));
+                        entity = WithGeometry(entity, null);
                     }
                     else if (entity.TypeCode is 0x0A or 0x0B && entity.Geometry is { Length: >= 4 } vg)
                     {
@@ -1035,11 +1046,28 @@ public sealed partial class DwgDocument
             }
         }
 
-        if (polylineVerticesByOwner.Count > 0)
+        if (polylineVerticesByOwner.Count > 0 || vertexLists3d.Count > 0)
         {
             for (int i = 0; i < entities.Count; i++)
             {
                 var entity = entities[i];
+                if (year >= 2004 && entity.Kind == DwgEntityKind.Polyline3d)
+                {
+                    if (vertexLists3d.TryGetValue(entity.Handle, out var handles))
+                    {
+                        if (AssemblePolyline3d(entity.Handle, entity.Geometry![0], handles, vertices3d) is { } ordered)
+                        {
+                            entities[i] = WithGeometry(entity, ordered);
+                        }
+                        else
+                        {
+                            AddDiagnostic($"entity {entity.Handle:X}: incomplete or inconsistent 3D polyline vertices");
+                        }
+                    }
+
+                    continue;
+                }
+
                 if (entity.TypeCode is not (0x0F or 0x10)
                     || !polylineVerticesByOwner.TryGetValue(entity.Handle, out var verts)
                     || verts.Count < 2)
@@ -1118,6 +1146,35 @@ public sealed partial class DwgDocument
                 attribute.AttributeOwnerHandle = owner;
             }
         }
+    }
+
+    internal static double[]? AssemblePolyline3d(ulong owner, double closed, ReadOnlySpan<ulong> handles,
+        IReadOnlyDictionary<ulong, (ulong? Owner, DwgPoint3D Point)> vertices)
+    {
+        if (handles.Length < 2 || handles.Length > vertices.Count)
+        {
+            return null;
+        }
+
+        var seen = new HashSet<ulong>();
+        var payload = new double[1 + handles.Length * 3];
+        payload[0] = closed;
+        for (int i = 0; i < handles.Length; i++)
+        {
+            ulong handle = handles[i];
+            if (handle == 0 || !seen.Add(handle) || !vertices.TryGetValue(handle, out var vertex)
+                || (vertex.Owner is ulong actual && actual != owner))
+            {
+                return null;
+            }
+
+            int o = 1 + i * 3;
+            payload[o] = vertex.Point.X;
+            payload[o + 1] = vertex.Point.Y;
+            payload[o + 2] = vertex.Point.Z;
+        }
+
+        return payload;
     }
 
     private static DwgEntity WithGeometry(DwgEntity source, double[]? geometry) => new()
