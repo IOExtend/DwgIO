@@ -313,8 +313,11 @@ public static class DwgDxfExporter
             // glyph and for readers that fit with or without the stored width factor in the advance.
             double narrowAdvance = height * Math.Min(widthFactor, 1) / 64;
             double stretch = span / narrowAdvance;
-            // A scale that rounded to zero collapses the fitted outline.
-            if (stretch <= 0 || !double.IsFinite(stretch))
+            // A scale that rounded to zero collapses the fitted outline. The narrowest advance
+            // gives the largest scale; the widest one gives the smallest, divided term by term
+            // so an overflowing upper bound cannot report a zero scale.
+            double wideStretch = span / height / Math.Max(widthFactor, 1) / (2 * decoded.Length);
+            if (stretch <= 0 || !double.IsFinite(stretch) || wideStretch <= 0)
             {
                 return false;
             }

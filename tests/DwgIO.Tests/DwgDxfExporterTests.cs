@@ -284,6 +284,8 @@ public class DwgDxfExporterTests
     [InlineData(3, 8, 3e307, 1e-4, 85, true)] // ALIGNED reduces the height; FIT keeps it.
     [InlineData(3, 3e-162, 1e170, 1, 0, false)]
     [InlineData(5, 3e-162, 1e170, 1, 0, false)]
+    [InlineData(3, 3e-162, 1e162, 1, 0, false)]
+    [InlineData(5, 3e-162, 1e162, 1, 0, false)]
     [InlineData(3, 3e-162, 2, 1, 0, true)]
     [InlineData(5, 3e-162, 2, 1, 0, true)]
     public void Write_RejectsTextWhenFittedOutlineCannotBeRepresented(
