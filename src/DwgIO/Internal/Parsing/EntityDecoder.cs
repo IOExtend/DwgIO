@@ -32,18 +32,20 @@ internal static class EntityDecoder
         bool forceEntity = false,
         IReadOnlyDictionary<ulong, DwgLayerInfo>? layersByHandle = null,
         ushort codepage = 30)
-        => Decode(info, stream, year, out _, forceEntity, layersByHandle, codepage);
+        => Decode(info, stream, year, out _, out _, forceEntity, layersByHandle, codepage);
 
     internal static DwgEntity? Decode(
         DwgObjectInfo info,
         byte[] stream,
         int year,
         out OwnedVertexList ownedVertexList,
+        out bool ownerReadFailed,
         bool forceEntity = false,
         IReadOnlyDictionary<ulong, DwgLayerInfo>? layersByHandle = null,
         ushort codepage = 30)
     {
         ownedVertexList = default;
+        ownerReadFailed = false;
         if (!forceEntity && !IsEntityCode(info.TypeCode))
         {
             return null;
@@ -194,7 +196,7 @@ internal static class EntityDecoder
             hasFaceVisualStyle,
             hasEdgeVisualStyle,
             bodyDecoded: body is not null, viewportData, frozenViewportLayerCount, ownedAttributeCount,
-            ownedVertexCount, out var ownedAttributeHandles, out ownedVertexList);
+            ownedVertexCount, out var ownedAttributeHandles, out ownedVertexList, out ownerReadFailed);
         DwgLayerInfo? layer = layerHandle is ulong lh && layersByHandle is not null && layersByHandle.TryGetValue(lh, out var resolved)
             ? resolved
             : null;
@@ -260,12 +262,15 @@ internal static class EntityDecoder
         uint ownedAttributeCount,
         uint ownedVertexCount,
         out ulong[]? ownedAttributeHandles,
-        out OwnedVertexList ownedVertexList)
+        out OwnedVertexList ownedVertexList,
+        out bool ownerReadFailed)
     {
         ownedAttributeHandles = null;
         ownedVertexList = info.TypeCode == 0x10 && year >= 2004
             ? new(null, 0, Failed: true)
             : default;
+        // Until the owner can be read or is known to be absent, null is not a recoverable owner.
+        ownerReadFailed = true;
         if (ObjectRecordPreamble.HasHandleStreamPosition(year))
         {
             if (handleStreamBits == 0 || handleStreamBits > (ulong)info.BitsLength * 8)
@@ -274,7 +279,8 @@ internal static class EntityDecoder
             }
 
             int handleStartBit = info.BitsLength * 8 - (int)handleStreamBits;
-            if (handleStartBit < 0 || handleStartBit >= info.BitsLength * 8)
+            if (handleStartBit < 0 || handleStartBit >= info.BitsLength * 8
+                || (info.TypeCode is 0x06 or 0x0B && handleStartBit < reader.PositionBit))
             {
                 return (null, null, null, null);
             }
@@ -302,6 +308,7 @@ internal static class EntityDecoder
                 ulong resolvedOwner = reader.ReadHandle().ResolveTarget(info.Handle);
                 ownerHandle = resolvedOwner == 0 ? null : resolvedOwner;
             }
+            ownerReadFailed = false;
 
             for (uint i = 0; i < reactorCount && i < 65535; i++)
             {

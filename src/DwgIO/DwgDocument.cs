@@ -1002,7 +1002,8 @@ public sealed partial class DwgDocument
 
             try
             {
-                if (EntityDecoder.Decode(info, _objectStreamBytes, year, out var ownedVertexList, isEntity, layersByHandle, FileHeader.Codepage) is { } entity)
+                if (EntityDecoder.Decode(info, _objectStreamBytes, year, out var ownedVertexList, out bool ownerReadFailed,
+                    isEntity, layersByHandle, FileHeader.Codepage) is { } entity)
                 {
                     if (entity.TypeCode is 0x0F or 0x10)
                     {
@@ -1014,7 +1015,10 @@ public sealed partial class DwgDocument
                     }
                     else if (year >= 2004 && entity.TypeCode == 0x0B && entity.Geometry is { Length: >= 4 } xyz)
                     {
-                        vertices3d[entity.Handle] = (entity.OwnerHandle, new DwgPoint3D(xyz[0], xyz[1], xyz[2]));
+                        if (!ownerReadFailed)
+                        {
+                            vertices3d[entity.Handle] = (entity.OwnerHandle, new DwgPoint3D(xyz[0], xyz[1], xyz[2]));
+                        }
                         entity = WithGeometry(entity, null);
                     }
                     else if (entity.TypeCode is 0x0A or 0x0B && entity.Geometry is { Length: >= 4 } vg)
@@ -1035,7 +1039,10 @@ public sealed partial class DwgDocument
                     }
                     else if (entity.TypeCode == 0x06)
                     {
-                        seqEndsByHandle[entity.Handle] = entity.OwnerHandle;
+                        if (!ownerReadFailed)
+                        {
+                            seqEndsByHandle[entity.Handle] = entity.OwnerHandle;
+                        }
                         activePolylineHandle = null;
                     }
 
