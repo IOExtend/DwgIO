@@ -17,8 +17,14 @@ public static class DwgDxfExporter
     private const int TextGroupByteLimit = 2049;
     private const double OcsAxisCutoff = 1.0 / 64.0;
     private const double OcsAxisNudge = 1e-14;
+    // The relative distance from the cutoff that a direction kept as is must have. Readers'
+    // normalization roundings differ by a few units in the last place (about 1e-15 relative).
+    private const double OcsAxisHeadroom = 1e-14;
     // The largest coordinate a world or OCS point may reach, leaving room for rounding differences between readers.
     private const double WorldLimit = double.MaxValue * (1 - 1e-12);
+    // A stabilized extrusion may rotate the OCS basis slightly. Reject a polyline when that
+    // moves its vertices more than this fraction of an incident segment's length.
+    private const double OcsDisplacementRatio = 1e-9;
 
     /// <summary>
     /// Writes LINE, POINT, CIRCLE, ARC, LWPOLYLINE, plain 3D POLYLINE, ELLIPSE, RAY, XLINE, 3DFACE, SOLID, TRACE and TEXT in drawing units.
@@ -725,7 +731,38 @@ public static class DwgDxfExporter
             }
         }
 
-        WritePrimitive(dxf, entity, layer, handle++, kind, start, end, solid, encodedText);
+        DwgPoint3D? polylineNormal = null;
+        if (kind == DwgEntityKind.Polyline && entity.PolylineExtrusion is { } storedNormal)
+        {
+            // DXF readers normalize extrusion differently. At the arbitrary-axis cutoff,
+            // a rounding difference can rotate the entire polyline into another OCS basis.
+            var source = RenormalizeDirection(storedNormal.X, storedNormal.Y, storedNormal.Z);
+            bool worldY = UsesWorldYAxis(source.X, source.Y);
+            if (!TryStabilizeOcsDirection(UnitDirection(storedNormal.X, storedNormal.Y, storedNormal.Z),
+                    worldY, forPolyline: true, out var written, out bool adjusted))
+            {
+                return 0;
+            }
+
+            if (!adjusted && NormalizesToOcsAxisInEveryOrder(storedNormal.X, storedNormal.Y, storedNormal.Z, worldY))
+            {
+                // Keep a stored extrusion as written when every reader normalization of that
+                // triple, not only of the unit direction, selects the same OCS axis. Readers
+                // then normalize it once from the stored drawing instead of re-normalizing a
+                // rounded unit direction, which would move distant vertices on a rounding
+                // difference. Otherwise the checked unit direction is written.
+                written = (storedNormal.X, storedNormal.Y, storedNormal.Z);
+            }
+
+            if (!HasSafePolylineVertices(entity.Geometry!, source, written))
+            {
+                return 0;
+            }
+
+            polylineNormal = new DwgPoint3D(written.X, written.Y, written.Z);
+        }
+
+        WritePrimitive(dxf, entity, layer, handle++, kind, start, end, solid, encodedText, polylineNormal);
         return 1;
     }
 
@@ -773,7 +810,8 @@ public static class DwgDxfExporter
     }
 
     private static void WritePrimitive(Groups dxf, DwgEntity entity, string layer, ulong handle,
-        DwgEntityKind kind, double start, double end, SolidPlacement? solid = null, string? encodedText = null)
+        DwgEntityKind kind, double start, double end, SolidPlacement? solid = null, string? encodedText = null,
+        DwgPoint3D? polylineNormal = null)
     {
         var geometry = entity.Geometry!;
         var (type, subclass) = kind switch
@@ -836,7 +874,7 @@ public static class DwgDxfExporter
                 }
             }
 
-            if (entity.PolylineExtrusion is { } extrusion)
+            if (polylineNormal is { } extrusion)
             {
                 dxf.Vector(210, extrusion.X, extrusion.Y, extrusion.Z);
             }
@@ -960,7 +998,8 @@ public static class DwgDxfExporter
         var source = RenormalizeDirection(storedNormal.X, storedNormal.Y, storedNormal.Z);
         bool worldY = UsesWorldYAxis(source.X, source.Y);
         if (!TryStabilizeOcsDirection(
-                UnitDirection(storedNormal.X, storedNormal.Y, storedNormal.Z), worldY, out var written, out bool adjusted))
+                UnitDirection(storedNormal.X, storedNormal.Y, storedNormal.Z), worldY,
+                forPolyline: false, out var written, out bool adjusted))
         {
             // No unit direction near the stored one selects the same OCS axis for every reader.
             return null;
@@ -1005,6 +1044,80 @@ public static class DwgDxfExporter
             : null;
     }
 
+    private static bool HasSafePolylineVertices(double[] geometry, (double X, double Y, double Z) source,
+        (double X, double Y, double Z) written)
+    {
+        // Readers may normalize the written extrusion. Check the world vertices they derive
+        // from that basis before writing any groups, so unsafe geometry counts as invalid.
+        if (written is (1 or -1, 0, 0) or (0, 1 or -1, 0) or (0, 0, 1 or -1))
+        {
+            // This basis only permutes or negates coordinates that are already finite.
+            return true;
+        }
+
+        var readback = RenormalizeDirection(written.X, written.Y, written.Z);
+        var xAxis = OcsXAxis(readback.X, readback.Y, readback.Z);
+        var yAxis = OcsYAxis(readback, xAxis);
+        var sourceX = OcsXAxis(source.X, source.Y, source.Z);
+        var sourceY = OcsYAxis(source, sourceX);
+        double elevation = geometry[1];
+        double firstDisplacement = 0, previousDisplacement = 0;
+        for (int i = 2; i < geometry.Length; i += 3)
+        {
+            double x = geometry[i], y = geometry[i + 1];
+            if (!HasSafeWorldComponent(x * xAxis.X, y * yAxis.X, elevation * readback.X)
+                || !HasSafeWorldComponent(x * xAxis.Y, y * yAxis.Y, elevation * readback.Y)
+                || !HasSafeWorldComponent(x * xAxis.Z, y * yAxis.Z, elevation * readback.Z))
+            {
+                return false;
+            }
+
+            var original = WorldPoint(x, y, elevation, sourceX, sourceY, source);
+            var moved = WorldPoint(x, y, elevation, xAxis, yAxis, readback);
+            double displacement = Math.Max(ComponentDisplacement(original.X, moved.X),
+                Math.Max(ComponentDisplacement(original.Y, moved.Y), ComponentDisplacement(original.Z, moved.Z)));
+            if (i == 2)
+            {
+                firstDisplacement = displacement;
+            }
+            else if (!(Math.Max(previousDisplacement, displacement) <= SegmentDisplacementLimit(geometry, i - 3, i)))
+            {
+                return false;
+            }
+            previousDisplacement = displacement;
+        }
+
+        return geometry[0] == 0 || Math.Max(previousDisplacement, firstDisplacement)
+            <= SegmentDisplacementLimit(geometry, geometry.Length - 3, 2);
+
+        // Proportional XY components can still round to slightly different basis vectors.
+        // Allow roundoff per world component, not relative to the distance from the origin.
+        static double ComponentDisplacement(double original, double moved) =>
+            Math.Abs(moved - original) - 4e-16 * Math.Abs(original);
+    }
+
+    private static double SegmentDisplacementLimit(double[] geometry, int a, int b)
+    {
+        // The OCS chord has the same length in world space, without the loss of precision
+        // from subtracting distant world points. Scale before taking the norm to avoid overflow.
+        return Math.Max(OcsDisplacementRatio,
+            double.Hypot(ScaledDifference(geometry[a], geometry[b]), ScaledDifference(geometry[a + 1], geometry[b + 1])));
+
+        static double ScaledDifference(double a, double b)
+        {
+            double difference = a - b;
+            return double.IsFinite(difference) ? difference * OcsDisplacementRatio
+                : a * OcsDisplacementRatio - b * OcsDisplacementRatio;
+        }
+    }
+
+    private static (double X, double Y, double Z) WorldPoint(double x, double y, double z,
+        (double X, double Y, double Z) xAxis, (double X, double Y, double Z) yAxis,
+        (double X, double Y, double Z) normal) =>
+        (x * xAxis.X + y * yAxis.X + z * normal.X,
+         x * xAxis.Y + y * yAxis.Y + z * normal.Y,
+         x * xAxis.Z + y * yAxis.Z + z * normal.Z);
+
     private static bool HasSafeWorldCorners(double[] corners, (double X, double Y, double Z) xAxis,
         (double X, double Y, double Z) yAxis, (double X, double Y, double Z) normal)
     {
@@ -1039,11 +1152,12 @@ public static class DwgDxfExporter
     }
 
     private static bool TryStabilizeOcsDirection((double X, double Y, double Z) direction, bool worldY,
-        out (double X, double Y, double Z) stable, out bool adjusted)
+        bool forPolyline, out (double X, double Y, double Z) stable, out bool adjusted)
     {
         stable = direction;
         adjusted = false;
-        if (HasStableOcsAxis(direction.X, direction.Y, direction.Z, worldY))
+        if (HasStableOcsAxis(direction.X, direction.Y, direction.Z, worldY)
+            || (forPolyline && HasConsistentOcsAxis(direction.X, direction.Y, direction.Z, worldY)))
         {
             return true;
         }
@@ -1068,7 +1182,15 @@ public static class DwgDxfExporter
             }
             else if (MaxComponent(x, y, 0) < upper)
             {
-                if (Math.Abs(x) >= Math.Abs(y))
+                if (forPolyline)
+                {
+                    // World Z crossed with the extrusion uses only its XY direction. Unlike
+                    // fill corners, polyline vertices are not re-expressed in the new basis.
+                    double scale = upper / MaxComponent(x, y, 0);
+                    x *= scale;
+                    y *= scale;
+                }
+                else if (Math.Abs(x) >= Math.Abs(y))
                 {
                     x = Math.CopySign(upper, x);
                 }
@@ -1098,6 +1220,96 @@ public static class DwgDxfExporter
             && HasOcsAxisMargin(x, y, worldY)
             && NormalizesWithOcsAxisMargin(x, y, z, worldY)
             && NormalizesWithOcsAxisMargin(x / scale, y / scale, z / scale, worldY);
+    }
+
+    private static bool HasConsistentOcsAxis(double x, double y, double z, bool worldY) =>
+        // The direction as written must agree too: some readers use it without normalizing.
+        UsesWorldYAxis(x, y) == worldY && NormalizesToOcsAxisInEveryOrder(x, y, z, worldY);
+
+    private static bool NormalizesToOcsAxisInEveryOrder(double x, double y, double z, bool worldY)
+    {
+        // Every normalization order may agree on the OCS axis even without the extra margin.
+        // Keeping the direction then avoids rotating the basis and moving distant vertices.
+        double scale = MaxComponent(x, y, z);
+        if (!(scale > 0) || !double.IsFinite(x) || !double.IsFinite(y) || !double.IsFinite(z))
+        {
+            return false;
+        }
+
+        // A reader that squares the components needs a normal norm to normalize them.
+        double squared = x * x + y * y + z * z;
+        if (!double.IsNormal(squared))
+        {
+            return false;
+        }
+
+        double length = Math.Sqrt(squared);
+        double inverseLength = 1.0 / length;
+        if (HasOcsAxis(x / length, y / length) != worldY
+            || HasOcsAxis(x * inverseLength, y * inverseLength) != worldY)
+        {
+            return false;
+        }
+
+        double sx = x / scale, sy = y / scale, sz = z / scale;
+        double scaledSquared = sx * sx + sy * sy + sz * sz;
+        if (!double.IsNormal(scaledSquared))
+        {
+            return false;
+        }
+
+        double scaledLength = Math.Sqrt(scaledSquared);
+        double scaledInverse = 1.0 / scaledLength;
+        return HasOcsAxis(sx / scaledLength, sy / scaledLength) == worldY
+            && HasOcsAxis(sx * scaledInverse, sy * scaledInverse) == worldY
+            && AccuratelyNormalizesToOcsAxis(x, y, z, worldY);
+
+        static bool HasOcsAxis(double nx, double ny) => UsesWorldYAxis(nx, ny);
+    }
+
+    private static bool AccuratelyNormalizesToOcsAxis(double x, double y, double z, bool worldY)
+    {
+        // More accurate multiplication or a correctly rounded norm can move a component
+        // across the cutoff when every double normalization order happens to agree.
+        // Normalizing first by the largest component rounds again. Instead of testing each
+        // rounding order, require the exact ratio to keep a relative headroom from the cutoff.
+        var (x2High, x2Low) = Square(x);
+        var (y2High, y2Low) = Square(y);
+        var (z2High, z2Low) = Square(z);
+        var squared = Add(Add((x2High, x2Low), (y2High, y2Low)), (z2High, z2Low));
+        // Compare |x| and |y| with the cutoff times the norm by squaring both sides, which
+        // doubles the relative headroom. The cutoff squared, 1/4096, is an exact power of two.
+        var limit = (High: squared.High / 4096, Low: squared.Low / 4096);
+        var below = (High: limit.High * (1 - 2 * OcsAxisHeadroom), Low: limit.Low * (1 - 2 * OcsAxisHeadroom));
+        var above = (High: limit.High * (1 + 2 * OcsAxisHeadroom), Low: limit.Low * (1 + 2 * OcsAxisHeadroom));
+        return worldY
+            ? Compare((x2High, x2Low), below) < 0 && Compare((y2High, y2Low), below) < 0
+            : Compare((x2High, x2Low), above) > 0 || Compare((y2High, y2Low), above) > 0;
+
+        static (double High, double Low) Square(double value)
+        {
+            double high = value * value;
+            return (high, Math.FusedMultiplyAdd(value, value, -high));
+        }
+
+        static (double High, double Low) Add((double High, double Low) left, (double High, double Low) right)
+        {
+            double sum = left.High + right.High;
+            double virtualRight = sum - left.High;
+            double error = (left.High - (sum - virtualRight)) + (right.High - virtualRight);
+            var (high, low) = TwoSum(sum, left.Low + right.Low + error);
+            return (high, low);
+        }
+
+        static (double High, double Low) TwoSum(double left, double right)
+        {
+            double sum = left + right;
+            double virtualRight = sum - left;
+            return (sum, (left - (sum - virtualRight)) + (right - virtualRight));
+        }
+
+        static int Compare((double High, double Low) value, (double High, double Low) limit) =>
+            value.High != limit.High ? value.High.CompareTo(limit.High) : value.Low.CompareTo(limit.Low);
     }
 
     private static bool NormalizesWithOcsAxisMargin(double x, double y, double z, bool worldY)

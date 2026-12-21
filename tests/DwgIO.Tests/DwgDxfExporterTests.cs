@@ -758,6 +758,464 @@ public class DwgDxfExporterTests
         Assert.Equal(nz, double.Parse(entity[230].Single(), CultureInfo.InvariantCulture));
     }
 
+    [Theory]
+    [InlineData(0.015625, 0.015, 0.9997654021694291)]
+    [InlineData(0.015625, 0.015198828125, 0.9997623992722606)]
+    public void Write_LwPolylinePreservesWorldVerticesAcrossReaderNormalizations(double nx, double ny, double nz)
+    {
+        double[] geometry = [1, 7, 2, 3, 0.5, 6, 3, 0, 4, 8, -1];
+        var document = CreateDrawing([
+            Entity(DwgEntityKind.Polyline, geometry, normal: new(nx, ny, nz)),
+        ]);
+        using var stream = new MemoryStream();
+        var result = DwgDxfExporter.Write(document, stream);
+
+        Assert.Equal(1, result.Written);
+        Assert.Equal(0, result.Invalid);
+        var entity = Assert.Single(Entities(Encoding.UTF8.GetString(stream.ToArray())));
+        double Parse(string value) => double.Parse(value, CultureInfo.InvariantCulture);
+        double Group(int code) => Parse(entity[code].Single());
+        Assert.Equal(1, Group(70));
+        Assert.Equal(7, Group(38));
+        Assert.Equal(["0.5", "-1"], entity[42]);
+
+        var written = (X: Group(210), Y: Group(220), Z: Group(230));
+        var xs = entity[10].Select(Parse).ToArray();
+        var ys = entity[20].Select(Parse).ToArray();
+        foreach (var (x, y, z) in ReaderNormalizations(written.X, written.Y, written.Z).Prepend(written))
+        {
+            for (int i = 0; i < 3; i++)
+            {
+                var expected = OcsToWorld(nx, ny, nz, geometry[2 + 3 * i], geometry[3 + 3 * i], geometry[1]);
+                var actual = UnitOcsToWorld(x, y, z, xs[i], ys[i], Group(38));
+                Assert.Equal(expected.X, actual.X, 10);
+                Assert.Equal(expected.Y, actual.Y, 10);
+                Assert.Equal(expected.Z, actual.Z, 10);
+            }
+        }
+    }
+
+    [Fact]
+    public void Write_LwPolylineKeepsDistantEndpointsCoincidentWithLine()
+    {
+        const double nx = 0.015625000000002, ny = 0.015, nz = 0.9997654021694291;
+        var start = OcsToWorld(nx, ny, nz, 1e12, 0, 0);
+        var end = OcsToWorld(nx, ny, nz, 1e12, 0.01, 0);
+        var document = CreateDrawing([
+            Entity(DwgEntityKind.Polyline, [0, 0, 1e12, 0, 0, 1e12, 0.01, 0], normal: new(nx, ny, nz)),
+            Entity(DwgEntityKind.Line, [start.X, start.Y, start.Z, end.X, end.Y, end.Z]),
+        ]);
+        using var stream = new MemoryStream();
+        var result = DwgDxfExporter.Write(document, stream);
+
+        Assert.Equal(2, result.Written);
+        Assert.Equal(0, result.Invalid);
+        var entities = Entities(Encoding.UTF8.GetString(stream.ToArray()));
+        var polyline = Assert.Single(entities, g => g[0].Single() == "LWPOLYLINE");
+        var line = Assert.Single(entities, g => g[0].Single() == "LINE");
+        double Parse(string value) => double.Parse(value, CultureInfo.InvariantCulture);
+        double Group(ILookup<int, string> entity, int code) => Parse(entity[code].Single());
+        var written = (X: Group(polyline, 210), Y: Group(polyline, 220), Z: Group(polyline, 230));
+        double[] xs = polyline[10].Select(Parse).ToArray();
+        double[] ys = polyline[20].Select(Parse).ToArray();
+        var lineEnds = new[]
+        {
+            (X: Group(line, 10), Y: Group(line, 20), Z: Group(line, 30)),
+            (X: Group(line, 11), Y: Group(line, 21), Z: Group(line, 31)),
+        };
+        foreach (var (x, y, z) in ReaderNormalizations(written.X, written.Y, written.Z).Prepend(written))
+        {
+            for (int i = 0; i < 2; i++)
+            {
+                var actual = UnitOcsToWorld(x, y, z, xs[i], ys[i], Group(polyline, 38));
+                Assert.True(Math.Abs(actual.X - lineEnds[i].X) < 1e-6, $"X {actual.X:R} != {lineEnds[i].X:R}");
+                Assert.True(Math.Abs(actual.Y - lineEnds[i].Y) < 1e-6, $"Y {actual.Y:R} != {lineEnds[i].Y:R}");
+                Assert.True(Math.Abs(actual.Z - lineEnds[i].Z) < 1e-6, $"Z {actual.Z:R} != {lineEnds[i].Z:R}");
+            }
+        }
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void Write_LwPolylineKeepsShortJoinAtAxisCutoff(bool addLongLeg)
+    {
+        var normal = new DwgPoint3D(0.015625000000000007, 0.015625, 0.9997558295653994);
+        double[] vertices = [0, 0, 1e12, 0, 0, 1e12, 0.01, 0];
+        var start = OcsToWorld(normal.X, normal.Y, normal.Z, 1e12, 0, 0);
+        var end = OcsToWorld(normal.X, normal.Y, normal.Z, 1e12, 0.01, 0);
+        var document = CreateDrawing([
+            Entity(DwgEntityKind.Polyline, addLongLeg ? [.. vertices, 0, 0.01, 0] : vertices, normal: normal),
+            Entity(DwgEntityKind.Line, [start.X, start.Y, start.Z, end.X, end.Y, end.Z]),
+        ]);
+        using var stream = new MemoryStream();
+        var result = DwgDxfExporter.Write(document, stream);
+
+        Assert.Equal(2, result.Written);
+        Assert.Equal(0, result.Invalid);
+        AssertPolylineMatchesLine(Encoding.UTF8.GetString(stream.ToArray()), relativeTolerance: 4e-16);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void Write_LwPolylineRejectsNudgeThatMovesDistantVerticesTooFar(bool addLongLeg)
+    {
+        // A change in tilt moves a distant OCS Y coordinate even when the XY direction is kept.
+        var normal = new DwgPoint3D(0.015625, 0.015, 0.9997654021694291);
+        double[] vertices = [0, 0, 0, 1e12, 0, 0.01, 1e12, 0];
+        var document = CreateDrawing([
+            Entity(DwgEntityKind.Polyline, addLongLeg ? [.. vertices, 0.01, 0, 0] : vertices, normal: normal),
+        ]);
+        using var stream = new MemoryStream();
+        var result = DwgDxfExporter.Write(document, stream);
+
+        Assert.Equal(0, result.Written);
+        Assert.Equal(1, result.Invalid);
+        Assert.Empty(Entities(Encoding.UTF8.GetString(stream.ToArray())));
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void Write_LwPolylineChecksDisplacementAtShortClosingSegment(bool closed)
+    {
+        var normal = new DwgPoint3D(0.015625000000000007, 0.015625, 0.9997558295653994);
+        var document = CreateDrawing([
+            Entity(DwgEntityKind.Polyline, [closed ? 1 : 0, 0, 0, 1e12, 0, 0, 0, 0, 0.01, 1e12, 0], normal: normal),
+        ]);
+        using var stream = new MemoryStream();
+        var result = DwgDxfExporter.Write(document, stream);
+
+        Assert.Equal(closed ? 0 : 1, result.Written);
+        Assert.Equal(closed ? 1 : 0, result.Invalid);
+    }
+
+    [Theory]
+    [InlineData(-1.7918590843387092e308, false)]
+    [InlineData(-1.79185908433e308, true)]
+    public void Write_LwPolylineRejectsOrKeepsFiniteWorldVerticesAfterStabilizingNormal(
+        double firstY, bool written)
+    {
+        var normal = new DwgPoint3D(0.078125, 0.07091688283783973, 4.9988866040453015);
+        double[] geometry = [0, 0, -7.011003225963031e307, firstY, 0, -7.011003225963031e307, -1.79e308, 0];
+        var document = CreateDrawing([
+            Entity(DwgEntityKind.Polyline, geometry, normal: normal),
+        ]);
+        using var stream = new MemoryStream();
+        var result = DwgDxfExporter.Write(document, stream);
+
+        Assert.Equal(written ? 1 : 0, result.Written);
+        Assert.Equal(written ? 0 : 1, result.Invalid);
+        if (!written)
+        {
+            Assert.Empty(Entities(Encoding.UTF8.GetString(stream.ToArray())));
+            return;
+        }
+
+        var entity = Assert.Single(Entities(Encoding.UTF8.GetString(stream.ToArray())));
+        double Parse(string value) => double.Parse(value, CultureInfo.InvariantCulture);
+        double Group(int code) => Parse(entity[code].Single());
+        var writtenNormal = (X: Group(210), Y: Group(220), Z: Group(230));
+        double[] xs = entity[10].Select(Parse).ToArray();
+        double[] ys = entity[20].Select(Parse).ToArray();
+        foreach (var (x, y, z) in ReaderNormalizations(writtenNormal.X, writtenNormal.Y, writtenNormal.Z).Prepend(writtenNormal))
+        {
+            for (int i = 0; i < 2; i++)
+            {
+                var actual = UnitOcsToWorld(x, y, z, xs[i], ys[i], Group(38));
+                Assert.True(double.IsFinite(actual.X), $"X {actual.X:R}");
+                Assert.True(double.IsFinite(actual.Y), $"Y {actual.Y:R}");
+                Assert.True(double.IsFinite(actual.Z), $"Z {actual.Z:R}");
+            }
+        }
+    }
+
+    [Fact]
+    public void Write_LwPolylineKeepsSafelyNormalizableStoredExtrusionForDistantVertices()
+    {
+        // Stored extrusions that readers can normalize keep their original components. Writing
+        // an already normalized vector makes a second reader normalization shift distant vertices.
+        var normal = new DwgPoint3D(25, 21, 26);
+        const double far = 1e14;
+        var start = OcsToWorld(normal.X, normal.Y, normal.Z, far, 0, 0);
+        var end = OcsToWorld(normal.X, normal.Y, normal.Z, far, 0.003, 0);
+        var document = CreateDrawing([
+            Entity(DwgEntityKind.Polyline, [0, 0, far, 0, 0, far, 0.003, 0], normal: normal),
+            Entity(DwgEntityKind.Line, [start.X, start.Y, start.Z, end.X, end.Y, end.Z]),
+        ]);
+        using var stream = new MemoryStream();
+        var result = DwgDxfExporter.Write(document, stream);
+
+        Assert.Equal(2, result.Written);
+        Assert.Equal(0, result.Invalid);
+        var entities = Entities(Encoding.UTF8.GetString(stream.ToArray()));
+        var polyline = Assert.Single(entities, g => g[0].Single() == "LWPOLYLINE");
+        var line = Assert.Single(entities, g => g[0].Single() == "LINE");
+        double Parse(string value) => double.Parse(value, CultureInfo.InvariantCulture);
+        double Group(ILookup<int, string> entity, int code) => Parse(entity[code].Single());
+        Assert.Equal(25, Group(polyline, 210));
+        Assert.Equal(21, Group(polyline, 220));
+        Assert.Equal(26, Group(polyline, 230));
+        double[] xs = polyline[10].Select(Parse).ToArray();
+        double[] ys = polyline[20].Select(Parse).ToArray();
+        double elevation = Group(polyline, 38);
+        var lineEnds = new[]
+        {
+            (X: Group(line, 10), Y: Group(line, 20), Z: Group(line, 30)),
+            (X: Group(line, 11), Y: Group(line, 21), Z: Group(line, 31)),
+        };
+        double gx = Group(polyline, 210), gy = Group(polyline, 220), gz = Group(polyline, 230);
+        for (int i = 0; i < 2; i++)
+        {
+            var actual = OcsToWorld(gx, gy, gz, xs[i], ys[i], elevation);
+            Assert.True(Math.Abs(actual.X - lineEnds[i].X) < 1e-6, $"X {actual.X:R} != {lineEnds[i].X:R}");
+            Assert.True(Math.Abs(actual.Y - lineEnds[i].Y) < 1e-6, $"Y {actual.Y:R} != {lineEnds[i].Y:R}");
+            Assert.True(Math.Abs(actual.Z - lineEnds[i].Z) < 1e-6, $"Z {actual.Z:R} != {lineEnds[i].Z:R}");
+        }
+
+        foreach (var (x, y, z) in ReaderNormalizations(gx, gy, gz))
+        {
+            for (int i = 0; i < 2; i++)
+            {
+                var actual = UnitOcsToWorld(x, y, z, xs[i], ys[i], elevation);
+                Assert.True(Math.Abs(actual.X - lineEnds[i].X) < 1e-6, $"X {actual.X:R} != {lineEnds[i].X:R}");
+                Assert.True(Math.Abs(actual.Y - lineEnds[i].Y) < 1e-6, $"Y {actual.Y:R} != {lineEnds[i].Y:R}");
+                Assert.True(Math.Abs(actual.Z - lineEnds[i].Z) < 1e-6, $"Z {actual.Z:R} != {lineEnds[i].Z:R}");
+            }
+        }
+    }
+
+    [Fact]
+    public void Write_LwPolylineAvoidsAccurateNormalizationAxisFlipAtCutoff()
+    {
+        // Every double normalization order keeps X exactly on the cutoff, but a correctly
+        // rounded norm puts it below and changes the OCS axis. The writing must leave headroom.
+        var normal = new DwgPoint3D(0.015625, 0.004020192071725226, 0.9998698402445724);
+        double[] geometry = [0, 0, 4, 0, 0, 0, 3, 0];
+        var document = CreateDrawing([Entity(DwgEntityKind.Polyline, geometry, normal: normal)]);
+        using var stream = new MemoryStream();
+        var result = DwgDxfExporter.Write(document, stream);
+
+        Assert.Equal(1, result.Written);
+        Assert.Equal(0, result.Invalid);
+        var entity = Assert.Single(Entities(Encoding.UTF8.GetString(stream.ToArray())));
+        double Parse(string value) => double.Parse(value, CultureInfo.InvariantCulture);
+        double Group(int code) => Parse(entity[code].Single());
+        double gx = Group(210), gy = Group(220), gz = Group(230);
+        Assert.True(Math.Abs(gx) > 1.0 / 64.0, $"Written X {gx:R} has no headroom above the cutoff");
+        double[] xs = entity[10].Select(Parse).ToArray();
+        double[] ys = entity[20].Select(Parse).ToArray();
+        double elevation = Group(38);
+        foreach (var (x, y, z) in AccurateReaderNormalizations(gx, gy, gz))
+        {
+            for (int i = 0; i < 2; i++)
+            {
+                var expected = OcsToWorld(normal.X, normal.Y, normal.Z, geometry[2 + 3 * i], geometry[3 + 3 * i], geometry[1]);
+                var actual = UnitOcsToWorld(x, y, z, xs[i], ys[i], elevation);
+                AssertClose(expected.X, actual.X);
+                AssertClose(expected.Y, actual.Y);
+                AssertClose(expected.Z, actual.Z);
+            }
+        }
+    }
+
+    [Fact]
+    public void Write_LwPolylineDoesNotRetainStoredExtrusionWhoseReciprocalNormalizationChangesAxis()
+    {
+        // Dividing by the length keeps X at the cutoff, but multiplying by the reciprocal puts it
+        // below. Keeping the stored triple would let readers choose different OCS bases.
+        var normal = new DwgPoint3D(0.03403896004609065, 0.017985548808279718, 2.178153243049792);
+        double[] geometry = [0, 3, 4, 0, 0, 0, 3, 0];
+        var start = OcsToWorld(normal.X, normal.Y, normal.Z, 4, 0, 3);
+        var end = OcsToWorld(normal.X, normal.Y, normal.Z, 0, 3, 3);
+        var document = CreateDrawing([
+            Entity(DwgEntityKind.Polyline, geometry, normal: normal),
+            Entity(DwgEntityKind.Line, [start.X, start.Y, start.Z, end.X, end.Y, end.Z]),
+        ]);
+        using var stream = new MemoryStream();
+        var result = DwgDxfExporter.Write(document, stream);
+
+        Assert.Equal(2, result.Written);
+        Assert.Equal(0, result.Invalid);
+        AssertPolylineMatchesLine(Encoding.UTF8.GetString(stream.ToArray()));
+    }
+
+    [Fact]
+    public void Write_LwPolylineKeepsExtremeVerticesFiniteWhenStoredExtrusionIsNotRetained()
+    {
+        // The same extrusion with vertices near the largest double: a different OCS basis from
+        // the stored triple would overflow the world X coordinate.
+        var normal = new DwgPoint3D(0.03403896004609065, 0.017985548808279718, 2.178153243049792);
+        double[] geometry = [0, 0.5 * double.MaxValue, 0.995 * double.MaxValue, 0, 0, 0, 0, 0];
+        var document = CreateDrawing([Entity(DwgEntityKind.Polyline, geometry, normal: normal)]);
+        using var stream = new MemoryStream();
+        var result = DwgDxfExporter.Write(document, stream);
+
+        Assert.Equal(1, result.Written + result.Invalid);
+        if (result.Written == 0)
+        {
+            Assert.Empty(Entities(Encoding.UTF8.GetString(stream.ToArray())));
+            return;
+        }
+
+        var entity = Assert.Single(Entities(Encoding.UTF8.GetString(stream.ToArray())));
+        double Parse(string value) => double.Parse(value, CultureInfo.InvariantCulture);
+        double Group(int code) => Parse(entity[code].Single());
+        double[] xs = entity[10].Select(Parse).ToArray();
+        double[] ys = entity[20].Select(Parse).ToArray();
+        foreach (var (x, y, z) in AllReaderNormalizations(Group(210), Group(220), Group(230)))
+        {
+            for (int i = 0; i < 2; i++)
+            {
+                var actual = UnitOcsToWorld(x, y, z, xs[i], ys[i], Group(38));
+                Assert.True(double.IsFinite(actual.X), $"X {actual.X:R}");
+                Assert.True(double.IsFinite(actual.Y), $"Y {actual.Y:R}");
+                Assert.True(double.IsFinite(actual.Z), $"Z {actual.Z:R}");
+            }
+        }
+    }
+
+    [Fact]
+    public void Write_LwPolylineAvoidsScaledNormalizationAxisFlipForUnitExtrusion()
+    {
+        // The exact ratio and every double normalization order stay below the cutoff, but
+        // dividing by the largest component first and then by a correctly rounded norm
+        // rounds X up to the cutoff, which selects the other OCS axis.
+        var normal = new DwgPoint3D(0.015624999999999998, 0.00437842800891961, 0.9998683357038419);
+        double[] geometry = [0, 3, 4, 0, 0, 0, 3, 0];
+        var start = OcsToWorld(normal.X, normal.Y, normal.Z, 4, 0, 3);
+        var end = OcsToWorld(normal.X, normal.Y, normal.Z, 0, 3, 3);
+        var document = CreateDrawing([
+            Entity(DwgEntityKind.Polyline, geometry, normal: normal),
+            Entity(DwgEntityKind.Line, [start.X, start.Y, start.Z, end.X, end.Y, end.Z]),
+        ]);
+        using var stream = new MemoryStream();
+        var result = DwgDxfExporter.Write(document, stream);
+
+        Assert.Equal(2, result.Written);
+        Assert.Equal(0, result.Invalid);
+        AssertPolylineMatchesLine(Encoding.UTF8.GetString(stream.ToArray()));
+    }
+
+    [Fact]
+    public void Write_LwPolylineWritesUnitExtrusionWhenStoredTripleLacksAxisHeadroom()
+    {
+        // The unit direction keeps just enough headroom above the cutoff, but the stored triple,
+        // which readers normalize themselves, falls a little short of it. The unit direction is
+        // written instead, so no reader normalization can reach the other OCS axis.
+        var normal = new DwgPoint3D(0.03488215200146445, 0.018431075641284708, 2.232109100973281);
+        double[] geometry = [0, 3, 4, 0, 0, 0, 3, 0];
+        var start = OcsToWorld(normal.X, normal.Y, normal.Z, 4, 0, 3);
+        var end = OcsToWorld(normal.X, normal.Y, normal.Z, 0, 3, 3);
+        var document = CreateDrawing([
+            Entity(DwgEntityKind.Polyline, geometry, normal: normal),
+            Entity(DwgEntityKind.Line, [start.X, start.Y, start.Z, end.X, end.Y, end.Z]),
+        ]);
+        using var stream = new MemoryStream();
+        var result = DwgDxfExporter.Write(document, stream);
+
+        Assert.Equal(2, result.Written);
+        Assert.Equal(0, result.Invalid);
+        string dxf = Encoding.UTF8.GetString(stream.ToArray());
+        var polyline = Assert.Single(Entities(dxf), g => g[0].Single() == "LWPOLYLINE");
+        double Group(int code) => double.Parse(polyline[code].Single(), CultureInfo.InvariantCulture);
+        double gx = Group(210), gy = Group(220), gz = Group(230);
+        Assert.NotEqual(normal.X, gx);
+        Assert.True(Math.Abs(gx * gx + gy * gy + gz * gz - 1) < 1e-12);
+        AssertPolylineMatchesLine(dxf);
+    }
+
+    [Theory]
+    [InlineData(1e200)]
+    [InlineData(1e-200)]
+    public void Write_LwPolylineWritesUnitExtrusionWhenStoredTripleCannotBeSquared(double scale)
+    {
+        // Readers that square the stored components overflow or underflow to a zero length.
+        var normal = new DwgPoint3D(25 * scale, 21 * scale, 26 * scale);
+        double[] geometry = [0, 2, 4, 0, 0, 0, 3, 0];
+        var start = OcsToWorld(normal.X, normal.Y, normal.Z, 4, 0, 2);
+        var end = OcsToWorld(normal.X, normal.Y, normal.Z, 0, 3, 2);
+        var document = CreateDrawing([
+            Entity(DwgEntityKind.Polyline, geometry, normal: normal),
+            Entity(DwgEntityKind.Line, [start.X, start.Y, start.Z, end.X, end.Y, end.Z]),
+        ]);
+        using var stream = new MemoryStream();
+        var result = DwgDxfExporter.Write(document, stream);
+
+        Assert.Equal(2, result.Written);
+        Assert.Equal(0, result.Invalid);
+        string dxf = Encoding.UTF8.GetString(stream.ToArray());
+        var polyline = Assert.Single(Entities(dxf), g => g[0].Single() == "LWPOLYLINE");
+        double Group(int code) => double.Parse(polyline[code].Single(), CultureInfo.InvariantCulture);
+        double gx = Group(210), gy = Group(220), gz = Group(230);
+        Assert.True(Math.Abs(gx * gx + gy * gy + gz * gz - 1) < 1e-12);
+        AssertPolylineMatchesLine(dxf);
+    }
+
+    private static void AssertPolylineMatchesLine(string dxf, double relativeTolerance = 1e-12)
+    {
+        var entities = Entities(dxf);
+        var polyline = Assert.Single(entities, g => g[0].Single() == "LWPOLYLINE");
+        var line = Assert.Single(entities, g => g[0].Single() == "LINE");
+        double Parse(string value) => double.Parse(value, CultureInfo.InvariantCulture);
+        double Group(ILookup<int, string> entity, int code) => Parse(entity[code].Single());
+        double[] xs = polyline[10].Select(Parse).ToArray();
+        double[] ys = polyline[20].Select(Parse).ToArray();
+        var lineEnds = new[]
+        {
+            (X: Group(line, 10), Y: Group(line, 20), Z: Group(line, 30)),
+            (X: Group(line, 11), Y: Group(line, 21), Z: Group(line, 31)),
+        };
+        foreach (var (x, y, z) in AllReaderNormalizations(Group(polyline, 210), Group(polyline, 220), Group(polyline, 230)))
+        {
+            for (int i = 0; i < 2; i++)
+            {
+                var actual = UnitOcsToWorld(x, y, z, xs[i], ys[i], Group(polyline, 38));
+                AssertClose(lineEnds[i].X, actual.X, relativeTolerance);
+                AssertClose(lineEnds[i].Y, actual.Y, relativeTolerance);
+                AssertClose(lineEnds[i].Z, actual.Z, relativeTolerance);
+            }
+        }
+    }
+
+    [Theory]
+    [InlineData(0x1F, "SOLID")]
+    [InlineData(0x20, "TRACE")]
+    public void Write_SolidAndTraceAvoidAccurateNormalizationAxisFlipAtCutoff(ushort typeCode, string type)
+    {
+        var normal = new DwgPoint3D(0.015625, 0.004020192071725226, 0.9998698402445724);
+        double[] corners = [4, 0, 3, 1, 2, 3, -1, 4, 3, 2, -3, 3];
+        var document = CreateDrawing([
+            new DwgEntity
+            {
+                Handle = 42, Kind = DwgEntityKind.Solid, TypeCode = typeCode, TypeName = type,
+                IsModelSpace = true, Geometry = corners, SolidExtrusion = normal, LayerName = "Fill",
+            },
+        ]);
+        using var stream = new MemoryStream();
+        var result = DwgDxfExporter.Write(document, stream);
+
+        Assert.Equal(1, result.Written);
+        Assert.Equal(0, result.Invalid);
+        var entity = Assert.Single(Entities(Encoding.UTF8.GetString(stream.ToArray())));
+        Assert.Equal(type, entity[0].Single());
+        double Group(int code) => double.Parse(entity[code].Single(), CultureInfo.InvariantCulture);
+        double gx = Group(210), gy = Group(220), gz = Group(230);
+        foreach (var (x, y, z) in AccurateReaderNormalizations(gx, gy, gz))
+        {
+            for (int i = 0; i < 4; i++)
+            {
+                var expected = OcsToWorld(normal.X, normal.Y, normal.Z,
+                    corners[3 * i], corners[3 * i + 1], corners[3 * i + 2]);
+                var actual = UnitOcsToWorld(x, y, z, Group(10 + i), Group(20 + i), Group(30 + i));
+                AssertClose(expected.X, actual.X);
+                AssertClose(expected.Y, actual.Y);
+                AssertClose(expected.Z, actual.Z);
+            }
+        }
+    }
+
     [Fact]
     public void Write_ExportsOnlyLightweightPolylines()
     {
@@ -1168,8 +1626,8 @@ public class DwgDxfExporterTests
         }
     }
 
-    private static void AssertClose(double expected, double actual) =>
-        Assert.True(Math.Abs(actual - expected) <= 1e-12 * Math.Max(1, Math.Abs(expected)),
+    private static void AssertClose(double expected, double actual, double relativeTolerance = 1e-12) =>
+        Assert.True(Math.Abs(actual - expected) <= relativeTolerance * Math.Max(1, Math.Abs(expected)),
             $"{actual:R} is not close to {expected:R}");
 
     // The normalizations a reader may apply to an extrusion it reads: divide by the length or
@@ -1189,6 +1647,46 @@ public class DwgDxfExporterTests
             yield return (sx / length, sy / length, sz / length);
             double inverse = 1.0 / length;
             yield return (sx * inverse, sy * inverse, sz * inverse);
+        }
+    }
+
+    // The written triple as it is, plus every ordinary and accurate reader normalization of it.
+    private static IEnumerable<(double X, double Y, double Z)> AllReaderNormalizations(double x, double y, double z) =>
+        ReaderNormalizations(x, y, z).Concat(AccurateReaderNormalizations(x, y, z)).Prepend((x, y, z));
+
+    // Normalizations from a reader that rounds the length and its products more accurately.
+    private static IEnumerable<(double X, double Y, double Z)> AccurateReaderNormalizations(double x, double y, double z)
+    {
+        var direct = AccurateNormalize(x, y, z);
+        yield return direct;
+        double scale = Math.Max(Math.Abs(x), Math.Max(Math.Abs(y), Math.Abs(z)));
+        if (scale > 0 && double.IsFinite(scale))
+        {
+            yield return AccurateNormalize(x / scale, y / scale, z / scale);
+        }
+    }
+
+    private static (double X, double Y, double Z) AccurateNormalize(double x, double y, double z)
+    {
+        var squared = Add(Add(Square(x), Square(y)), Square(z));
+        double length = Math.Sqrt(squared.High);
+        length += (Math.FusedMultiplyAdd(-length, length, squared.High) + squared.Low) / (2 * length);
+        return (x / length, y / length, z / length);
+
+        static (double High, double Low) Square(double value)
+        {
+            double high = value * value;
+            return (high, Math.FusedMultiplyAdd(value, value, -high));
+        }
+
+        static (double High, double Low) Add((double High, double Low) left, (double High, double Low) right)
+        {
+            double sum = left.High + right.High;
+            double virtualRight = sum - left.High;
+            double error = (left.High - (sum - virtualRight)) + (right.High - virtualRight);
+            double lowSum = left.Low + right.Low + error;
+            double high = sum + lowSum;
+            return (high, lowSum - (high - sum));
         }
     }
 
