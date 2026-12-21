@@ -171,7 +171,7 @@ internal static class EntityDecoder
             0x08 => WithNoText(DecodeInsert(reader, year, isMInsert: true, out ownedAttributeCount)),
             0x0A => WithNoText(DecodeVertex2d(reader, year)),
             0x0B => WithNoText(DecodeVertex3d(reader, objectDataEndBit, handleStreamUnreadable, out vertex3dFlags)),
-            0x0F => WithNoText(DecodePolyline2d(reader, year, out polylineExtrusion)),
+            0x0F => WithNoText(DecodePolyline2d(reader, year, out polylineExtrusion, out ownedVertexCount)),
             0x10 => WithNoText(DecodePolyline3d(reader, year, objectDataEndBit, out ownedVertexCount, out polyline3dFitted)),
             0x11 => WithNoText(DecodeArc(reader, out circularExtrusion)),
             0x12 => WithNoText(DecodeCircle(reader, out circularExtrusion)),
@@ -416,7 +416,7 @@ internal static class EntityDecoder
                     ownedAttributeHandles = handles;
                 }
             }
-            else if (info.TypeCode == 0x10 && year >= 2004)
+            else if (info.TypeCode is 0x0F or 0x10 && year >= 2004)
             {
                 // DWG R2004+: vertex ownership references are in drawing order, then SEQEND.
                 // Read and validate them even below the two-vertex rendering minimum.
@@ -839,7 +839,7 @@ internal static class EntityDecoder
         return (DwgEntityKind.Insert, [x, y, z, sx, sy, sz, rotation, nx, ny, nz, colCount, rowCount, colSpacing, rowSpacing]);
     }
 
-    private static (DwgEntityKind, double[]) DecodePolyline2d(BitReaderMsb reader, int year, out DwgPoint3D? extrusion)
+    private static (DwgEntityKind, double[]) DecodePolyline2d(BitReaderMsb reader, int year, out DwgPoint3D? extrusion, out uint ownedVertexCount)
     {
         uint flags = reader.ReadPackedShort();
         _ = reader.ReadPackedShort(); // curve type
@@ -850,10 +850,7 @@ internal static class EntityDecoder
         var normal = ReadExtrusion(reader);
         extrusion = normal[0] == 0 && normal[1] == 0 && normal[2] == 1
             ? null : new DwgPoint3D(normal[0], normal[1], normal[2]);
-        if (year >= 2004)
-        {
-            _ = reader.ReadPackedInt(); // owned vertex count
-        }
+        ownedVertexCount = year >= 2004 ? reader.ReadPackedInt() : 0;
 
         return (DwgEntityKind.Polyline, [(flags & 1) != 0 ? 1.0 : 0.0, elevation]);
     }
