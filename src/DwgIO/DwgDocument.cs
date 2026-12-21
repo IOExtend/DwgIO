@@ -1099,7 +1099,7 @@ public sealed partial class DwgDocument
                                 && AssemblePolyline3d(entity.Handle, entity.Geometry![0], handles, references.Terminator,
                                     vertices3d, seqEndsByHandle, out bool fittedVertices) is { } ordered)
                             {
-                                entities[i] = WithGeometry(entity, ordered, fittedVertices);
+                                entities[i] = WithGeometry(entity, ordered, fittedVertices, [.. handles, references.Terminator]);
                             }
                         }
                         else
@@ -1240,7 +1240,8 @@ public sealed partial class DwgDocument
         return true;
     }
 
-    private static DwgEntity WithGeometry(DwgEntity source, double[]? geometry, bool fitted = false) => new()
+    private static DwgEntity WithGeometry(DwgEntity source, double[]? geometry, bool fitted = false,
+        ulong[]? polyline3dChildHandles = null) => new()
     {
         Handle = source.Handle,
         TypeCode = source.TypeCode,
@@ -1249,6 +1250,7 @@ public sealed partial class DwgDocument
         Geometry = geometry,
         PolylineExtrusion = source.PolylineExtrusion,
         IsPolyline3dFitted = source.IsPolyline3dFitted || fitted,
+        Polyline3dChildHandles = polyline3dChildHandles,
         Text = source.Text,
         IsInvisible = source.IsInvisible,
         IsModelSpace = source.IsModelSpace,

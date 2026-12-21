@@ -495,6 +495,45 @@ public class PolylineVertexOrderTests
         Assert.Equal(8, controlText.Split("\r\nVERTEX\r\n").Length - 1);
     }
 
+    [Theory]
+    [InlineData(false, false, false, 0)] // control: explicit owners on every child
+    [InlineData(true, false, false, 0)] // SEQEND stored owner recovered from the polyline's reference
+    [InlineData(true, true, false, 0)] // every child stored owner is zero
+    [InlineData(false, false, true, 2)] // an unreferenced vertex and SEQEND stay unexported records
+    [InlineData(true, true, true, 2)]
+    public void DxfExportConsumesExactlyTheAssembledPolyline3dChildRecords(
+        bool zeroSeqEndOwner, bool zeroVertexOwners, bool addUnreferencedChildren, int expectedOutsideModelSpace)
+    {
+        var stream = NewObjectStream();
+        WritePolyline3d(stream, 3, [0x51, 0x52, 0x53, 0x54], handle: 0x50, layer: 0, closedFlags: 1, omitOwner: true);
+        ulong vertexOwner = zeroVertexOwners ? 0UL : 0x50UL;
+        WriteVertex3d(stream, 0x51, 1, 2, 3, owner: vertexOwner);
+        WriteVertex3d(stream, 0x52, 4, 5, 6, owner: vertexOwner);
+        WriteVertex3d(stream, 0x53, 7, 8, 9, owner: vertexOwner);
+        WriteSeqEnd(stream, 0x54, zeroSeqEndOwner ? 0UL : 0x50UL);
+        if (addUnreferencedChildren)
+        {
+            // Same explicit owner as the polyline, but not in its stored reference list.
+            WriteVertex3d(stream, 0x55, 10, 11, 12, owner: 0x50);
+            WriteSeqEnd(stream, 0x56, 0x50);
+        }
+
+        var doc = OpenSyntheticObjectStream(stream, strict: true);
+        Assert.Empty(doc.Diagnostics);
+        var polyline = Assert.Single(doc.Entities, e => e.Kind == DwgEntityKind.Polyline3d);
+        Assert.Equal([1.0, 1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0, 8.0, 9.0], polyline.Geometry!);
+
+        using var output = new MemoryStream();
+        var result = DwgDxfExporter.Write(doc, output);
+        Assert.Equal(1, result.Written);
+        Assert.Equal(0, result.Invalid);
+        Assert.Empty(result.UnsupportedByKind);
+        Assert.Equal(expectedOutsideModelSpace, result.OutsideModelSpace);
+        string text = Encoding.UTF8.GetString(output.ToArray());
+        Assert.Equal(3, text.Split("\r\nVERTEX\r\n").Length - 1);
+        Assert.Equal(1, text.Split("\r\nSEQEND\r\n").Length - 1);
+    }
+
     private static (byte[] Payload, DwgObjectInfo Info) BuildPolyline3dPayload(
         ulong[] vertexHandles, ulong terminator, byte declaredCount, bool omitLastCountBit = false)
     {
