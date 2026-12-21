@@ -52,13 +52,30 @@ internal sealed class RecordBitWriter
         }
     }
 
-    public void WriteHandle(byte code, byte count)
+    public void WriteHandle(byte code, byte count) => WriteHandle(code, count, 0);
+
+    public void WriteHandle(byte code, byte count, ulong value)
     {
         WriteBits(code, 4);
         WriteBits(count, 4);
-        for (int i = 0; i < count; i++)
+        for (int i = count - 1; i >= 0; i--)
         {
-            WriteRawByte(0);
+            WriteRawByte((byte)(value >> (i * 8)));
+        }
+    }
+
+    /// <summary>Overwrites a raw byte written earlier at <paramref name="byteOffset"/>.</summary>
+    public void PatchRawByte(int byteOffset, byte value) => _bytes[byteOffset] = value;
+
+    /// <summary>Overwrites <paramref name="n"/> bits written earlier at <paramref name="bitOffset"/>.</summary>
+    public void PatchBits(int bitOffset, ulong value, int n)
+    {
+        for (int i = 0; i < n; i++)
+        {
+            int bit = bitOffset + i;
+            bool set = ((value >> (n - 1 - i)) & 1) != 0;
+            byte mask = (byte)(0x80 >> (bit % 8));
+            _bytes[bit / 8] = set ? (byte)(_bytes[bit / 8] | mask) : (byte)(_bytes[bit / 8] & ~mask);
         }
     }
 
@@ -156,7 +173,7 @@ internal sealed class RecordBitWriter
         }
     }
 
-    private void WriteBits(ulong value, int n)
+    public void WriteBits(ulong value, int n)
     {
         for (int i = n - 1; i >= 0; i--)
         {
