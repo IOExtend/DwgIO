@@ -584,6 +584,78 @@ public class PolylineVertexOrderTests
         Assert.Equal(expected, poly.Geometry!);
     }
 
+    [Fact]
+    public void LegacyPolylineCountBorrowingHandleBitKeepsRecordOrder()
+    {
+        static RecordBitWriter Build(bool omitLastCountBit)
+        {
+            var stream = NewObjectStream();
+            WriteEntityRecord(stream, 0x0F, 0x50, 0, 0, p =>
+            {
+                p.WritePackedShortRaw(1); // Closed.
+                p.WritePackedShortRaw(0); // No curve fitting.
+                p.WriteTwoBits(2); // Default start/end widths.
+                p.WriteTwoBits(2);
+                p.WriteBit(true); // Default thickness.
+                p.WriteTwoBits(0); p.WriteRawDouble(5); // Elevation.
+                p.WriteBit(true); // Default OCS normal.
+                p.WriteTwoBits(1); // Owned vertex count is a byte.
+                if (omitLastCountBit)
+                {
+                    p.WriteBits(1, 7); // Count 3 with its last bit left to the handle stream.
+                }
+                else
+                {
+                    p.WriteRawByte(3);
+                }
+            }, [0x51, 0x52, 0x53, 0x54], omitOwner: true, layerCode: 8);
+            // Handle code 8 starts with a 1 bit, so the short count borrows it and reads back as 3.
+
+            WriteLegacyVertices(stream, reverse: true);
+            WriteSeqEnd(stream, 0x54, 0x50);
+            return stream;
+        }
+
+        var control = OpenSyntheticObjectStream(Build(omitLastCountBit: false), strict: true);
+        Assert.Empty(control.Diagnostics);
+        Assert.Equal([1, 5, 1, 2, 0.4, 4, 2, -0.15, 4, 3, 0.25],
+            Assert.Single(control.Entities, e => e.TypeCode == 0x0F).Geometry!);
+
+        var doc = OpenSyntheticObjectStream(Build(omitLastCountBit: true), strict: true);
+        Assert.Empty(doc.Diagnostics);
+        Assert.Equal([1, 5, 4, 3, 0.25, 4, 2, -0.15, 1, 2, 0.4],
+            Assert.Single(doc.Entities, e => e.TypeCode == 0x0F).Geometry!);
+    }
+
+    private static void WriteLegacyVertices(RecordBitWriter stream, bool reverse,
+        bool badMiddleOwnerLength = false, bool omitMiddleOwner = false)
+    {
+        var vertices = new (ulong Handle, double X, double Y, double Bulge)[]
+        {
+            (0x51, 1, 2, 0.4), (0x52, 4, 2, -0.15), (0x53, 4, 3, 0.25),
+        };
+        if (reverse)
+        {
+            Array.Reverse(vertices);
+        }
+
+        foreach (var v in vertices)
+        {
+            bool middle = v.Handle == 0x52;
+            WriteEntityRecord(stream, 0x0A, v.Handle, 0x50, 0, p =>
+            {
+                p.WriteRawByte(0);
+                p.WriteTwoBits(0); p.WriteRawDouble(v.X);
+                p.WriteTwoBits(0); p.WriteRawDouble(v.Y);
+                p.WriteTwoBits(2); // Z.
+                p.WriteTwoBits(2); p.WriteTwoBits(2); // Widths.
+                p.WriteTwoBits(0); p.WriteRawDouble(v.Bulge);
+                p.WriteTwoBits(2); // Vertex ID.
+                p.WriteTwoBits(2); // No tangent.
+            }, [], badOwnerLength: middle && badMiddleOwnerLength, omitOwner: middle && omitMiddleOwner);
+        }
+    }
+
     private static (byte[] Payload, DwgObjectInfo Info) BuildPolyline3dPayload(
         ulong[] vertexHandles, ulong terminator, byte declaredCount, bool omitLastCountBit = false)
     {
@@ -732,7 +804,8 @@ public class PolylineVertexOrderTests
         ulong[] extraHandles,
         bool zeroHandleStream = false,
         bool badOwnerLength = false,
-        bool omitOwner = false)
+        bool omitOwner = false,
+        byte layerCode = 5)
     {
         int handleCount = (omitOwner ? 0 : 1) + 1 + extraHandles.Length;
         int handleSizeBytes = handleCount * 16 < 0x80 ? 1 : 2;
@@ -774,7 +847,7 @@ public class PolylineVertexOrderTests
                 }
             }
 
-            p.WriteHandle(5, 1, layerHandle);
+            p.WriteHandle(layerCode, 1, layerHandle);
             foreach (ulong extra in extraHandles)
             {
                 p.WriteHandle(3, 1, extra);

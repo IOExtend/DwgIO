@@ -146,6 +146,7 @@ internal static class EntityDecoder
         DwgAttribData? attribData = null;
         uint ownedAttributeCount = 0;
         uint ownedVertexCount = 0;
+        bool ownedVertexCountComplete = true;
         DwgDimensionData? dimensionData = null;
         DwgHatchData? hatchData = null;
         DwgPoint3D? polylineExtrusion = null;
@@ -171,7 +172,8 @@ internal static class EntityDecoder
             0x08 => WithNoText(DecodeInsert(reader, year, isMInsert: true, out ownedAttributeCount)),
             0x0A => WithNoText(DecodeVertex2d(reader, year)),
             0x0B => WithNoText(DecodeVertex3d(reader, objectDataEndBit, handleStreamUnreadable, out vertex3dFlags)),
-            0x0F => WithNoText(DecodePolyline2d(reader, year, out polylineExtrusion, out ownedVertexCount)),
+            0x0F => WithNoText(DecodePolyline2d(reader, year, objectDataEndBit, out polylineExtrusion, out ownedVertexCount,
+                out ownedVertexCountComplete)),
             0x10 => WithNoText(DecodePolyline3d(reader, year, objectDataEndBit, out ownedVertexCount, out polyline3dFitted)),
             0x11 => WithNoText(DecodeArc(reader, out circularExtrusion)),
             0x12 => WithNoText(DecodeCircle(reader, out circularExtrusion)),
@@ -207,7 +209,7 @@ internal static class EntityDecoder
             hasFaceVisualStyle,
             hasEdgeVisualStyle,
             bodyDecoded: body is not null, viewportData, frozenViewportLayerCount, ownedAttributeCount,
-            ownedVertexCount, out var ownedAttributeHandles, out ownedVertexList, out ownerReadFailed);
+            ownedVertexCount, ownedVertexCountComplete, out var ownedAttributeHandles, out ownedVertexList, out ownerReadFailed);
         DwgLayerInfo? layer = layerHandle is ulong lh && layersByHandle is not null && layersByHandle.TryGetValue(lh, out var resolved)
             ? resolved
             : null;
@@ -274,6 +276,7 @@ internal static class EntityDecoder
         uint frozenViewportLayerCount,
         uint ownedAttributeCount,
         uint ownedVertexCount,
+        bool ownedVertexCountComplete,
         out ulong[]? ownedAttributeHandles,
         out OwnedVertexList ownedVertexList,
         out bool ownerReadFailed)
@@ -420,7 +423,7 @@ internal static class EntityDecoder
             {
                 // DWG R2004+: vertex ownership references are in drawing order, then SEQEND.
                 // Read and validate them even below the two-vertex rendering minimum.
-                if (ownedVertexCount <= MaxPolylineVertices && ownedVertexCount < reader.RemainingBits / 8)
+                if (ownedVertexCountComplete && ownedVertexCount <= MaxPolylineVertices && ownedVertexCount < reader.RemainingBits / 8)
                 {
                     var handles = new ulong[ownedVertexCount];
                     for (int i = 0; i < handles.Length; i++)
@@ -839,7 +842,8 @@ internal static class EntityDecoder
         return (DwgEntityKind.Insert, [x, y, z, sx, sy, sz, rotation, nx, ny, nz, colCount, rowCount, colSpacing, rowSpacing]);
     }
 
-    private static (DwgEntityKind, double[]) DecodePolyline2d(BitReaderMsb reader, int year, out DwgPoint3D? extrusion, out uint ownedVertexCount)
+    private static (DwgEntityKind, double[]) DecodePolyline2d(BitReaderMsb reader, int year, int dataEndBit,
+        out DwgPoint3D? extrusion, out uint ownedVertexCount, out bool ownedVertexCountComplete)
     {
         uint flags = reader.ReadPackedShort();
         _ = reader.ReadPackedShort(); // curve type
@@ -850,7 +854,18 @@ internal static class EntityDecoder
         var normal = ReadExtrusion(reader);
         extrusion = normal[0] == 0 && normal[1] == 0 && normal[2] == 1
             ? null : new DwgPoint3D(normal[0], normal[1], normal[2]);
-        ownedVertexCount = year >= 2004 ? reader.ReadPackedInt() : 0;
+        ownedVertexCount = 0;
+        ownedVertexCountComplete = true;
+        if (year >= 2004)
+        {
+            ownedVertexCount = reader.ReadPackedInt();
+            if (reader.PositionBit > dataEndBit)
+            {
+                // An incomplete count can borrow bits from the handle stream; keep record order as the fallback.
+                ownedVertexCount = 0;
+                ownedVertexCountComplete = false;
+            }
+        }
 
         return (DwgEntityKind.Polyline, [(flags & 1) != 0 ? 1.0 : 0.0, elevation]);
     }
