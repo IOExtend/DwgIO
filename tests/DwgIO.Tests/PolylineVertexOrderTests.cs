@@ -534,6 +534,56 @@ public class PolylineVertexOrderTests
         Assert.Equal(1, text.Split("\r\nSEQEND\r\n").Length - 1);
     }
 
+    [Theory]
+    [InlineData(false, true)]
+    [InlineData(true, true)]
+    [InlineData(true, false)]
+    public void LegacyPolylineReadsOnlyCompleteStoredReferenceOrder(bool reverseRecords, bool validTerminator)
+    {
+        var stream = NewObjectStream();
+        WriteEntityRecord(stream, 0x0F, 0x50, 0, 0, p =>
+        {
+            p.WritePackedShortRaw(1); // Closed.
+            p.WritePackedShortRaw(0); // No curve fitting.
+            p.WriteTwoBits(2); // Default start/end widths.
+            p.WriteTwoBits(2);
+            p.WriteBit(true); // Default thickness.
+            p.WriteTwoBits(0); p.WriteRawDouble(5); // Elevation.
+            p.WriteBit(true); // Default OCS normal.
+            p.WriteTwoBits(1); p.WriteRawByte(3);
+        }, [0x51, 0x52, 0x53, 0x54], omitOwner: true);
+
+        var vertices = new (ulong Handle, double X, double Y, double Bulge)[]
+        {
+            (0x51, 1, 2, 0.4), (0x52, 4, 2, -0.15), (0x53, 4, 3, 0.25),
+        };
+        if (reverseRecords)
+            Array.Reverse(vertices);
+
+        foreach (var v in vertices)
+        {
+            WriteEntityRecord(stream, 0x0A, v.Handle, 0x50, 0, p =>
+            {
+                p.WriteRawByte(0);
+                p.WriteTwoBits(0); p.WriteRawDouble(v.X);
+                p.WriteTwoBits(0); p.WriteRawDouble(v.Y);
+                p.WriteTwoBits(2); // Z.
+                p.WriteTwoBits(2); p.WriteTwoBits(2); // Widths.
+                p.WriteTwoBits(0); p.WriteRawDouble(v.Bulge);
+                p.WriteTwoBits(2); // Vertex ID.
+                p.WriteTwoBits(2); // No tangent.
+            }, []);
+        }
+        WriteSeqEnd(stream, 0x54, validTerminator ? 0x50UL : 0x60UL);
+
+        var doc = OpenSyntheticObjectStream(stream, strict: true);
+        var poly = Assert.Single(doc.Entities, e => e.TypeCode == 0x0F);
+        double[] expected = validTerminator
+            ? [1, 5, 1, 2, 0.4, 4, 2, -0.15, 4, 3, 0.25]
+            : [1, 5, 4, 3, 0.25, 4, 2, -0.15, 1, 2, 0.4];
+        Assert.Equal(expected, poly.Geometry!);
+    }
+
     private static (byte[] Payload, DwgObjectInfo Info) BuildPolyline3dPayload(
         ulong[] vertexHandles, ulong terminator, byte declaredCount, bool omitLastCountBit = false)
     {
