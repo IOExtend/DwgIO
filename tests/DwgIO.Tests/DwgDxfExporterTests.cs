@@ -134,6 +134,65 @@ public class DwgDxfExporterTests
         Assert.Equal("2", groups[72].Single());
     }
 
+    [Theory]
+    [InlineData("10^2", "10^ 2")]
+    [InlineData("^I", "^ I")]
+    [InlineData("x^", "x^ ")]
+    [InlineData("Col A\tCol B", "Col A^ICol B")]
+    [InlineData("%%c10^2\t^^", "%%c10^ 2^I^ ^ ")]
+    public void Write_EncodesCaretsAndTabsSoTheTextReadsBackUnchanged(string text, string stored)
+    {
+        using var stream = new MemoryStream();
+        var result = DwgDxfExporter.Write(CreateDrawing([PlainLabel(text)]), stream);
+
+        Assert.Equal(1, result.Written);
+        Assert.Equal(0, result.Invalid);
+        var groups = Assert.Single(Entities(Encoding.UTF8.GetString(stream.ToArray())));
+        Assert.Equal(stored, groups[1].Single());
+        Assert.Equal(text, ReadDxfText(groups[1].Single()));
+    }
+
+    [Theory]
+    [InlineData("line\nbreak")]
+    [InlineData("line\rbreak")]
+    [InlineData("nul\0char")]
+    [InlineData("del\u007Fchar")]
+    public void Write_CountsTextWithLineBreaksAndOtherControlCharactersAsInvalid(string text)
+    {
+        using var stream = new MemoryStream();
+        var result = DwgDxfExporter.Write(CreateDrawing([PlainLabel(text)]), stream);
+
+        Assert.Equal(0, result.Written);
+        Assert.Equal(1, result.Invalid);
+        Assert.Empty(Entities(Encoding.UTF8.GetString(stream.ToArray())));
+    }
+
+    private static DwgEntity PlainLabel(string text) => new()
+    {
+        Handle = 1, TypeCode = 1, TypeName = "TEXT", Kind = DwgEntityKind.Text, IsModelSpace = true,
+        Text = text, Geometry = [3, 5, 7, 2, 0, 1, 0, 0, 0],
+        TextPlacement = new DwgTextPlacement(new(3, 5, 7), null, 0, 0),
+    };
+
+    // Reads a DXF string group like an application: "^ " is a caret and "^X" the control character X ^ 0x40.
+    private static string ReadDxfText(string value)
+    {
+        var text = new StringBuilder();
+        for (int i = 0; i < value.Length; i++)
+        {
+            if (value[i] != '^' || i + 1 == value.Length)
+            {
+                text.Append(value[i]);
+                continue;
+            }
+
+            char next = value[++i];
+            text.Append(next == ' ' ? '^' : (char)(next ^ 0x40));
+        }
+
+        return text.ToString();
+    }
+
     [Fact]
     public void Write_PreservesGeometryUnitsAndLayers_InAnInvariantUtf8Stream()
     {

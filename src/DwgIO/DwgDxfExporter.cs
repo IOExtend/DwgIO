@@ -234,8 +234,9 @@ public static class DwgDxfExporter
         while (!remaining.IsEmpty)
         {
             // Unlike EnumerateRunes, this distinguishes malformed UTF-16 from a literal U+FFFD.
+            // A tab is stored as "^I" (see EncodeText); every other control character is refused.
             if (Rune.DecodeFromUtf16(remaining, out var rune, out int consumed) != OperationStatus.Done
-                || Rune.IsControl(rune))
+                || (Rune.IsControl(rune) && rune.Value != '\t'))
             {
                 return false;
             }
@@ -283,6 +284,10 @@ public static class DwgDxfExporter
     }
 
     private static double SignedTextSlant(double radians) => Math.IEEERemainder(radians, Math.Tau);
+
+    // In a DXF string group "^ " is a caret and "^I" a tab; a bare caret would swallow the next character.
+    private static string EncodeText(string text) =>
+        text.Replace("^", "^ ", StringComparison.Ordinal).Replace("\t", "^I", StringComparison.Ordinal);
 
     private static bool IsValidEllipse(double[] g)
     {
@@ -531,7 +536,7 @@ public static class DwgDxfExporter
             }
 
             dxf.Vector(10, placement.Insert.X, placement.Insert.Y, placement.Insert.Z);
-            dxf.Pair(40, geometry[3]); dxf.Pair(1, entity.Text!);
+            dxf.Pair(40, geometry[3]); dxf.Pair(1, EncodeText(entity.Text!));
             dxf.Pair(50, ToDegrees(geometry[4])); dxf.Pair(41, geometry[5]);
             dxf.Pair(51, SignedTextSlant(geometry[6]) * (180 / Math.PI)); dxf.Pair(7, "Standard");
             dxf.Pair(71, placement.GenerationFlags); dxf.Pair(72, (int)geometry[7]);

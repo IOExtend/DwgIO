@@ -128,6 +128,8 @@ entities; they are not clipped to line segments. A missing or unusable direction
 3DFACE preserves the stored corner order, including the repeated final corner for triangles,
 and the invisible-edge flags in world coordinates.
 TEXT keeps its stored insertion, alignment and orientation, and uses the DXF Standard text style.
+Carets are escaped and tabs are written as `^I`, so the text reads back unchanged; text with line breaks or other
+control characters is counted as invalid.
 Original fonts, MTEXT and block attributes are not exported.
 SOLID and TRACE keep their original object-coordinate corners, elevation, extrusion direction,
 and signed thickness. The extrusion is written as a unit direction. Near the arbitrary OCS axis cutoff,
