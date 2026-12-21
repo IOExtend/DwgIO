@@ -333,11 +333,56 @@ public class DwgDxfExporterTests
         Assert.Equal(stored, groups[1].Single());
     }
 
-    private static DwgEntity PlainLabel(string text, double[]? geometry = null, DwgTextPlacement? placement = null) => new()
+    [Theory]
+    [InlineData(2, 1e305, 0, true)]
+    [InlineData(2, 1e308, 0, false)] // Four glyphs of this width overflow, even at the origin.
+    [InlineData(1e308, 1, 0, false)]
+    [InlineData(1e154, 1e154, 0, false)] // Neither factor overflows, but their product does.
+    [InlineData(1e308, 1e-300, 0, false)] // The glyphs rise and fall by about two heights.
+    [InlineData(1e307, 1e-300, 0, true)]
+    [InlineData(2, 1e300, 0, true)]
+    [InlineData(2, 1e300, 1.5707963267948963, false)] // The slant leans the glyphs by about 3.6e15 heights.
+    [InlineData(2, 1e290, 1.5707963267948963, true)]
+    public void Write_CountsTextWhoseScaledExtentOverflowsAsInvalid(double height, double widthFactor, double slant, bool expected)
+    {
+        using var stream = new MemoryStream();
+        var result = DwgDxfExporter.Write(CreateDrawing([
+            PlainLabel("WWWW", [0, 0, 0, height, 0, widthFactor, slant, 0, 0], new DwgTextPlacement(new(0, 0, 0), null, 0, 0)),
+        ]), stream);
+
+        Assert.Equal(expected ? 1 : 0, result.Written);
+        Assert.Equal(expected ? 0 : 1, result.Invalid);
+        Assert.Equal(expected ? 1 : 0, Entities(Encoding.UTF8.GetString(stream.ToArray())).Count);
+    }
+
+    [Theory]
+    [InlineData("A", 1.7e308, 0, 0, true, 1, true)]
+    [InlineData("A", 1.7e308, 0, 0, true, 3e306, false)] // The outline passes the largest coordinate in the OCS.
+    [InlineData("A", 0, 0, 1.7e308, false, 1, true)]
+    [InlineData("A", 0, 0, 1.7e308, false, 3e306, false)] // The outline passes the largest coordinate in the world.
+    [InlineData("A", 4e307, 4e307, 4e307, true, 1, true)]
+    [InlineData("A", 4e307, 4e307, 4e307, true, 3.25e307, false)] // A reach this large is not small next to the anchor.
+    [InlineData("A", 0, 0, 1.1e308, false, 2e306, true)]
+    [InlineData("WWWWWWWWWW", 0, 0, 1.1e308, false, 2e306, false)] // Ten glyphs reach ten times as far.
+    public void Write_CountsTextWhoseOutlineOverflowsNextToALargeAnchorAsInvalid(
+        string text, double x, double y, double z, bool tilted, double widthFactor, bool expected)
+    {
+        var label = PlainLabel(text, [x, y, z, 2, 0, widthFactor, 0, 0, 0], new DwgTextPlacement(new(x, y, z), null, 0, 0),
+            tilted ? new DwgPoint3D(1, 1, 1) : null);
+        using var stream = new MemoryStream();
+        var result = DwgDxfExporter.Write(CreateDrawing([label]), stream);
+
+        Assert.Equal(expected ? 1 : 0, result.Written);
+        Assert.Equal(expected ? 0 : 1, result.Invalid);
+    }
+
+    private static DwgEntity PlainLabel(string text, double[]? geometry = null, DwgTextPlacement? placement = null,
+        DwgPoint3D? normal = null) => new()
     {
         Handle = 1, TypeCode = 1, TypeName = "TEXT", Kind = DwgEntityKind.Text, IsModelSpace = true,
         Text = text, Geometry = geometry ?? [3, 5, 7, 2, 0, 1, 0, 0, 0],
         TextPlacement = placement ?? new DwgTextPlacement(new(3, 5, 7), null, 0, 0),
+        TextExtrusion = normal,
     };
 
     // Reads a DXF string group like an application: "^ " is a caret and "^X" the control character X ^ 0x40.

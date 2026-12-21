@@ -16,6 +16,8 @@ public static class DwgDxfExporter
     private const ulong FirstLayerHandle = 0x100;
     private const double OcsAxisCutoff = 1.0 / 64.0;
     private const double OcsAxisNudge = 1e-14;
+    // The largest coordinate a world or OCS point may reach, leaving room for rounding differences between readers.
+    private const double WorldLimit = double.MaxValue * (1 - 1e-12);
 
     /// <summary>
     /// Writes LINE, POINT, CIRCLE, ARC, LWPOLYLINE, ELLIPSE, RAY, XLINE, 3DFACE, SOLID, TRACE and TEXT in drawing units.
@@ -236,6 +238,9 @@ public static class DwgDxfExporter
             return false;
         }
 
+        // The glyphs must stay finite wherever the text is anchored; SafePoint bounds how far they reach.
+        double reach = TextReach(geometry[3], geometry[5], geometry[6], decoded.Length);
+
         var remaining = decoded.AsSpan();
         while (!remaining.IsEmpty)
         {
@@ -285,12 +290,24 @@ public static class DwgDxfExporter
 
         bool SafePoint(DwgPoint3D point)
         {
+            // The outline extends up to the reach from the point, in the OCS plane and, rotated, in the world.
             double scale = MaxComponent(point.X, point.Y, point.Z);
-            return double.IsFinite(scale) && (scale <= double.MaxValue / 4
-                || (HasSafeWorldComponent(point.X * xAxis.X, point.Y * yAxis.X, point.Z * normal.X)
-                    && HasSafeWorldComponent(point.X * xAxis.Y, point.Y * yAxis.Y, point.Z * normal.Y)
-                    && HasSafeWorldComponent(point.X * xAxis.Z, point.Y * yAxis.Z, point.Z * normal.Z)));
+            return double.IsFinite(scale) && Math.Abs(point.X) + reach <= WorldLimit && Math.Abs(point.Y) + reach <= WorldLimit
+                && ((scale <= double.MaxValue / 4 && reach <= double.MaxValue / 8)
+                    || (HasSafeWorldComponent(point.X * xAxis.X, point.Y * yAxis.X, point.Z * normal.X, reach)
+                        && HasSafeWorldComponent(point.X * xAxis.Y, point.Y * yAxis.Y, point.Z * normal.Y, reach)
+                        && HasSafeWorldComponent(point.X * xAxis.Z, point.Y * yAxis.Z, point.Z * normal.Z, reach)));
         }
+    }
+
+    // A bound on the distance from the anchor to any outline point of the text. A glyph advances at most two
+    // text heights times the width factor, the slant leans it by tan(slant) per unit of height, and it rises
+    // or falls at most two heights. ALIGNED and FIT text is fitted to a span, which already has a finite
+    // squared length (see HasUsableBaseline), so the stored size is the only part that can overflow.
+    private static double TextReach(double height, double widthFactor, double slant, int length)
+    {
+        double lean = Math.Abs(Math.Tan(SignedTextSlant(slant)));
+        return height * (widthFactor * (2 * length + 2 * lean) + 2);
     }
 
     // ALIGNED and FIT text is stretched along the span between its two anchors, so a reader needs a
@@ -865,13 +882,13 @@ public static class DwgDxfExporter
         return true;
     }
 
-    private static bool HasSafeWorldComponent(double a, double b, double c)
+    private static bool HasSafeWorldComponent(double a, double b, double c, double reach = 0)
     {
         // Leave room for readers that round the basis differently or use an almost-unit
         // extrusion as written. Check partial sums too: readers can add in a different order.
-        const double limit = double.MaxValue * (1 - 1e-12);
-        return Math.Abs(a + b) <= limit && Math.Abs(a + c) <= limit && Math.Abs(b + c) <= limit
-            && Math.Abs(a + b + c) <= limit;
+        // The reach is the distance a text outline extends beyond the point (zero for a corner).
+        return Math.Abs(a + b) + reach <= WorldLimit && Math.Abs(a + c) + reach <= WorldLimit
+            && Math.Abs(b + c) + reach <= WorldLimit && Math.Abs(a + b + c) + reach <= WorldLimit;
     }
 
     private static bool TryStabilizeOcsDirection((double X, double Y, double Z) direction, bool worldY,
