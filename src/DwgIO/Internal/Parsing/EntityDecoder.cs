@@ -150,7 +150,7 @@ internal static class EntityDecoder
             0x07 => WithNoText(DecodeInsert(reader, year, isMInsert: false, out ownedAttributeCount)),
             0x08 => WithNoText(DecodeInsert(reader, year, isMInsert: true, out ownedAttributeCount)),
             0x0A => WithNoText(DecodeVertex2d(reader, year)),
-            0x0B => WithNoText(DecodeVertex3d(reader)),
+            0x0B => WithNoText(DecodeVertex3d(reader, objectDataEndBit)),
             0x0F => WithNoText(DecodePolyline2d(reader, year, out polylineExtrusion)),
             0x10 => WithNoText(DecodePolyline3d(reader, year, objectDataEndBit, out ownedVertexCount)),
             0x11 => WithNoText(DecodeArc(reader, out circularExtrusion)),
@@ -256,7 +256,9 @@ internal static class EntityDecoder
         out OwnedVertexList ownedVertexList)
     {
         ownedAttributeHandles = null;
-        ownedVertexList = default;
+        ownedVertexList = info.TypeCode == 0x10 && year >= 2004
+            ? new(null, 0, Failed: true)
+            : default;
         if (ObjectRecordPreamble.HasHandleStreamPosition(year))
         {
             if (handleStreamBits == 0 || handleStreamBits > (ulong)info.BitsLength * 8)
@@ -387,12 +389,12 @@ internal static class EntityDecoder
                     ownedAttributeHandles = handles;
                 }
             }
-            else if (info.TypeCode == 0x10 && ownedVertexCount >= 2)
+            else if (info.TypeCode == 0x10 && year >= 2004)
             {
                 // DWG R2004+: vertex ownership references are in drawing order, then SEQEND.
+                // Read and validate them even below the two-vertex rendering minimum.
                 if (ownedVertexCount <= MaxPolylineVertices && ownedVertexCount < reader.RemainingBits / 8)
                 {
-                    ownedVertexList = new(null, 0, Failed: true);
                     var handles = new ulong[ownedVertexCount];
                     for (int i = 0; i < handles.Length; i++)
                     {
@@ -404,10 +406,6 @@ internal static class EntityDecoder
                     {
                         ownedVertexList = new(handles, terminator, Failed: false);
                     }
-                }
-                else
-                {
-                    ownedVertexList = new(null, 0, Failed: true);
                 }
             }
             else if (info.TypeCode is >= 0x14 and <= 0x1A && reader.RemainingBits >= 8)
@@ -873,12 +871,17 @@ internal static class EntityDecoder
         return (DwgEntityKind.Polyline3d, [(flags & 1) != 0 ? 1.0 : 0.0]);
     }
 
-    private static (DwgEntityKind, double[]) DecodeVertex3d(BitReaderMsb reader)
+    private static (DwgEntityKind, double[]) DecodeVertex3d(BitReaderMsb reader, int dataEndBit)
     {
         _ = reader.ReadRawByte(); // flags
         double x = reader.ReadPackedDouble();
         double y = reader.ReadPackedDouble();
         double z = reader.ReadPackedDouble();
+        if (reader.PositionBit > dataEndBit)
+        {
+            throw new DwgException("VERTEX_3D position crosses the handle stream boundary.");
+        }
+
         return (DwgEntityKind.Unknown, [x, y, z, 0.0]);
     }
 

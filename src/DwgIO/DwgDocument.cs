@@ -1035,7 +1035,7 @@ public sealed partial class DwgDocument
                     }
                     else if (entity.TypeCode == 0x06)
                     {
-                        seqEndsByHandle[entity.Handle] = entity.OwnerHandle ?? activePolylineHandle;
+                        seqEndsByHandle[entity.Handle] = entity.OwnerHandle;
                         activePolylineHandle = null;
                     }
 
@@ -1050,6 +1050,32 @@ public sealed partial class DwgDocument
 
         if (polylineVerticesByOwner.Count > 0 || vertexLists3d.Count > 0)
         {
+            // A SEQEND without a stored owner is recoverable only when exactly one polyline references it.
+            var seqEndClaimOwners = new Dictionary<ulong, ulong>();
+            var ambiguousSeqEndClaims = new HashSet<ulong>();
+            foreach (var (ownerHandle, references) in vertexLists3d)
+            {
+                if (references.Failed || references.Handles is null || references.Terminator == 0)
+                {
+                    continue;
+                }
+
+                if (!seqEndClaimOwners.TryAdd(references.Terminator, ownerHandle))
+                {
+                    ambiguousSeqEndClaims.Add(references.Terminator);
+                }
+            }
+
+            var claimedSeqEnds = new List<ulong>(seqEndClaimOwners.Keys);
+            foreach (ulong seqEndHandle in claimedSeqEnds)
+            {
+                if (!ambiguousSeqEndClaims.Contains(seqEndHandle)
+                    && seqEndsByHandle.TryGetValue(seqEndHandle, out ulong? storedOwner) && storedOwner is null)
+                {
+                    seqEndsByHandle[seqEndHandle] = seqEndClaimOwners[seqEndHandle];
+                }
+            }
+
             for (int i = 0; i < entities.Count; i++)
             {
                 var entity = entities[i];
@@ -1058,10 +1084,15 @@ public sealed partial class DwgDocument
                     if (vertexLists3d.TryGetValue(entity.Handle, out var references))
                     {
                         if (!references.Failed && references.Handles is { } handles
-                            && AssemblePolyline3d(entity.Handle, entity.Geometry![0], handles, references.Terminator,
-                                vertices3d, seqEndsByHandle) is { } ordered)
+                            && ArePolyline3dReferencesConsistent(entity.Handle, handles, references.Terminator,
+                                vertices3d, seqEndsByHandle))
                         {
-                            entities[i] = WithGeometry(entity, ordered);
+                            if (handles.Length >= 2
+                                && AssemblePolyline3d(entity.Handle, entity.Geometry![0], handles, references.Terminator,
+                                    vertices3d, seqEndsByHandle) is { } ordered)
+                            {
+                                entities[i] = WithGeometry(entity, ordered);
+                            }
                         }
                         else
                         {
@@ -1156,29 +1187,17 @@ public sealed partial class DwgDocument
         ulong terminator, IReadOnlyDictionary<ulong, (ulong? Owner, DwgPoint3D Point)> vertices,
         IReadOnlyDictionary<ulong, ulong?> seqEndsByHandle)
     {
-        if (handles.Length < 2 || handles.Length > vertices.Count)
+        if (handles.Length < 2 || handles.Length > vertices.Count
+            || !ArePolyline3dReferencesConsistent(owner, handles, terminator, vertices, seqEndsByHandle))
         {
             return null;
         }
 
-        if (terminator == 0 || !seqEndsByHandle.TryGetValue(terminator, out ulong? seqEndOwner)
-            || (seqEndOwner is ulong actualSeqEndOwner && actualSeqEndOwner != owner))
-        {
-            return null;
-        }
-
-        var seen = new HashSet<ulong>();
         var payload = new double[1 + handles.Length * 3];
         payload[0] = closed;
         for (int i = 0; i < handles.Length; i++)
         {
-            ulong handle = handles[i];
-            if (handle == 0 || !seen.Add(handle) || !vertices.TryGetValue(handle, out var vertex)
-                || (vertex.Owner is ulong actual && actual != owner))
-            {
-                return null;
-            }
-
+            var vertex = vertices[handles[i]];
             int o = 1 + i * 3;
             payload[o] = vertex.Point.X;
             payload[o + 1] = vertex.Point.Y;
@@ -1186,6 +1205,29 @@ public sealed partial class DwgDocument
         }
 
         return payload;
+    }
+
+    internal static bool ArePolyline3dReferencesConsistent(ulong owner, ReadOnlySpan<ulong> handles,
+        ulong terminator, IReadOnlyDictionary<ulong, (ulong? Owner, DwgPoint3D Point)> vertices,
+        IReadOnlyDictionary<ulong, ulong?> seqEndsByHandle)
+    {
+        if (terminator == 0 || !seqEndsByHandle.TryGetValue(terminator, out ulong? seqEndOwner)
+            || seqEndOwner is not ulong actualSeqEndOwner || actualSeqEndOwner != owner)
+        {
+            return false;
+        }
+
+        var seen = new HashSet<ulong>();
+        foreach (ulong handle in handles)
+        {
+            if (handle == 0 || !seen.Add(handle) || !vertices.TryGetValue(handle, out var vertex)
+                || (vertex.Owner is ulong actual && actual != owner))
+            {
+                return false;
+            }
+        }
+
+        return true;
     }
 
     private static DwgEntity WithGeometry(DwgEntity source, double[]? geometry) => new()

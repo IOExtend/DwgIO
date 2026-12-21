@@ -67,6 +67,18 @@ internal sealed class RecordBitWriter
     /// <summary>Overwrites a raw byte written earlier at <paramref name="byteOffset"/>.</summary>
     public void PatchRawByte(int byteOffset, byte value) => _bytes[byteOffset] = value;
 
+    /// <summary>Overwrites <paramref name="n"/> bits written earlier at <paramref name="bitOffset"/>.</summary>
+    public void PatchBits(int bitOffset, ulong value, int n)
+    {
+        for (int i = 0; i < n; i++)
+        {
+            int bit = bitOffset + i;
+            bool set = ((value >> (n - 1 - i)) & 1) != 0;
+            byte mask = (byte)(0x80 >> (bit % 8));
+            _bytes[bit / 8] = set ? (byte)(_bytes[bit / 8] | mask) : (byte)(_bytes[bit / 8] & ~mask);
+        }
+    }
+
     /// <summary>Packed short tag 11 → the constant 256 (BYLAYER in the short form).</summary>
     public void WritePackedShortTag3() => WriteTwoBits(3);
 
