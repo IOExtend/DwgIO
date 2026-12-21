@@ -985,9 +985,10 @@ public sealed partial class DwgDocument
 
         int year = FileHeader.Version.Year;
         var entities = new List<DwgEntity>();
-        var polylineVerticesByOwner = new Dictionary<ulong, List<(double X, double Y, double Z, double Bulge)>>();
+        var polylineVerticesByOwner = new Dictionary<ulong, List<(double X, double Y, double Z, double Bulge, ulong Handle)>>();
         var vertices3d = new Dictionary<ulong, EntityDecoder.Vertex3d>();
         var vertexLists3d = new Dictionary<ulong, EntityDecoder.OwnedVertexList>();
+        var vertexLists2d = new Dictionary<ulong, EntityDecoder.OwnedVertexList>();
         var seqEndsByHandle = new Dictionary<ulong, ulong?>();
         ulong? activePolylineHandle = null;
 
@@ -1008,9 +1009,13 @@ public sealed partial class DwgDocument
                     if (entity.TypeCode is 0x0F or 0x10)
                     {
                         activePolylineHandle = entity.Handle;
-                        if (ownedVertexList.Handles is not null || ownedVertexList.Failed)
+                        if (entity.TypeCode == 0x10 && (ownedVertexList.Handles is not null || ownedVertexList.Failed))
                         {
                             vertexLists3d[entity.Handle] = ownedVertexList;
+                        }
+                        else if (entity.TypeCode == 0x0F && ownedVertexList.Handles is not null)
+                        {
+                            vertexLists2d[entity.Handle] = ownedVertexList;
                         }
                     }
                     else if (year >= 2004 && entity.TypeCode == 0x0B && entity.Geometry is { Length: >= 4 } xyz)
@@ -1033,7 +1038,7 @@ public sealed partial class DwgDocument
                                 polylineVerticesByOwner[ownerKey] = list;
                             }
 
-                            list.Add((vg[0], vg[1], vg[2], vg[3]));
+                            list.Add((vg[0], vg[1], vg[2], vg[3], entity.Handle));
                         }
 
                         entity = WithGeometry(entity, null);
@@ -1122,6 +1127,46 @@ public sealed partial class DwgDocument
                 if (entity.TypeCode == 0x0F)
                 {
                     double elevation = entity.Geometry is { Length: > 1 } ? entity.Geometry[1] : verts[0].Z;
+                    if (vertexLists2d.TryGetValue(entity.Handle, out var referenceList)
+                        && referenceList.Handles is { } orderedHandles && orderedHandles.Length == verts.Count
+                        && seqEndsByHandle.TryGetValue(referenceList.Terminator, out var terminatorOwner)
+                        && terminatorOwner == entity.Handle)
+                    {
+                        // Record order is only a fallback. Prefer a complete stored sequence for this owner.
+                        bool alreadyOrdered = true;
+                        for (int v = 0; v < verts.Count; v++)
+                        {
+                            alreadyOrdered &= verts[v].Handle == orderedHandles[v];
+                        }
+
+                        if (!alreadyOrdered)
+                        {
+                            var byHandle = new Dictionary<ulong, (double X, double Y, double Z, double Bulge, ulong Handle)>(verts.Count);
+                            foreach (var vertex in verts)
+                            {
+                                if (!byHandle.TryAdd(vertex.Handle, vertex))
+                                {
+                                    break;
+                                }
+                            }
+                            var inOrder = new List<(double X, double Y, double Z, double Bulge, ulong Handle)>(verts.Count);
+                            foreach (ulong handle in orderedHandles)
+                            {
+                                if (!byHandle.Remove(handle, out var vertex))
+                                {
+                                    break;
+                                }
+
+                                inOrder.Add(vertex);
+                            }
+
+                            if (inOrder.Count == verts.Count)
+                            {
+                                verts = inOrder;
+                            }
+                        }
+                    }
+
                     var payload = new double[2 + verts.Count * 3];
                     payload[0] = isClosed;
                     payload[1] = elevation;
