@@ -2,6 +2,7 @@ using System.Globalization;
 using System.Text;
 using DwgIO.Cli;
 using DwgIO.Dxf;
+using DwgIO.Internal.Parsing;
 using DwgIO.Model;
 using Xunit;
 
@@ -10,6 +11,491 @@ namespace DwgIO.Tests;
 public class DwgDxfExporterTests
 {
     private static readonly string[] PrimitiveKinds = ["LINE", "POINT", "ARC", "CIRCLE"];
+
+    [Fact]
+    public void Write_PreservesNativeTextPlacementAndRejectsUnrepresentableLabels()
+    {
+        static DwgEntity Label(string text, DwgPoint3D? align) => new()
+        {
+            Handle = 1, TypeCode = 1, TypeName = "TEXT", Kind = DwgEntityKind.Text, IsModelSpace = true,
+            Text = text, Geometry = [3, 5, 7, 2, Math.PI / 4, 1.25, -Math.PI / 12, 5, 0],
+            TextExtrusion = new(0, 1, 0),
+            TextPlacement = new DwgTextPlacement(new(3, 5, 7), align, -0.5, 6),
+        };
+        using var stream = new MemoryStream();
+        var result = DwgDxfExporter.Write(CreateDrawing([
+            Label("Ось %%c", new(13, 15, 7)),
+            Label("Missing alignment", null),
+            Label("broken\r\nlabel", new(13, 15, 7)),
+        ]), stream);
+
+        Assert.Equal(1, result.Written);
+        Assert.Equal(2, result.Invalid);
+        string output = Encoding.UTF8.GetString(stream.ToArray());
+        var groups = Assert.Single(Entities(output));
+        Assert.Equal("TEXT", groups[0].Single());
+        Assert.Equal("Ось %%c", groups[1].Single());
+        Assert.Equal("Standard", groups[7].Single());
+        Assert.Equal("3", groups[10].Single());
+        Assert.Equal("13", groups[11].Single());
+        Assert.Equal("7", groups[31].Single());
+        Assert.Equal("-0.5", groups[39].Single());
+        Assert.Equal("45", groups[50].Single());
+        Assert.Equal(-15, double.Parse(groups[51].Single(), CultureInfo.InvariantCulture), 12);
+        Assert.Equal("1.25", groups[41].Single());
+        Assert.Equal("6", groups[71].Single());
+        Assert.Equal("5", groups[72].Single());
+        Assert.Equal("0", groups[73].Single());
+        Assert.Equal("1", groups[220].Single());
+        Assert.Contains("0\r\nSTYLE\r\n", output, StringComparison.Ordinal);
+    }
+
+    [Theory]
+    [InlineData(false, 2, true)]
+    [InlineData(true, 2, true)]
+    [InlineData(false, 3, false)]
+    [InlineData(false, 5, false)]
+    public void Write_DecodesImplicitAlignmentAndSignedSlant(bool positiveTurn, ushort justification, bool expected)
+    {
+        double storedSlant = positiveTurn ? Math.Tau - Math.PI / 12 : -Math.PI / 12;
+        const string label = "Room\uFFFD101";
+        byte[] stream = TextEntitiesTests.BuildSyntheticTextStream(true, 0x50, 0, 0, 0,
+            Math.PI / 4, 2, 1, storedSlant, label, 0x3C, justification);
+        var info = new DwgObjectInfo
+        {
+            StreamOffset = 0, BitsStart = 0, SizeBytes = (uint)stream.Length, TypeCode = 1, Handle = 0x50,
+            StreamHandle = new DwgHandle(0, 1, 0x50), BitsLength = stream.Length,
+        };
+
+        var layer = new DwgLayerInfo { Handle = 0x3C, Name = "Annotations" };
+        var entity = EntityDecoder.Decode(info, stream, year: 2018, layersByHandle: new Dictionary<ulong, DwgLayerInfo> { [layer.Handle] = layer });
+        Assert.NotNull(entity);
+        Assert.Equal(storedSlant, entity.Geometry![6]);
+        Assert.Equal((double)justification, entity.Geometry[7]);
+        Assert.Equal(label, entity.Text);
+        using var output = new MemoryStream();
+        var result = DwgDxfExporter.Write(CreateDrawing([entity]), output);
+        Assert.Equal(expected ? 1 : 0, result.Written);
+        Assert.Equal(expected ? 0 : 1, result.Invalid);
+        if (expected)
+        {
+            var groups = Assert.Single(Entities(Encoding.UTF8.GetString(output.ToArray())));
+            Assert.Equal(label, groups[1].Single());
+            Assert.Equal(("0", "0", "0"), (groups[11].Single(), groups[21].Single(), groups[31].Single()));
+            Assert.Equal("2", groups[72].Single());
+            Assert.Equal(-15, double.Parse(groups[51].Single(), CultureInfo.InvariantCulture), 12);
+        }
+    }
+
+    [Fact]
+    public void Write_UsesSafeTextExtrusionAndRejectsUnrepresentableWorldPlacement()
+    {
+        static DwgEntity Label(string text, DwgPoint3D insert, DwgPoint3D align, DwgPoint3D normal) => new()
+        {
+            Handle = 1, TypeCode = 1, TypeName = "TEXT", Kind = DwgEntityKind.Text, IsModelSpace = true,
+            Text = text, Geometry = [align.X, align.Y, align.Z, 2, Math.PI / 4, 1, 0, 2, 0],
+            TextPlacement = new DwgTextPlacement(insert, align, 0, 0), TextExtrusion = normal,
+        };
+
+        using var output = new MemoryStream();
+        var result = DwgDxfExporter.Write(CreateDrawing([
+            Label("Scaled", new(4, 0, 3), new(5, 0, 3), new(0, 6e199, 8e199)),
+            Label("Tiny", new(4, 0, 3), new(5, 0, 3), new(0, 6e-210, 8e-210)),
+            Label("Overflow insertion", new(4, 1.7e308, 1.7e308), new(5, 0, 3), new(0, 0.6, 0.8)),
+            Label("Overflow alignment", new(4, 0, 3), new(5, 1.7e308, 1.7e308), new(0, 0.6, 0.8)),
+            Label("Axis cutoff", new(4, 0, 3), new(5, 0, 3), new(1.0 / 64, 0, Math.Sqrt(1 - 1.0 / 4096))),
+            Label("Invalid UTF-16 \uD800", new(4, 0, 3), new(5, 0, 3), new(0, 0.6, 0.8)),
+        ]), output);
+
+        Assert.Equal(2, result.Written);
+        Assert.Equal(4, result.Invalid);
+        var entities = Entities(Encoding.UTF8.GetString(output.ToArray()));
+        Assert.Equal(["Scaled", "Tiny"], entities.Select(groups => groups[1].Single()));
+        foreach (var groups in entities)
+        {
+            Assert.Equal("0", groups[210].Single());
+            Assert.Equal(0.6, double.Parse(groups[220].Single(), CultureInfo.InvariantCulture), 14);
+            Assert.Equal(0.8, double.Parse(groups[230].Single(), CultureInfo.InvariantCulture), 14);
+            Assert.Equal("45", groups[50].Single());
+        }
+    }
+
+    [Fact]
+    public void Write_UsesTheStoredAlignmentPointOfPublicRightAlignedText()
+    {
+        var document = DwgDocument.Open(TestFiles.PublicDrawing("text-aligned-ac1032.dwg"));
+        using var output = new MemoryStream();
+        DwgDxfExporter.Write(document, output);
+        var groups = Assert.Single(Entities(Encoding.UTF8.GetString(output.ToArray())), entity => entity[0].Single() == "TEXT");
+
+        Assert.Equal("Right aligned", groups[1].Single());
+        Assert.Equal("20", groups[11].Single());
+        Assert.Equal("10", groups[21].Single());
+        Assert.Equal("2", groups[72].Single());
+    }
+
+    [Theory]
+    [InlineData("10^2", "10^ 2")]
+    [InlineData("^I", "^ I")]
+    [InlineData("x^", "x^ ")]
+    [InlineData("Col A\tCol B", "Col A^ICol B")]
+    [InlineData("%%c10^2\t^^", "%%c10^ 2^I^ ^ ")]
+    public void Write_EncodesCaretsAndTabsSoTheTextReadsBackUnchanged(string text, string stored)
+    {
+        using var stream = new MemoryStream();
+        var result = DwgDxfExporter.Write(CreateDrawing([PlainLabel(text)]), stream);
+
+        Assert.Equal(1, result.Written);
+        Assert.Equal(0, result.Invalid);
+        var groups = Assert.Single(Entities(Encoding.UTF8.GetString(stream.ToArray())));
+        Assert.Equal(stored, groups[1].Single());
+        Assert.Equal(text, ReadDxfText(groups[1].Single()));
+    }
+
+    [Theory]
+    [InlineData(@"10\U+00B0Room %%c", "10°Room %%c")]
+    [InlineData(@"10\u+00b0Room", "10°Room")]
+    [InlineData(@"\U+005E2\U+0009x", "^ 2^Ix")]
+    [InlineData(@"%%%\U+0064Room", "%%%dRoom")]
+    [InlineData(@"%%\U+0051Room", "%%QRoom")]
+    [InlineData("%%%dRoom", "%%%dRoom")]
+    [InlineData("%%QRoom", "%%QRoom")]
+    public void Write_WritesUnicodeEscapesAsUtf8WithoutStrippingFormatting(string text, string stored)
+    {
+        using var stream = new MemoryStream();
+        var result = DwgDxfExporter.Write(CreateDrawing([PlainLabel(text)]), stream);
+
+        Assert.Equal(1, result.Written);
+        Assert.Equal(0, result.Invalid);
+        var groups = Assert.Single(Entities(Encoding.UTF8.GetString(stream.ToArray())));
+        Assert.Equal(stored, groups[1].Single());
+        Assert.Equal(PlainLabel(text).PlainText, PlainLabel(ReadDxfText(groups[1].Single())).PlainText);
+    }
+
+    [Fact]
+    public void Write_UnicodeEscapedLabelMatchesLiteralLabelAfterReopening()
+    {
+        using var stream = new MemoryStream();
+        var result = DwgDxfExporter.Write(CreateDrawing([
+            PlainLabel(@"10\U+00B0Room"),
+            PlainLabel("10°Room"),
+        ]), stream);
+
+        Assert.Equal(2, result.Written);
+        Assert.Equal(0, result.Invalid);
+        var labels = Entities(Encoding.UTF8.GetString(stream.ToArray())).Select(groups => groups[1].Single()).ToArray();
+        Assert.Equal(["10°Room", "10°Room"], labels);
+    }
+
+    [Theory]
+    [InlineData('A', 2049, "", 2049, true)]
+    [InlineData('A', 2050, "", 2050, false)]
+    [InlineData('^', 1024, "A", 2049, true)]
+    [InlineData('^', 1100, "", 2200, false)]
+    [InlineData('é', 1025, "", 2050, false)]
+    public void Write_LimitsTextGroup1To2049EncodedBytes(char character, int count, string suffix, int bytes, bool expected)
+    {
+        string label = new string(character, count) + suffix;
+        using var stream = new MemoryStream();
+        var result = DwgDxfExporter.Write(CreateDrawing([PlainLabel(label)]), stream);
+
+        Assert.Equal(expected ? 1 : 0, result.Written);
+        Assert.Equal(expected ? 0 : 1, result.Invalid);
+        var entities = Entities(Encoding.UTF8.GetString(stream.ToArray()));
+        if (!expected)
+        {
+            Assert.Empty(entities);
+            return;
+        }
+
+        string stored = Assert.Single(entities)[1].Single();
+        Assert.Equal(bytes, Encoding.UTF8.GetByteCount(stored));
+        Assert.Equal(label, ReadDxfText(stored));
+    }
+
+    [Theory]
+    [InlineData("line\nbreak")]
+    [InlineData("line\rbreak")]
+    [InlineData(@"line\U+000Abreak")]
+    [InlineData(@"line\U+000Dbreak")]
+    [InlineData("nul\0char")]
+    [InlineData(@"nul\U+0000char")]
+    [InlineData("del\u007Fchar")]
+    [InlineData(@"del\U+007Fchar")]
+    public void Write_CountsTextWithLineBreaksAndOtherControlCharactersAsInvalid(string text)
+    {
+        using var stream = new MemoryStream();
+        var result = DwgDxfExporter.Write(CreateDrawing([PlainLabel(text)]), stream);
+
+        Assert.Equal(0, result.Written);
+        Assert.Equal(1, result.Invalid);
+        Assert.Empty(Entities(Encoding.UTF8.GetString(stream.ToArray())));
+    }
+
+    [Theory]
+    [InlineData(3, -4, 4, true)]
+    [InlineData(5, -4, 4, true)]
+    [InlineData(3, 0, 1e154, true)]
+    [InlineData(5, 0, 1e154, true)]
+    [InlineData(3, 0, 1e-155, true)] // The squared span 1e-310 is subnormal but still a span.
+    [InlineData(5, 0, 1e-155, true)]
+    [InlineData(3, 0, 1e-160, true)]
+    [InlineData(5, 0, 1e-160, true)]
+    [InlineData(3, -1e308, 1e308, false)]
+    [InlineData(5, -1e308, 1e308, false)]
+    [InlineData(5, -1e200, 1e200, false)]
+    [InlineData(3, 0, 1e-170, false)] // The square rounds to zero.
+    [InlineData(5, 0, 1e-170, false)]
+    [InlineData(3, 0, 1e-200, false)]
+    [InlineData(5, 0, double.Epsilon, false)]
+    [InlineData(3, 2, 2, false)]
+    [InlineData(5, 2, 2, false)]
+    public void Write_RequiresAMeasurableBaselineForAlignedAndFitText(int justification, double from, double to, bool expected)
+    {
+        var label = PlainLabel("Fitted", [from, 0, 0, 2, 0, 1, 0, justification, 0],
+            new DwgTextPlacement(new(from, 0, 0), new(to, 0, 0), 0, 0));
+        using var stream = new MemoryStream();
+        var result = DwgDxfExporter.Write(CreateDrawing([label]), stream);
+
+        Assert.Equal(expected ? 1 : 0, result.Written);
+        Assert.Equal(expected ? 0 : 1, result.Invalid);
+        var entities = Entities(Encoding.UTF8.GetString(stream.ToArray()));
+        if (!expected)
+        {
+            Assert.Empty(entities);
+            return;
+        }
+
+        // A reader measures the written span; it must be finite and nonzero.
+        var groups = Assert.Single(entities);
+        double Group(int code) => double.Parse(groups[code].Single(), CultureInfo.InvariantCulture);
+        double dx = Group(11) - Group(10), dy = Group(21) - Group(20), dz = Group(31) - Group(30);
+        double squared = dx * dx + dy * dy + dz * dz;
+        Assert.True(squared > 0 && double.IsFinite(squared));
+    }
+
+    [Theory]
+    [InlineData(3, 1e154, 1e-160, 1, 0, false)]
+    [InlineData(5, 1e154, 1e-160, 1, 0, false)]
+    [InlineData(3, 1e154, 1e-150, 1, 0, true)]
+    [InlineData(5, 1e154, 1e-150, 1, 0, true)]
+    [InlineData(5, 8, 3e307, 1e-4, 85, false)]
+    [InlineData(5, 8, 3e306, 1e-4, 85, true)]
+    [InlineData(3, 8, 3e307, 1e-4, 85, true)] // ALIGNED reduces the height; FIT keeps it.
+    public void Write_CountsTextWithAnOverflowingFittedOutlineAsInvalid(
+        int justification, double span, double height, double widthFactor, double slantDegrees, bool expected)
+    {
+        var label = PlainLabel("WWWW", [0, 0, 0, height, 0, widthFactor, slantDegrees * (Math.PI / 180), justification, 0],
+            new DwgTextPlacement(new(0, 0, 0), new(span, 0, 0), 0, 0));
+        using var stream = new MemoryStream();
+        var result = DwgDxfExporter.Write(CreateDrawing([label]), stream);
+
+        Assert.Equal(expected ? 1 : 0, result.Written);
+        Assert.Equal(expected ? 0 : 1, result.Invalid);
+        var entities = Entities(Encoding.UTF8.GetString(stream.ToArray()));
+        if (!expected)
+        {
+            Assert.Empty(entities);
+            return;
+        }
+
+        var groups = Assert.Single(entities);
+        double Group(int code) => double.Parse(groups[code].Single(), CultureInfo.InvariantCulture);
+        Assert.Equal("WWWW", groups[1].Single());
+        Assert.Equal(span, Group(11) - Group(10));
+        Assert.Equal(height, Group(40));
+        Assert.Equal(widthFactor, Group(41));
+        Assert.Equal(slantDegrees, Group(51), 12);
+        Assert.Equal(justification, Group(72));
+    }
+
+    [Theory]
+    [InlineData(3, 3, 5, 7, 3, 5, 9)] // The anchors differ only along the extrusion.
+    [InlineData(5, 3, 5, 7, 3, 5, 9)]
+    [InlineData(3, 0, 0, -1e308, 1, 0, 1e308)] // The planar span is 1; the span in space overflows.
+    [InlineData(5, 0, 0, -1e308, 1, 0, 1e308)]
+    public void Write_CountsAlignedAndFitTextWithoutABaselineInPlaneAndSpaceAsInvalid(
+        int justification, double x1, double y1, double z1, double x2, double y2, double z2)
+    {
+        var label = PlainLabel("Raised", [x1, y1, z1, 2, 0, 1, 0, justification, 0],
+            new DwgTextPlacement(new(x1, y1, z1), new(x2, y2, z2), 0, 0));
+        using var stream = new MemoryStream();
+        var result = DwgDxfExporter.Write(CreateDrawing([label]), stream);
+
+        Assert.Equal(0, result.Written);
+        Assert.Equal(1, result.Invalid);
+    }
+
+    [Fact]
+    public void Write_CountsTextWhoseThicknessDisplacesAnAnchorOutOfRangeAsInvalid()
+    {
+        static DwgEntity ThickLabel(string text, DwgTextPlacement placement, int justification = 0) =>
+            PlainLabel(text, [placement.Insert.X, placement.Insert.Y, placement.Insert.Z, 2, 0, 1, 0, justification, 0], placement);
+        using var stream = new MemoryStream();
+        var result = DwgDxfExporter.Write(CreateDrawing([
+            ThickLabel("Insert overflow", new DwgTextPlacement(new(3, 5, 1e308), null, 1e308, 0)),
+            ThickLabel("Insert finite", new DwgTextPlacement(new(3, 5, 1e308), null, 1e307, 0)),
+            ThickLabel("Alignment overflow", new DwgTextPlacement(new(3, 5, 7), new(3, 5, 1e308), 1e308, 0), justification: 1),
+        ]), stream);
+
+        Assert.Equal(1, result.Written);
+        Assert.Equal(2, result.Invalid);
+        var groups = Assert.Single(Entities(Encoding.UTF8.GetString(stream.ToArray())));
+        Assert.Equal("Insert finite", groups[1].Single());
+        double worldExtension = double.Parse(groups[30].Single(), CultureInfo.InvariantCulture)
+            + double.Parse(groups[39].Single(), CultureInfo.InvariantCulture);
+        Assert.True(double.IsFinite(worldExtension));
+    }
+
+    [Theory]
+    [InlineData(@"10\U+0025\U+0025dRoom")] // Two escaped percent signs would form the degree code %%d.
+    [InlineData(@"10%\U+0025dRoom")]
+    [InlineData(@"10\U+0025%dRoom")]
+    [InlineData(@"10%%\U+0064Room")] // The code letter comes from an escape.
+    [InlineData(@"%%\U+004BRoom")] // The DXF strikethrough toggle is also a code.
+    [InlineData(@"%%\U+0030\U+0036\U+0035")] // %%065 is a character code.
+    [InlineData(@"%%06\U+0035")] // Only the last digit of the code comes from an escape.
+    [InlineData(@"\U+0025%%d")] // %%%d is no longer the degree code after the escaped percent sign.
+    [InlineData(@"\U+005CU+00B0")] // The escaped backslash would start another escape.
+    [InlineData(@"\U+005C\U+0055+00B0")]
+    [InlineData(@"%%d \U+0025\U+0025d")] // A real code does not excuse the one an escape forms.
+    public void Write_CountsUnicodeEscapesThatWouldFormFormattingCodesAsInvalid(string text)
+    {
+        using var stream = new MemoryStream();
+        var result = DwgDxfExporter.Write(CreateDrawing([PlainLabel(text)]), stream);
+
+        Assert.Equal(0, result.Written);
+        Assert.Equal(1, result.Invalid);
+        Assert.Empty(Entities(Encoding.UTF8.GetString(stream.ToArray())));
+    }
+
+    [Fact]
+    public void Write_KeepsARealDegreeCodeButNotOneThatEscapesWouldForm()
+    {
+        using var stream = new MemoryStream();
+        var result = DwgDxfExporter.Write(CreateDrawing([
+            PlainLabel("10%%dRoom"),
+            PlainLabel(@"10\U+0025\U+0025dRoom"),
+        ]), stream);
+
+        Assert.Equal(1, result.Written);
+        Assert.Equal(1, result.Invalid);
+        var groups = Assert.Single(Entities(Encoding.UTF8.GetString(stream.ToArray())));
+        Assert.Equal("10%%dRoom", groups[1].Single());
+    }
+
+    [Theory]
+    [InlineData(@"10%%d\U+00B0", "10%%d°")] // An escape next to a real code leaves the code alone.
+    [InlineData(@"%%c \U+0025 50\U+0025", "%%c % 50%")] // Lone escaped percent signs form no code.
+    [InlineData(@"\U+0025 %%d", "% %%d")]
+    [InlineData(@"\U+005C \U+00B0", @"\ °")]
+    public void Write_KeepsRealFormattingCodesNextToUnicodeEscapes(string text, string stored)
+    {
+        using var stream = new MemoryStream();
+        var result = DwgDxfExporter.Write(CreateDrawing([PlainLabel(text)]), stream);
+
+        Assert.Equal(1, result.Written);
+        Assert.Equal(0, result.Invalid);
+        var groups = Assert.Single(Entities(Encoding.UTF8.GetString(stream.ToArray())));
+        Assert.Equal(stored, groups[1].Single());
+    }
+
+    [Theory]
+    [InlineData(2, 1e305, 0, true)]
+    [InlineData(2, 1e308, 0, false)] // Four glyphs of this width overflow, even at the origin.
+    [InlineData(1e308, 1, 0, false)]
+    [InlineData(1e154, 1e154, 0, false)] // Neither factor overflows, but their product does.
+    [InlineData(1e308, 1e-300, 0, false)] // The glyphs rise and fall by about two heights.
+    [InlineData(1e307, 1e-300, 0, true)]
+    [InlineData(2, 1e300, 0, true)]
+    [InlineData(2, 1e300, 1.5707963267948963, false)] // The slant leans the glyphs by about 3.6e15 heights.
+    [InlineData(2, 1e290, 1.5707963267948963, true)]
+    public void Write_CountsTextWhoseScaledExtentOverflowsAsInvalid(double height, double widthFactor, double slant, bool expected)
+    {
+        using var stream = new MemoryStream();
+        var result = DwgDxfExporter.Write(CreateDrawing([
+            PlainLabel("WWWW", [0, 0, 0, height, 0, widthFactor, slant, 0, 0], new DwgTextPlacement(new(0, 0, 0), null, 0, 0)),
+        ]), stream);
+
+        Assert.Equal(expected ? 1 : 0, result.Written);
+        Assert.Equal(expected ? 0 : 1, result.Invalid);
+        Assert.Equal(expected ? 1 : 0, Entities(Encoding.UTF8.GetString(stream.ToArray())).Count);
+    }
+
+    [Theory]
+    [InlineData("A", 1.7e308, 0, 0, true, 1, true)]
+    [InlineData("A", 1.7e308, 0, 0, true, 3e306, false)] // The outline passes the largest coordinate in the OCS.
+    [InlineData("A", 0, 0, 1.7e308, false, 1, true)]
+    [InlineData("A", 0, 0, 1.7e308, false, 3e306, false)] // The outline passes the largest coordinate in the world.
+    [InlineData("A", 4e307, 4e307, 4e307, true, 1, true)]
+    [InlineData("A", 4e307, 4e307, 4e307, true, 3.25e307, false)] // A reach this large is not small next to the anchor.
+    [InlineData("A", 0, 0, 1.1e308, false, 2e306, true)]
+    [InlineData("WWWWWWWWWW", 0, 0, 1.1e308, false, 2e306, false)] // Ten glyphs reach ten times as far.
+    public void Write_CountsTextWhoseOutlineOverflowsNextToALargeAnchorAsInvalid(
+        string text, double x, double y, double z, bool tilted, double widthFactor, bool expected)
+    {
+        var label = PlainLabel(text, [x, y, z, 2, 0, widthFactor, 0, 0, 0], new DwgTextPlacement(new(x, y, z), null, 0, 0),
+            tilted ? new DwgPoint3D(1, 1, 1) : null);
+        using var stream = new MemoryStream();
+        var result = DwgDxfExporter.Write(CreateDrawing([label]), stream);
+
+        Assert.Equal(expected ? 1 : 0, result.Written);
+        Assert.Equal(expected ? 0 : 1, result.Invalid);
+    }
+
+    [Theory]
+    [InlineData(3, true, 1152921504606846976.0, 8, 0, false)] // 2^60: the world anchors of a tilted label merge.
+    [InlineData(5, true, 1152921504606846976.0, 8, 0, false)]
+    [InlineData(3, true, 0, 8, 0, true)] // The same span at zero elevation survives the tilt.
+    [InlineData(5, true, 0, 8, 0, true)]
+    [InlineData(3, false, 1152921504606846976.0, 8, 0, true)] // And so does the elevation without the tilt.
+    [InlineData(5, false, 1152921504606846976.0, 8, 0, true)]
+    [InlineData(3, true, 1099511627776.0, 8, 0, true)] // 2^40 is small enough for the rounding not to matter.
+    [InlineData(5, true, 1099511627776.0, 8, 0, true)]
+    // At 2^56 the world anchors still differ when a reader adds the terms of each coordinate in the
+    // written order, but merge when it adds them in another order.
+    [InlineData(3, true, 72057594037927936.0, 4, 3, false)]
+    [InlineData(5, true, 72057594037927936.0, 4, 3, false)]
+    [InlineData(3, false, 72057594037927936.0, 4, 3, true)]
+    public void Write_ChecksTheAlignedAndFitSpanBetweenTheWorldAnchors(
+        int justification, bool tilted, double elevation, double dx, double dy, bool expected)
+    {
+        var label = PlainLabel("Raised", [0, 0, elevation, 2, 0, 1, 0, justification, 0],
+            new DwgTextPlacement(new(0, 0, elevation), new(dx, dy, elevation), 0, 0), tilted ? new DwgPoint3D(1, 1, 1) : null);
+        using var stream = new MemoryStream();
+        var result = DwgDxfExporter.Write(CreateDrawing([label]), stream);
+
+        Assert.Equal(expected ? 1 : 0, result.Written);
+        Assert.Equal(expected ? 0 : 1, result.Invalid);
+    }
+
+    private static DwgEntity PlainLabel(string text, double[]? geometry = null, DwgTextPlacement? placement = null,
+        DwgPoint3D? normal = null) => new()
+    {
+        Handle = 1, TypeCode = 1, TypeName = "TEXT", Kind = DwgEntityKind.Text, IsModelSpace = true,
+        Text = text, Geometry = geometry ?? [3, 5, 7, 2, 0, 1, 0, 0, 0],
+        TextPlacement = placement ?? new DwgTextPlacement(new(3, 5, 7), null, 0, 0),
+        TextExtrusion = normal,
+    };
+
+    // Reads a DXF string group like an application: "^ " is a caret and "^X" the control character X ^ 0x40.
+    private static string ReadDxfText(string value)
+    {
+        var text = new StringBuilder();
+        for (int i = 0; i < value.Length; i++)
+        {
+            if (value[i] != '^' || i + 1 == value.Length)
+            {
+                text.Append(value[i]);
+                continue;
+            }
+
+            char next = value[++i];
+            text.Append(next == ' ' ? '^' : (char)(next ^ 0x40));
+        }
+
+        return text.ToString();
+    }
 
     [Fact]
     public void Write_PreservesGeometryUnitsAndLayers_InAnInvariantUtf8Stream()

@@ -54,7 +54,7 @@ Export metadata, the section catalog and the decoded entities to JSON:
 dwgio drawing.dwg drawing.json
 ```
 
-Export decoded model-space LINE, POINT, CIRCLE, ARC, LWPOLYLINE, ELLIPSE, RAY, XLINE, 3DFACE, SOLID and TRACE entities to ASCII DXF
+Export decoded model-space LINE, POINT, CIRCLE, ARC, LWPOLYLINE, ELLIPSE, RAY, XLINE, 3DFACE, SOLID, TRACE and TEXT entities to ASCII DXF
 (AutoCAD 2007 format, UTF-8):
 
 ```sh
@@ -80,6 +80,17 @@ RAY and XLINE keep their world-coordinate anchors and unit directions as unbound
 entities; they are not clipped to line segments. A missing or unusable direction is counted as invalid.
 3DFACE preserves the stored corner order, including the repeated final corner for triangles,
 and the invisible-edge flags in world coordinates.
+TEXT keeps its stored insertion, alignment and orientation, and uses the DXF Standard text style.
+The extrusion is normalized; text with unsafe world placement, including a thickness-displaced anchor,
+a height or width factor whose glyph outline would overflow next to the anchor, or an ambiguous OCS basis
+is counted as invalid.
+Carets are escaped, tabs are written as `^I`, and recognized DWG Unicode escapes are written as UTF-8,
+so the text reads back unchanged; text whose characters include line breaks or other
+control characters is counted as invalid, as is text in which an escape would form a `%%` code or another
+escape that the source does not contain. Text longer than 2,049 bytes after encoding is skipped, not truncated.
+ALIGNED and FIT text needs a measurable span between its anchors in both object and world coordinates.
+The exporter also checks the fitted scale and outline reach, including slant, for overflow.
+Original fonts, MTEXT and block attributes are not exported.
 SOLID and TRACE keep their original object-coordinate corners, elevation, extrusion direction,
 and signed thickness. The extrusion is written as a unit direction. Near the arbitrary OCS axis cutoff,
 the direction moves by about 1e-14 and the corners are re-expressed to preserve their world positions.

@@ -114,12 +114,13 @@ internal static class EntityDecoder
         DwgPoint3D? solidExtrusion = null;
         double solidThickness = 0;
         DwgPoint3D? textExtrusion = null;
+        DwgTextPlacement? textPlacement = null;
         DwgPoint3D? mtextXAxis = null;
         DwgPoint3D? mtextExtrusion = null;
         byte faceInvisibleEdges = 0;
         (DwgEntityKind kind, double[]? geometry, string? text)? body = info.TypeCode switch
         {
-            0x01 => DecodeText(reader, GetStrings(), year, out textExtrusion),
+            0x01 => DecodeText(reader, GetStrings(), year, out textExtrusion, out textPlacement),
             0x02 => DecodeAttribOrAttDef(reader, GetStrings(), year, isAttDef: false, out attribData, out textExtrusion),
             0x03 => DecodeAttribOrAttDef(reader, GetStrings(), year, isAttDef: true, out attribData, out textExtrusion),
             0x04 => (DwgEntityKind.Block, null, null),
@@ -182,6 +183,7 @@ internal static class EntityDecoder
             SolidExtrusion = solidExtrusion,
             SolidThickness = solidThickness,
             TextExtrusion = textExtrusion,
+            TextPlacement = textPlacement,
             MTextXAxis = mtextXAxis,
             MTextExtrusion = mtextExtrusion,
             FaceInvisibleEdges = faceInvisibleEdges,
@@ -417,7 +419,8 @@ internal static class EntityDecoder
         throw new DwgException("Extended data loop exceeded 256 iterations; payload is malformed.");
     }
 
-    private static (DwgEntityKind, double[], string) DecodeText(BitReaderMsb reader, RecordStringStream strings, int year, out DwgPoint3D? extrusion)
+    private static (DwgEntityKind, double[], string) DecodeText(BitReaderMsb reader, RecordStringStream strings, int year,
+        out DwgPoint3D? extrusion, out DwgTextPlacement? placement)
     {
         byte dataFlags = reader.ReadRawByte();
         double elevation = (dataFlags & 0x01) == 0 ? reader.ReadRawDouble() : 0.0;
@@ -430,7 +433,7 @@ internal static class EntityDecoder
         var normal = ReadExtrusion(reader);
         extrusion = normal[0] == 0 && normal[1] == 0 && normal[2] == 1
             ? null : new DwgPoint3D(normal[0], normal[1], normal[2]);
-        _ = ReadThickness(reader);
+        double thickness = ReadThickness(reader);
         double oblique = (dataFlags & 0x04) == 0 ? reader.ReadRawDouble() : 0.0;
         double rotation = (dataFlags & 0x08) == 0 ? reader.ReadRawDouble() : 0.0;
         double height = reader.ReadRawDouble();
@@ -438,13 +441,13 @@ internal static class EntityDecoder
 
         string text = strings.Read(reader, "TEXT", year);
 
-        if ((dataFlags & 0x20) == 0)
-        {
-            _ = reader.ReadPackedShort(); // generation
-        }
-
+        int generation = (dataFlags & 0x20) == 0 ? (short)reader.ReadPackedShort() : 0;
         short horizAlign = (dataFlags & 0x40) == 0 ? (short)reader.ReadPackedShort() : (short)0;
         short vertAlign = (dataFlags & 0x80) == 0 ? (short)reader.ReadPackedShort() : (short)0;
+        // An omitted alignment pair defaults to the insertion point.
+        placement = new DwgTextPlacement(new(insX, insY, elevation),
+            hasAlign || horizAlign != 0 || vertAlign != 0 ? new DwgPoint3D(alignX, alignY, elevation) : null,
+            thickness, generation);
 
         // When alignment is specified (neither Left/Baseline nor Aligned/Fit), AutoCAD anchors at alignmentPt.
         bool useAlign = hasAlign && (horizAlign != 0 || vertAlign != 0) && horizAlign is not (3 or 5);
@@ -974,7 +977,7 @@ internal static class EntityDecoder
         out DwgAttribData attrib,
         out DwgPoint3D? extrusion)
     {
-        (_, double[] geometry, string text) = DecodeText(reader, strings, year, out extrusion);
+        (_, double[] geometry, string text) = DecodeText(reader, strings, year, out extrusion, out _);
         if (year >= 2010)
         {
             _ = reader.ReadRawByte(); // version / is_locked_in_block

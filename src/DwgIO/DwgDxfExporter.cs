@@ -1,3 +1,4 @@
+using System.Buffers;
 using System.Collections.ObjectModel;
 using System.Globalization;
 using System.Text;
@@ -13,17 +14,20 @@ public static class DwgDxfExporter
     private const string PaperRecord = "1C";
     private const string LayerTable = "10";
     private const ulong FirstLayerHandle = 0x100;
+    private const int TextGroupByteLimit = 2049;
     private const double OcsAxisCutoff = 1.0 / 64.0;
     private const double OcsAxisNudge = 1e-14;
+    // The largest coordinate a world or OCS point may reach, leaving room for rounding differences between readers.
+    private const double WorldLimit = double.MaxValue * (1 - 1e-12);
 
     /// <summary>
-    /// Writes LINE, POINT, CIRCLE, ARC, LWPOLYLINE, ELLIPSE, RAY, XLINE, 3DFACE, SOLID and TRACE in drawing units.
+    /// Writes LINE, POINT, CIRCLE, ARC, LWPOLYLINE, ELLIPSE, RAY, XLINE, 3DFACE, SOLID, TRACE and TEXT in drawing units.
     /// Full-turn arcs are written as circles. Near-full arcs whose DXF angles round to the same
     /// value are written as two arcs; short arcs with coincident DXF angles are counted as invalid.
     /// SOLID and TRACE corners may be re-expressed near the OCS axis cutoff. Fills without safely
     /// representable world corners are counted as invalid.
     /// The output stream remains open. DXF handles are newly assigned; blocks, sheets, custom
-    /// linetypes, colour-book references and unsupported entities are not reconstructed.
+    /// linetypes, text styles, colour-book references and unsupported entities are not reconstructed.
     /// </summary>
     public static DwgDxfExportResult Write(DwgDocument document, Stream output)
     {
@@ -42,11 +46,13 @@ public static class DwgDxfExporter
         }
 
         layers.TryAdd("0", new DwgLayerInfo { Handle = 0, Name = "0" });
+        bool hasText = false;
         foreach (var entity in document.Entities)
         {
             if (entity.IsModelSpace && IsSupported(entity) && LayerName(entity, layersByHandle) is { } name)
             {
                 layers.TryAdd(name, new DwgLayerInfo { Handle = 0, Name = name });
+                hasText = hasText || (entity.Kind == DwgEntityKind.Text && IsValidGeometry(entity, out _));
             }
         }
 
@@ -78,7 +84,7 @@ public static class DwgDxfExporter
 
         dxf.EndSection();
         dxf.Section("TABLES");
-        WriteTables(dxf, layers.Values);
+        WriteTables(dxf, layers.Values, hasText);
         dxf.EndSection();
 
         dxf.Section("BLOCKS");
@@ -102,13 +108,13 @@ public static class DwgDxfExporter
             {
                 skipped[entity.Kind] = skipped.GetValueOrDefault(entity.Kind) + 1;
             }
-            else if (LayerName(entity, layersByHandle) is not { } layer || !IsValidGeometry(entity))
+            else if (LayerName(entity, layersByHandle) is not { } layer || !IsValidGeometry(entity, out string? encodedText))
             {
                 invalid++;
             }
             else
             {
-                int count = WriteEntity(dxf, entity, layers[layer].Name, ref handle);
+                int count = WriteEntity(dxf, entity, layers[layer].Name, ref handle, encodedText);
                 written += count;
                 if (count == 0)
                 {
@@ -155,15 +161,18 @@ public static class DwgDxfExporter
     private static bool IsSupported(DwgEntity entity) =>
         entity.Kind is DwgEntityKind.Line or DwgEntityKind.Point or DwgEntityKind.Circle or DwgEntityKind.Arc or DwgEntityKind.Ellipse
             or DwgEntityKind.Ray or DwgEntityKind.XLine or DwgEntityKind.Face3d
+        || entity is { Kind: DwgEntityKind.Text, TypeCode: 0x01 }
         || entity is { Kind: DwgEntityKind.Solid, TypeCode: 0x1F or 0x20 }
         || entity is { Kind: DwgEntityKind.Polyline, TypeCode: 0x4D }; // LWPOLYLINE, not legacy POLYLINE_2D.
 
-    private static bool IsValidGeometry(DwgEntity entity)
+    private static bool IsValidGeometry(DwgEntity entity, out string? encodedText)
     {
+        encodedText = null;
         int required = entity.Kind switch
         {
             DwgEntityKind.Line or DwgEntityKind.Arc or DwgEntityKind.Ray or DwgEntityKind.XLine => 6,
             DwgEntityKind.Circle => 4,
+            DwgEntityKind.Text => 9,
             DwgEntityKind.Ellipse or DwgEntityKind.Face3d or DwgEntityKind.Solid => 12,
             DwgEntityKind.Polyline => 8, // Closed flag, elevation and at least two vertex triples.
             _ => 3,
@@ -197,6 +206,11 @@ public static class DwgDxfExporter
             return MaxComponent(geometry[3], geometry[4], geometry[5]) > 0;
         }
 
+        if (entity.Kind == DwgEntityKind.Text)
+        {
+            return IsValidText(entity, geometry, out encodedText);
+        }
+
         if (entity.Kind == DwgEntityKind.Solid)
         {
             return double.IsFinite(entity.SolidThickness) && IsUsableNormal(entity.SolidExtrusion);
@@ -209,6 +223,262 @@ public static class DwgDxfExporter
 
         return entity.Kind is not (DwgEntityKind.Circle or DwgEntityKind.Arc)
             || (geometry[3] > 0 && IsUsableNormal(entity.CircularExtrusion));
+    }
+
+    private static bool IsValidText(DwgEntity entity, double[] geometry, out string? encodedText)
+    {
+        encodedText = null;
+        if (entity.Text is not { Length: > 0 } text || entity.TextPlacement is not { } placement
+            || !double.IsFinite(placement.Thickness) || (placement.GenerationFlags & ~6) != 0
+            || geometry[3] <= 0 || geometry[5] <= 0 || Math.Abs(SignedTextSlant(geometry[6])) >= Math.PI / 2)
+        {
+            return false;
+        }
+
+        var decoded = DecodeUnicodeEscapes(text, out var fromEscape);
+        if (decoded.Length > TextGroupByteLimit || (fromEscape is not null && FormsTokenFromEscape(decoded, fromEscape)))
+        {
+            return false;
+        }
+
+        var remaining = decoded.AsSpan();
+        while (!remaining.IsEmpty)
+        {
+            // Unlike EnumerateRunes, this distinguishes malformed UTF-16 from a literal U+FFFD.
+            // A tab is stored as "^I" (see EncodeText); every other control character is refused.
+            if (Rune.DecodeFromUtf16(remaining, out var rune, out int consumed) != OperationStatus.Done
+                || (Rune.IsControl(rune) && rune.Value != '\t'))
+            {
+                return false;
+            }
+
+            remaining = remaining[consumed..];
+        }
+
+        encodedText = EncodeText(decoded);
+        if (Utf8.GetByteCount(encodedText) > TextGroupByteLimit)
+        {
+            return false;
+        }
+
+        double h = geometry[7], v = geometry[8];
+        if (h is < 0 or > 5 || v is < 0 or > 3 || h != (int)h || v != (int)v || (h >= 3 && v != 0))
+        {
+            return false;
+        }
+
+        var normal = (X: 0.0, Y: 0.0, Z: 1.0);
+        if (entity.TextExtrusion is { } stored)
+        {
+            if (!IsUsableNormal(stored))
+            {
+                return false;
+            }
+
+            normal = RenormalizeDirection(stored.X, stored.Y, stored.Z);
+            // Reject cutoff-ambiguous directions instead of rotating anchors or the baseline.
+            if (!HasStableOcsAxis(normal.X, normal.Y, normal.Z, UsesWorldYAxis(normal.X, normal.Y)))
+            {
+                return false;
+            }
+
+            normal = RenormalizeDirection(normal.X, normal.Y, normal.Z);
+        }
+
+        var xAxis = OcsXAxis(normal.X, normal.Y, normal.Z);
+        var yAxis = OcsYAxis(normal, xAxis);
+        double height = geometry[3], widthFactor = geometry[5];
+        double lean = Math.Abs(Math.Tan(SignedTextSlant(geometry[6])));
+        // Allow two text heights per glyph advance and two for its rise or fall. A reader may
+        // lay out the stored size before fitting, so bound the stored outline as well.
+        double reach = height * (widthFactor * (2 * decoded.Length + 2 * lean) + 2);
+        if (h == 0 && v == 0)
+        {
+            return SafeAnchor(placement.Insert);
+        }
+
+        if (placement.Alignment is not { } align)
+        {
+            return false;
+        }
+
+        if (h is 3 or 5)
+        {
+            if (!TryGetLongestTextSpan(placement.Insert, align, xAxis, yAxis, normal, out double span))
+            {
+                return false;
+            }
+
+            // The reader measures the advance in its own Standard font. Allow headroom for a narrow
+            // glyph and for readers that fit with or without the stored width factor in the advance.
+            double narrowAdvance = height * Math.Min(widthFactor, 1) / 64;
+            double stretch = span / narrowAdvance;
+            if (!double.IsFinite(stretch))
+            {
+                return false;
+            }
+
+            // FIT changes the advance but keeps the height; ALIGNED scales both. The slant can
+            // shift the tall edge by its full height times tan(slant), even for narrow text.
+            double fittedHeight = h == 3 ? height * stretch : height;
+            double fittedReach = span + fittedHeight * (2 + 2 * lean);
+            reach = Math.Max(reach, fittedReach);
+        }
+
+        return SafeAnchor(placement.Insert) && SafeAnchor(align);
+
+        bool SafeAnchor(DwgPoint3D point) =>
+            SafePoint(point) && SafePoint(new DwgPoint3D(point.X, point.Y, point.Z + placement.Thickness));
+
+        bool SafePoint(DwgPoint3D point)
+        {
+            // The outline extends up to the reach from the point, in the OCS plane and, rotated, in the world.
+            double scale = MaxComponent(point.X, point.Y, point.Z);
+            return double.IsFinite(scale) && Math.Abs(point.X) + reach <= WorldLimit && Math.Abs(point.Y) + reach <= WorldLimit
+                && ((scale <= double.MaxValue / 4 && reach <= double.MaxValue / 8)
+                    || (HasSafeWorldComponent(point.X * xAxis.X, point.Y * yAxis.X, point.Z * normal.X, reach)
+                        && HasSafeWorldComponent(point.X * xAxis.Y, point.Y * yAxis.Y, point.Z * normal.Y, reach)
+                        && HasSafeWorldComponent(point.X * xAxis.Z, point.Y * yAxis.Z, point.Z * normal.Z, reach)));
+        }
+    }
+
+    // ALIGNED and FIT text is stretched along the span between its two anchors, so a reader needs a
+    // span whose length it can measure. Check it in the plane and in space, first as stored and then
+    // between the world points a reader derives from the anchors: rounding there can merge two anchors
+    // that differ in the OCS. A reader may sum the three terms of a world coordinate in any order.
+    private static bool TryGetLongestTextSpan(DwgPoint3D from, DwgPoint3D to, (double X, double Y, double Z) xAxis,
+        (double X, double Y, double Z) yAxis, (double X, double Y, double Z) normal, out double span)
+    {
+        span = 0;
+        double dx = to.X - from.X, dy = to.Y - from.Y, dz = to.Z - from.Z;
+        double planarSquared = dx * dx + dy * dy, longestSquared = planarSquared + dz * dz;
+        if (!HasMeasurableLength(planarSquared) || !HasMeasurableLength(longestSquared))
+        {
+            return false;
+        }
+
+        for (int order = 0; order < 3; order++)
+        {
+            double wx = WorldComponent(to, xAxis.X, yAxis.X, normal.X, order) - WorldComponent(from, xAxis.X, yAxis.X, normal.X, order);
+            double wy = WorldComponent(to, xAxis.Y, yAxis.Y, normal.Y, order) - WorldComponent(from, xAxis.Y, yAxis.Y, normal.Y, order);
+            double wz = WorldComponent(to, xAxis.Z, yAxis.Z, normal.Z, order) - WorldComponent(from, xAxis.Z, yAxis.Z, normal.Z, order);
+            double u = wx * xAxis.X + wy * xAxis.Y + wz * xAxis.Z;
+            double v = wx * yAxis.X + wy * yAxis.Y + wz * yAxis.Z;
+            planarSquared = u * u + v * v;
+            double spatialSquared = wx * wx + wy * wy + wz * wz;
+            if (!HasMeasurableLength(planarSquared) || !HasMeasurableLength(spatialSquared))
+            {
+                return false;
+            }
+
+            longestSquared = Math.Max(longestSquared, Math.Max(planarSquared, spatialSquared));
+        }
+
+        span = Math.Sqrt(longestSquared);
+        return true;
+    }
+
+    private static double WorldComponent(DwgPoint3D point, double xAxis, double yAxis, double normal, int order)
+    {
+        double a = point.X * xAxis, b = point.Y * yAxis, c = point.Z * normal;
+        return order switch { 0 => (a + b) + c, 1 => (a + c) + b, _ => (b + c) + a };
+    }
+
+    // A zero or overflowed square gives a zero or infinite span; a subnormal one is still a span.
+    private static bool HasMeasurableLength(double squared) => squared > 0 && double.IsFinite(squared);
+
+    private static double SignedTextSlant(double radians) => Math.IEEERemainder(radians, Math.Tau);
+
+    // In a DXF string group "^ " is a caret and "^I" a tab; a bare caret would swallow the next character.
+    // Unicode escapes have already been decoded, while %% formatting is kept verbatim.
+    private static string EncodeText(string decoded) =>
+        decoded.Replace("^", "^ ", StringComparison.Ordinal).Replace("\t", "^I", StringComparison.Ordinal);
+
+    // Decodes the \U+XXXX escapes. fromEscape marks the decoded characters an escape produced; it is null
+    // when the text has no escape.
+    private static string DecodeUnicodeEscapes(string text, out bool[]? fromEscape)
+    {
+        fromEscape = null;
+        if (text.IndexOf("\\U+", StringComparison.OrdinalIgnoreCase) < 0)
+        {
+            return text;
+        }
+
+        var sb = new StringBuilder(text.Length);
+        var marks = new bool[text.Length];
+        for (int i = 0; i < text.Length; i++)
+        {
+            if (TryReadUnicodeEscape(text, i, out char decoded, out int last))
+            {
+                marks[sb.Length] = true;
+                sb.Append(decoded);
+                i = last;
+            }
+            else
+            {
+                sb.Append(text[i]);
+            }
+        }
+
+        fromEscape = marks;
+        return sb.ToString();
+    }
+
+    // Decoding must not create a formatting code the source does not contain: a reader would turn
+    // "\U+0025\U+0025d" written as "%%d" into a degree sign, and "\U+005CU+00B0" written as "\U+00B0"
+    // into another escape. Only recognized tokens consume characters; a token such as %%%
+    // consumes all three percent signs before the reader examines the following character.
+    private static bool FormsTokenFromEscape(string decoded, bool[] fromEscape)
+    {
+        for (int i = 0; i < decoded.Length;)
+        {
+            int length = 0;
+            if (decoded[i] == '%' && i + 2 < decoded.Length && decoded[i + 1] == '%')
+            {
+                if (char.ToLowerInvariant(decoded[i + 2]) is 'c' or 'd' or 'k' or 'o' or 'p' or 'u' or '%')
+                {
+                    length = 3;
+                }
+                else if (i + 5 <= decoded.Length && decoded.AsSpan(i + 2, 3).IndexOfAnyExceptInRange('0', '9') < 0)
+                {
+                    length = 5;
+                }
+            }
+            else if (TryReadUnicodeEscape(decoded, i, out _, out int last))
+            {
+                length = last - i + 1;
+            }
+
+            for (int j = i; j < i + length; j++)
+            {
+                if (fromEscape[j])
+                {
+                    return true;
+                }
+            }
+
+            i += Math.Max(1, length);
+        }
+
+        return false;
+    }
+
+    private static bool TryReadUnicodeEscape(string text, int index, out char decoded, out int last)
+    {
+        if (index + 6 < text.Length
+            && text[index] == '\\'
+            && text[index + 1] is 'U' or 'u'
+            && text[index + 2] == '+'
+            && ushort.TryParse(text.AsSpan(index + 3, 4), NumberStyles.HexNumber, CultureInfo.InvariantCulture, out ushort code))
+        {
+            decoded = (char)code;
+            last = index + 6;
+            return true;
+        }
+
+        decoded = default;
+        last = index;
+        return false;
     }
 
     private static bool IsValidEllipse(double[] g)
@@ -236,7 +506,7 @@ public static class DwgDxfExporter
         || (double.IsFinite(normal.X) && double.IsFinite(normal.Y) && double.IsFinite(normal.Z)
             && (normal.X != 0 || normal.Y != 0 || normal.Z != 0));
 
-    private static void WriteTables(Groups dxf, Dictionary<string, DwgLayerInfo>.ValueCollection layers)
+    private static void WriteTables(Groups dxf, Dictionary<string, DwgLayerInfo>.ValueCollection layers, bool hasText)
     {
         dxf.Table("LTYPE", "11", 3);
         WriteLinetype(dxf, "12", "BYBLOCK");
@@ -273,6 +543,17 @@ public static class DwgDxfExporter
         }
 
         dxf.Pair(0, "ENDTAB");
+        if (hasText)
+        {
+            dxf.Table("STYLE", "15", 1);
+            dxf.Pair(0, "STYLE"); dxf.Pair(5, "16"); dxf.Pair(330, "15");
+            dxf.Pair(100, "AcDbSymbolTableRecord"); dxf.Pair(100, "AcDbTextStyleTableRecord");
+            dxf.Pair(2, "Standard"); dxf.Pair(70, 0); dxf.Pair(40, 0); dxf.Pair(41, 1);
+            dxf.Pair(50, 0); dxf.Pair(71, 0); dxf.Pair(42, 1);
+            dxf.Pair(3, "txt"); dxf.Pair(4, string.Empty);
+            dxf.Pair(0, "ENDTAB");
+        }
+
         dxf.Table("BLOCK_RECORD", "1A", 2);
         WriteSpaceRecord(dxf, ModelRecord, "*Model_Space");
         WriteSpaceRecord(dxf, PaperRecord, "*Paper_Space");
@@ -304,7 +585,7 @@ public static class DwgDxfExporter
         dxf.Pair(100, "AcDbEntity"); dxf.Pair(8, "0"); dxf.Pair(100, "AcDbBlockEnd");
     }
 
-    private static int WriteEntity(Groups dxf, DwgEntity entity, string layer, ref ulong handle)
+    private static int WriteEntity(Groups dxf, DwgEntity entity, string layer, ref ulong handle, string? encodedText)
     {
         var kind = entity.Kind;
         double start = 0, end = 0;
@@ -398,12 +679,12 @@ public static class DwgDxfExporter
             }
         }
 
-        WritePrimitive(dxf, entity, layer, handle++, kind, start, end, solid);
+        WritePrimitive(dxf, entity, layer, handle++, kind, start, end, solid, encodedText);
         return 1;
     }
 
     private static void WritePrimitive(Groups dxf, DwgEntity entity, string layer, ulong handle,
-        DwgEntityKind kind, double start, double end, SolidPlacement? solid = null)
+        DwgEntityKind kind, double start, double end, SolidPlacement? solid = null, string? encodedText = null)
     {
         var geometry = entity.Geometry!;
         var (type, subclass) = kind switch
@@ -416,6 +697,7 @@ public static class DwgDxfExporter
             DwgEntityKind.Ray => ("RAY", "AcDbRay"),
             DwgEntityKind.XLine => ("XLINE", "AcDbXline"),
             DwgEntityKind.Face3d => ("3DFACE", "AcDbFace"),
+            DwgEntityKind.Text => ("TEXT", "AcDbText"),
             DwgEntityKind.Solid => (entity.TypeCode == 0x1F ? "SOLID" : "TRACE", "AcDbTrace"),
             _ => ("ARC", "AcDbCircle"),
         };
@@ -437,6 +719,34 @@ public static class DwgDxfExporter
         }
 
         dxf.Pair(100, subclass);
+        if (kind == DwgEntityKind.Text)
+        {
+            var placement = entity.TextPlacement!.Value;
+            if (placement.Thickness != 0)
+            {
+                dxf.Pair(39, placement.Thickness);
+            }
+
+            dxf.Vector(10, placement.Insert.X, placement.Insert.Y, placement.Insert.Z);
+            dxf.Pair(40, geometry[3]); dxf.Pair(1, encodedText!);
+            dxf.Pair(50, ToDegrees(geometry[4])); dxf.Pair(41, geometry[5]);
+            dxf.Pair(51, SignedTextSlant(geometry[6]) * (180 / Math.PI)); dxf.Pair(7, "Standard");
+            dxf.Pair(71, placement.GenerationFlags); dxf.Pair(72, (int)geometry[7]);
+            if ((geometry[7] != 0 || geometry[8] != 0) && placement.Alignment is { } align)
+            {
+                dxf.Vector(11, align.X, align.Y, align.Z);
+            }
+
+            if (entity.TextExtrusion is { } textNormal)
+            {
+                var normal = RenormalizeDirection(textNormal.X, textNormal.Y, textNormal.Z);
+                dxf.Vector(210, normal.X, normal.Y, normal.Z);
+            }
+
+            dxf.Pair(100, "AcDbText"); dxf.Pair(73, (int)geometry[8]);
+            return;
+        }
+
         if (kind == DwgEntityKind.Polyline)
         {
             dxf.Pair(90, (geometry.Length - 2) / 3);
@@ -645,13 +955,13 @@ public static class DwgDxfExporter
         return true;
     }
 
-    private static bool HasSafeWorldComponent(double a, double b, double c)
+    private static bool HasSafeWorldComponent(double a, double b, double c, double reach = 0)
     {
         // Leave room for readers that round the basis differently or use an almost-unit
         // extrusion as written. Check partial sums too: readers can add in a different order.
-        const double limit = double.MaxValue * (1 - 1e-12);
-        return Math.Abs(a + b) <= limit && Math.Abs(a + c) <= limit && Math.Abs(b + c) <= limit
-            && Math.Abs(a + b + c) <= limit;
+        // The reach is the distance a text outline extends beyond the point (zero for a corner).
+        return Math.Abs(a + b) + reach <= WorldLimit && Math.Abs(a + c) + reach <= WorldLimit
+            && Math.Abs(b + c) + reach <= WorldLimit && Math.Abs(a + b + c) + reach <= WorldLimit;
     }
 
     private static bool TryStabilizeOcsDirection((double X, double Y, double Z) direction, bool worldY,
