@@ -128,6 +128,7 @@ entities; they are not clipped to line segments. A missing or unusable direction
 3DFACE preserves the stored corner order, including the repeated final corner for triangles,
 and the invisible-edge flags in world coordinates.
 TEXT keeps its stored insertion, alignment and orientation, and uses the DXF Standard text style.
+Text with unsafe world placement, including a thickness-displaced anchor, or an ambiguous OCS basis is counted as invalid.
 Carets are escaped, tabs are written as `^I`, and recognized DWG Unicode escapes are written as UTF-8,
 so the text reads back unchanged; text whose characters include line breaks or other
 control characters is counted as invalid. ALIGNED and FIT text needs two anchors whose span a reader can measure.

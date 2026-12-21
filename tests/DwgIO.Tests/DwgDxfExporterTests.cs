@@ -253,6 +253,27 @@ public class DwgDxfExporterTests
         Assert.Equal(1, result.Invalid);
     }
 
+    [Fact]
+    public void Write_CountsTextWhoseThicknessDisplacesAnAnchorOutOfRangeAsInvalid()
+    {
+        static DwgEntity ThickLabel(string text, DwgTextPlacement placement, int justification = 0) =>
+            PlainLabel(text, [placement.Insert.X, placement.Insert.Y, placement.Insert.Z, 2, 0, 1, 0, justification, 0], placement);
+        using var stream = new MemoryStream();
+        var result = DwgDxfExporter.Write(CreateDrawing([
+            ThickLabel("Insert overflow", new DwgTextPlacement(new(3, 5, 1e308), null, 1e308, 0)),
+            ThickLabel("Insert finite", new DwgTextPlacement(new(3, 5, 1e308), null, 1e307, 0)),
+            ThickLabel("Alignment overflow", new DwgTextPlacement(new(3, 5, 7), new(3, 5, 1e308), 1e308, 0), justification: 1),
+        ]), stream);
+
+        Assert.Equal(1, result.Written);
+        Assert.Equal(2, result.Invalid);
+        var groups = Assert.Single(Entities(Encoding.UTF8.GetString(stream.ToArray())));
+        Assert.Equal("Insert finite", groups[1].Single());
+        double worldExtension = double.Parse(groups[30].Single(), CultureInfo.InvariantCulture)
+            + double.Parse(groups[39].Single(), CultureInfo.InvariantCulture);
+        Assert.True(double.IsFinite(worldExtension));
+    }
+
     private static DwgEntity PlainLabel(string text, double[]? geometry = null, DwgTextPlacement? placement = null) => new()
     {
         Handle = 1, TypeCode = 1, TypeName = "TEXT", Kind = DwgEntityKind.Text, IsModelSpace = true,

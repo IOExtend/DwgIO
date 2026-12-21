@@ -270,9 +270,12 @@ public static class DwgDxfExporter
 
         var xAxis = OcsXAxis(normal.X, normal.Y, normal.Z);
         var yAxis = OcsYAxis(normal, xAxis);
-        return SafePoint(placement.Insert) && ((h == 0 && v == 0)
-            || (placement.Alignment is { } align && SafePoint(align)
+        return SafeAnchor(placement.Insert) && ((h == 0 && v == 0)
+            || (placement.Alignment is { } align && SafeAnchor(align)
                 && (h is not (3 or 5) || HasUsableBaseline(placement.Insert, align))));
+
+        bool SafeAnchor(DwgPoint3D point) =>
+            SafePoint(point) && SafePoint(new DwgPoint3D(point.X, point.Y, point.Z + placement.Thickness));
 
         bool SafePoint(DwgPoint3D point)
         {
