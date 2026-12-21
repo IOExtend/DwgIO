@@ -987,7 +987,8 @@ public sealed partial class DwgDocument
         var entities = new List<DwgEntity>();
         var polylineVerticesByOwner = new Dictionary<ulong, List<(double X, double Y, double Z, double Bulge)>>();
         var vertices3d = new Dictionary<ulong, (ulong? Owner, DwgPoint3D Point)>();
-        var vertexLists3d = new Dictionary<ulong, ulong[]>();
+        var vertexLists3d = new Dictionary<ulong, EntityDecoder.OwnedVertexList>();
+        var seqEndsByHandle = new Dictionary<ulong, ulong?>();
         ulong? activePolylineHandle = null;
 
         foreach (var info in Objects)
@@ -1001,14 +1002,14 @@ public sealed partial class DwgDocument
 
             try
             {
-                if (EntityDecoder.Decode(info, _objectStreamBytes, year, out var orderedHandles, isEntity, layersByHandle, FileHeader.Codepage) is { } entity)
+                if (EntityDecoder.Decode(info, _objectStreamBytes, year, out var ownedVertexList, isEntity, layersByHandle, FileHeader.Codepage) is { } entity)
                 {
                     if (entity.TypeCode is 0x0F or 0x10)
                     {
                         activePolylineHandle = entity.Handle;
-                        if (orderedHandles is not null)
+                        if (ownedVertexList.Handles is not null || ownedVertexList.Failed)
                         {
-                            vertexLists3d[entity.Handle] = orderedHandles;
+                            vertexLists3d[entity.Handle] = ownedVertexList;
                         }
                     }
                     else if (year >= 2004 && entity.TypeCode == 0x0B && entity.Geometry is { Length: >= 4 } xyz)
@@ -1034,6 +1035,7 @@ public sealed partial class DwgDocument
                     }
                     else if (entity.TypeCode == 0x06)
                     {
+                        seqEndsByHandle[entity.Handle] = entity.OwnerHandle ?? activePolylineHandle;
                         activePolylineHandle = null;
                     }
 
@@ -1053,9 +1055,11 @@ public sealed partial class DwgDocument
                 var entity = entities[i];
                 if (year >= 2004 && entity.Kind == DwgEntityKind.Polyline3d)
                 {
-                    if (vertexLists3d.TryGetValue(entity.Handle, out var handles))
+                    if (vertexLists3d.TryGetValue(entity.Handle, out var references))
                     {
-                        if (AssemblePolyline3d(entity.Handle, entity.Geometry![0], handles, vertices3d) is { } ordered)
+                        if (!references.Failed && references.Handles is { } handles
+                            && AssemblePolyline3d(entity.Handle, entity.Geometry![0], handles, references.Terminator,
+                                vertices3d, seqEndsByHandle) is { } ordered)
                         {
                             entities[i] = WithGeometry(entity, ordered);
                         }
@@ -1149,9 +1153,16 @@ public sealed partial class DwgDocument
     }
 
     internal static double[]? AssemblePolyline3d(ulong owner, double closed, ReadOnlySpan<ulong> handles,
-        IReadOnlyDictionary<ulong, (ulong? Owner, DwgPoint3D Point)> vertices)
+        ulong terminator, IReadOnlyDictionary<ulong, (ulong? Owner, DwgPoint3D Point)> vertices,
+        IReadOnlyDictionary<ulong, ulong?> seqEndsByHandle)
     {
         if (handles.Length < 2 || handles.Length > vertices.Count)
+        {
+            return null;
+        }
+
+        if (terminator == 0 || !seqEndsByHandle.TryGetValue(terminator, out ulong? seqEndOwner)
+            || (seqEndOwner is ulong actualSeqEndOwner && actualSeqEndOwner != owner))
         {
             return null;
         }

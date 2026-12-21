@@ -52,15 +52,20 @@ internal sealed class RecordBitWriter
         }
     }
 
-    public void WriteHandle(byte code, byte count)
+    public void WriteHandle(byte code, byte count) => WriteHandle(code, count, 0);
+
+    public void WriteHandle(byte code, byte count, ulong value)
     {
         WriteBits(code, 4);
         WriteBits(count, 4);
-        for (int i = 0; i < count; i++)
+        for (int i = count - 1; i >= 0; i--)
         {
-            WriteRawByte(0);
+            WriteRawByte((byte)(value >> (i * 8)));
         }
     }
+
+    /// <summary>Overwrites a raw byte written earlier at <paramref name="byteOffset"/>.</summary>
+    public void PatchRawByte(int byteOffset, byte value) => _bytes[byteOffset] = value;
 
     /// <summary>Packed short tag 11 → the constant 256 (BYLAYER in the short form).</summary>
     public void WritePackedShortTag3() => WriteTwoBits(3);
@@ -156,7 +161,7 @@ internal sealed class RecordBitWriter
         }
     }
 
-    private void WriteBits(ulong value, int n)
+    public void WriteBits(ulong value, int n)
     {
         for (int i = n - 1; i >= 0; i--)
         {
