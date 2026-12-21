@@ -446,6 +446,17 @@ public class PolylineVertexOrderTests
             WriteVertex3d(stream, 0x57, 5, 12, 0, owner: 0x50, flags: frameRoleFlags);
             WriteVertex3d(stream, 0x58, 10, 0, 0, owner: 0x50, flags: frameRoleFlags);
             WriteSeqEnd(stream, 0x5A, 0x50);
+            // A genuinely non-model-space entity, unrelated to the polyline.
+            WriteEntityRecord(stream, 0x13, 0x60, 0x1C, 0x22, p =>
+            {
+                p.WriteBit(true); // z is zero
+                p.WriteRawDouble(1);
+                p.WriteTwoBits(0); // end x = start x
+                p.WriteRawDouble(2);
+                p.WriteTwoBits(0); // end y = start y
+                p.WriteBit(true); // thickness 0
+                p.WriteBit(true); // default extrusion
+            }, []);
             return stream;
         }
 
@@ -456,6 +467,7 @@ public class PolylineVertexOrderTests
 
         var fittedPolyline = Assert.Single(fitted.Entities, e => e.Kind == DwgEntityKind.Polyline3d);
         var controlPolyline = Assert.Single(control.Entities, e => e.Kind == DwgEntityKind.Polyline3d);
+        Assert.False(Assert.Single(fitted.Entities, e => e.TypeCode == 0x13).IsModelSpace);
         Assert.True(fittedPolyline.IsPolyline3dFitted);
         Assert.False(controlPolyline.IsPolyline3dFitted);
         Assert.Equal(controlPolyline.Geometry, fittedPolyline.Geometry);
@@ -465,6 +477,7 @@ public class PolylineVertexOrderTests
         var fittedResult = DwgDxfExporter.Write(fitted, fittedStream);
         Assert.Equal(0, fittedResult.Written);
         Assert.Equal(0, fittedResult.Invalid);
+        Assert.Equal(10, fittedResult.OutsideModelSpace);
         Assert.Equal(DwgEntityKind.Polyline3d, Assert.Single(fittedResult.UnsupportedByKind).Key);
         Assert.Equal(1, fittedResult.UnsupportedByKind[DwgEntityKind.Polyline3d]);
         string fittedText = Encoding.UTF8.GetString(fittedStream.ToArray());
@@ -475,6 +488,7 @@ public class PolylineVertexOrderTests
         var controlResult = DwgDxfExporter.Write(control, controlStream);
         Assert.Equal(1, controlResult.Written);
         Assert.Equal(0, controlResult.Invalid);
+        Assert.Equal(1, controlResult.OutsideModelSpace);
         Assert.Empty(controlResult.UnsupportedByKind);
         string controlText = Encoding.UTF8.GetString(controlStream.ToArray());
         Assert.Contains("\r\nPOLYLINE\r\n", controlText, StringComparison.Ordinal);

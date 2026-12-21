@@ -98,6 +98,17 @@ public static class DwgDxfExporter
         WriteSpaceBlock(dxf, PaperRecord, "*Paper_Space", "1F", "20");
         dxf.EndSection();
 
+        // Child records owned by a written 3D polyline are part of its written sequence.
+        var writtenPolyline3dHandles = new HashSet<ulong>();
+        foreach (var entity in document.Entities)
+        {
+            if (entity.Kind == DwgEntityKind.Polyline3d && entity.IsModelSpace && IsSupported(entity)
+                && LayerName(entity, layersByHandle) is not null && IsValidGeometry(entity, out _))
+            {
+                writtenPolyline3dHandles.Add(entity.Handle);
+            }
+        }
+
         int written = 0;
         int outsideModelSpace = 0;
         int invalid = 0;
@@ -106,6 +117,12 @@ public static class DwgDxfExporter
         dxf.Section("ENTITIES");
         foreach (var entity in document.Entities)
         {
+            if (entity.TypeCode is (0x0B or 0x06) && entity.OwnerHandle is ulong owner
+                && writtenPolyline3dHandles.Contains(owner))
+            {
+                continue;
+            }
+
             if (!entity.IsModelSpace)
             {
                 outsideModelSpace++;
