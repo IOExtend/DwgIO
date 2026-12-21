@@ -292,10 +292,8 @@ public static class DwgDxfExporter
         return HasMeasurableLength(dx * dx + dy * dy) && HasMeasurableLength(dx * dx + dy * dy + dz * dz);
     }
 
-    // Zero, subnormal and overflowed squares give a zero or infinite span; keep headroom for
-    // readers that add the squares in another order.
-    private static bool HasMeasurableLength(double squared) =>
-        double.IsNormal(squared) && squared <= double.MaxValue / 4;
+    // Zero, subnormal and overflowed squares give a zero or infinite span.
+    private static bool HasMeasurableLength(double squared) => double.IsNormal(squared);
 
     private static double SignedTextSlant(double radians) => Math.IEEERemainder(radians, Math.Tau);
 

@@ -204,6 +204,8 @@ public class DwgDxfExporterTests
     [Theory]
     [InlineData(3, -4, 4, true)]
     [InlineData(5, -4, 4, true)]
+    [InlineData(3, 0, 1e154, true)]
+    [InlineData(5, 0, 1e154, true)]
     [InlineData(3, -1e308, 1e308, false)]
     [InlineData(5, -1e308, 1e308, false)]
     [InlineData(5, -1e200, 1e200, false)]
