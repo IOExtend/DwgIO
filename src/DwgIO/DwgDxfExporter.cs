@@ -23,7 +23,7 @@ public static class DwgDxfExporter
     // The largest coordinate a world or OCS point may reach, leaving room for rounding differences between readers.
     private const double WorldLimit = double.MaxValue * (1 - 1e-12);
     // A stabilized extrusion may rotate the OCS basis slightly. Reject a polyline when that
-    // moves its vertices more than this fraction of its own world-space extent.
+    // moves its vertices more than this fraction of an incident segment's length.
     private const double OcsDisplacementRatio = 1e-9;
 
     /// <summary>
@@ -739,7 +739,7 @@ public static class DwgDxfExporter
             var source = RenormalizeDirection(storedNormal.X, storedNormal.Y, storedNormal.Z);
             bool worldY = UsesWorldYAxis(source.X, source.Y);
             if (!TryStabilizeOcsDirection(UnitDirection(storedNormal.X, storedNormal.Y, storedNormal.Z),
-                    worldY, allowConsistentAxis: true, out var written, out bool adjusted))
+                    worldY, forPolyline: true, out var written, out bool adjusted))
             {
                 return 0;
             }
@@ -999,7 +999,7 @@ public static class DwgDxfExporter
         bool worldY = UsesWorldYAxis(source.X, source.Y);
         if (!TryStabilizeOcsDirection(
                 UnitDirection(storedNormal.X, storedNormal.Y, storedNormal.Z), worldY,
-                allowConsistentAxis: false, out var written, out bool adjusted))
+                forPolyline: false, out var written, out bool adjusted))
         {
             // No unit direction near the stored one selects the same OCS axis for every reader.
             return null;
@@ -1058,7 +1058,10 @@ public static class DwgDxfExporter
         var readback = RenormalizeDirection(written.X, written.Y, written.Z);
         var xAxis = OcsXAxis(readback.X, readback.Y, readback.Z);
         var yAxis = OcsYAxis(readback, xAxis);
+        var sourceX = OcsXAxis(source.X, source.Y, source.Z);
+        var sourceY = OcsYAxis(source, sourceX);
         double elevation = geometry[1];
+        double firstDisplacement = 0, previousDisplacement = 0;
         for (int i = 2; i < geometry.Length; i += 3)
         {
             double x = geometry[i], y = geometry[i + 1];
@@ -1068,31 +1071,44 @@ public static class DwgDxfExporter
             {
                 return false;
             }
-        }
 
-        // An adjusted or re-normalized extrusion changes the OCS basis. Keep its
-        // world-space displacement within a small fraction of the polyline's extent
-        // instead of rotating distant vertices into place.
-        var sourceX = OcsXAxis(source.X, source.Y, source.Z);
-        var sourceY = OcsYAxis(source, sourceX);
-        double minX = double.PositiveInfinity, minY = double.PositiveInfinity, minZ = double.PositiveInfinity;
-        double maxX = double.NegativeInfinity, maxY = double.NegativeInfinity, maxZ = double.NegativeInfinity;
-        double displacement = 0;
-        for (int i = 2; i < geometry.Length; i += 3)
-        {
-            double x = geometry[i], y = geometry[i + 1];
             var original = WorldPoint(x, y, elevation, sourceX, sourceY, source);
             var moved = WorldPoint(x, y, elevation, xAxis, yAxis, readback);
-            minX = Math.Min(minX, original.X); maxX = Math.Max(maxX, original.X);
-            minY = Math.Min(minY, original.Y); maxY = Math.Max(maxY, original.Y);
-            minZ = Math.Min(minZ, original.Z); maxZ = Math.Max(maxZ, original.Z);
-            displacement = Math.Max(displacement, Math.Abs(moved.X - original.X));
-            displacement = Math.Max(displacement, Math.Abs(moved.Y - original.Y));
-            displacement = Math.Max(displacement, Math.Abs(moved.Z - original.Z));
+            double displacement = Math.Max(ComponentDisplacement(original.X, moved.X),
+                Math.Max(ComponentDisplacement(original.Y, moved.Y), ComponentDisplacement(original.Z, moved.Z)));
+            if (i == 2)
+            {
+                firstDisplacement = displacement;
+            }
+            else if (!(Math.Max(previousDisplacement, displacement) <= SegmentDisplacementLimit(geometry, i - 3, i)))
+            {
+                return false;
+            }
+            previousDisplacement = displacement;
         }
 
-        double extent = Math.Max(maxX - minX, Math.Max(maxY - minY, maxZ - minZ));
-        return displacement <= OcsDisplacementRatio * Math.Max(1, extent);
+        return geometry[0] == 0 || Math.Max(previousDisplacement, firstDisplacement)
+            <= SegmentDisplacementLimit(geometry, geometry.Length - 3, 2);
+
+        // Proportional XY components can still round to slightly different basis vectors.
+        // Allow roundoff per world component, not relative to the distance from the origin.
+        static double ComponentDisplacement(double original, double moved) =>
+            Math.Abs(moved - original) - 4e-16 * Math.Abs(original);
+    }
+
+    private static double SegmentDisplacementLimit(double[] geometry, int a, int b)
+    {
+        // The OCS chord has the same length in world space, without the loss of precision
+        // from subtracting distant world points. Scale before taking the norm to avoid overflow.
+        return Math.Max(OcsDisplacementRatio,
+            double.Hypot(ScaledDifference(geometry[a], geometry[b]), ScaledDifference(geometry[a + 1], geometry[b + 1])));
+
+        static double ScaledDifference(double a, double b)
+        {
+            double difference = a - b;
+            return double.IsFinite(difference) ? difference * OcsDisplacementRatio
+                : a * OcsDisplacementRatio - b * OcsDisplacementRatio;
+        }
     }
 
     private static (double X, double Y, double Z) WorldPoint(double x, double y, double z,
@@ -1136,12 +1152,12 @@ public static class DwgDxfExporter
     }
 
     private static bool TryStabilizeOcsDirection((double X, double Y, double Z) direction, bool worldY,
-        bool allowConsistentAxis, out (double X, double Y, double Z) stable, out bool adjusted)
+        bool forPolyline, out (double X, double Y, double Z) stable, out bool adjusted)
     {
         stable = direction;
         adjusted = false;
         if (HasStableOcsAxis(direction.X, direction.Y, direction.Z, worldY)
-            || (allowConsistentAxis && HasConsistentOcsAxis(direction.X, direction.Y, direction.Z, worldY)))
+            || (forPolyline && HasConsistentOcsAxis(direction.X, direction.Y, direction.Z, worldY)))
         {
             return true;
         }
@@ -1166,7 +1182,15 @@ public static class DwgDxfExporter
             }
             else if (MaxComponent(x, y, 0) < upper)
             {
-                if (Math.Abs(x) >= Math.Abs(y))
+                if (forPolyline)
+                {
+                    // World Z crossed with the extrusion uses only its XY direction. Unlike
+                    // fill corners, polyline vertices are not re-expressed in the new basis.
+                    double scale = upper / MaxComponent(x, y, 0);
+                    x *= scale;
+                    y *= scale;
+                }
+                else if (Math.Abs(x) >= Math.Abs(y))
                 {
                     x = Math.CopySign(upper, x);
                 }

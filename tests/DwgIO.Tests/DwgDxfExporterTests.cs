@@ -836,11 +836,36 @@ public class DwgDxfExporterTests
     }
 
     [Theory]
-    [InlineData(0.015625, 0.015, 0.9997654021694291)]
-    public void Write_LwPolylineRejectsNudgeThatMovesDistantVerticesTooFar(double nx, double ny, double nz)
+    [InlineData(false)]
+    [InlineData(true)]
+    public void Write_LwPolylineKeepsShortJoinAtAxisCutoff(bool addLongLeg)
     {
+        var normal = new DwgPoint3D(0.015625000000000007, 0.015625, 0.9997558295653994);
+        double[] vertices = [0, 0, 1e12, 0, 0, 1e12, 0.01, 0];
+        var start = OcsToWorld(normal.X, normal.Y, normal.Z, 1e12, 0, 0);
+        var end = OcsToWorld(normal.X, normal.Y, normal.Z, 1e12, 0.01, 0);
         var document = CreateDrawing([
-            Entity(DwgEntityKind.Polyline, [0, 0, 1e12, 0, 0, 1e12, 0.01, 0], normal: new(nx, ny, nz)),
+            Entity(DwgEntityKind.Polyline, addLongLeg ? [.. vertices, 0, 0.01, 0] : vertices, normal: normal),
+            Entity(DwgEntityKind.Line, [start.X, start.Y, start.Z, end.X, end.Y, end.Z]),
+        ]);
+        using var stream = new MemoryStream();
+        var result = DwgDxfExporter.Write(document, stream);
+
+        Assert.Equal(2, result.Written);
+        Assert.Equal(0, result.Invalid);
+        AssertPolylineMatchesLine(Encoding.UTF8.GetString(stream.ToArray()), relativeTolerance: 4e-16);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void Write_LwPolylineRejectsNudgeThatMovesDistantVerticesTooFar(bool addLongLeg)
+    {
+        // A change in tilt moves a distant OCS Y coordinate even when the XY direction is kept.
+        var normal = new DwgPoint3D(0.015625, 0.015, 0.9997654021694291);
+        double[] vertices = [0, 0, 0, 1e12, 0, 0.01, 1e12, 0];
+        var document = CreateDrawing([
+            Entity(DwgEntityKind.Polyline, addLongLeg ? [.. vertices, 0.01, 0, 0] : vertices, normal: normal),
         ]);
         using var stream = new MemoryStream();
         var result = DwgDxfExporter.Write(document, stream);
@@ -848,6 +873,22 @@ public class DwgDxfExporterTests
         Assert.Equal(0, result.Written);
         Assert.Equal(1, result.Invalid);
         Assert.Empty(Entities(Encoding.UTF8.GetString(stream.ToArray())));
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void Write_LwPolylineChecksDisplacementAtShortClosingSegment(bool closed)
+    {
+        var normal = new DwgPoint3D(0.015625000000000007, 0.015625, 0.9997558295653994);
+        var document = CreateDrawing([
+            Entity(DwgEntityKind.Polyline, [closed ? 1 : 0, 0, 0, 1e12, 0, 0, 0, 0, 0.01, 1e12, 0], normal: normal),
+        ]);
+        using var stream = new MemoryStream();
+        var result = DwgDxfExporter.Write(document, stream);
+
+        Assert.Equal(closed ? 0 : 1, result.Written);
+        Assert.Equal(closed ? 1 : 0, result.Invalid);
     }
 
     [Theory]
@@ -1112,7 +1153,7 @@ public class DwgDxfExporterTests
         AssertPolylineMatchesLine(dxf);
     }
 
-    private static void AssertPolylineMatchesLine(string dxf)
+    private static void AssertPolylineMatchesLine(string dxf, double relativeTolerance = 1e-12)
     {
         var entities = Entities(dxf);
         var polyline = Assert.Single(entities, g => g[0].Single() == "LWPOLYLINE");
@@ -1131,9 +1172,9 @@ public class DwgDxfExporterTests
             for (int i = 0; i < 2; i++)
             {
                 var actual = UnitOcsToWorld(x, y, z, xs[i], ys[i], Group(polyline, 38));
-                AssertClose(lineEnds[i].X, actual.X);
-                AssertClose(lineEnds[i].Y, actual.Y);
-                AssertClose(lineEnds[i].Z, actual.Z);
+                AssertClose(lineEnds[i].X, actual.X, relativeTolerance);
+                AssertClose(lineEnds[i].Y, actual.Y, relativeTolerance);
+                AssertClose(lineEnds[i].Z, actual.Z, relativeTolerance);
             }
         }
     }
@@ -1585,8 +1626,8 @@ public class DwgDxfExporterTests
         }
     }
 
-    private static void AssertClose(double expected, double actual) =>
-        Assert.True(Math.Abs(actual - expected) <= 1e-12 * Math.Max(1, Math.Abs(expected)),
+    private static void AssertClose(double expected, double actual, double relativeTolerance = 1e-12) =>
+        Assert.True(Math.Abs(actual - expected) <= relativeTolerance * Math.Max(1, Math.Abs(expected)),
             $"{actual:R} is not close to {expected:R}");
 
     // The normalizations a reader may apply to an extrusion it reads: divide by the length or
