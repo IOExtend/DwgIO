@@ -188,6 +188,32 @@ public class DwgDxfExporterTests
     }
 
     [Theory]
+    [InlineData('A', 2049, "", 2049, true)]
+    [InlineData('A', 2050, "", 2050, false)]
+    [InlineData('^', 1024, "A", 2049, true)]
+    [InlineData('^', 1100, "", 2200, false)]
+    [InlineData('é', 1025, "", 2050, false)]
+    public void Write_LimitsTextGroup1To2049EncodedBytes(char character, int count, string suffix, int bytes, bool expected)
+    {
+        string label = new string(character, count) + suffix;
+        using var stream = new MemoryStream();
+        var result = DwgDxfExporter.Write(CreateDrawing([PlainLabel(label)]), stream);
+
+        Assert.Equal(expected ? 1 : 0, result.Written);
+        Assert.Equal(expected ? 0 : 1, result.Invalid);
+        var entities = Entities(Encoding.UTF8.GetString(stream.ToArray()));
+        if (!expected)
+        {
+            Assert.Empty(entities);
+            return;
+        }
+
+        string stored = Assert.Single(entities)[1].Single();
+        Assert.Equal(bytes, Encoding.UTF8.GetByteCount(stored));
+        Assert.Equal(label, ReadDxfText(stored));
+    }
+
+    [Theory]
     [InlineData("line\nbreak")]
     [InlineData("line\rbreak")]
     [InlineData(@"line\U+000Abreak")]

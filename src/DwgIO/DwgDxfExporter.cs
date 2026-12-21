@@ -14,6 +14,7 @@ public static class DwgDxfExporter
     private const string PaperRecord = "1C";
     private const string LayerTable = "10";
     private const ulong FirstLayerHandle = 0x100;
+    private const int TextGroupByteLimit = 2049;
     private const double OcsAxisCutoff = 1.0 / 64.0;
     private const double OcsAxisNudge = 1e-14;
     // The largest coordinate a world or OCS point may reach, leaving room for rounding differences between readers.
@@ -51,7 +52,7 @@ public static class DwgDxfExporter
             if (entity.IsModelSpace && IsSupported(entity) && LayerName(entity, layersByHandle) is { } name)
             {
                 layers.TryAdd(name, new DwgLayerInfo { Handle = 0, Name = name });
-                hasText |= entity.Kind == DwgEntityKind.Text && IsValidGeometry(entity);
+                hasText = hasText || (entity.Kind == DwgEntityKind.Text && IsValidGeometry(entity, out _));
             }
         }
 
@@ -107,13 +108,13 @@ public static class DwgDxfExporter
             {
                 skipped[entity.Kind] = skipped.GetValueOrDefault(entity.Kind) + 1;
             }
-            else if (LayerName(entity, layersByHandle) is not { } layer || !IsValidGeometry(entity))
+            else if (LayerName(entity, layersByHandle) is not { } layer || !IsValidGeometry(entity, out string? encodedText))
             {
                 invalid++;
             }
             else
             {
-                int count = WriteEntity(dxf, entity, layers[layer].Name, ref handle);
+                int count = WriteEntity(dxf, entity, layers[layer].Name, ref handle, encodedText);
                 written += count;
                 if (count == 0)
                 {
@@ -164,8 +165,9 @@ public static class DwgDxfExporter
         || entity is { Kind: DwgEntityKind.Solid, TypeCode: 0x1F or 0x20 }
         || entity is { Kind: DwgEntityKind.Polyline, TypeCode: 0x4D }; // LWPOLYLINE, not legacy POLYLINE_2D.
 
-    private static bool IsValidGeometry(DwgEntity entity)
+    private static bool IsValidGeometry(DwgEntity entity, out string? encodedText)
     {
+        encodedText = null;
         int required = entity.Kind switch
         {
             DwgEntityKind.Line or DwgEntityKind.Arc or DwgEntityKind.Ray or DwgEntityKind.XLine => 6,
@@ -206,7 +208,7 @@ public static class DwgDxfExporter
 
         if (entity.Kind == DwgEntityKind.Text)
         {
-            return IsValidText(entity, geometry);
+            return IsValidText(entity, geometry, out encodedText);
         }
 
         if (entity.Kind == DwgEntityKind.Solid)
@@ -223,8 +225,9 @@ public static class DwgDxfExporter
             || (geometry[3] > 0 && IsUsableNormal(entity.CircularExtrusion));
     }
 
-    private static bool IsValidText(DwgEntity entity, double[] geometry)
+    private static bool IsValidText(DwgEntity entity, double[] geometry, out string? encodedText)
     {
+        encodedText = null;
         if (entity.Text is not { Length: > 0 } text || entity.TextPlacement is not { } placement
             || !double.IsFinite(placement.Thickness) || (placement.GenerationFlags & ~6) != 0
             || geometry[3] <= 0 || geometry[5] <= 0 || Math.Abs(SignedTextSlant(geometry[6])) >= Math.PI / 2)
@@ -233,7 +236,7 @@ public static class DwgDxfExporter
         }
 
         var decoded = DecodeUnicodeEscapes(text, out var fromEscape);
-        if (fromEscape is not null && FormsTokenFromEscape(decoded, fromEscape))
+        if (decoded.Length > TextGroupByteLimit || (fromEscape is not null && FormsTokenFromEscape(decoded, fromEscape)))
         {
             return false;
         }
@@ -253,6 +256,12 @@ public static class DwgDxfExporter
             }
 
             remaining = remaining[consumed..];
+        }
+
+        encodedText = EncodeText(decoded);
+        if (Utf8.GetByteCount(encodedText) > TextGroupByteLimit)
+        {
+            return false;
         }
 
         double h = geometry[7], v = geometry[8];
@@ -351,9 +360,9 @@ public static class DwgDxfExporter
     private static double SignedTextSlant(double radians) => Math.IEEERemainder(radians, Math.Tau);
 
     // In a DXF string group "^ " is a caret and "^I" a tab; a bare caret would swallow the next character.
-    // Recognized \U+XXXX escapes are written as UTF-8 characters, while %% formatting is kept verbatim.
-    private static string EncodeText(string text) =>
-        DecodeUnicodeEscapes(text, out _).Replace("^", "^ ", StringComparison.Ordinal).Replace("\t", "^I", StringComparison.Ordinal);
+    // Unicode escapes have already been decoded, while %% formatting is kept verbatim.
+    private static string EncodeText(string decoded) =>
+        decoded.Replace("^", "^ ", StringComparison.Ordinal).Replace("\t", "^I", StringComparison.Ordinal);
 
     // Decodes the \U+XXXX escapes. fromEscape marks the decoded characters an escape produced; it is null
     // when the text has no escape.
@@ -546,7 +555,7 @@ public static class DwgDxfExporter
         dxf.Pair(100, "AcDbEntity"); dxf.Pair(8, "0"); dxf.Pair(100, "AcDbBlockEnd");
     }
 
-    private static int WriteEntity(Groups dxf, DwgEntity entity, string layer, ref ulong handle)
+    private static int WriteEntity(Groups dxf, DwgEntity entity, string layer, ref ulong handle, string? encodedText)
     {
         var kind = entity.Kind;
         double start = 0, end = 0;
@@ -640,12 +649,12 @@ public static class DwgDxfExporter
             }
         }
 
-        WritePrimitive(dxf, entity, layer, handle++, kind, start, end, solid);
+        WritePrimitive(dxf, entity, layer, handle++, kind, start, end, solid, encodedText);
         return 1;
     }
 
     private static void WritePrimitive(Groups dxf, DwgEntity entity, string layer, ulong handle,
-        DwgEntityKind kind, double start, double end, SolidPlacement? solid = null)
+        DwgEntityKind kind, double start, double end, SolidPlacement? solid = null, string? encodedText = null)
     {
         var geometry = entity.Geometry!;
         var (type, subclass) = kind switch
@@ -689,7 +698,7 @@ public static class DwgDxfExporter
             }
 
             dxf.Vector(10, placement.Insert.X, placement.Insert.Y, placement.Insert.Z);
-            dxf.Pair(40, geometry[3]); dxf.Pair(1, EncodeText(entity.Text!));
+            dxf.Pair(40, geometry[3]); dxf.Pair(1, encodedText!);
             dxf.Pair(50, ToDegrees(geometry[4])); dxf.Pair(41, geometry[5]);
             dxf.Pair(51, SignedTextSlant(geometry[6]) * (180 / Math.PI)); dxf.Pair(7, "Standard");
             dxf.Pair(71, placement.GenerationFlags); dxf.Pair(72, (int)geometry[7]);
