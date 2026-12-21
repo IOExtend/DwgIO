@@ -627,6 +627,36 @@ public class PolylineVertexOrderTests
             Assert.Single(doc.Entities, e => e.TypeCode == 0x0F).Geometry!);
     }
 
+    [Theory]
+    [InlineData(false, false, true)] // Control: explicit owners allow stored order.
+    [InlineData(true, false, true)] // A successfully read null owner still allows stored order.
+    [InlineData(false, true, false)] // An unreadable vertex owner keeps record order.
+    public void LegacyPolylineUnreadableVertexOwnerKeepsRecordOrder(
+        bool omitMiddleOwner, bool badMiddleOwnerLength, bool expectStoredOrder)
+    {
+        var stream = NewObjectStream();
+        WriteEntityRecord(stream, 0x0F, 0x50, 0, 0, p =>
+        {
+            p.WritePackedShortRaw(1); // Closed.
+            p.WritePackedShortRaw(0); // No curve fitting.
+            p.WriteTwoBits(2); // Default start/end widths.
+            p.WriteTwoBits(2);
+            p.WriteBit(true); // Default thickness.
+            p.WriteTwoBits(0); p.WriteRawDouble(5); // Elevation.
+            p.WriteBit(true); // Default OCS normal.
+            p.WriteTwoBits(1); p.WriteRawByte(3);
+        }, [0x51, 0x52, 0x53, 0x54], omitOwner: true);
+        WriteLegacyVertices(stream, reverse: true, badMiddleOwnerLength, omitMiddleOwner);
+        WriteSeqEnd(stream, 0x54, 0x50);
+
+        var doc = OpenSyntheticObjectStream(stream, strict: true);
+        Assert.Empty(doc.Diagnostics);
+        double[] expected = expectStoredOrder
+            ? [1, 5, 1, 2, 0.4, 4, 2, -0.15, 4, 3, 0.25]
+            : [1, 5, 4, 3, 0.25, 4, 2, -0.15, 1, 2, 0.4];
+        Assert.Equal(expected, Assert.Single(doc.Entities, e => e.TypeCode == 0x0F).Geometry!);
+    }
+
     private static void WriteLegacyVertices(RecordBitWriter stream, bool reverse,
         bool badMiddleOwnerLength = false, bool omitMiddleOwner = false)
     {

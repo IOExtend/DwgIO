@@ -985,7 +985,7 @@ public sealed partial class DwgDocument
 
         int year = FileHeader.Version.Year;
         var entities = new List<DwgEntity>();
-        var polylineVerticesByOwner = new Dictionary<ulong, List<(double X, double Y, double Z, double Bulge, ulong Handle)>>();
+        var polylineVerticesByOwner = new Dictionary<ulong, List<(double X, double Y, double Z, double Bulge, ulong Handle, bool OwnerReadFailed)>>();
         var vertices3d = new Dictionary<ulong, EntityDecoder.Vertex3d>();
         var vertexLists3d = new Dictionary<ulong, EntityDecoder.OwnedVertexList>();
         var vertexLists2d = new Dictionary<ulong, EntityDecoder.OwnedVertexList>();
@@ -1038,7 +1038,7 @@ public sealed partial class DwgDocument
                                 polylineVerticesByOwner[ownerKey] = list;
                             }
 
-                            list.Add((vg[0], vg[1], vg[2], vg[3], entity.Handle));
+                            list.Add((vg[0], vg[1], vg[2], vg[3], entity.Handle, ownerReadFailed));
                         }
 
                         entity = WithGeometry(entity, null);
@@ -1130,7 +1130,8 @@ public sealed partial class DwgDocument
                     if (vertexLists2d.TryGetValue(entity.Handle, out var referenceList)
                         && referenceList.Handles is { } orderedHandles && orderedHandles.Length == verts.Count
                         && seqEndsByHandle.TryGetValue(referenceList.Terminator, out var terminatorOwner)
-                        && terminatorOwner == entity.Handle)
+                        && terminatorOwner == entity.Handle
+                        && !verts.Exists(v => v.OwnerReadFailed))
                     {
                         // Record order is only a fallback. Prefer a complete stored sequence for this owner.
                         bool alreadyOrdered = true;
@@ -1141,7 +1142,7 @@ public sealed partial class DwgDocument
 
                         if (!alreadyOrdered)
                         {
-                            var byHandle = new Dictionary<ulong, (double X, double Y, double Z, double Bulge, ulong Handle)>(verts.Count);
+                            var byHandle = new Dictionary<ulong, (double X, double Y, double Z, double Bulge, ulong Handle, bool OwnerReadFailed)>(verts.Count);
                             foreach (var vertex in verts)
                             {
                                 if (!byHandle.TryAdd(vertex.Handle, vertex))
@@ -1149,7 +1150,7 @@ public sealed partial class DwgDocument
                                     break;
                                 }
                             }
-                            var inOrder = new List<(double X, double Y, double Z, double Bulge, ulong Handle)>(verts.Count);
+                            var inOrder = new List<(double X, double Y, double Z, double Bulge, ulong Handle, bool OwnerReadFailed)>(verts.Count);
                             foreach (ulong handle in orderedHandles)
                             {
                                 if (!byHandle.Remove(handle, out var vertex))
