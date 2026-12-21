@@ -57,7 +57,7 @@ public class PolylineVertexOrderTests
     [Fact]
     public void Polyline3dUsesReferenceOrderNotVertexHandleOrder()
     {
-        var payload = DwgDocument.AssemblePolyline3d(9, 1, [12, 14, 10, 11], 0x20, Vertices(), SeqEnds(9), out bool fitted);
+        Assert.True(DwgDocument.TryAssemblePolyline3d(9, 1, [12, 14, 10, 11], 0x20, Vertices(), SeqEnds(9), out var payload, out bool fitted));
 
         Assert.NotNull(payload);
         Assert.False(fitted);
@@ -69,14 +69,16 @@ public class PolylineVertexOrderTests
     {
         var vertices = Vertices();
         var seqEnds = SeqEnds(9);
-        Assert.NotNull(DwgDocument.AssemblePolyline3d(9, 0, [12, 14], 0x20, vertices, seqEnds, out _));
-        Assert.Null(DwgDocument.AssemblePolyline3d(9, 0, [12, 99], 0x20, vertices, seqEnds, out _));
-        Assert.Null(DwgDocument.AssemblePolyline3d(9, 0, [12, 12], 0x20, vertices, seqEnds, out _));
-        Assert.Null(DwgDocument.AssemblePolyline3d(9, 0, [12, 13], 0x20, vertices, seqEnds, out _));
-        Assert.Null(DwgDocument.AssemblePolyline3d(9, 0, [12], 0x20, vertices, seqEnds, out _));
-        Assert.Null(DwgDocument.AssemblePolyline3d(9, 0, [12, 14], 0x20, vertices, SeqEnds(19), out _));
-        Assert.Null(DwgDocument.AssemblePolyline3d(9, 0, [12, 14], 0x21, vertices, seqEnds, out _));
-        Assert.Null(DwgDocument.AssemblePolyline3d(9, 0, [12, 14], 0, vertices, seqEnds, out _));
+        Assert.True(DwgDocument.TryAssemblePolyline3d(9, 0, [12, 14], 0x20, vertices, seqEnds, out var payload, out _));
+        Assert.NotNull(payload);
+        Assert.True(DwgDocument.TryAssemblePolyline3d(9, 0, [12], 0x20, vertices, seqEnds, out var single, out _));
+        Assert.Null(single); // Valid ownership is distinct from having a drawable polyline.
+        Assert.False(DwgDocument.TryAssemblePolyline3d(9, 0, [12, 99], 0x20, vertices, seqEnds, out _, out _));
+        Assert.False(DwgDocument.TryAssemblePolyline3d(9, 0, [12, 12], 0x20, vertices, seqEnds, out _, out _));
+        Assert.False(DwgDocument.TryAssemblePolyline3d(9, 0, [12, 13], 0x20, vertices, seqEnds, out _, out _));
+        Assert.False(DwgDocument.TryAssemblePolyline3d(9, 0, [12, 14], 0x20, vertices, SeqEnds(19), out _, out _));
+        Assert.False(DwgDocument.TryAssemblePolyline3d(9, 0, [12, 14], 0x21, vertices, seqEnds, out _, out _));
+        Assert.False(DwgDocument.TryAssemblePolyline3d(9, 0, [12, 14], 0, vertices, seqEnds, out _, out _));
     }
 
     [Fact]
