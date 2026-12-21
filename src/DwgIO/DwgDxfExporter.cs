@@ -283,7 +283,7 @@ public static class DwgDxfExporter
         var yAxis = OcsYAxis(normal, xAxis);
         return SafeAnchor(placement.Insert) && ((h == 0 && v == 0)
             || (placement.Alignment is { } align && SafeAnchor(align)
-                && (h is not (3 or 5) || HasUsableBaseline(placement.Insert, align))));
+                && (h is not (3 or 5) || HasUsableBaseline(placement.Insert, align, xAxis, yAxis, normal))));
 
         bool SafeAnchor(DwgPoint3D point) =>
             SafePoint(point) && SafePoint(new DwgPoint3D(point.X, point.Y, point.Z + placement.Thickness));
@@ -311,11 +311,38 @@ public static class DwgDxfExporter
     }
 
     // ALIGNED and FIT text is stretched along the span between its two anchors, so a reader needs a
-    // span whose length it can measure. Check it in the plane and in space: a reader may use either.
-    private static bool HasUsableBaseline(DwgPoint3D from, DwgPoint3D to)
+    // span whose length it can measure. Check it in the plane and in space, first as stored and then
+    // between the world points a reader derives from the anchors: rounding there can merge two anchors
+    // that differ in the OCS. A reader may sum the three terms of a world coordinate in any order.
+    private static bool HasUsableBaseline(DwgPoint3D from, DwgPoint3D to, (double X, double Y, double Z) xAxis,
+        (double X, double Y, double Z) yAxis, (double X, double Y, double Z) normal)
     {
         double dx = to.X - from.X, dy = to.Y - from.Y, dz = to.Z - from.Z;
-        return HasMeasurableLength(dx * dx + dy * dy) && HasMeasurableLength(dx * dx + dy * dy + dz * dz);
+        if (!HasMeasurableLength(dx * dx + dy * dy) || !HasMeasurableLength(dx * dx + dy * dy + dz * dz))
+        {
+            return false;
+        }
+
+        for (int order = 0; order < 3; order++)
+        {
+            double wx = WorldComponent(to, xAxis.X, yAxis.X, normal.X, order) - WorldComponent(from, xAxis.X, yAxis.X, normal.X, order);
+            double wy = WorldComponent(to, xAxis.Y, yAxis.Y, normal.Y, order) - WorldComponent(from, xAxis.Y, yAxis.Y, normal.Y, order);
+            double wz = WorldComponent(to, xAxis.Z, yAxis.Z, normal.Z, order) - WorldComponent(from, xAxis.Z, yAxis.Z, normal.Z, order);
+            double u = wx * xAxis.X + wy * xAxis.Y + wz * xAxis.Z;
+            double v = wx * yAxis.X + wy * yAxis.Y + wz * yAxis.Z;
+            if (!HasMeasurableLength(u * u + v * v) || !HasMeasurableLength(wx * wx + wy * wy + wz * wz))
+            {
+                return false;
+            }
+        }
+
+        return true;
+    }
+
+    private static double WorldComponent(DwgPoint3D point, double xAxis, double yAxis, double normal, int order)
+    {
+        double a = point.X * xAxis, b = point.Y * yAxis, c = point.Z * normal;
+        return order switch { 0 => (a + b) + c, 1 => (a + c) + b, _ => (b + c) + a };
     }
 
     // A zero or overflowed square gives a zero or infinite span; a subnormal one is still a span.

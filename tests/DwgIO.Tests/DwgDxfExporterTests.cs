@@ -376,6 +376,32 @@ public class DwgDxfExporterTests
         Assert.Equal(expected ? 0 : 1, result.Invalid);
     }
 
+    [Theory]
+    [InlineData(3, true, 1152921504606846976.0, 8, 0, false)] // 2^60: the world anchors of a tilted label merge.
+    [InlineData(5, true, 1152921504606846976.0, 8, 0, false)]
+    [InlineData(3, true, 0, 8, 0, true)] // The same span at zero elevation survives the tilt.
+    [InlineData(5, true, 0, 8, 0, true)]
+    [InlineData(3, false, 1152921504606846976.0, 8, 0, true)] // And so does the elevation without the tilt.
+    [InlineData(5, false, 1152921504606846976.0, 8, 0, true)]
+    [InlineData(3, true, 1099511627776.0, 8, 0, true)] // 2^40 is small enough for the rounding not to matter.
+    [InlineData(5, true, 1099511627776.0, 8, 0, true)]
+    // At 2^56 the world anchors still differ when a reader adds the terms of each coordinate in the
+    // written order, but merge when it adds them in another order.
+    [InlineData(3, true, 72057594037927936.0, 4, 3, false)]
+    [InlineData(5, true, 72057594037927936.0, 4, 3, false)]
+    [InlineData(3, false, 72057594037927936.0, 4, 3, true)]
+    public void Write_ChecksTheAlignedAndFitSpanBetweenTheWorldAnchors(
+        int justification, bool tilted, double elevation, double dx, double dy, bool expected)
+    {
+        var label = PlainLabel("Raised", [0, 0, elevation, 2, 0, 1, 0, justification, 0],
+            new DwgTextPlacement(new(0, 0, elevation), new(dx, dy, elevation), 0, 0), tilted ? new DwgPoint3D(1, 1, 1) : null);
+        using var stream = new MemoryStream();
+        var result = DwgDxfExporter.Write(CreateDrawing([label]), stream);
+
+        Assert.Equal(expected ? 1 : 0, result.Written);
+        Assert.Equal(expected ? 0 : 1, result.Invalid);
+    }
+
     private static DwgEntity PlainLabel(string text, double[]? geometry = null, DwgTextPlacement? placement = null,
         DwgPoint3D? normal = null) => new()
     {
