@@ -721,7 +721,7 @@ public static class DwgDxfExporter
         dxf.Pair(100, subclass);
         if (kind == DwgEntityKind.Text)
         {
-            var placement = entity.TextPlacement!.Value;
+            var placement = entity.TextPlacement!;
             if (placement.Thickness != 0)
             {
                 dxf.Pair(39, placement.Thickness);
