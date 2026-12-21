@@ -725,7 +725,22 @@ public static class DwgDxfExporter
             }
         }
 
-        WritePrimitive(dxf, entity, layer, handle++, kind, start, end, solid, encodedText);
+        DwgPoint3D? polylineNormal = null;
+        if (kind == DwgEntityKind.Polyline && entity.PolylineExtrusion is { } storedNormal)
+        {
+            // DXF readers normalize extrusion differently. At the arbitrary-axis cutoff,
+            // a rounding difference can rotate the entire polyline into another OCS basis.
+            var source = RenormalizeDirection(storedNormal.X, storedNormal.Y, storedNormal.Z);
+            if (!TryStabilizeOcsDirection(UnitDirection(storedNormal.X, storedNormal.Y, storedNormal.Z),
+                    UsesWorldYAxis(source.X, source.Y), out var written, out _))
+            {
+                return 0;
+            }
+
+            polylineNormal = new DwgPoint3D(written.X, written.Y, written.Z);
+        }
+
+        WritePrimitive(dxf, entity, layer, handle++, kind, start, end, solid, encodedText, polylineNormal);
         return 1;
     }
 
@@ -773,7 +788,8 @@ public static class DwgDxfExporter
     }
 
     private static void WritePrimitive(Groups dxf, DwgEntity entity, string layer, ulong handle,
-        DwgEntityKind kind, double start, double end, SolidPlacement? solid = null, string? encodedText = null)
+        DwgEntityKind kind, double start, double end, SolidPlacement? solid = null, string? encodedText = null,
+        DwgPoint3D? polylineNormal = null)
     {
         var geometry = entity.Geometry!;
         var (type, subclass) = kind switch
@@ -836,7 +852,7 @@ public static class DwgDxfExporter
                 }
             }
 
-            if (entity.PolylineExtrusion is { } extrusion)
+            if (polylineNormal is { } extrusion)
             {
                 dxf.Vector(210, extrusion.X, extrusion.Y, extrusion.Z);
             }
