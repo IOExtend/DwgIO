@@ -281,6 +281,58 @@ public class DwgDxfExporterTests
         Assert.True(double.IsFinite(worldExtension));
     }
 
+    [Theory]
+    [InlineData(@"10\U+0025\U+0025dRoom")] // Two escaped percent signs would form the degree code %%d.
+    [InlineData(@"10%\U+0025dRoom")]
+    [InlineData(@"10\U+0025%dRoom")]
+    [InlineData(@"10%%\U+0064Room")] // The code letter comes from an escape.
+    [InlineData(@"%%\U+0030\U+0036\U+0035")] // %%065 is a character code.
+    [InlineData(@"%%06\U+0035")] // Only the last digit of the code comes from an escape.
+    [InlineData(@"\U+0025%%d")] // %%%d is no longer the degree code after the escaped percent sign.
+    [InlineData(@"\U+005CU+00B0")] // The escaped backslash would start another escape.
+    [InlineData(@"\U+005C\U+0055+00B0")]
+    [InlineData(@"%%d \U+0025\U+0025d")] // A real code does not excuse the one an escape forms.
+    public void Write_CountsUnicodeEscapesThatWouldFormFormattingCodesAsInvalid(string text)
+    {
+        using var stream = new MemoryStream();
+        var result = DwgDxfExporter.Write(CreateDrawing([PlainLabel(text)]), stream);
+
+        Assert.Equal(0, result.Written);
+        Assert.Equal(1, result.Invalid);
+        Assert.Empty(Entities(Encoding.UTF8.GetString(stream.ToArray())));
+    }
+
+    [Fact]
+    public void Write_KeepsARealDegreeCodeButNotOneThatEscapesWouldForm()
+    {
+        using var stream = new MemoryStream();
+        var result = DwgDxfExporter.Write(CreateDrawing([
+            PlainLabel("10%%dRoom"),
+            PlainLabel(@"10\U+0025\U+0025dRoom"),
+        ]), stream);
+
+        Assert.Equal(1, result.Written);
+        Assert.Equal(1, result.Invalid);
+        var groups = Assert.Single(Entities(Encoding.UTF8.GetString(stream.ToArray())));
+        Assert.Equal("10%%dRoom", groups[1].Single());
+    }
+
+    [Theory]
+    [InlineData(@"10%%d\U+00B0", "10%%d°")] // An escape next to a real code leaves the code alone.
+    [InlineData(@"%%c \U+0025 50\U+0025", "%%c % 50%")] // Lone escaped percent signs form no code.
+    [InlineData(@"\U+0025 %%d", "% %%d")]
+    [InlineData(@"\U+005C \U+00B0", @"\ °")]
+    public void Write_KeepsRealFormattingCodesNextToUnicodeEscapes(string text, string stored)
+    {
+        using var stream = new MemoryStream();
+        var result = DwgDxfExporter.Write(CreateDrawing([PlainLabel(text)]), stream);
+
+        Assert.Equal(1, result.Written);
+        Assert.Equal(0, result.Invalid);
+        var groups = Assert.Single(Entities(Encoding.UTF8.GetString(stream.ToArray())));
+        Assert.Equal(stored, groups[1].Single());
+    }
+
     private static DwgEntity PlainLabel(string text, double[]? geometry = null, DwgTextPlacement? placement = null) => new()
     {
         Handle = 1, TypeCode = 1, TypeName = "TEXT", Kind = DwgEntityKind.Text, IsModelSpace = true,

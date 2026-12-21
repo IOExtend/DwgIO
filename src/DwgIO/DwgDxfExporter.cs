@@ -230,7 +230,13 @@ public static class DwgDxfExporter
             return false;
         }
 
-        var remaining = DecodeUnicodeEscapes(text).AsSpan();
+        var decoded = DecodeUnicodeEscapes(text, out var fromEscape);
+        if (fromEscape is not null && FormsTokenFromEscape(decoded, fromEscape))
+        {
+            return false;
+        }
+
+        var remaining = decoded.AsSpan();
         while (!remaining.IsEmpty)
         {
             // Unlike EnumerateRunes, this distinguishes malformed UTF-16 from a literal U+FFFD.
@@ -303,20 +309,25 @@ public static class DwgDxfExporter
     // In a DXF string group "^ " is a caret and "^I" a tab; a bare caret would swallow the next character.
     // Recognized \U+XXXX escapes are written as UTF-8 characters, while %% formatting is kept verbatim.
     private static string EncodeText(string text) =>
-        DecodeUnicodeEscapes(text).Replace("^", "^ ", StringComparison.Ordinal).Replace("\t", "^I", StringComparison.Ordinal);
+        DecodeUnicodeEscapes(text, out _).Replace("^", "^ ", StringComparison.Ordinal).Replace("\t", "^I", StringComparison.Ordinal);
 
-    private static string DecodeUnicodeEscapes(string text)
+    // Decodes the \U+XXXX escapes. fromEscape marks the decoded characters an escape produced; it is null
+    // when the text has no escape.
+    private static string DecodeUnicodeEscapes(string text, out bool[]? fromEscape)
     {
+        fromEscape = null;
         if (text.IndexOf("\\U+", StringComparison.OrdinalIgnoreCase) < 0)
         {
             return text;
         }
 
         var sb = new StringBuilder(text.Length);
+        var marks = new bool[text.Length];
         for (int i = 0; i < text.Length; i++)
         {
             if (TryReadUnicodeEscape(text, i, out char decoded, out int last))
             {
+                marks[sb.Length] = true;
                 sb.Append(decoded);
                 i = last;
             }
@@ -326,7 +337,40 @@ public static class DwgDxfExporter
             }
         }
 
+        fromEscape = marks;
         return sb.ToString();
+    }
+
+    // Decoding must not create a formatting code the source does not contain: a reader would turn
+    // "\U+0025\U+0025d" written as "%%d" into a degree sign, and "\U+005CU+00B0" written as "\U+00B0"
+    // into another escape. A %% code (one character, or three digits) or an escape that includes a
+    // character an escape produced cannot be told from source formatting in a string group.
+    private static bool FormsTokenFromEscape(string decoded, bool[] fromEscape)
+    {
+        for (int i = 0; i < decoded.Length; i++)
+        {
+            int length = 0;
+            if (decoded[i] == '%' && i + 1 < decoded.Length && decoded[i + 1] == '%')
+            {
+                length = i + 5 <= decoded.Length && decoded.AsSpan(i + 2, 3).IndexOfAnyExceptInRange('0', '9') < 0
+                    ? 5
+                    : Math.Min(3, decoded.Length - i);
+            }
+            else if (TryReadUnicodeEscape(decoded, i, out _, out int last))
+            {
+                length = last - i + 1;
+            }
+
+            for (int j = i; j < i + length; j++)
+            {
+                if (fromEscape[j])
+                {
+                    return true;
+                }
+            }
+        }
+
+        return false;
     }
 
     private static bool TryReadUnicodeEscape(string text, int index, out char decoded, out int last)

@@ -131,7 +131,8 @@ TEXT keeps its stored insertion, alignment and orientation, and uses the DXF Sta
 Text with unsafe world placement, including a thickness-displaced anchor, or an ambiguous OCS basis is counted as invalid.
 Carets are escaped, tabs are written as `^I`, and recognized DWG Unicode escapes are written as UTF-8,
 so the text reads back unchanged; text whose characters include line breaks or other
-control characters is counted as invalid. ALIGNED and FIT text needs two anchors whose span a reader can measure.
+control characters is counted as invalid, as is text in which an escape would form a `%%` code or another
+escape that the source does not contain. ALIGNED and FIT text needs two anchors whose span a reader can measure.
 Original fonts, MTEXT and block attributes are not exported.
 SOLID and TRACE keep their original object-coordinate corners, elevation, extrusion direction,
 and signed thickness. The extrusion is written as a unit direction. Near the arbitrary OCS axis cutoff,
