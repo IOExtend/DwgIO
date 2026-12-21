@@ -29,7 +29,18 @@ internal static class EntityDecoder
         bool forceEntity = false,
         IReadOnlyDictionary<ulong, DwgLayerInfo>? layersByHandle = null,
         ushort codepage = 30)
+        => Decode(info, stream, year, out _, forceEntity, layersByHandle, codepage);
+
+    internal static DwgEntity? Decode(
+        DwgObjectInfo info,
+        byte[] stream,
+        int year,
+        out ulong[]? ownedVertexHandles,
+        bool forceEntity = false,
+        IReadOnlyDictionary<ulong, DwgLayerInfo>? layersByHandle = null,
+        ushort codepage = 30)
     {
+        ownedVertexHandles = null;
         if (!forceEntity && !IsEntityCode(info.TypeCode))
         {
             return null;
@@ -107,6 +118,7 @@ internal static class EntityDecoder
         uint frozenViewportLayerCount = 0;
         DwgAttribData? attribData = null;
         uint ownedAttributeCount = 0;
+        uint ownedVertexCount = 0;
         DwgDimensionData? dimensionData = null;
         DwgHatchData? hatchData = null;
         DwgPoint3D? polylineExtrusion = null;
@@ -131,7 +143,7 @@ internal static class EntityDecoder
             0x0A => WithNoText(DecodeVertex2d(reader, year)),
             0x0B => WithNoText(DecodeVertex3d(reader)),
             0x0F => WithNoText(DecodePolyline2d(reader, year, out polylineExtrusion)),
-            0x10 => WithNoText(DecodePolyline3d(reader)),
+            0x10 => WithNoText(DecodePolyline3d(reader, year, out ownedVertexCount)),
             0x11 => WithNoText(DecodeArc(reader, out circularExtrusion)),
             0x12 => WithNoText(DecodeCircle(reader, out circularExtrusion)),
             0x13 => WithNoText(DecodeLine(reader)),
@@ -166,7 +178,7 @@ internal static class EntityDecoder
             hasFaceVisualStyle,
             hasEdgeVisualStyle,
             bodyDecoded: body is not null, viewportData, frozenViewportLayerCount, ownedAttributeCount,
-            out var ownedAttributeHandles);
+            ownedVertexCount, out var ownedAttributeHandles, out ownedVertexHandles);
         DwgLayerInfo? layer = layerHandle is ulong lh && layersByHandle is not null && layersByHandle.TryGetValue(lh, out var resolved)
             ? resolved
             : null;
@@ -230,9 +242,12 @@ internal static class EntityDecoder
         DwgViewportData? viewport,
         uint frozenViewportLayerCount,
         uint ownedAttributeCount,
-        out ulong[]? ownedAttributeHandles)
+        uint ownedVertexCount,
+        out ulong[]? ownedAttributeHandles,
+        out ulong[]? ownedVertexHandles)
     {
         ownedAttributeHandles = null;
+        ownedVertexHandles = null;
         if (ObjectRecordPreamble.HasHandleStreamPosition(year))
         {
             if (handleStreamBits == 0 || handleStreamBits > (ulong)info.BitsLength * 8)
@@ -361,6 +376,21 @@ internal static class EntityDecoder
 
                     _ = reader.ReadHandle(); // SEQEND; don't publish a truncated list.
                     ownedAttributeHandles = handles;
+                }
+            }
+            else if (info.TypeCode == 0x10 && ownedVertexCount >= 2
+                && ownedVertexCount <= MaxPolylineVertices && ownedVertexCount < reader.RemainingBits / 8)
+            {
+                // DWG R2004+: vertex ownership references are in drawing order, then SEQEND.
+                var handles = new ulong[ownedVertexCount];
+                for (int i = 0; i < handles.Length; i++)
+                {
+                    handles[i] = reader.ReadHandle().ResolveTarget(info.Handle);
+                }
+
+                if (reader.ReadHandle().ResolveTarget(info.Handle) != 0)
+                {
+                    ownedVertexHandles = handles;
                 }
             }
             else if (info.TypeCode is >= 0x14 and <= 0x1A && reader.RemainingBits >= 8)
@@ -812,11 +842,12 @@ internal static class EntityDecoder
         return (DwgEntityKind.Unknown, [x, y, z, bulge]);
     }
 
-    private static (DwgEntityKind, double[]) DecodePolyline3d(BitReaderMsb reader)
+    private static (DwgEntityKind, double[]) DecodePolyline3d(BitReaderMsb reader, int year, out uint ownedVertexCount)
     {
         byte splineFlags = reader.ReadRawByte();
         byte flags = reader.ReadRawByte();
         _ = splineFlags;
+        ownedVertexCount = year >= 2004 ? reader.ReadPackedInt() : 0;
         return (DwgEntityKind.Polyline3d, [(flags & 1) != 0 ? 1.0 : 0.0]);
     }
 
