@@ -52,10 +52,17 @@ internal static class EntityDecoder
         var reader = new BitReaderMsb(stream[info.BitsStart..(info.BitsStart + info.BitsLength)]);
         ulong handleStreamBits = ObjectRecordPreamble.ReadUpToHandle(reader, year, info.BitsLength * 8);
         int objectDataEndBit = info.BitsLength * 8;
-        if (ObjectRecordPreamble.HasHandleStreamPosition(year) && handleStreamBits > 0
-            && handleStreamBits <= (ulong)info.BitsLength * 8)
+        bool handleStreamUnreadable = false;
+        if (ObjectRecordPreamble.HasHandleStreamPosition(year))
         {
-            objectDataEndBit -= (int)handleStreamBits;
+            if (handleStreamBits > 0 && handleStreamBits <= (ulong)info.BitsLength * 8)
+            {
+                objectDataEndBit -= (int)handleStreamBits;
+            }
+            else
+            {
+                handleStreamUnreadable = true;
+            }
         }
 
         SkipExtendedData(reader);
@@ -150,7 +157,7 @@ internal static class EntityDecoder
             0x07 => WithNoText(DecodeInsert(reader, year, isMInsert: false, out ownedAttributeCount)),
             0x08 => WithNoText(DecodeInsert(reader, year, isMInsert: true, out ownedAttributeCount)),
             0x0A => WithNoText(DecodeVertex2d(reader, year)),
-            0x0B => WithNoText(DecodeVertex3d(reader, objectDataEndBit)),
+            0x0B => WithNoText(DecodeVertex3d(reader, objectDataEndBit, handleStreamUnreadable)),
             0x0F => WithNoText(DecodePolyline2d(reader, year, out polylineExtrusion)),
             0x10 => WithNoText(DecodePolyline3d(reader, year, objectDataEndBit, out ownedVertexCount)),
             0x11 => WithNoText(DecodeArc(reader, out circularExtrusion)),
@@ -871,8 +878,14 @@ internal static class EntityDecoder
         return (DwgEntityKind.Polyline3d, [(flags & 1) != 0 ? 1.0 : 0.0]);
     }
 
-    private static (DwgEntityKind, double[]) DecodeVertex3d(BitReaderMsb reader, int dataEndBit)
+    private static (DwgEntityKind, double[]) DecodeVertex3d(BitReaderMsb reader, int dataEndBit, bool handleStreamUnreadable)
     {
+        if (handleStreamUnreadable)
+        {
+            // Without the record's own handle-stream size there is no way to tell where the position ends.
+            throw new DwgException("VERTEX_3D handle stream size is missing or larger than the record.");
+        }
+
         _ = reader.ReadRawByte(); // flags
         double x = reader.ReadPackedDouble();
         double y = reader.ReadPackedDouble();

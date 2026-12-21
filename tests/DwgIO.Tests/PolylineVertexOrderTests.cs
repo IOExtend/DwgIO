@@ -201,6 +201,54 @@ public class PolylineVertexOrderTests
     }
 
     [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void Vertex3dWithZeroHandleStreamSizeIsRejected(bool omitLastZBit)
+    {
+        // With the size intact, a position that runs one bit into the handle stream is rejected (see above).
+        // Zeroing the size must not turn the whole record into the data area: Z = 131072 would read back as 2.
+        var intact = NewObjectStream();
+        WritePolyline3d(intact, 2, [0x31, 0x32, 0x34]);
+        WriteVertex3d(intact, 0x31, 1, 2, 131072);
+        WriteVertex3d(intact, 0x32, 4, 5, 6);
+        WriteSeqEnd(intact, 0x34, 0x30);
+        var control = OpenSyntheticObjectStream(intact, strict: true);
+        Assert.Empty(control.Diagnostics);
+        Assert.Equal([1.0, 1.0, 2.0, 131072.0, 4.0, 5.0, 6.0],
+            Assert.Single(control.Entities, e => e.Kind == DwgEntityKind.Polyline3d).Geometry!);
+
+        var zeroed = NewObjectStream();
+        WritePolyline3d(zeroed, 2, [0x31, 0x32, 0x34]);
+        WriteVertex3d(zeroed, 0x31, 1, 2, 131072, omitLastZBit: omitLastZBit, zeroHandleStream: true);
+        WriteVertex3d(zeroed, 0x32, 4, 5, 6);
+        WriteSeqEnd(zeroed, 0x34, 0x30);
+
+        var doc = OpenSyntheticObjectStream(zeroed);
+
+        Assert.Contains(doc.Diagnostics, d => d.Contains("handle stream", StringComparison.Ordinal));
+        Assert.DoesNotContain(doc.Entities, e => e.Handle == 0x31);
+        var polyline = Assert.Single(doc.Entities, e => e.Kind == DwgEntityKind.Polyline3d);
+        Assert.Equal([1.0], polyline.Geometry!);
+        Assert.Throws<DwgException>(() => OpenSyntheticObjectStream(zeroed, strict: true));
+    }
+
+    [Theory]
+    [InlineData(5000UL, false)]
+    [InlineData(5000UL, true)]
+    [InlineData(0UL, false)]
+    [InlineData(0UL, true)]
+    public void Vertex3dHandleStreamSizeMustFitTheRecord(ulong declaredHandleStreamBits, bool omitLastZBit)
+    {
+        var (intactPayload, intactInfo) = BuildVertex3dPayload(131072, handleStreamBits: null);
+        var intact = Assert.IsType<DwgEntity>(EntityDecoder.Decode(intactInfo, intactPayload, 2018));
+        Assert.Equal([1.0, 2.0, 131072.0, 0.0], intact.Geometry!);
+
+        var (payload, info) = BuildVertex3dPayload(131072, declaredHandleStreamBits, omitLastZBit);
+        var error = Assert.Throws<DwgException>(() => EntityDecoder.Decode(info, payload, 2018));
+        Assert.Contains("handle stream", error.Message, StringComparison.Ordinal);
+    }
+
+    [Theory]
     [InlineData(0)]
     [InlineData(1)]
     public void UnderDeclaredPolyline3dCountBelowRenderingMinimumIsRejected(byte declaredCount)
@@ -391,6 +439,78 @@ public class PolylineVertexOrderTests
         return (payload, info);
     }
 
+    private static (byte[] Payload, DwgObjectInfo Info) BuildVertex3dPayload(
+        double z, ulong? handleStreamBits, bool omitLastZBit = false)
+    {
+        var w = new RecordBitWriter();
+        // The handle-stream size is a variable-length integer: a value of 128 bits or more takes two bytes.
+        bool twoByteSize = handleStreamBits >= 0x80;
+        w.WriteRawByte(0); // Handle stream length, filled below.
+        if (twoByteSize)
+        {
+            w.WriteRawByte(0);
+        }
+
+        w.WriteTwoBits(0);
+        w.WriteRawByte(0x0B);
+        w.WriteHandle(0, 0);
+        w.WriteTwoBits(2); // No extended data.
+        w.WriteBit(false); // No graphics.
+        w.WriteTwoBits(0); // Explicit owner.
+        w.WriteTwoBits(2); // No reactors.
+        w.WriteBit(true); // No extension dictionary.
+        w.WriteBit(false); // No AcDs data.
+        w.WritePackedShortTag3();
+        w.WriteTwoBits(1); // Linetype scale 1.
+        w.WriteTwoBits(0); // Default linetype.
+        w.WriteTwoBits(0); // Default plotstyle.
+        w.WriteTwoBits(0); // Default material.
+        w.WriteRawByte(0);
+        w.WriteBit(false);
+        w.WriteBit(false);
+        w.WriteBit(false);
+        w.WriteTwoBits(2);
+        w.WriteRawByte(0);
+        w.WriteRawByte(0); // Flags.
+        w.WriteTwoBits(0);
+        w.WriteRawDouble(1);
+        w.WriteTwoBits(0);
+        w.WriteRawDouble(2);
+        w.WriteTwoBits(0);
+        byte[] zBytes = BitConverter.GetBytes(z);
+        for (int i = 0; i < (omitLastZBit ? 7 : 8); i++)
+        {
+            w.WriteRawByte(zBytes[i]);
+        }
+
+        if (omitLastZBit)
+        {
+            w.WriteBits((ulong)(zBytes[7] >> 1), 7);
+        }
+
+        int start = w.BitsUsed;
+        w.WriteRawByte(0x41); w.WriteRawByte(0x20); // Owner.
+        w.WriteRawByte(0x51); w.WriteRawByte(0x22); // Layer.
+        byte[] payload = w.ToArray();
+        ulong bits = handleStreamBits ?? (ulong)(payload.Length * 8 - start);
+        if (twoByteSize)
+        {
+            payload[0] = (byte)(0x80 | (bits & 0x7F));
+            payload[1] = (byte)(bits >> 7);
+        }
+        else
+        {
+            payload[0] = (byte)bits;
+        }
+
+        var info = new DwgObjectInfo
+        {
+            StreamOffset = 0, SizeBytes = 2, TypeCode = 0x0B, Handle = 0x31,
+            StreamHandle = new DwgHandle(0, 1, 0x31), BitsStart = 0, BitsLength = payload.Length,
+        };
+        return (payload, info);
+    }
+
     private static RecordBitWriter NewObjectStream()
     {
         var stream = new RecordBitWriter();
@@ -478,7 +598,7 @@ public class PolylineVertexOrderTests
     }
 
     private static void WriteVertex3d(RecordBitWriter stream, ulong handle, double x, double y, double z,
-        ulong owner = 0x30, bool omitLastZBit = false)
+        ulong owner = 0x30, bool omitLastZBit = false, bool zeroHandleStream = false)
     {
         WriteEntityRecord(stream, 0x0B, handle, owner, 0x22, p =>
         {
@@ -502,7 +622,7 @@ public class PolylineVertexOrderTests
             {
                 p.WriteRawDouble(z);
             }
-        }, []);
+        }, [], zeroHandleStream);
     }
 
     private static void WriteSeqEnd(RecordBitWriter stream, ulong handle, ulong owner) =>
