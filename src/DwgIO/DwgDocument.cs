@@ -1097,12 +1097,10 @@ public sealed partial class DwgDocument
                     if (vertexLists3d.TryGetValue(entity.Handle, out var references))
                     {
                         if (!references.Failed && references.Handles is { } handles
-                            && ArePolyline3dReferencesConsistent(entity.Handle, handles, references.Terminator,
-                                vertices3d, seqEndsByHandle))
+                            && TryAssemblePolyline3d(entity.Handle, entity.Geometry![0], handles, references.Terminator,
+                                vertices3d, seqEndsByHandle, out var ordered, out bool fittedVertices))
                         {
-                            if (handles.Length >= 2
-                                && AssemblePolyline3d(entity.Handle, entity.Geometry![0], handles, references.Terminator,
-                                    vertices3d, seqEndsByHandle, out bool fittedVertices) is { } ordered)
+                            if (ordered is not null)
                             {
                                 entities[i] = WithGeometry(entity, ordered, fittedVertices, [.. handles, references.Terminator]);
                             }
@@ -1237,18 +1235,25 @@ public sealed partial class DwgDocument
         }
     }
 
-    internal static double[]? AssemblePolyline3d(ulong owner, double closed, ReadOnlySpan<ulong> handles,
+    internal static bool TryAssemblePolyline3d(ulong owner, double closed, ReadOnlySpan<ulong> handles,
         ulong terminator, IReadOnlyDictionary<ulong, EntityDecoder.Vertex3d> vertices,
-        IReadOnlyDictionary<ulong, ulong?> seqEndsByHandle, out bool fitted)
+        IReadOnlyDictionary<ulong, ulong?> seqEndsByHandle, out double[]? payload, out bool fitted)
     {
+        payload = null;
         fitted = false;
-        if (handles.Length < 2 || handles.Length > vertices.Count
+        if (handles.Length > vertices.Count
             || !ArePolyline3dReferencesConsistent(owner, handles, terminator, vertices, seqEndsByHandle))
         {
-            return null;
+            return false;
         }
 
-        var payload = new double[1 + handles.Length * 3];
+        // A complete zero- or one-vertex sequence is valid but has no drawable geometry.
+        if (handles.Length < 2)
+        {
+            return true;
+        }
+
+        payload = new double[1 + handles.Length * 3];
         payload[0] = closed;
         for (int i = 0; i < handles.Length; i++)
         {
@@ -1260,7 +1265,7 @@ public sealed partial class DwgDocument
             payload[o + 2] = vertex.Point.Z;
         }
 
-        return payload;
+        return true;
     }
 
     internal static bool ArePolyline3dReferencesConsistent(ulong owner, ReadOnlySpan<ulong> handles,
