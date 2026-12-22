@@ -670,6 +670,47 @@ public class DwgDxfExporterTests
         Assert.Equal("LINE", Assert.Single(Entities(Encoding.UTF8.GetString(stream.ToArray())))[0].Single());
     }
 
+    [Theory]
+    [InlineData(true, 1.2, 1.2 - 1e-10)]
+    [InlineData(true, 1.2, 1.2 - 1e-9)]
+    [InlineData(false, 1.2, 1.2 - 1e-10)]
+    public void Write_NearFullArcKeepsOuterJoinsOrReportsItInvalid(bool cutoff, double start, double end)
+    {
+        var normal = cutoff
+            ? new DwgPoint3D(0.015625000000000007, 0.015625, 0.9997558295653994)
+            : new DwgPoint3D(0, 0, 1);
+        const double radius = 1e8, z = 5e12;
+        var a = OcsToWorld(normal.X, normal.Y, normal.Z, radius * Math.Cos(start), radius * Math.Sin(start), z);
+        var b = OcsToWorld(normal.X, normal.Y, normal.Z, radius * Math.Cos(end), radius * Math.Sin(end), z);
+        var document = CreateDrawing([
+            Entity(DwgEntityKind.Arc, [0, 0, z, radius, start, end], normal: normal),
+            Entity(DwgEntityKind.Line, [a.X, a.Y, a.Z, b.X, b.Y, b.Z]),
+        ]);
+        using var stream = new MemoryStream();
+        var result = DwgDxfExporter.Write(document, stream);
+
+        var entities = Entities(Encoding.UTF8.GetString(stream.ToArray()));
+        Assert.Equal(cutoff ? 1 : 3, result.Written);
+        Assert.Equal(cutoff ? 1 : 0, result.Invalid);
+        Assert.Equal(result.Written, entities.Count);
+        Assert.All(entities.Take(entities.Count - 1), g => Assert.Equal("ARC", g[0].Single()));
+        Assert.Equal("LINE", entities[^1][0].Single());
+        var line = entities[^1];
+        double Group(ILookup<int, string> entity, int code) => double.Parse(entity[code].Single(), CultureInfo.InvariantCulture);
+        Assert.Equal(a.X, Group(line, 10));
+        Assert.Equal(a.Y, Group(line, 20));
+        Assert.Equal(a.Z, Group(line, 30));
+        Assert.Equal(b.X, Group(line, 11));
+        Assert.Equal(b.Y, Group(line, 21));
+        Assert.Equal(b.Z, Group(line, 31));
+        if (!cutoff)
+        {
+            AssertClose(start, Group(entities[0], 50) * Math.PI / 180);
+            AssertClose(end, Group(entities[1], 51) * Math.PI / 180);
+            Assert.Equal(Group(entities[0], 51), Group(entities[1], 50));
+        }
+    }
+
     [Fact]
     public void Write_FullTurnArcsReadBackAsCirclesWhilePartialArcKeepsItsSweep()
     {
