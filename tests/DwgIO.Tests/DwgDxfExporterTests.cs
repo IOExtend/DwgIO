@@ -671,6 +671,62 @@ public class DwgDxfExporterTests
     }
 
     [Theory]
+    [InlineData(1e6, 1e6, 5, 0, 0, 1, 5e-6)]
+    [InlineData(0, 0, 5, 0, 1e-6, 1, 5e-12)]
+    [InlineData(0, 0, 1e9, 1e-12, 0, 2, 1e-5)]
+    public void Write_KeepsCircularGeometryWhenTheCutoffAdjustmentIsNegligible(
+        double x, double y, double radius, double start, double end, int emittedCount, double tolerance)
+    {
+        var normal = new DwgPoint3D(0.015625, 0, 0.9998779222360098);
+        bool circle = start == end;
+        var kind = circle ? DwgEntityKind.Circle : DwgEntityKind.Arc;
+        var document = CreateDrawing([Entity(kind, [x, y, 0, radius, start, end], normal: normal)]);
+        using var stream = new MemoryStream();
+        var result = DwgDxfExporter.Write(document, stream);
+
+        Assert.Equal(emittedCount, result.Written);
+        Assert.Equal(0, result.Invalid);
+        var entities = Entities(Encoding.UTF8.GetString(stream.ToArray()));
+        Assert.Equal(emittedCount, entities.Count);
+        double Group(ILookup<int, string> entity, int code) => double.Parse(entity[code].Single(), CultureInfo.InvariantCulture);
+        foreach (var entity in entities)
+        {
+            Assert.Equal(circle ? "CIRCLE" : "ARC", entity[0].Single());
+            Assert.Equal(radius, Group(entity, 40));
+            foreach (var (nx, ny, nz) in AllReaderNormalizations(Group(entity, 210), Group(entity, 220), Group(entity, 230)))
+            {
+                ComparePoint(x, y, Group(entity, 10), Group(entity, 20));
+                if (!circle && ReferenceEquals(entity, entities[0]))
+                {
+                    double angle = Group(entity, 50) * Math.PI / 180;
+                    ComparePoint(x + radius * Math.Cos(start), y + radius * Math.Sin(start),
+                        Group(entity, 10) + radius * Math.Cos(angle), Group(entity, 20) + radius * Math.Sin(angle));
+                }
+
+                if (!circle && ReferenceEquals(entity, entities[^1]))
+                {
+                    double angle = Group(entity, 51) * Math.PI / 180;
+                    ComparePoint(x + radius * Math.Cos(end), y + radius * Math.Sin(end),
+                        Group(entity, 10) + radius * Math.Cos(angle), Group(entity, 20) + radius * Math.Sin(angle));
+                }
+
+                void ComparePoint(double expectedX, double expectedY, double actualX, double actualY)
+                {
+                    var expected = OcsToWorld(normal.X, normal.Y, normal.Z, expectedX, expectedY, 0);
+                    var actual = UnitOcsToWorld(nx, ny, nz, actualX, actualY, Group(entity, 30));
+                    double distance = double.Hypot(expected.X - actual.X, double.Hypot(expected.Y - actual.Y, expected.Z - actual.Z));
+                    Assert.InRange(distance, 0, tolerance);
+                }
+            }
+        }
+
+        if (emittedCount == 2)
+        {
+            Assert.Equal(Group(entities[0], 51), Group(entities[1], 50));
+        }
+    }
+
+    [Theory]
     [InlineData(true, 1.2, 1.2 - 1e-10)]
     [InlineData(true, 1.2, 1.2 - 1e-9)]
     [InlineData(false, 1.2, 1.2 - 1e-10)]
