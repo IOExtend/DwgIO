@@ -150,6 +150,7 @@ internal static class EntityDecoder
         DwgDimensionData? dimensionData = null;
         DwgHatchData? hatchData = null;
         DwgPoint3D? polylineExtrusion = null;
+        DwgLwPolylineAppearance? lwPolylineAppearance = null;
         DwgPoint3D? circularExtrusion = null;
         DwgPoint3D? solidExtrusion = null;
         double solidThickness = 0;
@@ -189,7 +190,7 @@ internal static class EntityDecoder
             0x28 or 0x29 => WithNoText(DecodeRayOrXLine(reader, info.TypeCode == 0x28 ? DwgEntityKind.Ray : DwgEntityKind.XLine)),
             0x2C => DecodeMText(reader, GetStrings(), year, out mtextXAxis, out mtextExtrusion),
             0x2D => WithNoText(DecodeLeader(reader)),
-            0x4D => WithNoText(DecodeLwPolyline(reader, year, out polylineExtrusion)),
+            0x4D => WithNoText(DecodeLwPolyline(reader, year, objectDataEndBit, out polylineExtrusion, out lwPolylineAppearance)),
             0x4E => DecodeHatch(reader, GetStrings(), year, out hatchData),
             _ => null,
         };
@@ -223,6 +224,7 @@ internal static class EntityDecoder
             Kind = body?.kind ?? DwgEntityKind.Unknown,
             Geometry = body?.geometry,
             PolylineExtrusion = polylineExtrusion,
+            LwPolylineAppearance = lwPolylineAppearance,
             IsPolyline3dFitted = polyline3dFitted,
             CircularExtrusion = circularExtrusion,
             SolidExtrusion = solidExtrusion,
@@ -729,19 +731,13 @@ internal static class EntityDecoder
         return (DwgEntityKind.Face3d, [x1, y1, z1, x2, y2, z2, x3, y3, z3, x4, y4, z4]);
     }
 
-    private static (DwgEntityKind, double[]) DecodeLwPolyline(BitReaderMsb reader, int year, out DwgPoint3D? extrusion)
+    private static (DwgEntityKind, double[]) DecodeLwPolyline(BitReaderMsb reader, int year, int dataEndBit,
+        out DwgPoint3D? extrusion, out DwgLwPolylineAppearance? appearance)
     {
         uint flags = reader.ReadPackedShort();
-        if ((flags & 0x04) != 0)
-        {
-            reader.ReadPackedDouble(); // constant width
-        }
-
+        double constantWidth = (flags & 0x04) != 0 ? reader.ReadPackedDouble() : 0;
         double elevation = (flags & 0x08) != 0 ? reader.ReadPackedDouble() : 0.0;
-        if ((flags & 0x02) != 0)
-        {
-            reader.ReadPackedDouble(); // thickness
-        }
+        double thickness = (flags & 0x02) != 0 ? reader.ReadPackedDouble() : 0;
 
         extrusion = (flags & 0x01) != 0 ? ReadPackedPoint3d(reader) : null;
 
@@ -782,6 +778,20 @@ internal static class EntityDecoder
             }
         }
 
+        // Vertex identifiers follow the bulges, then come start/end width pairs. The DXF
+        // writer needs the full width array to keep each pair attached to its own vertex.
+        DwgPoint2D[]? widths = null;
+        if (widthCount != 0 && widthCount == pointCount)
+        {
+            widths = TryReadLwPolylineWidths(reader, (int)vertexIdCount, (int)pointCount, dataEndBit);
+        }
+
+        // Do not substitute a constant width for a width array that was not decoded.
+        if (widthCount != 0 && widths is null)
+            constantWidth = 0;
+        appearance = constantWidth != 0 || thickness != 0 || widths is not null
+            ? new(constantWidth, thickness, widths) : null;
+
         bool isClosed = (flags & 0x200) != 0;
         var payload = new double[2 + (int)pointCount * 3];
         payload[0] = isClosed ? 1.0 : 0.0;
@@ -795,6 +805,47 @@ internal static class EntityDecoder
         }
 
         return (DwgEntityKind.Polyline, payload);
+    }
+
+    private static DwgPoint2D[]? TryReadLwPolylineWidths(BitReaderMsb reader, int vertexIdCount, int pointCount,
+        int dataEndBit)
+    {
+        try
+        {
+            if (reader.PositionBit > dataEndBit)
+            {
+                return null;
+            }
+
+            for (int i = 0; i < vertexIdCount; i++)
+            {
+                _ = reader.ReadPackedInt();
+                if (reader.PositionBit > dataEndBit)
+                {
+                    return null;
+                }
+            }
+
+            var widths = new DwgPoint2D[pointCount];
+            for (int i = 0; i < widths.Length; i++)
+            {
+                double startWidth = reader.ReadPackedDouble();
+                double endWidth = reader.ReadPackedDouble();
+                if (reader.PositionBit > dataEndBit)
+                {
+                    return null;
+                }
+
+                widths[i] = new(startWidth, endWidth);
+            }
+
+            return widths;
+        }
+        catch (DwgException)
+        {
+            // A truncated vertex-ID or width array must not discard the already decoded centerline.
+            return null;
+        }
     }
 
     private static (DwgEntityKind, double[]) DecodeInsert(BitReaderMsb reader, int year, bool isMInsert, out uint ownedAttributeCount)

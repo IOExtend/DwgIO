@@ -1656,6 +1656,30 @@ public class DwgDxfExporterTests
     }
 
     [Fact]
+    public void Write_LwPolylineRejectsInvalidWidthsThicknessAndWidthPairCount()
+    {
+        var appearances = new DwgLwPolylineAppearance[]
+        {
+            new(-0.5, 0, null),
+            new(double.NaN, 0, null),
+            new(double.PositiveInfinity, 0, null),
+            new(0.25, double.NaN, null),
+            new(0.25, double.PositiveInfinity, null),
+            new(0.25, 0, [new(-0.1, 0.2), new(0, 0)]),
+            new(0.25, 0, [new(0.1, double.NaN), new(0, 0)]),
+            new(0.25, 0, [new(0.1, 0.2)]),
+        };
+        var document = CreateDrawing(appearances.Select(appearance =>
+            Entity(DwgEntityKind.Polyline, [0, 0, 2, 3, 0, 6, 3, 0], polylineAppearance: appearance)).ToArray());
+        using var stream = new MemoryStream();
+        var result = DwgDxfExporter.Write(document, stream);
+
+        Assert.Equal(0, result.Written);
+        Assert.Equal(appearances.Length, result.Invalid);
+        Assert.Empty(Entities(Encoding.UTF8.GetString(stream.ToArray())));
+    }
+
+    [Fact]
     public void Write_LwPolylineSkipsInvalidGeometryBeforeWritingAnyEntityGroups()
     {
         var document = CreateDrawing([
@@ -2474,12 +2498,14 @@ public class DwgDxfExporterTests
         }, entities, headerVariables: header, layers: layers);
 
     private static DwgEntity Entity(DwgEntityKind kind, double[] geometry, string? layer = null,
-        DwgPoint3D? normal = null, uint? rgb = null, bool modelSpace = true, bool invisible = false, byte faceInvisibleEdges = 0) =>
+        DwgPoint3D? normal = null, uint? rgb = null, bool modelSpace = true, bool invisible = false, byte faceInvisibleEdges = 0,
+        DwgLwPolylineAppearance? polylineAppearance = null) =>
         new()
         {
             Handle = 0x2A, TypeCode = kind == DwgEntityKind.Polyline ? (ushort)0x4D : (ushort)0,
             TypeName = kind == DwgEntityKind.Polyline ? "LWPOLYLINE" : kind.ToString().ToUpperInvariant(), Kind = kind,
             Geometry = geometry, LayerName = layer, CircularExtrusion = normal, PolylineExtrusion = normal,
             FaceInvisibleEdges = faceInvisibleEdges, IsModelSpace = modelSpace, IsInvisible = invisible, TrueColorRgb = rgb, ColorIndex = 256,
+            LwPolylineAppearance = polylineAppearance,
         };
 }
