@@ -117,8 +117,9 @@ decoded model-space LINE, POINT, CIRCLE, ARC, LWPOLYLINE, 3D POLYLINE, SPLINE, E
 The result reports the written count and separate counts for non-model-space,
 invalid and unsupported entities. Coordinates stay in drawing units; absent
 or unrepresentable insertion units are marked unitless rather than assumed.
-LWPOLYLINE preserves its OCS vertices, elevation, closure, extrusion and bulges;
-widths, thickness, vertex IDs and linetype generation flags are not exported.
+LWPOLYLINE preserves its OCS vertices, elevation, closure, extrusion, bulges, constant width,
+complete start/end width pairs and signed thickness. Incomplete width arrays, vertex IDs and linetype
+generation flags are not exported; the centerline Geometry and JSON are unchanged.
 3D POLYLINE keeps decoded world-space XYZ vertices and closure; curve-fit and spline-fit 3D polylines
 keep their fit marker in `DwgEntity.IsPolyline3dFitted` and are reported as unsupported until their fitted
 geometry can be exported. Legacy 2D POLYLINE remains unsupported.
