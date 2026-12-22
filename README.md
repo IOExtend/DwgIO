@@ -68,6 +68,9 @@ inherited lineweight use the DXF default; per-entity lineweight overrides are no
 Exact full-turn arcs are written as circles. Near-full arcs with DXF end angles close enough
 for readers to treat as coincident are written as two arcs. Short arcs whose DXF angles round
 to the same value are skipped and counted as invalid.
+Near the arbitrary-axis cutoff, a circular extrusion may be adjusted slightly so different readers use the same local axes.
+An entity is counted as invalid if that adjustment would move its centre too far relative to its radius,
+or would move a partial arc’s outer endpoints too far relative to their chord.
 Handles are generated for the new file. Blocks, paper space, custom linetypes, colour-book
 references and other geometry are not reconstructed. The CLI reports how many entities it skipped.
 LWPOLYLINE export preserves the original plane, elevation, vertices, closure and bulges.

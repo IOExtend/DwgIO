@@ -562,6 +562,155 @@ public class DwgDxfExporterTests
         Assert.Equal("1259353", groups[3][420].Single());
     }
 
+    [Theory]
+    [InlineData(0.0, 1.2, "ARC", 1, true, false)]
+    [InlineData(0.0, 1.2, "ARC", 1, true, true)]
+    [InlineData(0.0, Math.Tau, "CIRCLE", 1, false, false)]
+    [InlineData(0.0, Math.Tau, "CIRCLE", 1, true, false)]
+    [InlineData(1.2, 1.199999999, "ARC", 2, true, false)]
+    public void Write_CircularGeometryPreservesItsWorldPlacementAtTheOcsCutoff(
+        double start, double end, string type, int expectedCount, bool inputArc, bool belowCutoff)
+    {
+        // Division and reciprocal normalization put X on opposite sides of the cutoff.
+        var normal = belowCutoff
+            ? new DwgPoint3D(0.05624662514441156, 0.052181142547010166, -3.5989662903004813)
+            : new DwgPoint3D(0.022769953392292, 0.002953967919306802, 1.4570961217035103);
+        var kind = inputArc ? DwgEntityKind.Arc : DwgEntityKind.Circle;
+        var document = CreateDrawing([Entity(kind, [4, -2, 3, 5, start, end], normal: normal)]);
+        using var stream = new MemoryStream();
+        var result = DwgDxfExporter.Write(document, stream);
+
+        Assert.Equal(expectedCount, result.Written);
+        Assert.Equal(0, result.Invalid);
+        var entities = Entities(Encoding.UTF8.GetString(stream.ToArray()));
+        Assert.Equal(expectedCount, entities.Count);
+        foreach (var entity in entities)
+        {
+            Assert.Equal(type, entity[0].Single());
+            double Group(int code) => double.Parse(entity[code].Single(), CultureInfo.InvariantCulture);
+
+            foreach (var (nx, ny, nz) in AllReaderNormalizations(Group(210), Group(220), Group(230)))
+            {
+                ComparePoint(4, -2);
+                if (type == "ARC")
+                {
+                    CompareAngle(Group(50));
+                    CompareAngle(Group(51));
+                }
+
+                void CompareAngle(double degrees)
+                {
+                    double radians = degrees * (Math.PI / 180);
+                    ComparePoint(4 + 5 * Math.Cos(radians), -2 + 5 * Math.Sin(radians));
+                }
+
+                void ComparePoint(double x, double y)
+                {
+                    var expected = OcsToWorld(normal.X, normal.Y, normal.Z, x, y, 3);
+                    var actual = UnitOcsToWorld(nx, ny, nz, x - 4 + Group(10), y + 2 + Group(20), Group(30));
+                    AssertClose(expected.X, actual.X);
+                    AssertClose(expected.Y, actual.Y);
+                    AssertClose(expected.Z, actual.Z);
+                }
+            }
+        }
+    }
+
+    [Fact]
+    public void Write_RejectsCircularEntityIfStabilizingThePlaneMovesADistantCenter()
+    {
+        var normal = new DwgPoint3D(0.022769953392292, 0.002953967919306802, 1.4570961217035103);
+        var document = CreateDrawing([Entity(DwgEntityKind.Circle, [0, 0, 1e12, 5], normal: normal)]);
+        using var stream = new MemoryStream();
+        var result = DwgDxfExporter.Write(document, stream);
+
+        Assert.Equal(0, result.Written);
+        Assert.Equal(1, result.Invalid);
+        Assert.Empty(Entities(Encoding.UTF8.GetString(stream.ToArray())));
+    }
+
+    [Theory]
+    [InlineData(0, 100, 1e-13, 0)]
+    [InlineData(1e13, 0, 0.0004, 0)]
+    [InlineData(0, 2e10, 1e6, 1e-10)]
+    public void Write_RejectsCircularGeometryWhenTheAdjustmentExceedsTheFeatureTolerance(
+        double x, double z, double radius, double sweep)
+    {
+        var normal = new DwgPoint3D(0.015625000000000007, 0.015625, 0.9997558295653994);
+        var kind = sweep == 0 ? DwgEntityKind.Circle : DwgEntityKind.Arc;
+        var document = CreateDrawing([Entity(kind, [x, 0, z, radius, 0, sweep], normal: normal)]);
+        using var stream = new MemoryStream();
+        var result = DwgDxfExporter.Write(document, stream);
+
+        Assert.Equal(0, result.Written);
+        Assert.Equal(1, result.Invalid);
+        Assert.Empty(Entities(Encoding.UTF8.GetString(stream.ToArray())));
+    }
+
+    [Theory]
+    [InlineData(1e-8, 0)]
+    [InlineData(1, 1e-8)]
+    public void Write_RejectsCircularPlacementWhenReadbackRoundoffCanExceedTheFeatureSize(
+        double radius, double sweep)
+    {
+        // The changed extrusion keeps the original arbitrary axis. With a distant
+        // local center, identical rounded WCS positions in the writer do not prove
+        // that another reader's normalization leaves the feature in place.
+        var normal = new DwgPoint3D(0.015625, 0.00649663750466734, 0.9998568162872786);
+        var kind = sweep == 0 ? DwgEntityKind.Circle : DwgEntityKind.Arc;
+        var document = CreateDrawing([
+            Entity(kind, [2147483648, 0, 0, radius, 0, sweep], normal: normal),
+            Entity(DwgEntityKind.Line, [0, 0, 0, 1, 2, 3]),
+        ]);
+        using var stream = new MemoryStream();
+        var result = DwgDxfExporter.Write(document, stream);
+
+        Assert.Equal(1, result.Written);
+        Assert.Equal(1, result.Invalid);
+        Assert.Equal("LINE", Assert.Single(Entities(Encoding.UTF8.GetString(stream.ToArray())))[0].Single());
+    }
+
+    [Theory]
+    [InlineData(true, 1.2, 1.2 - 1e-10)]
+    [InlineData(true, 1.2, 1.2 - 1e-9)]
+    [InlineData(false, 1.2, 1.2 - 1e-10)]
+    public void Write_NearFullArcKeepsOuterJoinsOrReportsItInvalid(bool cutoff, double start, double end)
+    {
+        var normal = cutoff
+            ? new DwgPoint3D(0.015625000000000007, 0.015625, 0.9997558295653994)
+            : new DwgPoint3D(0, 0, 1);
+        const double radius = 1e8, z = 5e12;
+        var a = OcsToWorld(normal.X, normal.Y, normal.Z, radius * Math.Cos(start), radius * Math.Sin(start), z);
+        var b = OcsToWorld(normal.X, normal.Y, normal.Z, radius * Math.Cos(end), radius * Math.Sin(end), z);
+        var document = CreateDrawing([
+            Entity(DwgEntityKind.Arc, [0, 0, z, radius, start, end], normal: normal),
+            Entity(DwgEntityKind.Line, [a.X, a.Y, a.Z, b.X, b.Y, b.Z]),
+        ]);
+        using var stream = new MemoryStream();
+        var result = DwgDxfExporter.Write(document, stream);
+
+        var entities = Entities(Encoding.UTF8.GetString(stream.ToArray()));
+        Assert.Equal(cutoff ? 1 : 3, result.Written);
+        Assert.Equal(cutoff ? 1 : 0, result.Invalid);
+        Assert.Equal(result.Written, entities.Count);
+        Assert.All(entities.Take(entities.Count - 1), g => Assert.Equal("ARC", g[0].Single()));
+        Assert.Equal("LINE", entities[^1][0].Single());
+        var line = entities[^1];
+        double Group(ILookup<int, string> entity, int code) => double.Parse(entity[code].Single(), CultureInfo.InvariantCulture);
+        Assert.Equal(a.X, Group(line, 10));
+        Assert.Equal(a.Y, Group(line, 20));
+        Assert.Equal(a.Z, Group(line, 30));
+        Assert.Equal(b.X, Group(line, 11));
+        Assert.Equal(b.Y, Group(line, 21));
+        Assert.Equal(b.Z, Group(line, 31));
+        if (!cutoff)
+        {
+            AssertClose(start, Group(entities[0], 50) * Math.PI / 180);
+            AssertClose(end, Group(entities[1], 51) * Math.PI / 180);
+            Assert.Equal(Group(entities[0], 51), Group(entities[1], 50));
+        }
+    }
+
     [Fact]
     public void Write_FullTurnArcsReadBackAsCirclesWhilePartialArcKeepsItsSweep()
     {
