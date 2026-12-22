@@ -276,6 +276,51 @@ public class ClassesAndEntitiesTests : IDisposable
         }
     }
 
+    [Theory]
+    [InlineData(false, 3, 1)] // Truncated width pairs with no handle stream.
+    [InlineData(true, 3, 1)]  // Truncated width pairs borrowing handle bits.
+    [InlineData(false, 1, 0)] // Truncated vertex IDs with no handle stream.
+    [InlineData(true, 1, 0)]  // Truncated vertex IDs borrowing handle bits.
+    public void EntityDecoder_LwPolylineTruncatedWidthArrayKeepsCenterline(
+        bool trailingHandleBits, int storedVertexIds, int storedWidthPairs)
+    {
+        uint[] vertexIds = [8, 7, 9];
+        double[] pairWidths = [0.5, 0.75];
+        var stream = BuildStream(0x4D, w =>
+        {
+            w.WritePackedShortRaw((ushort)(0x21A | 0x420));
+            WritePackedDouble(w, 5);      // elevation
+            WritePackedDouble(w, -0.3);   // thickness
+            WritePackedInt(w, 3);         // point count
+            WritePackedInt(w, 3);         // bulge count
+            WritePackedInt(w, 3);         // vertex IDs
+            WritePackedInt(w, 3);         // width pairs
+            w.WriteRawDouble(1);
+            w.WriteRawDouble(2);
+            WriteNewDouble(w, 4);
+            WriteNewDouble(w, 2);
+            WriteNewDouble(w, 4);
+            WriteNewDouble(w, 3);
+            WritePackedDouble(w, 0.5);
+            WritePackedDouble(w, 0);
+            WritePackedDouble(w, -0.25);
+            foreach (uint id in vertexIds.Take(storedVertexIds))
+                WritePackedInt(w, id);
+            foreach (double width in pairWidths.Take(storedWidthPairs * 2))
+                WritePackedDouble(w, width);
+        }, writeHandleStream: trailingHandleBits
+            ? w => { for (int i = 0; i < 4; i++) w.WriteRawByte(0x55); }
+            : null);
+
+        var info = Assert.Single(ObjectStreamWalker.Walk(stream, r2010Plus: true));
+        var entity = Assert.IsType<DwgEntity>(EntityDecoder.Decode(info, stream, 2018));
+        Assert.Equal(new double[] { 1, 5, 1, 2, 0.5, 4, 2, 0, 4, 3, -0.25 }, entity.Geometry);
+        var appearance = Assert.IsType<DwgLwPolylineAppearance>(entity.LwPolylineAppearance);
+        Assert.Equal(-0.3, appearance.Thickness);
+        Assert.Equal(0, appearance.ConstantWidth);
+        Assert.Null(appearance.VertexWidths);
+    }
+
     [Fact]
     public void EntityDecoder_DecodesEllipseSolidFace3dAndRay()
     {
@@ -949,7 +994,8 @@ public class ClassesAndEntitiesTests : IDisposable
         Assert.Contains("\"initial2DMode\":true", html, StringComparison.Ordinal);
     }
 
-    private static byte[] BuildStream(ushort typeCode, Action<RecordBitWriter> writeBody, ushort colorValue = 2)
+    private static byte[] BuildStream(ushort typeCode, Action<RecordBitWriter> writeBody, ushort colorValue = 2,
+        Action<RecordBitWriter>? writeHandleStream = null)
     {
         var w = new RecordBitWriter();
         w.WriteRawByte(0xCA);
@@ -992,6 +1038,13 @@ public class ClassesAndEntitiesTests : IDisposable
             p.WriteTwoBits(2); // invisibility 0
             p.WriteRawByte(0); // lineweight
             writeBody(p);
+            if (writeHandleStream is not null)
+            {
+                int dataEndBit = p.BitsUsed;
+                writeHandleStream(p);
+                int handleStreamBits = p.BytesUsed * 8 - dataEndBit;
+                p.PatchRawByte(0, (byte)handleStreamBits);
+            }
         });
         return w.ToArray();
     }
