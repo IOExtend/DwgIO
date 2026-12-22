@@ -142,6 +142,9 @@ public sealed class DwgEntity
     /// <summary>TEXT/ATTRIB/ATTDEF extrusion normal. Null indicates default (0, 0, 1); stored anchor remains in OCS.</summary>
     public DwgPoint3D? TextExtrusion { get; init; }
 
+    // Keep the exact spline definition separate from the sampled display Geometry.
+    internal DwgSplineDefinition? SplineDefinition { get; init; }
+
     // Keep the raw positions separate from the display anchor in Geometry.
     // Only TEXT entities allocate the raw placement.
     internal DwgTextPlacement? TextPlacement { get; init; }
@@ -495,5 +498,8 @@ public sealed class DwgEntity
         return start;
     }
 }
+
+internal sealed record DwgSplineDefinition(int Degree, bool Rational, bool Closed, bool Periodic,
+    double KnotTolerance, double ControlTolerance, double[] Knots, (double X, double Y, double Z, double W)[] Controls);
 
 internal sealed record DwgTextPlacement(DwgPoint3D Insert, DwgPoint3D? Alignment, double Thickness, int GenerationFlags);
