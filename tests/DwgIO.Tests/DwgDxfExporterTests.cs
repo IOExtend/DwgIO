@@ -831,6 +831,42 @@ public class DwgDxfExporterTests
     }
 
     [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void Write_ArcStartingInsideShortAdjoiningLineIsRejectedAtTheOcsCutoff(bool offCutoff)
+    {
+        var normal = offCutoff
+            ? new DwgPoint3D(0.02, 0.02, 0.9996)
+            : new DwgPoint3D(0.015625000000000007, 0.015625, 0.9997558295653994);
+        var start = OcsToWorld(normal.X, normal.Y, normal.Z, 100, 0, 1e8);
+        var xAxis = OcsToWorld(normal.X, normal.Y, normal.Z, 1, 0, 0);
+        const double halfLength = 2e-7;
+        var a = (X: start.X - halfLength * xAxis.X, Y: start.Y - halfLength * xAxis.Y,
+            Z: start.Z - halfLength * xAxis.Z);
+        var b = (X: start.X + halfLength * xAxis.X, Y: start.Y + halfLength * xAxis.Y,
+            Z: start.Z + halfLength * xAxis.Z);
+        var document = CreateDrawing([
+            Entity(DwgEntityKind.Arc, [0, 0, 1e8, 100, 0, Math.PI / 2], normal: normal),
+            Entity(DwgEntityKind.Line, [a.X, a.Y, a.Z, b.X, b.Y, b.Z]),
+        ]);
+        using var stream = new MemoryStream();
+        var result = DwgDxfExporter.Write(document, stream);
+        var entities = Entities(Encoding.UTF8.GetString(stream.ToArray()));
+
+        if (offCutoff)
+        {
+            Assert.Equal(2, result.Written);
+            Assert.Equal(0, result.Invalid);
+            Assert.Equal(["ARC", "LINE"], entities.Select(g => g[0].Single()));
+            return;
+        }
+
+        Assert.Equal(1, result.Written);
+        Assert.Equal(1, result.Invalid);
+        Assert.Equal("LINE", Assert.Single(entities)[0].Single());
+    }
+
+    [Theory]
     [InlineData(0.0, Math.Tau)]
     [InlineData(0.0, 0.0)]
     [InlineData(-Math.PI, Math.PI)]

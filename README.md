@@ -72,9 +72,9 @@ Near the arbitrary-axis cutoff, a circular extrusion may be adjusted slightly so
 An entity is counted as invalid if estimated centre or arc endpoint movement (including a roundoff
 budget) exceeds one millionth of its radius. For partial arcs there is an additional endpoint
 limit relative to their chord: one millionth for sweeps up to 180°, one percent for larger sweeps.
-When another supported feature in the drawing shares an arc’s outer endpoint, endpoint movement is
-also limited to one billionth of that feature’s length. These limits apply only when the extrusion
-needs adjustment.
+When an outer arc endpoint lies on another supported feature, including the interior of a segment,
+endpoint movement is also limited to one billionth of that feature’s length. These limits apply
+only when the extrusion needs adjustment.
 Handles are generated for the new file. Blocks, paper space, custom linetypes, colour-book
 references and other geometry are not reconstructed. The CLI reports how many entities it skipped.
 LWPOLYLINE export preserves the original plane, elevation, vertices, closure and bulges.
