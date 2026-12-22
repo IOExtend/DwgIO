@@ -201,6 +201,81 @@ public class ClassesAndEntitiesTests : IDisposable
         Assert.Equal(10.0, entity.Geometry[9]);
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void EntityDecoder_AndDxfExportPreserveLwPolylineWidthAndThickness(bool variableWidth)
+    {
+        var stream = BuildStream(0x4D, w =>
+        {
+            // Closed, elevation, thickness, bulges, plus either constant width or vertex IDs and widths.
+            w.WritePackedShortRaw((ushort)(0x21A | (variableWidth ? 0x420 : 4)));
+            if (!variableWidth)
+                WritePackedDouble(w, 0.25);
+            WritePackedDouble(w, 5);
+            WritePackedDouble(w, -0.3);
+            WritePackedInt(w, 3);
+            WritePackedInt(w, 3);
+            if (variableWidth)
+            {
+                WritePackedInt(w, 3); // vertex IDs
+                WritePackedInt(w, 3); // width pairs
+            }
+
+            w.WriteRawDouble(1);
+            w.WriteRawDouble(2);
+            WriteNewDouble(w, 4);
+            WriteNewDouble(w, 2);
+            WriteNewDouble(w, 4);
+            WriteNewDouble(w, 3);
+            WritePackedDouble(w, 0.5);
+            WritePackedDouble(w, 0);
+            WritePackedDouble(w, -0.25);
+            if (variableWidth)
+            {
+                foreach (uint id in new uint[] { 8, 7, 9 })
+                    WritePackedInt(w, id);
+                foreach (double width in new double[] { 0, 0.4, 0.6, 0, 0.7, 0.9 })
+                    WritePackedDouble(w, width);
+            }
+        });
+        var info = Assert.Single(ObjectStreamWalker.Walk(stream, r2010Plus: true));
+        var entity = Assert.IsType<DwgEntity>(EntityDecoder.Decode(info, stream, 2018));
+        Assert.Equal(new double[] { 1, 5, 1, 2, 0.5, 4, 2, 0, 4, 3, -0.25 }, entity.Geometry);
+        var appearance = Assert.IsType<DwgLwPolylineAppearance>(entity.LwPolylineAppearance);
+        Assert.Equal(-0.3, appearance.Thickness);
+        Assert.Equal(variableWidth ? 0 : 0.25, appearance.ConstantWidth);
+        if (variableWidth)
+            Assert.Equal(new DwgPoint2D[] { new(0, 0.4), new(0.6, 0), new(0.7, 0.9) }, appearance.VertexWidths);
+        else
+            Assert.Null(appearance.VertexWidths);
+
+        var doc = new DwgDocument("synthetic.dwg", new DwgFileHeader
+        {
+            Version = new DwgVersionInfo { Magic = "AC1032", Release = "R2018", Year = 2018, Family = DwgContainerFamily.R2004Family },
+            MaintenanceVersion = 0,
+            PreviewOffset = 0,
+            Codepage = 30,
+        }, [entity]);
+        using var output = new MemoryStream();
+        var result = DwgIO.Dxf.DwgDxfExporter.Write(doc, output);
+        Assert.Equal(1, result.Written);
+        Assert.Equal(0, result.Invalid);
+        string text = Encoding.UTF8.GetString(output.ToArray());
+        Assert.Contains("39\r\n-0.3\r\n", text, StringComparison.Ordinal);
+        if (variableWidth)
+        {
+            Assert.DoesNotContain("43\r\n0.25\r\n", text, StringComparison.Ordinal);
+            Assert.Contains("10\r\n1\r\n20\r\n2\r\n40\r\n0\r\n41\r\n0.4\r\n42\r\n0.5\r\n", text, StringComparison.Ordinal);
+            Assert.Contains("10\r\n4\r\n20\r\n2\r\n40\r\n0.6\r\n41\r\n0\r\n", text, StringComparison.Ordinal);
+            Assert.Contains("10\r\n4\r\n20\r\n3\r\n40\r\n0.7\r\n41\r\n0.9\r\n42\r\n-0.25\r\n", text, StringComparison.Ordinal);
+        }
+        else
+        {
+            Assert.Contains("43\r\n0.25\r\n", text, StringComparison.Ordinal);
+        }
+    }
+
     [Fact]
     public void EntityDecoder_DecodesEllipseSolidFace3dAndRay()
     {
