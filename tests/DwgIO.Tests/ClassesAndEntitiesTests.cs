@@ -322,6 +322,59 @@ public class ClassesAndEntitiesTests : IDisposable
     }
 
     [Fact]
+    public void EntityDecoder_LwPolylineIncompleteWidthArrayDropsConstantWidthAndKeepsCenterline()
+    {
+        var stream = BuildStream(0x4D, w =>
+        {
+            // Constant width and a width count that differs from the point count.
+            w.WritePackedShortRaw((ushort)(0x21A | 0x24));
+            WritePackedDouble(w, 0.25); // constant width
+            WritePackedDouble(w, 5);    // elevation
+            WritePackedDouble(w, -0.3); // thickness
+            WritePackedInt(w, 3);       // point count
+            WritePackedInt(w, 3);       // bulge count
+            WritePackedInt(w, 2);       // width count
+            w.WriteRawDouble(1);
+            w.WriteRawDouble(2);
+            WriteNewDouble(w, 4);
+            WriteNewDouble(w, 2);
+            WriteNewDouble(w, 4);
+            WriteNewDouble(w, 3);
+            WritePackedDouble(w, 0.5);
+            WritePackedDouble(w, 0);
+            WritePackedDouble(w, -0.25);
+        });
+
+        var info = Assert.Single(ObjectStreamWalker.Walk(stream, r2010Plus: true));
+        var entity = Assert.IsType<DwgEntity>(EntityDecoder.Decode(info, stream, 2018));
+        Assert.Equal(new double[] { 1, 5, 1, 2, 0.5, 4, 2, 0, 4, 3, -0.25 }, entity.Geometry);
+        var appearance = Assert.IsType<DwgLwPolylineAppearance>(entity.LwPolylineAppearance);
+        Assert.Equal(-0.3, appearance.Thickness);
+        Assert.Equal(0, appearance.ConstantWidth);
+        Assert.Null(appearance.VertexWidths);
+
+        var doc = new DwgDocument("synthetic.dwg", new DwgFileHeader
+        {
+            Version = new DwgVersionInfo { Magic = "AC1032", Release = "R2018", Year = 2018, Family = DwgContainerFamily.R2004Family },
+            MaintenanceVersion = 0,
+            PreviewOffset = 0,
+            Codepage = 30,
+        }, [entity]);
+        using var output = new MemoryStream();
+        var result = DwgIO.Dxf.DwgDxfExporter.Write(doc, output);
+        Assert.Equal(1, result.Written);
+        Assert.Equal(0, result.Invalid);
+        string text = Encoding.UTF8.GetString(output.ToArray());
+        int entitiesStart = text.IndexOf("\r\nENTITIES\r\n", StringComparison.Ordinal);
+        int entitiesEnd = text.IndexOf("\r\nENDSEC\r\n", entitiesStart, StringComparison.Ordinal);
+        string entities = text[entitiesStart..entitiesEnd];
+        Assert.Contains("39\r\n-0.3\r\n", entities, StringComparison.Ordinal);
+        Assert.DoesNotContain("43\r\n", entities, StringComparison.Ordinal);
+        Assert.DoesNotContain("\r\n40\r\n", entities, StringComparison.Ordinal);
+        Assert.DoesNotContain("\r\n41\r\n", entities, StringComparison.Ordinal);
+    }
+
+    [Fact]
     public void EntityDecoder_DecodesEllipseSolidFace3dAndRay()
     {
         byte[] ellipseStream = BuildStream(0x23, w =>

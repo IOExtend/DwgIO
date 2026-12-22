@@ -120,6 +120,8 @@ or unrepresentable insertion units are marked unitless rather than assumed.
 LWPOLYLINE preserves its OCS vertices, elevation, closure, extrusion, bulges, constant width,
 complete start/end width pairs and signed thickness. Incomplete width arrays, vertex IDs and linetype
 generation flags are not exported; the centerline Geometry and JSON are unchanged.
+An LWPOLYLINE whose constant or vertex width is negative or non-finite, whose thickness is non-finite,
+or whose width pairs do not match its vertex count is counted as invalid.
 3D POLYLINE keeps decoded world-space XYZ vertices and closure; curve-fit and spline-fit 3D polylines
 keep their fit marker in `DwgEntity.IsPolyline3dFitted` and are reported as unsupported until their fitted
 geometry can be exported. Legacy 2D POLYLINE remains unsupported.

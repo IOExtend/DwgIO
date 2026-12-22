@@ -80,7 +80,7 @@ references and other geometry are not reconstructed. The CLI reports how many en
 LWPOLYLINE export preserves the original plane, elevation, vertices, closure, bulges, constant width,
 complete vertex width pairs and signed thickness.
 Near the DXF arbitrary-axis cutoff, the extrusion can be adjusted slightly to preserve the local axes across readers.
-A polyline is skipped and counted as invalid if its vertices would move too far relative to an adjoining segment or overflow in world coordinates.
+A polyline is skipped and counted as invalid if its vertices would move too far relative to an adjoining segment or overflow in world coordinates, or if its constant or vertex width is negative or non-finite, its thickness is non-finite, or its width pairs do not match its vertex count.
 3D POLYLINE keeps decoded XYZ vertices in world coordinates and the closed flag; curve-fit and spline-fit 3D polylines are skipped and reported as unsupported. Legacy 2D POLYLINE entities are also skipped. Incomplete width arrays, vertex IDs and linetype generation flags are not exported.
 Open, nonperiodic, clamped control-point SPLINE curves keep their original degree, knots, world-coordinate
 control points and rational weights rather than their preview samples. Fit-point, closed and periodic
