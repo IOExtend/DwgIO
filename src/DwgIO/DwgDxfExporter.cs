@@ -640,6 +640,13 @@ public static class DwgDxfExporter
             return 1;
         }
 
+        DwgPoint3D? circularNormal = entity.CircularExtrusion;
+        if (kind is DwgEntityKind.Circle or DwgEntityKind.Arc && circularNormal is { } storedCircleNormal
+            && !TryPlaceCircularEntity(entity.Geometry!, storedCircleNormal, out circularNormal))
+        {
+            return 0;
+        }
+
         double start = 0, end = 0;
         if (kind == DwgEntityKind.Arc)
         {
@@ -675,8 +682,8 @@ public static class DwgDxfExporter
                 if (sweep > Math.PI && Math.Abs(Math.IEEERemainder(end - start, 360)) <= angleTolerance)
                 {
                     double middle = (start + sweep * (90 / Math.PI)) % 360;
-                    WritePrimitive(dxf, entity, layer, handle++, kind, start, middle);
-                    WritePrimitive(dxf, entity, layer, handle++, kind, middle, end);
+                    WritePrimitive(dxf, entity, layer, handle++, kind, start, middle, circularNormal: circularNormal);
+                    WritePrimitive(dxf, entity, layer, handle++, kind, middle, end, circularNormal: circularNormal);
                     return 2;
                 }
             }
@@ -739,7 +746,7 @@ public static class DwgDxfExporter
             var source = RenormalizeDirection(storedNormal.X, storedNormal.Y, storedNormal.Z);
             bool worldY = UsesWorldYAxis(source.X, source.Y);
             if (!TryStabilizeOcsDirection(UnitDirection(storedNormal.X, storedNormal.Y, storedNormal.Z),
-                    worldY, forPolyline: true, out var written, out bool adjusted))
+                    worldY, preserveBasis: true, out var written, out bool adjusted))
             {
                 return 0;
             }
@@ -762,7 +769,7 @@ public static class DwgDxfExporter
             polylineNormal = new DwgPoint3D(written.X, written.Y, written.Z);
         }
 
-        WritePrimitive(dxf, entity, layer, handle++, kind, start, end, solid, encodedText, polylineNormal);
+        WritePrimitive(dxf, entity, layer, handle++, kind, start, end, solid, encodedText, polylineNormal, circularNormal);
         return 1;
     }
 
@@ -811,7 +818,7 @@ public static class DwgDxfExporter
 
     private static void WritePrimitive(Groups dxf, DwgEntity entity, string layer, ulong handle,
         DwgEntityKind kind, double start, double end, SolidPlacement? solid = null, string? encodedText = null,
-        DwgPoint3D? polylineNormal = null)
+        DwgPoint3D? polylineNormal = null, DwgPoint3D? circularNormal = null)
     {
         var geometry = entity.Geometry!;
         var (type, subclass) = kind switch
@@ -929,7 +936,7 @@ public static class DwgDxfExporter
         else if (kind is DwgEntityKind.Circle or DwgEntityKind.Arc)
         {
             dxf.Pair(40, geometry[3]);
-            if (entity.CircularExtrusion is { } normal)
+            if (circularNormal is { } normal)
             {
                 dxf.Vector(210, normal.X, normal.Y, normal.Z);
             }
@@ -940,6 +947,54 @@ public static class DwgDxfExporter
                 dxf.Pair(50, start);
                 dxf.Pair(51, end);
             }
+        }
+    }
+
+    private static bool TryPlaceCircularEntity(double[] geometry, DwgPoint3D stored, out DwgPoint3D? normal)
+    {
+        normal = stored;
+        var source = RenormalizeDirection(stored.X, stored.Y, stored.Z);
+        if (Math.Abs(MaxComponent(source.X, source.Y, 0) - OcsAxisCutoff) > OcsAxisNudge)
+        {
+            return true;
+        }
+
+        // The center and arc phase are stored in OCS. A reader picking the other
+        // arbitrary axis can move the center and rotate the arc even with the same plane.
+        bool worldY = UsesWorldYAxis(source.X, source.Y);
+        if (HasConsistentOcsAxis(stored.X, stored.Y, stored.Z, worldY))
+        {
+            return true;
+        }
+
+        if (!TryStabilizeOcsDirection(source, worldY, preserveBasis: true, out var written, out _))
+        {
+            return false;
+        }
+
+        var readback = RenormalizeDirection(written.X, written.Y, written.Z);
+        var sourceX = OcsXAxis(source.X, source.Y, source.Z);
+        var sourceY = OcsYAxis(source, sourceX);
+        var readX = OcsXAxis(readback.X, readback.Y, readback.Z);
+        var readY = OcsYAxis(readback, readX);
+        double x = geometry[0], y = geometry[1], z = geometry[2], radius = geometry[3];
+        double limit = Math.Max(OcsDisplacementRatio, OcsDisplacementRatio * radius);
+        if (!WithinLimit(x * readX.X, y * readY.X, z * readback.X, x * sourceX.X, y * sourceY.X, z * source.X)
+            || !WithinLimit(x * readX.Y, y * readY.Y, z * readback.Y, x * sourceX.Y, y * sourceY.Y, z * source.Y)
+            || !WithinLimit(x * readX.Z, y * readY.Z, z * readback.Z, x * sourceX.Z, y * sourceY.Z, z * source.Z))
+        {
+            return false;
+        }
+
+        normal = new DwgPoint3D(written.X, written.Y, written.Z);
+        return true;
+
+        bool WithinLimit(double a, double b, double c, double prevA, double prevB, double prevC)
+        {
+            double original = prevA + prevB + prevC;
+            return HasSafeWorldComponent(a, b, c, radius)
+                && Math.Abs((a + b + c) - original) <= limit + 4e-16 * Math.Abs(original)
+                && double.IsFinite(original);
         }
     }
 
@@ -999,7 +1054,7 @@ public static class DwgDxfExporter
         bool worldY = UsesWorldYAxis(source.X, source.Y);
         if (!TryStabilizeOcsDirection(
                 UnitDirection(storedNormal.X, storedNormal.Y, storedNormal.Z), worldY,
-                forPolyline: false, out var written, out bool adjusted))
+                preserveBasis: false, out var written, out bool adjusted))
         {
             // No unit direction near the stored one selects the same OCS axis for every reader.
             return null;
@@ -1152,12 +1207,12 @@ public static class DwgDxfExporter
     }
 
     private static bool TryStabilizeOcsDirection((double X, double Y, double Z) direction, bool worldY,
-        bool forPolyline, out (double X, double Y, double Z) stable, out bool adjusted)
+        bool preserveBasis, out (double X, double Y, double Z) stable, out bool adjusted)
     {
         stable = direction;
         adjusted = false;
         if (HasStableOcsAxis(direction.X, direction.Y, direction.Z, worldY)
-            || (forPolyline && HasConsistentOcsAxis(direction.X, direction.Y, direction.Z, worldY)))
+            || (preserveBasis && HasConsistentOcsAxis(direction.X, direction.Y, direction.Z, worldY)))
         {
             return true;
         }
@@ -1182,10 +1237,10 @@ public static class DwgDxfExporter
             }
             else if (MaxComponent(x, y, 0) < upper)
             {
-                if (forPolyline)
+                if (preserveBasis)
                 {
                     // World Z crossed with the extrusion uses only its XY direction. Unlike
-                    // fill corners, polyline vertices are not re-expressed in the new basis.
+                    // fill corners, these local coordinates are not re-expressed.
                     double scale = upper / MaxComponent(x, y, 0);
                     x *= scale;
                     y *= scale;
