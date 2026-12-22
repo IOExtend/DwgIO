@@ -647,6 +647,29 @@ public class DwgDxfExporterTests
         Assert.Empty(Entities(Encoding.UTF8.GetString(stream.ToArray())));
     }
 
+    [Theory]
+    [InlineData(1e-8, 0)]
+    [InlineData(1, 1e-8)]
+    public void Write_RejectsCircularPlacementWhenReadbackRoundoffCanExceedTheFeatureSize(
+        double radius, double sweep)
+    {
+        // The changed extrusion keeps the original arbitrary axis. With a distant
+        // local center, identical rounded WCS positions in the writer do not prove
+        // that another reader's normalization leaves the feature in place.
+        var normal = new DwgPoint3D(0.015625, 0.00649663750466734, 0.9998568162872786);
+        var kind = sweep == 0 ? DwgEntityKind.Circle : DwgEntityKind.Arc;
+        var document = CreateDrawing([
+            Entity(kind, [2147483648, 0, 0, radius, 0, sweep], normal: normal),
+            Entity(DwgEntityKind.Line, [0, 0, 0, 1, 2, 3]),
+        ]);
+        using var stream = new MemoryStream();
+        var result = DwgDxfExporter.Write(document, stream);
+
+        Assert.Equal(1, result.Written);
+        Assert.Equal(1, result.Invalid);
+        Assert.Equal("LINE", Assert.Single(Entities(Encoding.UTF8.GetString(stream.ToArray())))[0].Single());
+    }
+
     [Fact]
     public void Write_FullTurnArcsReadBackAsCirclesWhilePartialArcKeepsItsSweep()
     {
