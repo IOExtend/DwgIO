@@ -437,7 +437,7 @@ internal static class Program
 
         if (Path.GetExtension(target).Equals(".obj", StringComparison.OrdinalIgnoreCase))
         {
-            string mtlTarget = Path.ChangeExtension(Path.GetFullPath(target), ".mtl");
+            string mtlTarget = ObjMaterialPath.ForObj(target);
             if (inputPath is not null && !CheckOutputDistinct(inputPath, mtlTarget, error))
             {
                 return DwgExitCodes.Usage;

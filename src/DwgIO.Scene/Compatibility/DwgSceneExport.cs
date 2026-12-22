@@ -1,4 +1,3 @@
-using System.Security.Cryptography;
 using System.Text;
 using DwgIO.Output;
 using IOScene;
@@ -34,13 +33,8 @@ public static class DwgSceneExport
         }
 
         string objName = Path.GetFileName(fullPath);
-        string mtlName = Path.ChangeExtension(objName, ".mtl");
-        if (mtlName.Any(c => char.IsWhiteSpace(c) || char.IsControl(c) || c is ':' or '#' or '\\'))
-        {
-            mtlName = $"materials-{Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(objName)))}.mtl";
-        }
-
-        string mtlPath = Path.Combine(directory, mtlName);
+        string mtlPath = ObjMaterialPath.ForObj(objPath);
+        string mtlName = Path.GetFileName(mtlPath);
         string? objTemp = null;
         string? mtlTemp = null;
         string? mtlBackup = null;
