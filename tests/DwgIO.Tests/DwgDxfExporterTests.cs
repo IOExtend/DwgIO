@@ -14,6 +14,84 @@ public class DwgDxfExporterTests
     private static readonly int[] PolylineDxfCoordinateCodes = [10, 20, 30];
 
     [Fact]
+    public void Write_PublicQuadraticSplinePreservesDegreeKnotsAndControlPoints()
+    {
+        var document = DwgDocument.Open(TestFiles.PublicDrawing("spline-corner-ac1032.dwg"));
+        using var output = new MemoryStream();
+        var result = DwgDxfExporter.Write(document, output);
+        Assert.Equal(1, result.Written);
+        Assert.False(result.UnsupportedByKind.ContainsKey(DwgEntityKind.Spline));
+        var spline = Assert.Single(Entities(Encoding.UTF8.GetString(output.ToArray())));
+        Assert.Equal("SPLINE", spline[0].Single());
+        Assert.Equal("AcDbSpline", spline[100].Last());
+        Assert.Equal("2", spline[71].Single());
+        Assert.Equal("8", spline[72].Single());
+        Assert.Equal("5", spline[73].Single());
+        Assert.Equal("0", spline[74].Single());
+        Assert.Equal([0d, 0, 0, .13, .13, 1, 1, 1], Numbers(40));
+        Assert.Equal([0d, 1, 2, 2, 2], Numbers(10));
+        Assert.Equal([0d, 0, 0, 1, 2], Numbers(20));
+        Assert.Equal([0d, 0, 0, 0, 0], Numbers(30));
+
+        double[] Numbers(int code) => spline[code].Select(value => double.Parse(value, CultureInfo.InvariantCulture)).ToArray();
+    }
+
+    [Fact]
+    public void Write_RationalSplinePreservesNativeWeightsAndWorldCoordinates()
+    {
+        var definition = new DwgSplineDefinition(2, true, false, false, 1e-7, 2e-7,
+            [0, 0, 0, 1, 1, 1], [(13, 20, 8, 1), (13, 23, 8, Math.Sqrt(0.5)), (10, 23, 8, 1)]);
+        using var output = new MemoryStream();
+        var result = DwgDxfExporter.Write(CreateDrawing([Spline(definition)]), output);
+        Assert.Equal(1, result.Written);
+        var groups = Assert.Single(Entities(Encoding.UTF8.GetString(output.ToArray())));
+        Assert.Equal("SPLINE", groups[0].Single());
+        Assert.Equal("4", groups[70].Single());
+        Assert.Equal([1d, Math.Sqrt(0.5), 1], Numbers(41));
+        Assert.Equal([13d, 13, 10], Numbers(10));
+        Assert.Equal([20d, 23, 23], Numbers(20));
+        Assert.Equal([8d, 8, 8], Numbers(30));
+        Assert.Equal(1e-7, Numbers(42).Single());
+        Assert.Equal(2e-7, Numbers(43).Single());
+        Assert.Equal("Curves", groups[8].Single());
+        Assert.Equal("3", groups[62].Single());
+
+        double[] Numbers(int code) => groups[code].Select(value => double.Parse(value, CultureInfo.InvariantCulture)).ToArray();
+    }
+
+    [Fact]
+    public void Write_UnsupportedSplineFormsDoNotBecomeSampledPolylines()
+    {
+        var definition = new DwgSplineDefinition(2, false, false, false, 1e-7, 1e-7,
+            [0, 0, 0, 1, 1, 1], [(0, 0, 0, 1), (1, 1, 0, 1), (2, 0, 0, 1)]);
+        using var output = new MemoryStream();
+        var document = CreateDrawing([
+            Spline(null), // Fit-point-only preview.
+            Spline(definition with { Closed = true }),
+            Spline(definition with { Periodic = true }),
+            Spline(definition with { Knots = [-2, -1, 0, 1, 2, 3] }), // Unclamped.
+            Entity(DwgEntityKind.Line, [0, 0, 0, 1, 1, 0]),
+        ]);
+        var result = DwgDxfExporter.Write(document, output);
+        Assert.Equal(1, result.Written);
+        Assert.Equal(3, result.UnsupportedByKind[DwgEntityKind.Spline]);
+        Assert.Equal(1, result.Invalid);
+        Assert.Equal("LINE", Assert.Single(Entities(Encoding.UTF8.GetString(output.ToArray())))[0].Single());
+    }
+
+    private static DwgEntity Spline(DwgSplineDefinition? definition) => new()
+    {
+        Handle = 0x91,
+        TypeCode = 0x24,
+        TypeName = "SPLINE",
+        Kind = DwgEntityKind.Spline,
+        SplineDefinition = definition,
+        LayerName = "Curves",
+        ColorIndex = 3,
+        Geometry = [0, 0, 0, 0, 1, 1, 0], // Preview samples are intentionally not the native controls.
+    };
+
+    [Fact]
     public void Write_PreservesNativeTextPlacementAndRejectsUnrepresentableLabels()
     {
         static DwgEntity Label(string text, DwgPoint3D? align) => new()

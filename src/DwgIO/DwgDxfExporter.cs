@@ -30,7 +30,9 @@ public static class DwgDxfExporter
     private const double CircularDisplacementRatio = 1e-6;
 
     /// <summary>
-    /// Writes LINE, POINT, CIRCLE, ARC, LWPOLYLINE, plain 3D POLYLINE, ELLIPSE, RAY, XLINE, 3DFACE, SOLID, TRACE and TEXT in drawing units.
+    /// Writes LINE, POINT, CIRCLE, ARC, LWPOLYLINE, plain 3D POLYLINE, open clamped SPLINE, ELLIPSE, RAY, XLINE,
+    /// 3DFACE, SOLID, TRACE and TEXT in drawing units. SPLINE uses the stored control points, knots and weights;
+    /// fit-point, closed and periodic splines are not reconstructed.
     /// Curve-fit and spline-fit 3D polylines are reported as unsupported.
     /// Full-turn arcs are written as circles. Near-full arcs whose DXF angles round to the same
     /// value are written as two arcs; short arcs with coincident DXF angles are counted as invalid.
@@ -194,6 +196,7 @@ public static class DwgDxfExporter
     private static bool IsSupported(DwgEntity entity) =>
         entity.Kind is DwgEntityKind.Line or DwgEntityKind.Point or DwgEntityKind.Circle or DwgEntityKind.Arc or DwgEntityKind.Ellipse
             or DwgEntityKind.Ray or DwgEntityKind.XLine or DwgEntityKind.Face3d
+        || entity is { Kind: DwgEntityKind.Spline, TypeCode: 0x24, SplineDefinition: { Closed: false, Periodic: false } }
         || entity is { Kind: DwgEntityKind.Text, TypeCode: 0x01 }
         || entity is { Kind: DwgEntityKind.Solid, TypeCode: 0x1F or 0x20 }
         || entity is { Kind: DwgEntityKind.Polyline3d, TypeCode: 0x10, IsPolyline3dFitted: false }
@@ -202,6 +205,9 @@ public static class DwgDxfExporter
     private static bool IsValidGeometry(DwgEntity entity, out string? encodedText)
     {
         encodedText = null;
+        if (entity.Kind == DwgEntityKind.Spline)
+            return entity.SplineDefinition is { } spline && IsValidSpline(spline);
+
         int required = entity.Kind switch
         {
             DwgEntityKind.Line or DwgEntityKind.Arc or DwgEntityKind.Ray or DwgEntityKind.XLine => 6,
@@ -268,6 +274,37 @@ public static class DwgDxfExporter
 
         return entity.Kind is not (DwgEntityKind.Circle or DwgEntityKind.Arc)
             || (geometry[3] > 0 && IsUsableNormal(entity.CircularExtrusion));
+    }
+
+    private static bool IsValidSpline(DwgSplineDefinition spline)
+    {
+        int degree = spline.Degree, count = spline.Controls.Length;
+        var knots = spline.Knots;
+        // The DXF count fields are signed 16-bit values. Keep the native curve, not a sampled approximation.
+        if (degree < 1 || degree >= count || count > short.MaxValue || knots.Length > short.MaxValue
+            || knots.Length != count + degree + 1 || !double.IsFinite(spline.KnotTolerance) || spline.KnotTolerance < 0
+            || !double.IsFinite(spline.ControlTolerance) || spline.ControlTolerance < 0
+            || !(knots[degree] < knots[count]))
+            return false;
+
+        int multiplicity = 0;
+        for (int i = 0; i < knots.Length; i++)
+        {
+            if (!double.IsFinite(knots[i]) || (i > 0 && knots[i] < knots[i - 1])) return false;
+            multiplicity = i > 0 && knots[i] == knots[i - 1] ? multiplicity + 1 : 1;
+            if (multiplicity > degree + 1 || (multiplicity > degree && i >= degree + 1 && i < count))
+                return false;
+        }
+
+        if (knots[0] != knots[degree] || knots[count] != knots[^1]) return false;
+        foreach (var point in spline.Controls)
+        {
+            if (!double.IsFinite(point.X) || !double.IsFinite(point.Y) || !double.IsFinite(point.Z)
+                || !double.IsFinite(point.W) || point.W <= 0)
+                return false;
+        }
+
+        return true;
     }
 
     private static bool IsValidText(DwgEntity entity, double[] geometry, out string? encodedText)
@@ -637,6 +674,12 @@ public static class DwgDxfExporter
     private static int WriteEntity(Groups dxf, DwgEntity entity, string layer, ref ulong handle, string? encodedText)
     {
         var kind = entity.Kind;
+        if (kind == DwgEntityKind.Spline)
+        {
+            WriteSpline(dxf, entity, layer, handle++);
+            return 1;
+        }
+
         if (kind == DwgEntityKind.Polyline3d)
         {
             WritePolyline3d(dxf, entity, layer, ref handle);
@@ -782,6 +825,28 @@ public static class DwgDxfExporter
         WritePrimitive(dxf, entity, layer, handle++, kind, start, end, solid, encodedText, polylineNormal, circularNormal,
             circularCenter);
         return 1;
+    }
+
+    private static void WriteSpline(Groups dxf, DwgEntity entity, string layer, ulong handle)
+    {
+        var spline = entity.SplineDefinition!;
+        bool rational = spline.Rational || spline.Controls.Any(point => point.W != 1);
+        BeginModelEntity(dxf, entity, layer, handle, "SPLINE");
+        dxf.Pair(100, "AcDbSpline");
+        dxf.Pair(70, rational ? 4 : 0);
+        dxf.Pair(71, spline.Degree);
+        dxf.Pair(72, spline.Knots.Length);
+        dxf.Pair(73, spline.Controls.Length);
+        dxf.Pair(74, 0); // Control-point representation, not an interpolated fit-point spline.
+        dxf.Pair(42, spline.KnotTolerance);
+        dxf.Pair(43, spline.ControlTolerance);
+        foreach (double knot in spline.Knots) dxf.Pair(40, knot);
+        if (rational)
+        {
+            foreach (var point in spline.Controls) dxf.Pair(41, point.W);
+        }
+
+        foreach (var point in spline.Controls) dxf.Vector(10, point.X, point.Y, point.Z);
     }
 
     private static void WritePolyline3d(Groups dxf, DwgEntity entity, string layer, ref ulong handle)

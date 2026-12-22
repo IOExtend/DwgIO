@@ -155,6 +155,7 @@ internal static class EntityDecoder
         double solidThickness = 0;
         DwgPoint3D? textExtrusion = null;
         DwgTextPlacement? textPlacement = null;
+        DwgSplineDefinition? splineDefinition = null;
         DwgPoint3D? mtextXAxis = null;
         DwgPoint3D? mtextExtrusion = null;
         byte faceInvisibleEdges = 0;
@@ -184,7 +185,7 @@ internal static class EntityDecoder
             0x1F or 0x20 => WithNoText(DecodeSolidOrTrace(reader, out solidExtrusion, out solidThickness)),
             0x22 => DecodeViewport(reader, year, out viewportData, out frozenViewportLayerCount),
             0x23 => WithNoText(DecodeEllipse(reader)),
-            0x24 => WithNoText(DecodeSpline(reader, year)),
+            0x24 => WithNoText(DecodeSpline(reader, year, out splineDefinition)),
             0x28 or 0x29 => WithNoText(DecodeRayOrXLine(reader, info.TypeCode == 0x28 ? DwgEntityKind.Ray : DwgEntityKind.XLine)),
             0x2C => DecodeMText(reader, GetStrings(), year, out mtextXAxis, out mtextExtrusion),
             0x2D => WithNoText(DecodeLeader(reader)),
@@ -228,6 +229,7 @@ internal static class EntityDecoder
             SolidThickness = solidThickness,
             TextExtrusion = textExtrusion,
             TextPlacement = textPlacement,
+            SplineDefinition = splineDefinition,
             MTextXAxis = mtextXAxis,
             MTextExtrusion = mtextExtrusion,
             FaceInvisibleEdges = faceInvisibleEdges,
@@ -991,8 +993,9 @@ internal static class EntityDecoder
         return (DwgEntityKind.Viewport, null, null);
     }
 
-    private static (DwgEntityKind, double[]) DecodeSpline(BitReaderMsb reader, int year)
+    private static (DwgEntityKind, double[]) DecodeSpline(BitReaderMsb reader, int year, out DwgSplineDefinition? definition)
     {
+        definition = null;
         uint scenario = reader.ReadPackedInt();
         if (year >= 2013)
         {
@@ -1006,11 +1009,11 @@ internal static class EntityDecoder
         if (scenario == 1)
         {
             int degree = (int)reader.ReadPackedInt();
-            _ = reader.ReadBit(); // rational
+            bool rational = reader.ReadBit();
             closed = reader.ReadBit();
-            _ = reader.ReadBit(); // periodic
-            _ = reader.ReadPackedDouble(); // knot tolerance
-            _ = reader.ReadPackedDouble(); // control tolerance
+            bool periodic = reader.ReadBit();
+            double knotTolerance = reader.ReadPackedDouble();
+            double controlTolerance = reader.ReadPackedDouble();
             uint numKnots = reader.ReadPackedInt();
             uint numCtrl = reader.ReadPackedInt();
             bool weighted = reader.ReadBit();
@@ -1036,6 +1039,7 @@ internal static class EntityDecoder
                 ctrls[i] = (x, y, z, w);
             }
 
+            definition = new DwgSplineDefinition(degree, rational, closed, periodic, knotTolerance, controlTolerance, knots, ctrls);
             pts = SplineEvaluator.Evaluate(degree, knots, ctrls, closed);
         }
         else if (scenario == 2)
