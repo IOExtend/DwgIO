@@ -77,10 +77,11 @@ limit relative to their chord: one millionth for sweeps up to 180°, one percent
 These limits apply only when the extrusion needs adjustment.
 Handles are generated for the new file. Blocks, paper space, custom linetypes, colour-book
 references and other geometry are not reconstructed. The CLI reports how many entities it skipped.
-LWPOLYLINE export preserves the original plane, elevation, vertices, closure and bulges.
+LWPOLYLINE export preserves the original plane, elevation, vertices, closure, bulges, constant width,
+complete vertex width pairs and signed thickness.
 Near the DXF arbitrary-axis cutoff, the extrusion can be adjusted slightly to preserve the local axes across readers.
 A polyline is skipped and counted as invalid if its vertices would move too far relative to an adjoining segment or overflow in world coordinates.
-3D POLYLINE keeps decoded XYZ vertices in world coordinates and the closed flag; curve-fit and spline-fit 3D polylines are skipped and reported as unsupported. Legacy 2D POLYLINE entities are also skipped. Polyline widths, thickness, vertex IDs and linetype generation flags are not exported.
+3D POLYLINE keeps decoded XYZ vertices in world coordinates and the closed flag; curve-fit and spline-fit 3D polylines are skipped and reported as unsupported. Legacy 2D POLYLINE entities are also skipped. Incomplete width arrays, vertex IDs and linetype generation flags are not exported.
 Open, nonperiodic, clamped control-point SPLINE curves keep their original degree, knots, world-coordinate
 control points and rational weights rather than their preview samples. Fit-point, closed and periodic
 splines remain unsupported; invalid or non-clamped control-point definitions are skipped.

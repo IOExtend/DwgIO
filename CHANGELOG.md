@@ -6,6 +6,10 @@ API between minor releases.
 
 ## [Unreleased]
 
+### Fixed
+
+- Preserve constant and per-vertex widths and signed thickness of LWPOLYLINE entities in DXF export (#31).
+
 ### Added
 
 - Export open, clamped control-point SPLINE entities to DXF with their native knots, control points and weights, not sampled polylines.
