@@ -231,6 +231,15 @@ public static class DwgDxfExporter
                 return false;
             }
 
+            if (entity.LwPolylineAppearance is { } appearance &&
+                (!double.IsFinite(appearance.Thickness) || !double.IsFinite(appearance.ConstantWidth) ||
+                 appearance.ConstantWidth < 0 || (appearance.VertexWidths is { } widths &&
+                    (widths.Length != (geometry.Length - 2) / 3 ||
+                     widths.Any(w => !double.IsFinite(w.X) || !double.IsFinite(w.Y) || w.X < 0 || w.Y < 0)))))
+            {
+                return false;
+            }
+
             required = geometry.Length;
         }
 
@@ -947,10 +956,30 @@ public static class DwgDxfExporter
             dxf.Pair(90, (geometry.Length - 2) / 3);
             dxf.Pair(70, (int)geometry[0]);
             dxf.Pair(38, geometry[1]);
+            var appearance = entity.LwPolylineAppearance;
+            var widths = appearance?.VertexWidths;
+            bool variableWidth = widths is not null && widths.Any(w => w.X != 0 || w.Y != 0);
+            if (!variableWidth && appearance is { ConstantWidth: not 0 })
+            {
+                dxf.Pair(43, appearance.ConstantWidth);
+            }
+
+            if (appearance is { Thickness: not 0 })
+            {
+                dxf.Pair(39, appearance.Thickness);
+            }
+
             for (int i = 2; i < geometry.Length; i += 3)
             {
                 dxf.Pair(10, geometry[i]);
                 dxf.Pair(20, geometry[i + 1]);
+                if (variableWidth)
+                {
+                    var width = widths![(i - 2) / 3];
+                    dxf.Pair(40, width.X);
+                    dxf.Pair(41, width.Y);
+                }
+
                 if (geometry[i + 2] != 0)
                 {
                     dxf.Pair(42, geometry[i + 2]);
