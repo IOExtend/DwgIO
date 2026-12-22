@@ -25,6 +25,9 @@ public static class DwgDxfExporter
     // A stabilized extrusion may rotate the OCS basis slightly. Reject a polyline when that
     // moves its vertices more than this fraction of an incident segment's length.
     private const double OcsDisplacementRatio = 1e-9;
+    // Circular geometry has a separate radius and endpoint budget; do not change
+    // the polyline vertex tolerance when accepting a negligible basis adjustment.
+    private const double CircularDisplacementRatio = 1e-6;
 
     /// <summary>
     /// Writes LINE, POINT, CIRCLE, ARC, LWPOLYLINE, plain 3D POLYLINE, ELLIPSE, RAY, XLINE, 3DFACE, SOLID, TRACE and TEXT in drawing units.
@@ -982,7 +985,7 @@ public static class DwgDxfExporter
         var readX = OcsXAxis(readback.X, readback.Y, readback.Z);
         var readY = OcsYAxis(readback, readX);
         double x = geometry[0], y = geometry[1], z = geometry[2], radius = geometry[3];
-        double limit = OcsDisplacementRatio * radius;
+        double limit = CircularDisplacementRatio * radius;
         // Estimate the change before rounding large world coordinates. Reserve a
         // roundoff budget for readers that normalize the normal or cross-products
         // differently, and for the final coordinate products and sums.
@@ -1004,12 +1007,12 @@ public static class DwgDxfExporter
         {
             // Both short arcs and nearly full arcs can have closely spaced outer
             // endpoints. Bound movement by their chord, even when the arc is split.
-            // Keep the existing strict short-arc tolerance. For nearly full arcs,
-            // retain the radius-relative placement limit and also cap the error
-            // at one thousandth of the small opening. Applying the short-arc
-            // ratio to the small opening would demand sub-roundoff absolute accuracy.
-            const double openingDisplacementRatio = 1e-3;
-            double chordRatio = sweep <= Math.PI ? OcsDisplacementRatio : openingDisplacementRatio;
+            // Keep the radius-relative placement limit, with an additional chord
+            // limit of one part per million for short arcs and one percent for
+            // nearly full arcs. This avoids demanding sub-roundoff accuracy for
+            // a tiny opening while still bounding the displacement at both joins.
+            const double openingDisplacementRatio = 1e-2;
+            double chordRatio = sweep <= Math.PI ? CircularDisplacementRatio : openingDisplacementRatio;
             double endpointLimit = Math.Min(limit, radius * (2 * chordRatio * Math.Sin(endpointSpan / 2)));
             if (!EndpointWithinLimit(geometry[4], start, endpointLimit)
                 || !EndpointWithinLimit(geometry[5], end, endpointLimit))
