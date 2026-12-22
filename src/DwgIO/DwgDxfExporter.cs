@@ -706,31 +706,19 @@ public static class DwgDxfExporter
             var geometry = entity.Geometry!;
             start = geometry[7];
             end = geometry[8];
-            double startPhase = Math.IEEERemainder(start, Math.Tau);
-            double endPhase = Math.IEEERemainder(end, Math.Tau);
-            double signedGap = endPhase - startPhase;
-            // Compute the local gap at the phase boundary without subtracting a full turn
-            // from an already rounded difference.
-            if (signedGap > Math.PI)
-                signedGap = (endPhase - Math.PI) - (startPhase + Math.PI);
-            else if (signedGap < -Math.PI)
-                signedGap = (endPhase + Math.PI) - (startPhase - Math.PI);
-
-            // Some DXF readers treat near-coincident parameters as a zero sweep.
-            // The tolerance covers relative comparisons across the 0–2π range.
-            const double parameterTolerance = 1e-8;
-            if (signedGap == 0)
+            var phase = ClassifyEllipsePhase(start, end);
+            if (phase.Kind == EllipsePhaseKind.Full)
             {
                 start = 0;
                 end = Math.Tau;
             }
-            else if (signedGap > 0 && signedGap <= parameterTolerance)
+            else if (phase.Kind == EllipsePhaseKind.Invalid)
             {
                 return 0;
             }
-            else if (signedGap < 0 && signedGap >= -parameterTolerance)
+            else if (phase.Kind == EllipsePhaseKind.Split)
             {
-                double middle = (startPhase + (Math.Tau + signedGap) / 2) % Math.Tau;
+                double middle = (phase.StartPhase + (Math.Tau + phase.SignedGap) / 2) % Math.Tau;
                 if (middle < 0) middle += Math.Tau;
                 WritePrimitive(dxf, entity, layer, handle++, kind, start, middle);
                 WritePrimitive(dxf, entity, layer, handle++, kind, middle, end);
@@ -1107,9 +1095,10 @@ public static class DwgDxfExporter
 
     private static void AddEllipseEndpoints(DwgEntity entity, double[] geometry, List<IncidentFeature> features)
     {
-        if (geometry[7] == geometry[8])
+        if (ClassifyEllipsePhase(geometry[7], geometry[8]).Kind
+            is EllipsePhaseKind.Full or EllipsePhaseKind.Invalid)
         {
-            return; // A full ellipse has no outer endpoints.
+            return; // Full ellipses have no outer endpoints; invalid ones are not written.
         }
 
         var normal = RenormalizeDirection(geometry[9], geometry[10], geometry[11]);
@@ -1135,6 +1124,28 @@ public static class DwgDxfExporter
             return (geometry[0] + major.X * c + minorX * s, geometry[1] + major.Y * c + minorY * s,
                 geometry[2] + major.Z * c + minorZ * s);
         }
+    }
+
+    private static EllipsePhase ClassifyEllipsePhase(double start, double end)
+    {
+        double startPhase = Math.IEEERemainder(start, Math.Tau);
+        double endPhase = Math.IEEERemainder(end, Math.Tau);
+        double signedGap = endPhase - startPhase;
+        // Compute the local gap at the phase boundary without subtracting a full turn
+        // from an already rounded difference.
+        if (signedGap > Math.PI)
+            signedGap = (endPhase - Math.PI) - (startPhase + Math.PI);
+        else if (signedGap < -Math.PI)
+            signedGap = (endPhase + Math.PI) - (startPhase - Math.PI);
+
+        // Some DXF readers treat near-coincident parameters as a zero sweep.
+        // The tolerance covers relative comparisons across the 0–2π range.
+        const double parameterTolerance = 1e-8;
+        EllipsePhaseKind kind = signedGap == 0 ? EllipsePhaseKind.Full
+            : signedGap > 0 && signedGap <= parameterTolerance ? EllipsePhaseKind.Invalid
+            : signedGap < 0 && signedGap >= -parameterTolerance ? EllipsePhaseKind.Split
+            : EllipsePhaseKind.Partial;
+        return new EllipsePhase(kind, startPhase, signedGap);
     }
 
     private static double ShortestIncidentLength((double X, double Y, double Z) point,
@@ -1351,6 +1362,16 @@ public static class DwgDxfExporter
         double length = Math.Sqrt(x * x + y * y + z * z);
         return (x / length, y / length, z / length);
     }
+
+    private enum EllipsePhaseKind
+    {
+        Full,
+        Invalid,
+        Split,
+        Partial,
+    }
+
+    private readonly record struct EllipsePhase(EllipsePhaseKind Kind, double StartPhase, double SignedGap);
 
     private readonly record struct IncidentFeature(DwgEntity Owner, double X, double Y, double Z, double Length);
 

@@ -830,6 +830,26 @@ public class DwgDxfExporterTests
         Assert.InRange(endGap, 0, shortLength);
     }
 
+    [Theory]
+    [InlineData(0.0, Math.Tau)]
+    [InlineData(0.0, 0.0)]
+    [InlineData(-Math.PI, Math.PI)]
+    public void Write_FullEllipseParameterFormsDoNotBlockCutoffArcExport(double from, double to)
+    {
+        var normal = new DwgPoint3D(0.015625, 0, 0.9998779222360098);
+        var document = CreateDrawing([
+            Entity(DwgEntityKind.Arc, [0, 0, 0, 100, 0, Math.PI / 2], normal: normal),
+            Entity(DwgEntityKind.Ellipse, [-1, 100, 0, 1, 0, 0, 0.5, from, to, 0, 1, 0]),
+        ]);
+        using var stream = new MemoryStream();
+        var result = DwgDxfExporter.Write(document, stream);
+        var entities = Entities(Encoding.UTF8.GetString(stream.ToArray()));
+
+        Assert.Equal(2, result.Written);
+        Assert.Equal(0, result.Invalid);
+        Assert.Equal(["ARC", "ELLIPSE"], entities.Select(g => g[0].Single()));
+    }
+
     [Fact]
     public void Write_FullTurnArcsReadBackAsCirclesWhilePartialArcKeepsItsSweep()
     {
