@@ -629,6 +629,24 @@ public class DwgDxfExporterTests
         Assert.Empty(Entities(Encoding.UTF8.GetString(stream.ToArray())));
     }
 
+    [Theory]
+    [InlineData(0, 100, 1e-13, 0)]
+    [InlineData(1e13, 0, 0.0004, 0)]
+    [InlineData(0, 2e10, 1e6, 1e-10)]
+    public void Write_RejectsCircularGeometryWhenTheAdjustmentExceedsTheFeatureTolerance(
+        double x, double z, double radius, double sweep)
+    {
+        var normal = new DwgPoint3D(0.015625000000000007, 0.015625, 0.9997558295653994);
+        var kind = sweep == 0 ? DwgEntityKind.Circle : DwgEntityKind.Arc;
+        var document = CreateDrawing([Entity(kind, [x, 0, z, radius, 0, sweep], normal: normal)]);
+        using var stream = new MemoryStream();
+        var result = DwgDxfExporter.Write(document, stream);
+
+        Assert.Equal(0, result.Written);
+        Assert.Equal(1, result.Invalid);
+        Assert.Empty(Entities(Encoding.UTF8.GetString(stream.ToArray())));
+    }
+
     [Fact]
     public void Write_FullTurnArcsReadBackAsCirclesWhilePartialArcKeepsItsSweep()
     {
