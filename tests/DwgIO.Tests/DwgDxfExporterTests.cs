@@ -772,7 +772,7 @@ public class DwgDxfExporterTests
     [InlineData(false, 1e8, 100, 0, Math.PI / 2, 1e-7, 1)]
     [InlineData(true, 4e10, 1e8, 1.2, 1.2 - 1e-9, 1e-4, 2)]
     [InlineData(true, 1e8, 100, 0, Math.PI / 2, 1e-7, 1)]
-    public void Write_CircularGeometryWithShortAdjoiningSegmentKeepsJoinOrSkipsArc(bool offCutoff,
+    public void Write_CircularGeometryKeepsJoinsWithShortAdjoiningSegments(bool offCutoff,
         double centerZ, double radius, double start, double end, double shortLength, int arcCount)
     {
         var normal = offCutoff
@@ -792,14 +792,6 @@ public class DwgDxfExporterTests
 
         var entities = Entities(Encoding.UTF8.GetString(stream.ToArray()));
         Assert.Equal(result.Written, entities.Count);
-        if (!offCutoff)
-        {
-            Assert.Equal(2, result.Written);
-            Assert.Equal(1, result.Invalid);
-            Assert.All(entities, g => Assert.Equal("LINE", g[0].Single()));
-            return;
-        }
-
         Assert.Equal(arcCount + 2, result.Written);
         Assert.Equal(0, result.Invalid);
         var arcs = entities.Where(g => g[0].Single() == "ARC").ToArray();
@@ -826,44 +818,60 @@ public class DwgDxfExporterTests
             double.Hypot(startWorld.Y - Group(lines[0], 20), startWorld.Z - Group(lines[0], 30)));
         double endGap = double.Hypot(endWorld.X - Group(lines[1], 11),
             double.Hypot(endWorld.Y - Group(lines[1], 21), endWorld.Z - Group(lines[1], 31)));
-        Assert.InRange(startGap, 0, shortLength);
-        Assert.InRange(endGap, 0, shortLength);
+        Assert.InRange(startGap, 0, shortLength / 2);
+        Assert.InRange(endGap, 0, shortLength / 2);
     }
 
     [Theory]
-    [InlineData(false)]
-    [InlineData(true)]
-    public void Write_ArcStartingInsideShortAdjoiningLineIsRejectedAtTheOcsCutoff(bool offCutoff)
+    [InlineData("LINE")]
+    [InlineData("LWPOLYLINE")]
+    [InlineData("CIRCLE")]
+    [InlineData("ARC")]
+    public void Write_ArcThroughTinyAdjoiningFeatureKeepsItsWorldEndpoints(string feature)
     {
-        var normal = offCutoff
-            ? new DwgPoint3D(0.02, 0.02, 0.9996)
-            : new DwgPoint3D(0.015625000000000007, 0.015625, 0.9997558295653994);
-        var start = OcsToWorld(normal.X, normal.Y, normal.Z, 100, 0, 1e8);
+        var normal = new DwgPoint3D(0.015625000000000007, 0.015625, 0.9997558295653994);
+        const double centerZ = 1e8, radius = 100, size = 2e-7;
+        var start = OcsToWorld(normal.X, normal.Y, normal.Z, radius, 0, centerZ);
+        var end = OcsToWorld(normal.X, normal.Y, normal.Z, 0, radius, centerZ);
         var xAxis = OcsToWorld(normal.X, normal.Y, normal.Z, 1, 0, 0);
-        const double halfLength = 2e-7;
-        var a = (X: start.X - halfLength * xAxis.X, Y: start.Y - halfLength * xAxis.Y,
-            Z: start.Z - halfLength * xAxis.Z);
-        var b = (X: start.X + halfLength * xAxis.X, Y: start.Y + halfLength * xAxis.Y,
-            Z: start.Z + halfLength * xAxis.Z);
+        // Each feature has a world-coordinate plane and passes through the arc start.
+        var adjoining = feature switch
+        {
+            "LINE" => Entity(DwgEntityKind.Line,
+                [start.X - size * xAxis.X, start.Y - size * xAxis.Y, start.Z - size * xAxis.Z,
+                    start.X + size * xAxis.X, start.Y + size * xAxis.Y, start.Z + size * xAxis.Z]),
+            "LWPOLYLINE" => Entity(DwgEntityKind.Polyline,
+                [0, start.Z, start.X - size, start.Y - size, 1, start.X - size, start.Y + size, 0]),
+            "CIRCLE" => Entity(DwgEntityKind.Circle, [start.X - size, start.Y, start.Z, size]),
+            _ => Entity(DwgEntityKind.Arc, [start.X - size, start.Y, start.Z, size, -Math.PI / 2, Math.PI / 2]),
+        };
         var document = CreateDrawing([
-            Entity(DwgEntityKind.Arc, [0, 0, 1e8, 100, 0, Math.PI / 2], normal: normal),
-            Entity(DwgEntityKind.Line, [a.X, a.Y, a.Z, b.X, b.Y, b.Z]),
+            Entity(DwgEntityKind.Arc, [0, 0, centerZ, radius, 0, Math.PI / 2], normal: normal),
+            adjoining,
         ]);
         using var stream = new MemoryStream();
         var result = DwgDxfExporter.Write(document, stream);
-        var entities = Entities(Encoding.UTF8.GetString(stream.ToArray()));
 
-        if (offCutoff)
+        Assert.Equal(2, result.Written);
+        Assert.Equal(0, result.Invalid);
+        var arc = Entities(Encoding.UTF8.GetString(stream.ToArray()))[0];
+        double Group(int code) => double.Parse(arc[code].Single(), CultureInfo.InvariantCulture);
+        foreach (var (nx, ny, nz) in AllReaderNormalizations(Group(210), Group(220), Group(230)))
         {
-            Assert.Equal(2, result.Written);
-            Assert.Equal(0, result.Invalid);
-            Assert.Equal(["ARC", "LINE"], entities.Select(g => g[0].Single()));
-            return;
-        }
+            AssertEndpoint(start, Group(50));
+            AssertEndpoint(end, Group(51));
 
-        Assert.Equal(1, result.Written);
-        Assert.Equal(1, result.Invalid);
-        Assert.Equal("LINE", Assert.Single(entities)[0].Single());
+            void AssertEndpoint((double X, double Y, double Z) expected, double degrees)
+            {
+                double radians = degrees * (Math.PI / 180);
+                var actual = UnitOcsToWorld(nx, ny, nz, Group(10) + Group(40) * Math.Cos(radians),
+                    Group(20) + Group(40) * Math.Sin(radians), Group(30));
+                double distance = double.Hypot(expected.X - actual.X,
+                    double.Hypot(expected.Y - actual.Y, expected.Z - actual.Z));
+                // A few units in the last place of the 1e8 coordinates.
+                Assert.InRange(distance, 0, 6e-8);
+            }
+        }
     }
 
     [Theory]

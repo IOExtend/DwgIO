@@ -34,8 +34,8 @@ public static class DwgDxfExporter
     /// Curve-fit and spline-fit 3D polylines are reported as unsupported.
     /// Full-turn arcs are written as circles. Near-full arcs whose DXF angles round to the same
     /// value are written as two arcs; short arcs with coincident DXF angles are counted as invalid.
-    /// SOLID and TRACE corners may be re-expressed near the OCS axis cutoff. Fills without safely
-    /// representable world corners are counted as invalid.
+    /// Near the OCS axis cutoff, SOLID and TRACE corners and CIRCLE and ARC centers may be
+    /// re-expressed. Fills without safely representable world corners are counted as invalid.
     /// The output stream remains open. DXF handles are newly assigned; blocks, sheets, custom
     /// linetypes, text styles, colour-book references and unsupported entities are not reconstructed.
     /// </summary>
@@ -120,10 +120,6 @@ public static class DwgDxfExporter
             }
         }
 
-        // A small feature that shares an arc endpoint limits how far adjusting the
-        // extrusion may move that endpoint, even when the arc itself is much larger.
-        var incidentFeatures = new IncidentFeatureIndex(CollectIncidentFeatures(document, layersByHandle));
-
         int written = 0;
         int outsideModelSpace = 0;
         int invalid = 0;
@@ -151,7 +147,7 @@ public static class DwgDxfExporter
             }
             else
             {
-                int count = WriteEntity(dxf, entity, layers[layer].Name, ref handle, encodedText, incidentFeatures);
+                int count = WriteEntity(dxf, entity, layers[layer].Name, ref handle, encodedText);
                 written += count;
                 if (count == 0)
                 {
@@ -638,8 +634,7 @@ public static class DwgDxfExporter
         dxf.Pair(100, "AcDbEntity"); dxf.Pair(8, "0"); dxf.Pair(100, "AcDbBlockEnd");
     }
 
-    private static int WriteEntity(Groups dxf, DwgEntity entity, string layer, ref ulong handle, string? encodedText,
-        IncidentFeatureIndex incidentFeatures)
+    private static int WriteEntity(Groups dxf, DwgEntity entity, string layer, ref ulong handle, string? encodedText)
     {
         var kind = entity.Kind;
         if (kind == DwgEntityKind.Polyline3d)
@@ -682,9 +677,10 @@ public static class DwgDxfExporter
         }
 
         DwgPoint3D? circularNormal = entity.CircularExtrusion;
+        double[]? circularCenter = null;
         if (kind is DwgEntityKind.Circle or DwgEntityKind.Arc && circularNormal is { } storedCircleNormal
-            && !TryPlaceCircularEntity(entity, storedCircleNormal, start, end, sweep, endpointSpan,
-                incidentFeatures, out circularNormal))
+            && !TryPlaceCircularEntity(entity.Geometry!, storedCircleNormal, start, end, sweep, endpointSpan,
+                out circularNormal, out circularCenter))
         {
             return 0;
         }
@@ -696,8 +692,10 @@ public static class DwgDxfExporter
             && Math.Abs(Math.IEEERemainder(end - start, 360)) <= angleTolerance)
         {
             double middle = (start + sweep * (90 / Math.PI)) % 360;
-            WritePrimitive(dxf, entity, layer, handle++, kind, start, middle, circularNormal: circularNormal);
-            WritePrimitive(dxf, entity, layer, handle++, kind, middle, end, circularNormal: circularNormal);
+            WritePrimitive(dxf, entity, layer, handle++, kind, start, middle, circularNormal: circularNormal,
+                circularCenter: circularCenter);
+            WritePrimitive(dxf, entity, layer, handle++, kind, middle, end, circularNormal: circularNormal,
+                circularCenter: circularCenter);
             return 2;
         }
 
@@ -706,19 +704,31 @@ public static class DwgDxfExporter
             var geometry = entity.Geometry!;
             start = geometry[7];
             end = geometry[8];
-            var phase = ClassifyEllipsePhase(start, end);
-            if (phase.Kind == EllipsePhaseKind.Full)
+            double startPhase = Math.IEEERemainder(start, Math.Tau);
+            double endPhase = Math.IEEERemainder(end, Math.Tau);
+            double signedGap = endPhase - startPhase;
+            // Compute the local gap at the phase boundary without subtracting a full turn
+            // from an already rounded difference.
+            if (signedGap > Math.PI)
+                signedGap = (endPhase - Math.PI) - (startPhase + Math.PI);
+            else if (signedGap < -Math.PI)
+                signedGap = (endPhase + Math.PI) - (startPhase - Math.PI);
+
+            // Some DXF readers treat near-coincident parameters as a zero sweep.
+            // The tolerance covers relative comparisons across the 0–2π range.
+            const double parameterTolerance = 1e-8;
+            if (signedGap == 0)
             {
                 start = 0;
                 end = Math.Tau;
             }
-            else if (phase.Kind == EllipsePhaseKind.Invalid)
+            else if (signedGap > 0 && signedGap <= parameterTolerance)
             {
                 return 0;
             }
-            else if (phase.Kind == EllipsePhaseKind.Split)
+            else if (signedGap < 0 && signedGap >= -parameterTolerance)
             {
-                double middle = (phase.StartPhase + (Math.Tau + phase.SignedGap) / 2) % Math.Tau;
+                double middle = (startPhase + (Math.Tau + signedGap) / 2) % Math.Tau;
                 if (middle < 0) middle += Math.Tau;
                 WritePrimitive(dxf, entity, layer, handle++, kind, start, middle);
                 WritePrimitive(dxf, entity, layer, handle++, kind, middle, end);
@@ -769,7 +779,8 @@ public static class DwgDxfExporter
             polylineNormal = new DwgPoint3D(written.X, written.Y, written.Z);
         }
 
-        WritePrimitive(dxf, entity, layer, handle++, kind, start, end, solid, encodedText, polylineNormal, circularNormal);
+        WritePrimitive(dxf, entity, layer, handle++, kind, start, end, solid, encodedText, polylineNormal, circularNormal,
+            circularCenter);
         return 1;
     }
 
@@ -818,7 +829,7 @@ public static class DwgDxfExporter
 
     private static void WritePrimitive(Groups dxf, DwgEntity entity, string layer, ulong handle,
         DwgEntityKind kind, double start, double end, SolidPlacement? solid = null, string? encodedText = null,
-        DwgPoint3D? polylineNormal = null, DwgPoint3D? circularNormal = null)
+        DwgPoint3D? polylineNormal = null, DwgPoint3D? circularNormal = null, double[]? circularCenter = null)
     {
         var geometry = entity.Geometry!;
         var (type, subclass) = kind switch
@@ -889,7 +900,7 @@ public static class DwgDxfExporter
             return;
         }
 
-        var corners = solid?.Corners ?? geometry;
+        var corners = solid?.Corners ?? circularCenter ?? geometry;
         dxf.Vector(10, corners[0], corners[1], corners[2]);
         if (kind == DwgEntityKind.Line)
         {
@@ -950,243 +961,12 @@ public static class DwgDxfExporter
         }
     }
 
-    private static List<IncidentFeature> CollectIncidentFeatures(DwgDocument document,
-        Dictionary<ulong, string> layersByHandle)
-    {
-        var features = new List<IncidentFeature>();
-        foreach (var entity in document.Entities)
-        {
-            if (!entity.IsModelSpace || !IsSupported(entity) || LayerName(entity, layersByHandle) is null
-                || entity.Kind is not (DwgEntityKind.Line or DwgEntityKind.Polyline or DwgEntityKind.Polyline3d
-                    or DwgEntityKind.Face3d or DwgEntityKind.Solid or DwgEntityKind.Arc or DwgEntityKind.Ellipse)
-                || entity.Geometry is not { } geometry || !IsValidGeometry(entity, out _))
-            {
-                continue;
-            }
-
-            switch (entity.Kind)
-            {
-                case DwgEntityKind.Line:
-                    AddSegment(entity, (geometry[0], geometry[1], geometry[2]),
-                        (geometry[3], geometry[4], geometry[5]));
-                    break;
-                case DwgEntityKind.Polyline:
-                {
-                    var basis = OcsBasis(entity.PolylineExtrusion);
-                    int count = (geometry.Length - 2) / 3;
-                    var first = OcsPoint(geometry[2], geometry[3], geometry[1], basis);
-                    var previous = first;
-                    for (int i = 1; i < count; i++)
-                    {
-                        var current = OcsPoint(geometry[2 + 3 * i], geometry[3 + 3 * i], geometry[1], basis);
-                        AddSegment(entity, previous, current);
-                        previous = current;
-                    }
-
-                    if (geometry[0] == 1 && count > 1)
-                    {
-                        AddSegment(entity, previous, first);
-                    }
-
-                    break;
-                }
-                case DwgEntityKind.Polyline3d:
-                {
-                    int count = (geometry.Length - 1) / 3;
-                    var first = (X: geometry[1], Y: geometry[2], Z: geometry[3]);
-                    var previous = first;
-                    for (int i = 1; i < count; i++)
-                    {
-                        var current = (X: geometry[1 + 3 * i], Y: geometry[2 + 3 * i], Z: geometry[3 + 3 * i]);
-                        AddSegment(entity, previous, current);
-                        previous = current;
-                    }
-
-                    if (geometry[0] == 1 && count > 1)
-                    {
-                        AddSegment(entity, previous, first);
-                    }
-
-                    break;
-                }
-                case DwgEntityKind.Face3d:
-                    for (int i = 0; i < 4; i++)
-                    {
-                        int j = (i + 1) % 4;
-                        AddSegment(entity,
-                            (geometry[3 * i], geometry[3 * i + 1], geometry[3 * i + 2]),
-                            (geometry[3 * j], geometry[3 * j + 1], geometry[3 * j + 2]));
-                    }
-
-                    break;
-                case DwgEntityKind.Solid:
-                {
-                    var basis = OcsBasis(entity.SolidExtrusion);
-                    var points = new (double X, double Y, double Z)[4];
-                    for (int i = 0; i < 4; i++)
-                    {
-                        points[i] = OcsPoint(geometry[3 * i], geometry[3 * i + 1], geometry[3 * i + 2], basis);
-                    }
-
-                    for (int i = 0; i < 4; i++)
-                    {
-                        for (int j = i + 1; j < 4; j++)
-                        {
-                            AddSegment(entity, points[i], points[j]);
-                        }
-                    }
-
-                    break;
-                }
-                case DwgEntityKind.Arc:
-                    AddArcEndpoints(entity, geometry, features);
-                    break;
-                case DwgEntityKind.Ellipse:
-                    AddEllipseEndpoints(entity, geometry, features);
-                    break;
-            }
-        }
-
-        return features;
-
-        void AddSegment(DwgEntity owner, (double X, double Y, double Z) a, (double X, double Y, double Z) b)
-        {
-            double dx = b.X - a.X, dy = b.Y - a.Y, dz = b.Z - a.Z;
-            double length = double.Hypot(dx, double.Hypot(dy, dz));
-            if (!(length > 0) || !double.IsFinite(length))
-            {
-                return;
-            }
-
-            double tolerance = Math.Max(CoordinateTolerance(a.X, a.Y, a.Z),
-                CoordinateTolerance(b.X, b.Y, b.Z));
-            features.Add(new IncidentFeature(owner, a.X, a.Y, a.Z, b.X, b.Y, b.Z, length, tolerance));
-        }
-    }
-
-    private static void AddEndpoint(DwgEntity entity, (double X, double Y, double Z) point, double length,
-        List<IncidentFeature> features) =>
-        features.Add(new IncidentFeature(entity, point.X, point.Y, point.Z,
-            point.X, point.Y, point.Z, length, CoordinateTolerance(point.X, point.Y, point.Z)));
-
-    private static void AddArcEndpoints(DwgEntity entity, double[] geometry, List<IncidentFeature> features)
-    {
-        double from = geometry[4], to = geometry[5];
-        double delta = to - from;
-        double remainder = (double.IsFinite(delta) ? delta : to % Math.Tau - from % Math.Tau) % Math.Tau;
-        if (remainder == 0 && delta != 0 && double.IsFinite(delta))
-        {
-            remainder = (Math.Abs(to) >= Math.Abs(from) ? (to - delta) - from : (-from - delta) + to) % Math.Tau;
-        }
-
-        if (remainder == 0)
-        {
-            return; // A full-turn arc is written as a circle.
-        }
-
-        double sweep = remainder < 0 ? remainder + Math.Tau : remainder;
-        var basis = OcsBasis(entity.CircularExtrusion);
-        double cx = geometry[0], cy = geometry[1], cz = geometry[2], radius = geometry[3];
-        var a = OcsPoint(cx + radius * Math.Cos(from), cy + radius * Math.Sin(from), cz, basis);
-        var b = OcsPoint(cx + radius * Math.Cos(to), cy + radius * Math.Sin(to), cz, basis);
-        double length = radius * sweep;
-        if (!(length > 0) || !double.IsFinite(length))
-        {
-            return;
-        }
-
-        AddEndpoint(entity, a, length, features);
-        AddEndpoint(entity, b, length, features);
-    }
-
-    private static void AddEllipseEndpoints(DwgEntity entity, double[] geometry, List<IncidentFeature> features)
-    {
-        if (ClassifyEllipsePhase(geometry[7], geometry[8]).Kind
-            is EllipsePhaseKind.Full or EllipsePhaseKind.Invalid)
-        {
-            return; // Full ellipses have no outer endpoints; invalid ones are not written.
-        }
-
-        var normal = RenormalizeDirection(geometry[9], geometry[10], geometry[11]);
-        var major = (X: geometry[3], Y: geometry[4], Z: geometry[5]);
-        double ratio = geometry[6];
-        double minorX = ratio * (normal.Y * major.Z - normal.Z * major.Y);
-        double minorY = ratio * (normal.Z * major.X - normal.X * major.Z);
-        double minorZ = ratio * (normal.X * major.Y - normal.Y * major.X);
-        var a = EllipsePoint(geometry[7]);
-        var b = EllipsePoint(geometry[8]);
-        double length = double.Hypot(a.X - b.X, double.Hypot(a.Y - b.Y, a.Z - b.Z));
-        if (!(length > 0) || !double.IsFinite(length))
-        {
-            return;
-        }
-
-        AddEndpoint(entity, a, length, features);
-        AddEndpoint(entity, b, length, features);
-
-        (double X, double Y, double Z) EllipsePoint(double parameter)
-        {
-            double c = Math.Cos(parameter), s = Math.Sin(parameter);
-            return (geometry[0] + major.X * c + minorX * s, geometry[1] + major.Y * c + minorY * s,
-                geometry[2] + major.Z * c + minorZ * s);
-        }
-    }
-
-    private static EllipsePhase ClassifyEllipsePhase(double start, double end)
-    {
-        double startPhase = Math.IEEERemainder(start, Math.Tau);
-        double endPhase = Math.IEEERemainder(end, Math.Tau);
-        double signedGap = endPhase - startPhase;
-        // Compute the local gap at the phase boundary without subtracting a full turn
-        // from an already rounded difference.
-        if (signedGap > Math.PI)
-            signedGap = (endPhase - Math.PI) - (startPhase + Math.PI);
-        else if (signedGap < -Math.PI)
-            signedGap = (endPhase + Math.PI) - (startPhase - Math.PI);
-
-        // Some DXF readers treat near-coincident parameters as a zero sweep.
-        // The tolerance covers relative comparisons across the 0–2π range.
-        const double parameterTolerance = 1e-8;
-        EllipsePhaseKind kind = signedGap == 0 ? EllipsePhaseKind.Full
-            : signedGap > 0 && signedGap <= parameterTolerance ? EllipsePhaseKind.Invalid
-            : signedGap < 0 && signedGap >= -parameterTolerance ? EllipsePhaseKind.Split
-            : EllipsePhaseKind.Partial;
-        return new EllipsePhase(kind, startPhase, signedGap);
-    }
-
-    private static double CoordinateTolerance(double x, double y, double z)
-    {
-        double scale = MaxComponent(x, y, z);
-        if (!(scale > 0) || !double.IsFinite(scale))
-        {
-            return 0;
-        }
-
-        return Math.ScaleB(8, Math.ILogB(scale) - 52);
-    }
-
-    private static ((double X, double Y, double Z) Normal, (double X, double Y, double Z) XAxis,
-        (double X, double Y, double Z) YAxis) OcsBasis(DwgPoint3D? extrusion)
-    {
-        (double X, double Y, double Z) normal = extrusion is { } value
-            ? RenormalizeDirection(value.X, value.Y, value.Z)
-            : (0, 0, 1);
-        var xAxis = OcsXAxis(normal.X, normal.Y, normal.Z);
-        var yAxis = OcsYAxis(normal, xAxis);
-        return (normal, xAxis, yAxis);
-    }
-
-    private static (double X, double Y, double Z) OcsPoint(double x, double y, double z,
-        ((double X, double Y, double Z) Normal, (double X, double Y, double Z) XAxis,
-            (double X, double Y, double Z) YAxis) basis) =>
-        WorldPoint(x, y, z, basis.XAxis, basis.YAxis, basis.Normal);
-
-    private static bool TryPlaceCircularEntity(DwgEntity entity, DwgPoint3D stored,
+    private static bool TryPlaceCircularEntity(double[] geometry, DwgPoint3D stored,
         double start, double end, double sweep, double endpointSpan,
-        IncidentFeatureIndex incidentFeatures, out DwgPoint3D? normal)
+        out DwgPoint3D? normal, out double[]? center)
     {
-        var geometry = entity.Geometry!;
         normal = stored;
+        center = null;
         var source = RenormalizeDirection(stored.X, stored.Y, stored.Z);
         if (Math.Abs(MaxComponent(source.X, source.Y, 0) - OcsAxisCutoff) > OcsAxisNudge)
         {
@@ -1219,6 +999,16 @@ public static class DwgDxfExporter
         var centerDelta = (X: CenterDelta(sourceX.X, sourceY.X, source.X, readX.X, readY.X, readback.X),
             Y: CenterDelta(sourceX.Y, sourceY.Y, source.Y, readX.Y, readY.Y, readback.Y),
             Z: CenterDelta(sourceX.Z, sourceY.Z, source.Z, readX.Z, readY.Z, readback.Z));
+        // Re-express the center in the basis a reader derives from the written direction, so arcs stay
+        // joined to adjoining geometry. The new basis only tilts the plane; its in-plane rotation is
+        // at roundoff level, so the arc angles keep their values.
+        double newX = x - Dot(centerDelta, readX);
+        double newY = y - Dot(centerDelta, readY);
+        double newZ = z - Dot(centerDelta, readback);
+        var rounding = WorldPoint(newX - x, newY - y, newZ - z, readX, readY, readback);
+        centerDelta = (centerDelta.X + rounding.X, centerDelta.Y + rounding.Y, centerDelta.Z + rounding.Z);
+        (x, y, z) = (newX, newY, newZ);
+
         const double readbackRoundoff = 4e-15;
         double centerRoundoff = readbackRoundoff * Math.Abs(x) + readbackRoundoff * Math.Abs(y)
             + readbackRoundoff * Math.Abs(z);
@@ -1241,36 +1031,15 @@ public static class DwgDxfExporter
             const double openingDisplacementRatio = 1e-2;
             double chordRatio = sweep <= Math.PI ? CircularDisplacementRatio : openingDisplacementRatio;
             double endpointLimit = Math.Min(limit, radius * (2 * chordRatio * Math.Sin(endpointSpan / 2)));
-            double startLimit = endpointLimit, endLimit = endpointLimit;
-            if (incidentFeatures.Count > 0)
-            {
-                // A short adjoining feature at either outer join limits how far that
-                // endpoint may move when the extrusion is adjusted.
-                var startPoint = WorldPoint(x + radius * Math.Cos(geometry[4]),
-                    y + radius * Math.Sin(geometry[4]), z, sourceX, sourceY, source);
-                var endPoint = WorldPoint(x + radius * Math.Cos(geometry[5]),
-                    y + radius * Math.Sin(geometry[5]), z, sourceX, sourceY, source);
-                double startIncident = incidentFeatures.ShortestLength(startPoint, entity);
-                double endIncident = incidentFeatures.ShortestLength(endPoint, entity);
-                if (double.IsFinite(startIncident))
-                {
-                    startLimit = Math.Min(startLimit, OcsDisplacementRatio * startIncident);
-                }
-
-                if (double.IsFinite(endIncident))
-                {
-                    endLimit = Math.Min(endLimit, OcsDisplacementRatio * endIncident);
-                }
-            }
-
-            if (!EndpointWithinLimit(geometry[4], start, startLimit)
-                || !EndpointWithinLimit(geometry[5], end, endLimit))
+            if (!EndpointWithinLimit(geometry[4], start, endpointLimit)
+                || !EndpointWithinLimit(geometry[5], end, endpointLimit))
             {
                 return false;
             }
         }
 
         normal = new DwgPoint3D(written.X, written.Y, written.Z);
+        center = [x, y, z];
         return true;
 
         double CenterDelta(double sx, double sy, double sz, double wx, double wy, double wz) =>
@@ -1296,6 +1065,9 @@ public static class DwgDxfExporter
         }
 
         static double Length(double x, double y, double z) => double.Hypot(x, double.Hypot(y, z));
+
+        static double Dot((double X, double Y, double Z) a, (double X, double Y, double Z) b) =>
+            a.X * b.X + a.Y * b.Y + a.Z * b.Z;
     }
 
     private static void WriteUnitDirection(Groups dxf, int code, double x, double y, double z)
@@ -1344,243 +1116,6 @@ public static class DwgDxfExporter
         z /= scale;
         double length = Math.Sqrt(x * x + y * y + z * z);
         return (x / length, y / length, z / length);
-    }
-
-    private enum EllipsePhaseKind
-    {
-        Full,
-        Invalid,
-        Split,
-        Partial,
-    }
-
-    private readonly record struct EllipsePhase(EllipsePhaseKind Kind, double StartPhase, double SignedGap);
-
-    private readonly record struct IncidentFeature(
-        DwgEntity Owner,
-        double StartX, double StartY, double StartZ,
-        double EndX, double EndY, double EndZ,
-        double Length,
-        double Tolerance);
-
-    private sealed class IncidentFeatureIndex(IReadOnlyList<IncidentFeature> features)
-    {
-        private const int LeafSize = 8;
-        private IncidentFeature[]? items;
-        private Node? root;
-
-        public int Count => features.Count;
-
-        public double ShortestLength((double X, double Y, double Z) point, DwgEntity owner)
-        {
-            if (features.Count == 0)
-            {
-                return double.PositiveInfinity;
-            }
-
-            var currentItems = items;
-            var currentRoot = root;
-            if (currentItems is null || currentRoot is null)
-            {
-                currentItems = features.ToArray();
-                items = currentItems;
-                currentRoot = Build(currentItems, 0, currentItems.Length);
-                root = currentRoot;
-            }
-
-            double tolerance = CoordinateTolerance(point.X, point.Y, point.Z);
-            double shortest = double.PositiveInfinity;
-            Search(currentRoot, currentItems, point.X, point.Y, point.Z, tolerance, owner, ref shortest);
-            return shortest;
-        }
-
-        private static double Center(double start, double end) => start * 0.5 + end * 0.5;
-
-        private static Node Build(IncidentFeature[] items, int start, int count)
-        {
-            double minX = double.PositiveInfinity, minY = double.PositiveInfinity, minZ = double.PositiveInfinity;
-            double maxX = double.NegativeInfinity, maxY = double.NegativeInfinity, maxZ = double.NegativeInfinity;
-            double centerMinX = double.PositiveInfinity, centerMinY = double.PositiveInfinity,
-                centerMinZ = double.PositiveInfinity;
-            double centerMaxX = double.NegativeInfinity, centerMaxY = double.NegativeInfinity,
-                centerMaxZ = double.NegativeInfinity;
-            double maxTolerance = 0;
-            int end = start + count;
-            for (int i = start; i < end; i++)
-            {
-                var feature = items[i];
-                minX = Math.Min(minX, Math.Min(feature.StartX, feature.EndX));
-                minY = Math.Min(minY, Math.Min(feature.StartY, feature.EndY));
-                minZ = Math.Min(minZ, Math.Min(feature.StartZ, feature.EndZ));
-                maxX = Math.Max(maxX, Math.Max(feature.StartX, feature.EndX));
-                maxY = Math.Max(maxY, Math.Max(feature.StartY, feature.EndY));
-                maxZ = Math.Max(maxZ, Math.Max(feature.StartZ, feature.EndZ));
-                double centerX = Center(feature.StartX, feature.EndX);
-                double centerY = Center(feature.StartY, feature.EndY);
-                double centerZ = Center(feature.StartZ, feature.EndZ);
-                centerMinX = Math.Min(centerMinX, centerX);
-                centerMinY = Math.Min(centerMinY, centerY);
-                centerMinZ = Math.Min(centerMinZ, centerZ);
-                centerMaxX = Math.Max(centerMaxX, centerX);
-                centerMaxY = Math.Max(centerMaxY, centerY);
-                centerMaxZ = Math.Max(centerMaxZ, centerZ);
-                maxTolerance = Math.Max(maxTolerance, feature.Tolerance);
-            }
-
-            if (count <= LeafSize)
-            {
-                return new Node(minX, minY, minZ, maxX, maxY, maxZ, maxTolerance, start, count, null, null);
-            }
-
-            double spanX = centerMaxX - centerMinX;
-            double spanY = centerMaxY - centerMinY;
-            double spanZ = centerMaxZ - centerMinZ;
-            int axis = spanX >= spanY && spanX >= spanZ ? 0 : spanY >= spanZ ? 1 : 2;
-            int mid = start + count / 2;
-            Select(items, start, end, mid, axis);
-            Node left = Build(items, start, mid - start);
-            Node right = Build(items, mid, end - mid);
-            return new Node(minX, minY, minZ, maxX, maxY, maxZ, maxTolerance, start, count, left, right);
-        }
-
-        private static void Select(IncidentFeature[] items, int start, int end, int index, int axis)
-        {
-            // Narrow the range around the median without sorting both partitions.
-            while (end - start > 1)
-            {
-                int middle = start + (end - start) / 2;
-                double first = CenterOn(items[start], axis);
-                double second = CenterOn(items[middle], axis);
-                double third = CenterOn(items[end - 1], axis);
-                double pivot = first < second
-                    ? second < third ? second : first < third ? third : first
-                    : first < third ? first : second < third ? third : second;
-                int i = start, j = end - 1;
-                while (i <= j)
-                {
-                    while (i < end && CenterOn(items[i], axis) < pivot)
-                    {
-                        i++;
-                    }
-
-                    while (j >= start && CenterOn(items[j], axis) > pivot)
-                    {
-                        j--;
-                    }
-
-                    if (i <= j)
-                    {
-                        (items[i], items[j]) = (items[j], items[i]);
-                        i++;
-                        j--;
-                    }
-                }
-
-                if (index <= j)
-                {
-                    end = j + 1;
-                }
-                else if (index >= i)
-                {
-                    start = i;
-                }
-                else
-                {
-                    return;
-                }
-            }
-        }
-
-        private static double CenterOn(in IncidentFeature feature, int axis) => axis switch
-        {
-            0 => Center(feature.StartX, feature.EndX),
-            1 => Center(feature.StartY, feature.EndY),
-            _ => Center(feature.StartZ, feature.EndZ),
-        };
-
-        private static void Search(Node node, IncidentFeature[] items, double x, double y, double z,
-            double tolerance, DwgEntity owner, ref double shortest)
-        {
-            double dx = x < node.MinX ? node.MinX - x : x > node.MaxX ? x - node.MaxX : 0;
-            double dy = y < node.MinY ? node.MinY - y : y > node.MaxY ? y - node.MaxY : 0;
-            double dz = z < node.MinZ ? node.MinZ - z : z > node.MaxZ ? z - node.MaxZ : 0;
-            if (double.Hypot(dx, double.Hypot(dy, dz)) > Math.Max(tolerance, node.MaxTolerance))
-            {
-                return;
-            }
-
-            if (node.Left is null || node.Right is null)
-            {
-                int end = node.Start + node.Count;
-                for (int i = node.Start; i < end; i++)
-                {
-                    var feature = items[i];
-                    if (ReferenceEquals(feature.Owner, owner))
-                    {
-                        continue;
-                    }
-
-                    if (DistanceToSegment(feature, x, y, z) <= Math.Max(tolerance, feature.Tolerance))
-                    {
-                        shortest = Math.Min(shortest, feature.Length);
-                    }
-                }
-
-                return;
-            }
-
-            Search(node.Left, items, x, y, z, tolerance, owner, ref shortest);
-            Search(node.Right, items, x, y, z, tolerance, owner, ref shortest);
-        }
-
-        private static double DistanceToSegment(in IncidentFeature feature, double x, double y, double z)
-        {
-            double dx = feature.EndX - feature.StartX;
-            double dy = feature.EndY - feature.StartY;
-            double dz = feature.EndZ - feature.StartZ;
-            double length = double.Hypot(dx, double.Hypot(dy, dz));
-            double wx = x - feature.StartX;
-            double wy = y - feature.StartY;
-            double wz = z - feature.StartZ;
-            if (length > 0 && double.IsFinite(length))
-            {
-                double ux = dx / length, uy = dy / length, uz = dz / length;
-                double projection = wx * ux + wy * uy + wz * uz;
-                if (projection > 0)
-                {
-                    if (projection >= length)
-                    {
-                        wx -= dx;
-                        wy -= dy;
-                        wz -= dz;
-                    }
-                    else
-                    {
-                        wx -= ux * projection;
-                        wy -= uy * projection;
-                        wz -= uz * projection;
-                    }
-                }
-            }
-
-            return double.Hypot(wx, double.Hypot(wy, wz));
-        }
-
-        private sealed class Node(double minX, double minY, double minZ, double maxX, double maxY, double maxZ,
-            double maxTolerance, int start, int count, Node? left, Node? right)
-        {
-            public double MinX { get; } = minX;
-            public double MinY { get; } = minY;
-            public double MinZ { get; } = minZ;
-            public double MaxX { get; } = maxX;
-            public double MaxY { get; } = maxY;
-            public double MaxZ { get; } = maxZ;
-            public double MaxTolerance { get; } = maxTolerance;
-            public int Start { get; } = start;
-            public int Count { get; } = count;
-            public Node? Left { get; } = left;
-            public Node? Right { get; } = right;
-        }
     }
 
     private readonly record struct SolidPlacement((double X, double Y, double Z) Normal, double[] Corners);

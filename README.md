@@ -69,12 +69,12 @@ Exact full-turn arcs are written as circles. Near-full arcs with DXF end angles 
 for readers to treat as coincident are written as two arcs. Short arcs whose DXF angles round
 to the same value are skipped and counted as invalid.
 Near the arbitrary-axis cutoff, a circular extrusion may be adjusted slightly so different readers use the same local axes.
+The centre is then re-expressed in those axes, so arcs stay joined to adjoining geometry apart from a tilt of
+about 1e-14 radians and double-precision rounding of the coordinates.
 An entity is counted as invalid if estimated centre or arc endpoint movement (including a roundoff
 budget) exceeds one millionth of its radius. For partial arcs there is an additional endpoint
 limit relative to their chord: one millionth for sweeps up to 180°, one percent for larger sweeps.
-When an outer arc endpoint lies on another supported feature, including the interior of a segment,
-endpoint movement is also limited to one billionth of that feature’s length. These limits apply
-only when the extrusion needs adjustment.
+These limits apply only when the extrusion needs adjustment.
 Handles are generated for the new file. Blocks, paper space, custom linetypes, colour-book
 references and other geometry are not reconstructed. The CLI reports how many entities it skipped.
 LWPOLYLINE export preserves the original plane, elevation, vertices, closure and bulges.
