@@ -767,6 +767,69 @@ public class DwgDxfExporterTests
         }
     }
 
+    [Theory]
+    [InlineData(false, 4e10, 1e8, 1.2, 1.2 - 1e-9, 1e-4, 2)]
+    [InlineData(false, 1e8, 100, 0, Math.PI / 2, 1e-7, 1)]
+    [InlineData(true, 4e10, 1e8, 1.2, 1.2 - 1e-9, 1e-4, 2)]
+    [InlineData(true, 1e8, 100, 0, Math.PI / 2, 1e-7, 1)]
+    public void Write_CircularGeometryWithShortAdjoiningSegmentKeepsJoinOrSkipsArc(bool offCutoff,
+        double centerZ, double radius, double start, double end, double shortLength, int arcCount)
+    {
+        var normal = offCutoff
+            ? new DwgPoint3D(0.02, 0.02, 0.9996)
+            : new DwgPoint3D(0.015625000000000007, 0.015625, 0.9997558295653994);
+        var a = OcsToWorld(normal.X, normal.Y, normal.Z, radius * Math.Cos(start), radius * Math.Sin(start), centerZ);
+        var b = OcsToWorld(normal.X, normal.Y, normal.Z, radius * Math.Cos(end), radius * Math.Sin(end), centerZ);
+        var xAxis = OcsToWorld(normal.X, normal.Y, normal.Z, 1, 0, 0);
+        var c = (X: a.X + shortLength * xAxis.X, Y: a.Y + shortLength * xAxis.Y, Z: a.Z + shortLength * xAxis.Z);
+        var document = CreateDrawing([
+            Entity(DwgEntityKind.Arc, [0, 0, centerZ, radius, start, end], normal: normal),
+            Entity(DwgEntityKind.Line, [a.X, a.Y, a.Z, c.X, c.Y, c.Z]),
+            Entity(DwgEntityKind.Line, [c.X, c.Y, c.Z, b.X, b.Y, b.Z]),
+        ]);
+        using var stream = new MemoryStream();
+        var result = DwgDxfExporter.Write(document, stream);
+
+        var entities = Entities(Encoding.UTF8.GetString(stream.ToArray()));
+        Assert.Equal(result.Written, entities.Count);
+        if (!offCutoff)
+        {
+            Assert.Equal(2, result.Written);
+            Assert.Equal(1, result.Invalid);
+            Assert.All(entities, g => Assert.Equal("LINE", g[0].Single()));
+            return;
+        }
+
+        Assert.Equal(arcCount + 2, result.Written);
+        Assert.Equal(0, result.Invalid);
+        var arcs = entities.Where(g => g[0].Single() == "ARC").ToArray();
+        var lines = entities.Where(g => g[0].Single() == "LINE").ToArray();
+        Assert.Equal(arcCount, arcs.Length);
+        Assert.Equal(2, lines.Length);
+        double Group(ILookup<int, string> entity, int code) => double.Parse(entity[code].Single(), CultureInfo.InvariantCulture);
+        if (arcCount == 2)
+        {
+            Assert.Equal(Group(arcs[0], 51), Group(arcs[1], 50));
+        }
+
+        var first = arcs[0];
+        var last = arcs[^1];
+        var startAngle = Group(first, 50) * Math.PI / 180;
+        var startWorld = OcsToWorld(Group(first, 210), Group(first, 220), Group(first, 230),
+            Group(first, 10) + Group(first, 40) * Math.Cos(startAngle),
+            Group(first, 20) + Group(first, 40) * Math.Sin(startAngle), Group(first, 30));
+        var endAngle = Group(last, 51) * Math.PI / 180;
+        var endWorld = OcsToWorld(Group(last, 210), Group(last, 220), Group(last, 230),
+            Group(last, 10) + Group(last, 40) * Math.Cos(endAngle),
+            Group(last, 20) + Group(last, 40) * Math.Sin(endAngle), Group(last, 30));
+        double startGap = double.Hypot(startWorld.X - Group(lines[0], 10),
+            double.Hypot(startWorld.Y - Group(lines[0], 20), startWorld.Z - Group(lines[0], 30)));
+        double endGap = double.Hypot(endWorld.X - Group(lines[1], 11),
+            double.Hypot(endWorld.Y - Group(lines[1], 21), endWorld.Z - Group(lines[1], 31)));
+        Assert.InRange(startGap, 0, shortLength);
+        Assert.InRange(endGap, 0, shortLength);
+    }
+
     [Fact]
     public void Write_FullTurnArcsReadBackAsCirclesWhilePartialArcKeepsItsSweep()
     {
