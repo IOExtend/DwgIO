@@ -640,14 +640,7 @@ public static class DwgDxfExporter
             return 1;
         }
 
-        DwgPoint3D? circularNormal = entity.CircularExtrusion;
-        if (kind is DwgEntityKind.Circle or DwgEntityKind.Arc && circularNormal is { } storedCircleNormal
-            && !TryPlaceCircularEntity(entity.Geometry!, storedCircleNormal, out circularNormal))
-        {
-            return 0;
-        }
-
-        double start = 0, end = 0;
+        double start = 0, end = 0, sweep = 0;
         if (kind == DwgEntityKind.Arc)
         {
             var geometry = entity.Geometry!;
@@ -668,25 +661,33 @@ public static class DwgDxfExporter
             }
             else
             {
-                double sweep = remainder < 0 ? remainder + Math.Tau : remainder;
+                sweep = remainder < 0 ? remainder + Math.Tau : remainder;
                 start = ToDegrees(geometry[4]);
                 end = ToDegrees(geometry[5]);
                 if (sweep <= Math.PI && start == end)
                 {
                     return 0; // A short arc cannot be represented by these DXF angles.
                 }
-
-                // Some readers collapse nearly coincident angles to zero sweep, using
-                // relative comparisons. Allow for that across the full 0–360° range.
-                const double angleTolerance = 1e-6;
-                if (sweep > Math.PI && Math.Abs(Math.IEEERemainder(end - start, 360)) <= angleTolerance)
-                {
-                    double middle = (start + sweep * (90 / Math.PI)) % 360;
-                    WritePrimitive(dxf, entity, layer, handle++, kind, start, middle, circularNormal: circularNormal);
-                    WritePrimitive(dxf, entity, layer, handle++, kind, middle, end, circularNormal: circularNormal);
-                    return 2;
-                }
             }
+        }
+
+        DwgPoint3D? circularNormal = entity.CircularExtrusion;
+        if (kind is DwgEntityKind.Circle or DwgEntityKind.Arc && circularNormal is { } storedCircleNormal
+            && !TryPlaceCircularEntity(entity.Geometry!, storedCircleNormal, start, end, sweep, out circularNormal))
+        {
+            return 0;
+        }
+
+        // Some readers collapse nearly coincident angles to zero sweep, using
+        // relative comparisons. Allow for that across the full 0–360° range.
+        const double angleTolerance = 1e-6;
+        if (kind == DwgEntityKind.Arc && sweep > Math.PI
+            && Math.Abs(Math.IEEERemainder(end - start, 360)) <= angleTolerance)
+        {
+            double middle = (start + sweep * (90 / Math.PI)) % 360;
+            WritePrimitive(dxf, entity, layer, handle++, kind, start, middle, circularNormal: circularNormal);
+            WritePrimitive(dxf, entity, layer, handle++, kind, middle, end, circularNormal: circularNormal);
+            return 2;
         }
 
         if (kind == DwgEntityKind.Ellipse)
@@ -950,7 +951,8 @@ public static class DwgDxfExporter
         }
     }
 
-    private static bool TryPlaceCircularEntity(double[] geometry, DwgPoint3D stored, out DwgPoint3D? normal)
+    private static bool TryPlaceCircularEntity(double[] geometry, DwgPoint3D stored,
+        double start, double end, double sweep, out DwgPoint3D? normal)
     {
         normal = stored;
         var source = RenormalizeDirection(stored.X, stored.Y, stored.Z);
@@ -978,24 +980,47 @@ public static class DwgDxfExporter
         var readX = OcsXAxis(readback.X, readback.Y, readback.Z);
         var readY = OcsYAxis(readback, readX);
         double x = geometry[0], y = geometry[1], z = geometry[2], radius = geometry[3];
-        double limit = Math.Max(OcsDisplacementRatio, OcsDisplacementRatio * radius);
-        if (!WithinLimit(x * readX.X, y * readY.X, z * readback.X, x * sourceX.X, y * sourceY.X, z * source.X)
-            || !WithinLimit(x * readX.Y, y * readY.Y, z * readback.Y, x * sourceX.Y, y * sourceY.Y, z * source.Y)
-            || !WithinLimit(x * readX.Z, y * readY.Z, z * readback.Z, x * sourceX.Z, y * sourceY.Z, z * source.Z))
+        double limit = OcsDisplacementRatio * radius;
+        if (!HasSafeWorldComponent(x * readX.X, y * readY.X, z * readback.X, radius)
+            || !HasSafeWorldComponent(x * readX.Y, y * readY.Y, z * readback.Y, radius)
+            || !HasSafeWorldComponent(x * readX.Z, y * readY.Z, z * readback.Z, radius)
+            || !WithinLimit(WorldPoint(x, y, z, sourceX, sourceY, source),
+                WorldPoint(x, y, z, readX, readY, readback), limit))
         {
             return false;
+        }
+
+        if (sweep > 0)
+        {
+            // A short arc can be much smaller than its radius. Bound the movement of
+            // both serialized endpoints by the chord, without an absolute error floor.
+            double endpointLimit = sweep <= Math.PI
+                ? Math.Min(limit, radius * (2 * OcsDisplacementRatio * Math.Sin(sweep / 2)))
+                : limit;
+            if (!EndpointWithinLimit(geometry[4], start, endpointLimit)
+                || !EndpointWithinLimit(geometry[5], end, endpointLimit))
+            {
+                return false;
+            }
         }
 
         normal = new DwgPoint3D(written.X, written.Y, written.Z);
         return true;
 
-        bool WithinLimit(double a, double b, double c, double prevA, double prevB, double prevC)
+        bool EndpointWithinLimit(double original, double degrees, double tolerance)
         {
-            double original = prevA + prevB + prevC;
-            return HasSafeWorldComponent(a, b, c, radius)
-                && Math.Abs((a + b + c) - original) <= limit + 4e-16 * Math.Abs(original)
-                && double.IsFinite(original);
+            double toRadians = Math.PI / 180;
+            double serialized = degrees * toRadians;
+            original %= Math.Tau;
+            return WithinLimit(
+                WorldPoint(x + radius * Math.Cos(original), y + radius * Math.Sin(original), z, sourceX, sourceY, source),
+                WorldPoint(x + radius * Math.Cos(serialized), y + radius * Math.Sin(serialized), z, readX, readY, readback),
+                tolerance);
         }
+
+        static bool WithinLimit((double X, double Y, double Z) original, (double X, double Y, double Z) moved,
+            double tolerance) =>
+            double.Hypot(moved.X - original.X, double.Hypot(moved.Y - original.Y, moved.Z - original.Z)) <= tolerance;
     }
 
     private static void WriteUnitDirection(Groups dxf, int code, double x, double y, double z)
