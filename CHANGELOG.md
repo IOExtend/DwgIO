@@ -8,6 +8,8 @@ API between minor releases.
 
 ### Added
 
+- Export open, clamped control-point SPLINE entities to DXF with their native knots, control points and weights, not sampled polylines.
+
 - Read the class table without decoding objects with `dwgio classes` or `DwgDocument.ReadClassTable`, including supported AutoCAD 2007 class sections.
 - Inspect stored DWG header variables without opening drawing objects, including supported AutoCAD 2007 files.
 

@@ -54,7 +54,7 @@ Export metadata, the section catalog and the decoded entities to JSON:
 dwgio drawing.dwg drawing.json
 ```
 
-Export decoded model-space LINE, POINT, CIRCLE, ARC, LWPOLYLINE, 3D POLYLINE, ELLIPSE, RAY, XLINE, 3DFACE, SOLID, TRACE and TEXT entities to ASCII DXF
+Export decoded model-space LINE, POINT, CIRCLE, ARC, LWPOLYLINE, 3D POLYLINE, SPLINE, ELLIPSE, RAY, XLINE, 3DFACE, SOLID, TRACE and TEXT entities to ASCII DXF
 (AutoCAD 2007 format, UTF-8):
 
 ```sh
@@ -81,6 +81,9 @@ LWPOLYLINE export preserves the original plane, elevation, vertices, closure and
 Near the DXF arbitrary-axis cutoff, the extrusion can be adjusted slightly to preserve the local axes across readers.
 A polyline is skipped and counted as invalid if its vertices would move too far relative to an adjoining segment or overflow in world coordinates.
 3D POLYLINE keeps decoded XYZ vertices in world coordinates and the closed flag; curve-fit and spline-fit 3D polylines are skipped and reported as unsupported. Legacy 2D POLYLINE entities are also skipped. Polyline widths, thickness, vertex IDs and linetype generation flags are not exported.
+Open, nonperiodic, clamped control-point SPLINE curves keep their original degree, knots, world-coordinate
+control points and rational weights rather than their preview samples. Fit-point, closed and periodic
+splines remain unsupported; invalid or non-clamped control-point definitions are skipped.
 ELLIPSE keeps the world-coordinate centre, major axis and plane, along with the axis ratio
 and the start/end parameters in radians. The extrusion is written as a unit direction. Full ellipses use the standard DXF parameter range.
 Near-full arcs with nearly coincident parameters are split into two elliptical arcs; a tiny
