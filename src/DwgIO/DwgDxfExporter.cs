@@ -640,7 +640,7 @@ public static class DwgDxfExporter
             return 1;
         }
 
-        double start = 0, end = 0, sweep = 0;
+        double start = 0, end = 0, sweep = 0, endpointSpan = 0;
         if (kind == DwgEntityKind.Arc)
         {
             var geometry = entity.Geometry!;
@@ -662,6 +662,8 @@ public static class DwgDxfExporter
             else
             {
                 sweep = remainder < 0 ? remainder + Math.Tau : remainder;
+                // Keep the small complementary angle before adding a whole turn.
+                endpointSpan = Math.Abs(Math.IEEERemainder(remainder, Math.Tau));
                 start = ToDegrees(geometry[4]);
                 end = ToDegrees(geometry[5]);
                 if (sweep <= Math.PI && start == end)
@@ -673,7 +675,7 @@ public static class DwgDxfExporter
 
         DwgPoint3D? circularNormal = entity.CircularExtrusion;
         if (kind is DwgEntityKind.Circle or DwgEntityKind.Arc && circularNormal is { } storedCircleNormal
-            && !TryPlaceCircularEntity(entity.Geometry!, storedCircleNormal, start, end, sweep, out circularNormal))
+            && !TryPlaceCircularEntity(entity.Geometry!, storedCircleNormal, start, end, sweep, endpointSpan, out circularNormal))
         {
             return 0;
         }
@@ -952,7 +954,7 @@ public static class DwgDxfExporter
     }
 
     private static bool TryPlaceCircularEntity(double[] geometry, DwgPoint3D stored,
-        double start, double end, double sweep, out DwgPoint3D? normal)
+        double start, double end, double sweep, double endpointSpan, out DwgPoint3D? normal)
     {
         normal = stored;
         var source = RenormalizeDirection(stored.X, stored.Y, stored.Z);
@@ -998,13 +1000,17 @@ public static class DwgDxfExporter
             return false;
         }
 
-        if (sweep > 0)
+        if (endpointSpan > 0)
         {
-            // A short arc can be much smaller than its radius. Bound the movement of
-            // both serialized endpoints by the chord, without an absolute error floor.
-            double endpointLimit = sweep <= Math.PI
-                ? Math.Min(limit, radius * (2 * OcsDisplacementRatio * Math.Sin(sweep / 2)))
-                : limit;
+            // Both short arcs and nearly full arcs can have closely spaced outer
+            // endpoints. Bound movement by their chord, even when the arc is split.
+            // Keep the existing strict short-arc tolerance. For nearly full arcs,
+            // retain the radius-relative placement limit and also cap the error
+            // at one thousandth of the small opening. Applying the short-arc
+            // ratio to the small opening would demand sub-roundoff absolute accuracy.
+            const double openingDisplacementRatio = 1e-3;
+            double chordRatio = sweep <= Math.PI ? OcsDisplacementRatio : openingDisplacementRatio;
+            double endpointLimit = Math.Min(limit, radius * (2 * chordRatio * Math.Sin(endpointSpan / 2)));
             if (!EndpointWithinLimit(geometry[4], start, endpointLimit)
                 || !EndpointWithinLimit(geometry[5], end, endpointLimit))
             {
