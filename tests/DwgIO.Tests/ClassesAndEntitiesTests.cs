@@ -256,6 +256,43 @@ public class ClassesAndEntitiesTests : IDisposable
     }
 
     [Fact]
+    public void Spline_DecoderRetainsRationalControlDefinitionAlongsidePreview()
+    {
+        double weight = Math.Sqrt(0.5);
+        byte[] stream = BuildStream(0x24, w =>
+        {
+            WritePackedInt(w, 1); // Control-point scenario.
+            WritePackedInt(w, 0); // R2013 spline flags.
+            WritePackedInt(w, 0); // Knot parameterization.
+            WritePackedInt(w, 2);
+            w.WriteBit(true); // Rational.
+            w.WriteBit(false); // Open.
+            w.WriteBit(false); // Nonperiodic.
+            WritePackedDouble(w, 1e-7);
+            WritePackedDouble(w, 2e-7);
+            WritePackedInt(w, 6);
+            WritePackedInt(w, 3);
+            w.WriteBit(true); // Stored weights.
+            foreach (double knot in new[] { 0d, 0, 0, 1, 1, 1 }) WritePackedDouble(w, knot);
+            foreach (double component in new[] { 13d, 20, 8, 1, 13, 23, 8, weight, 10, 23, 8, 1 })
+                WritePackedDouble(w, component);
+        });
+        var entity = EntityDecoder.Decode(Assert.Single(ObjectStreamWalker.Walk(stream, true)), stream, 2018)!;
+        var definition = Assert.IsType<DwgSplineDefinition>(entity.SplineDefinition);
+        Assert.Equal(2, definition.Degree);
+        Assert.True(definition.Rational);
+        Assert.False(definition.Closed);
+        Assert.False(definition.Periodic);
+        Assert.Equal(1e-7, definition.KnotTolerance);
+        Assert.Equal(2e-7, definition.ControlTolerance);
+        Assert.Equal([0d, 0, 0, 1, 1, 1], definition.Knots);
+        Assert.Equal([(13d, 20d, 8d, 1d), (13d, 23d, 8d, weight), (10d, 23d, 8d, 1d)], definition.Controls);
+        var preview = Assert.IsType<double[]>(entity.Geometry);
+        Assert.Equal([13d, 20, 8], preview[1..4]);
+        Assert.Equal([10d, 23, 8], preview[^3..]);
+    }
+
+    [Fact]
     public void Spline_WithDenseRepeatedKnots_RetainsSamplesInsideSpans()
     {
         // Each quadratic span has endpoints at Y = 0 and its midpoint at Y = 1.
