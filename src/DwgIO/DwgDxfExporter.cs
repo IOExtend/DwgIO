@@ -25,14 +25,17 @@ public static class DwgDxfExporter
     // A stabilized extrusion may rotate the OCS basis slightly. Reject a polyline when that
     // moves its vertices more than this fraction of an incident segment's length.
     private const double OcsDisplacementRatio = 1e-9;
+    // Circular geometry has a separate radius and endpoint budget; do not change
+    // the polyline vertex tolerance when accepting a negligible basis adjustment.
+    private const double CircularDisplacementRatio = 1e-6;
 
     /// <summary>
     /// Writes LINE, POINT, CIRCLE, ARC, LWPOLYLINE, plain 3D POLYLINE, ELLIPSE, RAY, XLINE, 3DFACE, SOLID, TRACE and TEXT in drawing units.
     /// Curve-fit and spline-fit 3D polylines are reported as unsupported.
     /// Full-turn arcs are written as circles. Near-full arcs whose DXF angles round to the same
     /// value are written as two arcs; short arcs with coincident DXF angles are counted as invalid.
-    /// SOLID and TRACE corners may be re-expressed near the OCS axis cutoff. Fills without safely
-    /// representable world corners are counted as invalid.
+    /// Near the OCS axis cutoff, SOLID and TRACE corners and CIRCLE and ARC centers may be
+    /// re-expressed. Fills without safely representable world corners are counted as invalid.
     /// The output stream remains open. DXF handles are newly assigned; blocks, sheets, custom
     /// linetypes, text styles, colour-book references and unsupported entities are not reconstructed.
     /// </summary>
@@ -674,8 +677,10 @@ public static class DwgDxfExporter
         }
 
         DwgPoint3D? circularNormal = entity.CircularExtrusion;
+        double[]? circularCenter = null;
         if (kind is DwgEntityKind.Circle or DwgEntityKind.Arc && circularNormal is { } storedCircleNormal
-            && !TryPlaceCircularEntity(entity.Geometry!, storedCircleNormal, start, end, sweep, endpointSpan, out circularNormal))
+            && !TryPlaceCircularEntity(entity.Geometry!, storedCircleNormal, start, end, sweep, endpointSpan,
+                out circularNormal, out circularCenter))
         {
             return 0;
         }
@@ -687,8 +692,10 @@ public static class DwgDxfExporter
             && Math.Abs(Math.IEEERemainder(end - start, 360)) <= angleTolerance)
         {
             double middle = (start + sweep * (90 / Math.PI)) % 360;
-            WritePrimitive(dxf, entity, layer, handle++, kind, start, middle, circularNormal: circularNormal);
-            WritePrimitive(dxf, entity, layer, handle++, kind, middle, end, circularNormal: circularNormal);
+            WritePrimitive(dxf, entity, layer, handle++, kind, start, middle, circularNormal: circularNormal,
+                circularCenter: circularCenter);
+            WritePrimitive(dxf, entity, layer, handle++, kind, middle, end, circularNormal: circularNormal,
+                circularCenter: circularCenter);
             return 2;
         }
 
@@ -772,7 +779,8 @@ public static class DwgDxfExporter
             polylineNormal = new DwgPoint3D(written.X, written.Y, written.Z);
         }
 
-        WritePrimitive(dxf, entity, layer, handle++, kind, start, end, solid, encodedText, polylineNormal, circularNormal);
+        WritePrimitive(dxf, entity, layer, handle++, kind, start, end, solid, encodedText, polylineNormal, circularNormal,
+            circularCenter);
         return 1;
     }
 
@@ -821,7 +829,7 @@ public static class DwgDxfExporter
 
     private static void WritePrimitive(Groups dxf, DwgEntity entity, string layer, ulong handle,
         DwgEntityKind kind, double start, double end, SolidPlacement? solid = null, string? encodedText = null,
-        DwgPoint3D? polylineNormal = null, DwgPoint3D? circularNormal = null)
+        DwgPoint3D? polylineNormal = null, DwgPoint3D? circularNormal = null, double[]? circularCenter = null)
     {
         var geometry = entity.Geometry!;
         var (type, subclass) = kind switch
@@ -892,7 +900,7 @@ public static class DwgDxfExporter
             return;
         }
 
-        var corners = solid?.Corners ?? geometry;
+        var corners = solid?.Corners ?? circularCenter ?? geometry;
         dxf.Vector(10, corners[0], corners[1], corners[2]);
         if (kind == DwgEntityKind.Line)
         {
@@ -954,9 +962,11 @@ public static class DwgDxfExporter
     }
 
     private static bool TryPlaceCircularEntity(double[] geometry, DwgPoint3D stored,
-        double start, double end, double sweep, double endpointSpan, out DwgPoint3D? normal)
+        double start, double end, double sweep, double endpointSpan,
+        out DwgPoint3D? normal, out double[]? center)
     {
         normal = stored;
+        center = null;
         var source = RenormalizeDirection(stored.X, stored.Y, stored.Z);
         if (Math.Abs(MaxComponent(source.X, source.Y, 0) - OcsAxisCutoff) > OcsAxisNudge)
         {
@@ -982,13 +992,23 @@ public static class DwgDxfExporter
         var readX = OcsXAxis(readback.X, readback.Y, readback.Z);
         var readY = OcsYAxis(readback, readX);
         double x = geometry[0], y = geometry[1], z = geometry[2], radius = geometry[3];
-        double limit = OcsDisplacementRatio * radius;
+        double limit = CircularDisplacementRatio * radius;
         // Estimate the change before rounding large world coordinates. Reserve a
         // roundoff budget for readers that normalize the normal or cross-products
         // differently, and for the final coordinate products and sums.
         var centerDelta = (X: CenterDelta(sourceX.X, sourceY.X, source.X, readX.X, readY.X, readback.X),
             Y: CenterDelta(sourceX.Y, sourceY.Y, source.Y, readX.Y, readY.Y, readback.Y),
             Z: CenterDelta(sourceX.Z, sourceY.Z, source.Z, readX.Z, readY.Z, readback.Z));
+        // Re-express the center in the basis a reader derives from the written direction, so arcs stay
+        // joined to adjoining geometry. The new basis only tilts the plane; its in-plane rotation is
+        // at roundoff level, so the arc angles keep their values.
+        double newX = x - Dot(centerDelta, readX);
+        double newY = y - Dot(centerDelta, readY);
+        double newZ = z - Dot(centerDelta, readback);
+        var rounding = WorldPoint(newX - x, newY - y, newZ - z, readX, readY, readback);
+        centerDelta = (centerDelta.X + rounding.X, centerDelta.Y + rounding.Y, centerDelta.Z + rounding.Z);
+        (x, y, z) = (newX, newY, newZ);
+
         const double readbackRoundoff = 4e-15;
         double centerRoundoff = readbackRoundoff * Math.Abs(x) + readbackRoundoff * Math.Abs(y)
             + readbackRoundoff * Math.Abs(z);
@@ -1004,12 +1024,12 @@ public static class DwgDxfExporter
         {
             // Both short arcs and nearly full arcs can have closely spaced outer
             // endpoints. Bound movement by their chord, even when the arc is split.
-            // Keep the existing strict short-arc tolerance. For nearly full arcs,
-            // retain the radius-relative placement limit and also cap the error
-            // at one thousandth of the small opening. Applying the short-arc
-            // ratio to the small opening would demand sub-roundoff absolute accuracy.
-            const double openingDisplacementRatio = 1e-3;
-            double chordRatio = sweep <= Math.PI ? OcsDisplacementRatio : openingDisplacementRatio;
+            // Keep the radius-relative placement limit, with an additional chord
+            // limit of one part per million for short arcs and one percent for
+            // nearly full arcs. This avoids demanding sub-roundoff accuracy for
+            // a tiny opening while still bounding the displacement at both joins.
+            const double openingDisplacementRatio = 1e-2;
+            double chordRatio = sweep <= Math.PI ? CircularDisplacementRatio : openingDisplacementRatio;
             double endpointLimit = Math.Min(limit, radius * (2 * chordRatio * Math.Sin(endpointSpan / 2)));
             if (!EndpointWithinLimit(geometry[4], start, endpointLimit)
                 || !EndpointWithinLimit(geometry[5], end, endpointLimit))
@@ -1019,6 +1039,7 @@ public static class DwgDxfExporter
         }
 
         normal = new DwgPoint3D(written.X, written.Y, written.Z);
+        center = [x, y, z];
         return true;
 
         double CenterDelta(double sx, double sy, double sz, double wx, double wy, double wz) =>
@@ -1044,6 +1065,9 @@ public static class DwgDxfExporter
         }
 
         static double Length(double x, double y, double z) => double.Hypot(x, double.Hypot(y, z));
+
+        static double Dot((double X, double Y, double Z) a, (double X, double Y, double Z) b) =>
+            a.X * b.X + a.Y * b.Y + a.Z * b.Z;
     }
 
     private static void WriteUnitDirection(Groups dxf, int code, double x, double y, double z)
