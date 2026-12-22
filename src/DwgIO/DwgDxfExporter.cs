@@ -981,11 +981,19 @@ public static class DwgDxfExporter
         var readY = OcsYAxis(readback, readX);
         double x = geometry[0], y = geometry[1], z = geometry[2], radius = geometry[3];
         double limit = OcsDisplacementRatio * radius;
+        // Estimate the change before rounding large world coordinates. Reserve a
+        // roundoff budget for readers that normalize the normal or cross-products
+        // differently, and for the final coordinate products and sums.
+        var centerDelta = (X: CenterDelta(sourceX.X, sourceY.X, source.X, readX.X, readY.X, readback.X),
+            Y: CenterDelta(sourceX.Y, sourceY.Y, source.Y, readX.Y, readY.Y, readback.Y),
+            Z: CenterDelta(sourceX.Z, sourceY.Z, source.Z, readX.Z, readY.Z, readback.Z));
+        const double readbackRoundoff = 4e-15;
+        double centerRoundoff = readbackRoundoff * Math.Abs(x) + readbackRoundoff * Math.Abs(y)
+            + readbackRoundoff * Math.Abs(z);
         if (!HasSafeWorldComponent(x * readX.X, y * readY.X, z * readback.X, radius)
             || !HasSafeWorldComponent(x * readX.Y, y * readY.Y, z * readback.Y, radius)
             || !HasSafeWorldComponent(x * readX.Z, y * readY.Z, z * readback.Z, radius)
-            || !WithinLimit(WorldPoint(x, y, z, sourceX, sourceY, source),
-                WorldPoint(x, y, z, readX, readY, readback), limit))
+            || !(Length(centerDelta.X, centerDelta.Y, centerDelta.Z) <= limit - centerRoundoff))
         {
             return false;
         }
@@ -1007,20 +1015,29 @@ public static class DwgDxfExporter
         normal = new DwgPoint3D(written.X, written.Y, written.Z);
         return true;
 
+        double CenterDelta(double sx, double sy, double sz, double wx, double wy, double wz) =>
+            x * (wx - sx) + y * (wy - sy) + z * (wz - sz);
+
         bool EndpointWithinLimit(double original, double degrees, double tolerance)
         {
-            double toRadians = Math.PI / 180;
-            double serialized = degrees * toRadians;
+            double serialized = degrees * (Math.PI / 180);
             original %= Math.Tau;
-            return WithinLimit(
-                WorldPoint(x + radius * Math.Cos(original), y + radius * Math.Sin(original), z, sourceX, sourceY, source),
-                WorldPoint(x + radius * Math.Cos(serialized), y + radius * Math.Sin(serialized), z, readX, readY, readback),
-                tolerance);
+            double oldCos = Math.Cos(original), oldSin = Math.Sin(original);
+            double newCos = Math.Cos(serialized), newSin = Math.Sin(serialized);
+            double radialRoundoff = (2 * readbackRoundoff) * radius;
+            // Keep the radial offset separate from the distant center as well.
+            return Length(
+                centerDelta.X + RadialDelta(sourceX.X, sourceY.X, readX.X, readY.X),
+                centerDelta.Y + RadialDelta(sourceX.Y, sourceY.Y, readX.Y, readY.Y),
+                centerDelta.Z + RadialDelta(sourceX.Z, sourceY.Z, readX.Z, readY.Z))
+                <= tolerance - centerRoundoff - radialRoundoff;
+
+            double RadialDelta(double sx, double sy, double wx, double wy) =>
+                radius * (oldCos * (wx - sx) + oldSin * (wy - sy)
+                    + (newCos - oldCos) * wx + (newSin - oldSin) * wy);
         }
 
-        static bool WithinLimit((double X, double Y, double Z) original, (double X, double Y, double Z) moved,
-            double tolerance) =>
-            double.Hypot(moved.X - original.X, double.Hypot(moved.Y - original.Y, moved.Z - original.Z)) <= tolerance;
+        static double Length(double x, double y, double z) => double.Hypot(x, double.Hypot(y, z));
     }
 
     private static void WriteUnitDirection(Groups dxf, int code, double x, double y, double z)
