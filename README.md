@@ -184,7 +184,11 @@ LWPOLYLINE also includes finite nonzero `polylineConstantWidth` and complete fin
 `polylineVertexWidths` pairs (start/end, in vertex order). Legacy POLYLINE_2D includes stored
 `polylineDefaultWidths` and stored vertex-width pairs when width data is nonzero; a zero pair
 is retained within a nonzero array. Legacy widths describe stored values, not a thickened
-mesh. DXF export of legacy 2D polylines remains unsupported.
+mesh. Legacy 2D polyline JSON also includes the raw header flags (`polyline2dFlags`) when
+flags other than closure are set, nonzero stored curve type (`polyline2dCurveType`) and complete
+vertex-role arrays (`polyline2dVertexFlags`) when any role is nonzero, in assembled vertex order.
+These are stored flags, not a reconstruction
+of curve-fit or spline-fit geometry. DXF export of legacy 2D polylines remains unsupported.
 The drawing itself is still read into memory before export.
 
 `dwgio --version` prints the package version, `dwgio --help` the usage. Errors go to standard error.

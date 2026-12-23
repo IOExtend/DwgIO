@@ -343,6 +343,30 @@ public static partial class DwgJsonExporter
                     writer.WriteNumber("polylineConstantWidth", entity.PolylineConstantWidth);
                 }
 
+                // Closure is already carried in the geometry; only extra header flags need a JSON member.
+                if (entity.Polyline2dFlags is uint flags && (flags & ~1u) != 0)
+                {
+                    writer.WriteNumber("polyline2dFlags", flags);
+                }
+
+                if (entity.Polyline2dCurveType is uint curveType && curveType != 0)
+                {
+                    writer.WriteNumber("polyline2dCurveType", curveType);
+                }
+
+                if (entity.Polyline2dVertexFlags is { } vertexFlags && entity.Geometry is { Length: >= 2 } flagGeometry
+                    && (flagGeometry.Length - 2) % 3 == 0 && vertexFlags.Count == (flagGeometry.Length - 2) / 3
+                    && vertexFlags.Any(f => f != 0))
+                {
+                    writer.WriteStartArray("polyline2dVertexFlags");
+                    foreach (byte flag in vertexFlags)
+                    {
+                        writer.WriteNumberValue(flag);
+                        FlushWhenReady(writer);
+                    }
+                    writer.WriteEndArray();
+                }
+
                 if (entity.PolylineDefaultWidths is { } defaults &&
                     double.IsFinite(defaults.X) && double.IsFinite(defaults.Y))
                 {

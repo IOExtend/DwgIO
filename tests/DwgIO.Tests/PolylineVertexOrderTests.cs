@@ -546,8 +546,8 @@ public class PolylineVertexOrderTests
         var stream = NewObjectStream();
         WriteEntityRecord(stream, 0x0F, 0x50, 0, 0, p =>
         {
-            p.WritePackedShortRaw(1); // Closed.
-            p.WritePackedShortRaw(0); // No curve fitting.
+            p.WritePackedShortRaw(133); // Closed, spline-fit and continuous linetype.
+            p.WritePackedShortRaw(6); // Cubic spline fit.
             p.WriteTwoBits(0); p.WriteRawDouble(0.75); // Default start width.
             p.WriteTwoBits(0); p.WriteRawDouble(1.25); // Default end width.
             p.WriteBit(true); // Default thickness.
@@ -567,7 +567,7 @@ public class PolylineVertexOrderTests
         {
             WriteEntityRecord(stream, 0x0A, v.Handle, 0x50, 0, p =>
             {
-                p.WriteRawByte(0);
+                p.WriteRawByte(v.Handle == 0x51 ? (byte)16 : v.Handle == 0x52 ? (byte)8 : (byte)0);
                 p.WriteTwoBits(0); p.WriteRawDouble(v.X);
                 p.WriteTwoBits(0); p.WriteRawDouble(v.Y);
                 p.WriteTwoBits(2); // Z.
@@ -591,6 +591,9 @@ public class PolylineVertexOrderTests
             ? [new(0.5, 0.5), new(0.125, 0.875), new(0, 0)]
             : [new(0, 0), new(0.125, 0.875), new(0.5, 0.5)];
         Assert.Equal(expectedWidths, poly.PolylineVertexWidths);
+        Assert.Equal(133u, poly.Polyline2dFlags);
+        Assert.Equal(6u, poly.Polyline2dCurveType);
+        Assert.Equal(validTerminator ? new byte[] { 16, 8, 0 } : new byte[] { 0, 8, 16 }, poly.Polyline2dVertexFlags);
     }
 
     [Fact]
