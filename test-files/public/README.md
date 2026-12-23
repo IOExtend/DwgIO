@@ -448,3 +448,36 @@ It contains a line from (0,0,0) to (180,0,0) and three top-left MTEXT labels of 
 all with WCS baseline (1,0,0). The labels are TILTED at (20,30,7) with normal (0,0.6,0.8),
 MIRRORED at (70,30,7) with normal (0,0,-1), and EDGE at (140,30,7) with normal (0,1,0).
 The independent writer's equivalent DXF records the same inputs.
+
+### Entity lineweights
+
+Original MIT-licensed drawings authored with ACadSharp 3.8.35:
+
+- `entity-lineweights-ac1024.dwg`: SHA-256 `6559806dc70812b7046379a7f788d94ab734dfb1e721225925b7325855505161`.
+- `entity-lineweights-ac1032.dwg`: SHA-256 `5f337754cfee5d0ab71ef35259b69afe85b6bcfd427a87c6601a280c598180b9`.
+
+Each contains 27 horizontal model-space lines. Their Y coordinate is 10 plus
+the authored DXF lineweight in hundredths of a millimetre (including the three
+inheritance values -1, -2 and -3). The positions identify each value
+independently of entity order. Regenerate with the pinned console project:
+
+```csharp
+using ACadSharp;
+using ACadSharp.Entities;
+using ACadSharp.IO;
+using CSMath;
+foreach (var version in new[] { ACadVersion.AC1024, ACadVersion.AC1032 })
+{
+    var drawing = new CadDocument(version);
+    foreach (var value in Enum.GetValues<LineWeightType>().Where(v => (int)v >= -3))
+    {
+        int y = (int)value + 10;
+        drawing.Entities.Add(new Line
+        {
+            StartPoint = new XYZ(0, y, 0), EndPoint = new XYZ(10, y, 0),
+            LineWeight = value,
+        });
+    }
+    DwgWriter.Write($"entity-lineweights-{version.ToString().ToLowerInvariant()}.dwg", drawing);
+}
+```
