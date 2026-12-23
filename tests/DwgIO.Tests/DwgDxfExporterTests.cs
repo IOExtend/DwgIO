@@ -88,6 +88,74 @@ public class DwgDxfExporterTests
     }
 
     [Fact]
+    public void Write_LineAndPointKeepCoordinatesWhenThicknessOrExtrusionIsUnusable()
+    {
+        static DwgEntity Line(double thickness, DwgPoint3D? extrusion) => new()
+        {
+            Handle = 0x31, TypeCode = 0x19, TypeName = "LINE", Kind = DwgEntityKind.Line, IsModelSpace = true,
+            Geometry = [1, 2, 3, 4, 5, 6], LinePointThickness = thickness,
+            LinePointExtrusion = extrusion, LayerName = "Geometry",
+        };
+        static DwgEntity Point(double thickness, DwgPoint3D? extrusion) => new()
+        {
+            Handle = 0x32, TypeCode = 0x1B, TypeName = "POINT", Kind = DwgEntityKind.Point, IsModelSpace = true,
+            Geometry = [7, 8, 9], LinePointThickness = thickness,
+            LinePointExtrusion = extrusion, LayerName = "Geometry",
+        };
+        using var stream = new MemoryStream();
+        var result = DwgDxfExporter.Write(CreateDrawing([
+            Line(2.5, new(0, 0, 0)),
+            Line(double.NaN, new(0, 0.6, 0.8)),
+            Line(double.PositiveInfinity, null),
+            Point(-1.5, new(0, 0, 0)),
+            Point(double.NaN, new(0, 0, 0)),
+            Point(3, null),
+        ]), stream);
+
+        Assert.Equal(6, result.Written);
+        Assert.Equal(0, result.Invalid);
+        var groups = Entities(Encoding.UTF8.GetString(stream.ToArray()));
+        Assert.Equal(6, groups.Count);
+        double Number(ILookup<int, string> group, int code, double fallback = 0)
+            => group.Contains(code) ? double.Parse(group[code].Single(), CultureInfo.InvariantCulture) : fallback;
+
+        var lines = groups.Where(g => g[0].Single() == "LINE").ToArray();
+        Assert.Equal(3, lines.Length);
+        Assert.All(lines, g =>
+        {
+            Assert.Equal(1, Number(g, 10));
+            Assert.Equal(2, Number(g, 20));
+            Assert.Equal(3, Number(g, 30));
+            Assert.Equal(4, Number(g, 11));
+            Assert.Equal(5, Number(g, 21));
+            Assert.Equal(6, Number(g, 31));
+        });
+        Assert.False(lines[0].Contains(39));
+        Assert.False(lines[0].Contains(210));
+        Assert.False(lines[1].Contains(39));
+        Assert.Equal(0, Number(lines[1], 210));
+        Assert.Equal(0.6, Number(lines[1], 220), 12);
+        Assert.Equal(0.8, Number(lines[1], 230), 12);
+        Assert.False(lines[2].Contains(39));
+        Assert.False(lines[2].Contains(210));
+
+        var points = groups.Where(g => g[0].Single() == "POINT").ToArray();
+        Assert.Equal(3, points.Length);
+        Assert.All(points, g =>
+        {
+            Assert.Equal(7, Number(g, 10));
+            Assert.Equal(8, Number(g, 20));
+            Assert.Equal(9, Number(g, 30));
+        });
+        Assert.False(points[0].Contains(39));
+        Assert.False(points[0].Contains(210));
+        Assert.False(points[1].Contains(39));
+        Assert.False(points[1].Contains(210));
+        Assert.Equal(3, Number(points[2], 39));
+        Assert.False(points[2].Contains(210));
+    }
+
+    [Fact]
     public void Write_PublicQuadraticSplinePreservesDegreeKnotsAndControlPoints()
     {
         var document = DwgDocument.Open(TestFiles.PublicDrawing("spline-corner-ac1032.dwg"));

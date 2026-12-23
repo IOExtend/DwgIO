@@ -68,6 +68,8 @@ inherited lineweight use the DXF default. Decoded per-entity lineweights preserv
 and the standard inheritance settings.
 LINE and POINT retain their world coordinates, signed thickness and extrusion direction
 in the DXF export; the SVG and scene previews still show the centerline or point.
+A non-finite thickness is omitted. An unusable (zero or non-finite) extrusion omits both
+the thickness and the extrusion, while the coordinates are still written.
 Exact full-turn arcs are written as circles. Near-full arcs with DXF end angles close enough
 for readers to treat as coincident are written as two arcs. Short arcs whose DXF angles round
 to the same value are skipped and counted as invalid.
