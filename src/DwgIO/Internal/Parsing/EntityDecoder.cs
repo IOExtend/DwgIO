@@ -154,6 +154,7 @@ internal static class EntityDecoder
         DwgPoint3D? linePointExtrusion = null;
         double linePointThickness = 0;
         DwgPoint3D? circularExtrusion = null;
+        double circularThickness = 0;
         DwgPoint3D? solidExtrusion = null;
         double solidThickness = 0;
         DwgPoint3D? textExtrusion = null;
@@ -179,8 +180,8 @@ internal static class EntityDecoder
             0x0F => WithNoText(DecodePolyline2d(reader, year, objectDataEndBit, out polylineExtrusion, out ownedVertexCount,
                 out ownedVertexCountComplete)),
             0x10 => WithNoText(DecodePolyline3d(reader, year, objectDataEndBit, out ownedVertexCount, out polyline3dFitted)),
-            0x11 => WithNoText(DecodeArc(reader, out circularExtrusion)),
-            0x12 => WithNoText(DecodeCircle(reader, out circularExtrusion)),
+            0x11 => WithNoText(DecodeArc(reader, out circularExtrusion, out circularThickness)),
+            0x12 => WithNoText(DecodeCircle(reader, out circularExtrusion, out circularThickness)),
             0x13 => WithNoText(DecodeLine(reader, out linePointExtrusion, out linePointThickness)),
             >= 0x14 and <= 0x1A => DecodeDimension(reader, GetStrings(), info.TypeCode, year, out dimensionData),
             0x1B => WithNoText(DecodePoint(reader, out linePointExtrusion, out linePointThickness)),
@@ -231,6 +232,7 @@ internal static class EntityDecoder
             LinePointExtrusion = linePointExtrusion,
             LinePointThickness = linePointThickness,
             CircularExtrusion = circularExtrusion,
+            CircularThickness = circularThickness,
             SolidExtrusion = solidExtrusion,
             SolidThickness = solidThickness,
             TextExtrusion = textExtrusion,
@@ -632,26 +634,28 @@ internal static class EntityDecoder
         return (DwgEntityKind.Line, [x1, y1, z1, x2, y2, z2]);
     }
 
-    private static (DwgEntityKind, double[]) DecodeCircle(BitReaderMsb reader, out DwgPoint3D? extrusion)
+    private static (DwgEntityKind, double[]) DecodeCircle(BitReaderMsb reader, out DwgPoint3D? extrusion,
+        out double thickness)
     {
         double cx = reader.ReadPackedDouble();
         double cy = reader.ReadPackedDouble();
         double cz = reader.ReadPackedDouble();
         double radius = reader.ReadPackedDouble();
-        ReadThickness(reader);
+        thickness = ReadThickness(reader);
         var normal = ReadExtrusion(reader);
         extrusion = normal[0] == 0 && normal[1] == 0 && normal[2] == 1
             ? null : new DwgPoint3D(normal[0], normal[1], normal[2]);
         return (DwgEntityKind.Circle, [cx, cy, cz, radius]);
     }
 
-    private static (DwgEntityKind, double[]) DecodeArc(BitReaderMsb reader, out DwgPoint3D? extrusion)
+    private static (DwgEntityKind, double[]) DecodeArc(BitReaderMsb reader, out DwgPoint3D? extrusion,
+        out double thickness)
     {
         double cx = reader.ReadPackedDouble();
         double cy = reader.ReadPackedDouble();
         double cz = reader.ReadPackedDouble();
         double radius = reader.ReadPackedDouble();
-        ReadThickness(reader);
+        thickness = ReadThickness(reader);
         var normal = ReadExtrusion(reader);
         extrusion = normal[0] == 0 && normal[1] == 0 && normal[2] == 1
             ? null : new DwgPoint3D(normal[0], normal[1], normal[2]);
