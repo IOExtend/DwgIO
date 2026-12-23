@@ -8,6 +8,7 @@ API between minor releases.
 
 ### Fixed
 
+- Preserve decoded per-entity lineweights in DXF export (#31).
 - Preserve constant and per-vertex widths and signed thickness of LWPOLYLINE entities in DXF export (#31).
 
 ### Added

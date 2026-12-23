@@ -155,8 +155,8 @@ safely reconstruct their world coordinates with the adjusted direction. An entit
 or safely representable world corners is skipped and counted as invalid.
 When the DWG header is available, the DXF keeps the POINT display mode and
 any finite point size. Explicit decoded layer lineweights are written in hundredths
-of a millimetre; default or inherited layer lineweights fall back to the DXF default,
-and per-entity lineweight overrides are not exported.
+of a millimetre; default or inherited layer lineweights fall back to the DXF default.
+Decoded per-entity lineweights preserve explicit values and the standard inheritance settings.
 
 ## Scene conversion (`DwgIO.Scene`)
 

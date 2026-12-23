@@ -1312,6 +1312,7 @@ public sealed partial class DwgDocument
         TrueColorRgb = source.TrueColorRgb,
         ColorBookHandle = source.ColorBookHandle,
         LineTypeScale = source.LineTypeScale,
+        LineWeight = source.LineWeight,
         LayerHandle = source.LayerHandle,
         LayerName = source.LayerName,
         LayerColorIndex = source.LayerColorIndex,
