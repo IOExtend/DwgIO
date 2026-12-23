@@ -42,6 +42,81 @@ public class DwgDxfExporterTests
     }
 
     [Fact]
+    public void Write_PublicCirclesAndArcsPreserveStoredOcsAndSignedThickness()
+    {
+        var document = DwgDocument.Open(TestFiles.PublicDrawing("circular-thickness-ac1032.dwg"));
+        using var stream = new MemoryStream();
+        var result = DwgDxfExporter.Write(document, stream);
+        Assert.Equal(6, result.Written);
+        Assert.Equal(0, result.Invalid);
+        var groups = Entities(Encoding.UTF8.GetString(stream.ToArray()));
+        var expected = new (string Kind, double X, double Radius, double Thickness, DwgPoint3D Normal)[]
+        {
+            ("ARC", 1, 4, 2.5, new(0, 0.6, 0.8)),
+            ("ARC", 11, 4, -1.5, new(0, 0, -1)),
+            ("CIRCLE", 21, 5, 1.25, new(0.6, 0, 0.8)),
+            ("CIRCLE", 31, 5, -3.5, new(0, 0, -1)),
+            ("ARC", 41, 4, 0, new(0, 0, 1)),
+            ("CIRCLE", 51, 5, 0, new(0, 0, 1)),
+        };
+        using var jsonStream = new MemoryStream();
+        DwgIO.Json.DwgJsonExporter.Write(document, jsonStream, DwgIO.Json.DwgJsonExportOptions.Default);
+        using var json = System.Text.Json.JsonDocument.Parse(jsonStream.ToArray());
+        var entities = json.RootElement.GetProperty("entities").EnumerateArray()
+            .Where(e => e.GetProperty("type").GetString() is "ARC" or "CIRCLE").ToArray();
+        Assert.Equal(expected.Length, groups.Count);
+        Assert.Equal(expected.Length, entities.Length);
+        foreach (var value in expected)
+        {
+            var g = Assert.Single(groups, group => Number(group, 10) == value.X);
+            Assert.Equal(value.Kind, g[0].Single());
+            Assert.Equal(2, Number(g, 20));
+            Assert.Equal(3, Number(g, 30));
+            Assert.Equal(value.Radius, Number(g, 40));
+            Assert.Equal(value.Thickness, Number(g, 39));
+            Assert.Equal(value.Normal.X, Number(g, 210), 12);
+            Assert.Equal(value.Normal.Y, Number(g, 220), 12);
+            Assert.Equal(value.Normal.Z, Number(g, 230, 1), 12);
+            if (value.Kind == "ARC")
+            {
+                Assert.Equal(value.X == 11 ? 60 : 30, Number(g, 50), 10);
+                Assert.Equal(value.X == 11 ? 180 : 90, Number(g, 51), 10);
+            }
+            var entity = Assert.Single(entities, e => e.GetProperty("geometry")[0].GetDouble() == value.X);
+            if (value.Thickness == 0)
+            {
+                Assert.False(g.Contains(39));
+                Assert.False(entity.TryGetProperty("circularThickness", out _));
+            }
+            else
+            {
+                Assert.Equal(value.Thickness, entity.GetProperty("circularThickness").GetDouble());
+            }
+        }
+
+        static double Number(ILookup<int, string> group, int code, double fallback = 0)
+            => group.Contains(code) ? double.Parse(group[code].Single(), CultureInfo.InvariantCulture) : fallback;
+    }
+
+    [Fact]
+    public void Write_DefaultPlaneFullTurnArcBecomesCircleWithThickness()
+    {
+        var entity = new DwgEntity
+        {
+            Handle = 0x31, TypeCode = 0x11, TypeName = "ARC", Kind = DwgEntityKind.Arc, IsModelSpace = true,
+            Geometry = [2, 3, 4, 5, 0, Math.Tau], CircularThickness = -2.5,
+        };
+        using var stream = new MemoryStream();
+        var result = DwgDxfExporter.Write(CreateDrawing([entity]), stream);
+        Assert.Equal(1, result.Written);
+        Assert.Equal(0, result.Invalid);
+        var groups = Assert.Single(Entities(Encoding.UTF8.GetString(stream.ToArray())));
+        Assert.Equal("CIRCLE", groups[0].Single());
+        Assert.Equal("-2.5", groups[39].Single());
+        Assert.False(groups.Contains(210));
+    }
+
+    [Fact]
     public void Write_PublicLinesAndPointsPreserveWcsCoordinatesAndSignedThickness()
     {
         var document = DwgDocument.Open(TestFiles.PublicDrawing("line-point-thickness-ac1032.dwg"));
