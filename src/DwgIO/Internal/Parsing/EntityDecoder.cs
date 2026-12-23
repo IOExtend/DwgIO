@@ -151,6 +151,8 @@ internal static class EntityDecoder
         DwgHatchData? hatchData = null;
         DwgPoint3D? polylineExtrusion = null;
         DwgLwPolylineAppearance? lwPolylineAppearance = null;
+        DwgPoint3D? linePointExtrusion = null;
+        double linePointThickness = 0;
         DwgPoint3D? circularExtrusion = null;
         DwgPoint3D? solidExtrusion = null;
         double solidThickness = 0;
@@ -179,9 +181,9 @@ internal static class EntityDecoder
             0x10 => WithNoText(DecodePolyline3d(reader, year, objectDataEndBit, out ownedVertexCount, out polyline3dFitted)),
             0x11 => WithNoText(DecodeArc(reader, out circularExtrusion)),
             0x12 => WithNoText(DecodeCircle(reader, out circularExtrusion)),
-            0x13 => WithNoText(DecodeLine(reader)),
+            0x13 => WithNoText(DecodeLine(reader, out linePointExtrusion, out linePointThickness)),
             >= 0x14 and <= 0x1A => DecodeDimension(reader, GetStrings(), info.TypeCode, year, out dimensionData),
-            0x1B => WithNoText(DecodePoint(reader)),
+            0x1B => WithNoText(DecodePoint(reader, out linePointExtrusion, out linePointThickness)),
             0x1C => WithNoText(DecodeFace3d(reader, out faceInvisibleEdges)),
             0x1F or 0x20 => WithNoText(DecodeSolidOrTrace(reader, out solidExtrusion, out solidThickness)),
             0x22 => DecodeViewport(reader, year, out viewportData, out frozenViewportLayerCount),
@@ -226,6 +228,8 @@ internal static class EntityDecoder
             PolylineExtrusion = polylineExtrusion,
             LwPolylineAppearance = lwPolylineAppearance,
             IsPolyline3dFitted = polyline3dFitted,
+            LinePointExtrusion = linePointExtrusion,
+            LinePointThickness = linePointThickness,
             CircularExtrusion = circularExtrusion,
             SolidExtrusion = solidExtrusion,
             SolidThickness = solidThickness,
@@ -605,7 +609,8 @@ internal static class EntityDecoder
         return [reader.ReadPackedDouble(), reader.ReadPackedDouble(), reader.ReadPackedDouble()];
     }
 
-    private static (DwgEntityKind, double[]) DecodeLine(BitReaderMsb reader)
+    private static (DwgEntityKind, double[]) DecodeLine(BitReaderMsb reader,
+        out DwgPoint3D? extrusion, out double thickness)
     {
         bool zIsZero = reader.ReadBit();
         double x1 = reader.ReadRawDouble();
@@ -620,8 +625,10 @@ internal static class EntityDecoder
             z2 = reader.ReadDoubleWithDefault(z1);
         }
 
-        ReadThickness(reader);
-        ReadExtrusion(reader);
+        thickness = ReadThickness(reader);
+        var normal = ReadExtrusion(reader);
+        extrusion = normal[0] == 0 && normal[1] == 0 && normal[2] == 1
+            ? null : new DwgPoint3D(normal[0], normal[1], normal[2]);
         return (DwgEntityKind.Line, [x1, y1, z1, x2, y2, z2]);
     }
 
@@ -653,13 +660,16 @@ internal static class EntityDecoder
         return (DwgEntityKind.Arc, [cx, cy, cz, radius, startAngle, endAngle]);
     }
 
-    private static (DwgEntityKind, double[]) DecodePoint(BitReaderMsb reader)
+    private static (DwgEntityKind, double[]) DecodePoint(BitReaderMsb reader,
+        out DwgPoint3D? extrusion, out double thickness)
     {
         double x = reader.ReadPackedDouble();
         double y = reader.ReadPackedDouble();
         double z = reader.ReadPackedDouble();
-        ReadThickness(reader);
-        ReadExtrusion(reader);
+        thickness = ReadThickness(reader);
+        var normal = ReadExtrusion(reader);
+        extrusion = normal[0] == 0 && normal[1] == 0 && normal[2] == 1
+            ? null : new DwgPoint3D(normal[0], normal[1], normal[2]);
         reader.ReadPackedDouble();
         return (DwgEntityKind.Point, [x, y, z]);
     }

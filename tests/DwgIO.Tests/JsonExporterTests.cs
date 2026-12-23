@@ -137,6 +137,84 @@ public class JsonExporterTests
     }
 
     [Fact]
+    public void PublicDrawing_LineAndPointExtrusionAndThickness_ArePreserved()
+    {
+        var document = DwgDocument.Open(TestFiles.PublicDrawing("line-point-thickness-ac1032.dwg"));
+        using var stream = new MemoryStream();
+        DwgJsonExporter.Write(document, stream, DwgJsonExportOptions.Default);
+
+        using var json = JsonDocument.Parse(stream.ToArray());
+        var entities = json.RootElement.GetProperty("entities").EnumerateArray()
+            .Where(e => e.GetProperty("type").GetString() is "LINE" or "POINT").ToArray();
+        Assert.Equal(6, entities.Length);
+        var expected = new (double X, double Thickness, DwgPoint3D Normal)[]
+        {
+            (1, 2.5, new(0, 0.6, 0.8)),
+            (10, -1.5, new(0, 0, -1)),
+            (3, 1.25, new(0.6, 0, 0.8)),
+            (13, -3.5, new(0, 0, -1)),
+            (20, 0, new(0, 0, 1)),
+            (23, 0, new(0, 0, 1)),
+        };
+        foreach (var value in expected)
+        {
+            var entity = Assert.Single(entities, e => e.GetProperty("geometry")[0].GetDouble() == value.X);
+            if (value.Thickness == 0)
+            {
+                Assert.False(entity.TryGetProperty("linePointExtrusion", out _));
+                Assert.False(entity.TryGetProperty("linePointThickness", out _));
+                continue;
+            }
+
+            Assert.Equal(value.Thickness, entity.GetProperty("linePointThickness").GetDouble());
+            var normal = entity.GetProperty("linePointExtrusion");
+            Assert.Equal(value.Normal.X, normal.GetProperty("x").GetDouble(), 12);
+            Assert.Equal(value.Normal.Y, normal.GetProperty("y").GetDouble(), 12);
+            Assert.Equal(value.Normal.Z, normal.GetProperty("z").GetDouble(), 12);
+        }
+    }
+
+    [Fact]
+    public void Write_NonFiniteLineAndPointThicknessAndExtrusion_AreOmitted()
+    {
+        static DwgEntity Line(double thickness, DwgPoint3D? extrusion) => new()
+        {
+            Handle = 0x31, TypeCode = 0x19, TypeName = "LINE", Kind = DwgEntityKind.Line,
+            Geometry = [1, 2, 3, 4, 5, 6], LinePointThickness = thickness, LinePointExtrusion = extrusion,
+        };
+        static DwgEntity Point(double thickness, DwgPoint3D? extrusion) => new()
+        {
+            Handle = 0x32, TypeCode = 0x1B, TypeName = "POINT", Kind = DwgEntityKind.Point,
+            Geometry = [7, 8, 9], LinePointThickness = thickness, LinePointExtrusion = extrusion,
+        };
+        var document = CreateDocument(
+            Line(double.NaN, new(0, double.PositiveInfinity, 1)),
+            Line(-2.5, new(0, 0, -1)),
+            Point(double.NegativeInfinity, null),
+            Point(3.5, new(double.NaN, 0, 1)));
+
+        using var stream = new MemoryStream();
+        DwgJsonExporter.Write(document, stream, DwgJsonExportOptions.Default);
+
+        using var json = JsonDocument.Parse(stream.ToArray());
+        var entities = json.RootElement.GetProperty("entities").EnumerateArray().ToArray();
+        Assert.Equal(4, entities.Length);
+        Assert.Equal(6, entities[0].GetProperty("geometry").GetArrayLength());
+        Assert.Equal(6, entities[1].GetProperty("geometry").GetArrayLength());
+        Assert.Equal(3, entities[2].GetProperty("geometry").GetArrayLength());
+        Assert.Equal(3, entities[3].GetProperty("geometry").GetArrayLength());
+
+        Assert.False(entities[0].TryGetProperty("linePointExtrusion", out _));
+        Assert.False(entities[0].TryGetProperty("linePointThickness", out _));
+        Assert.Equal(-2.5, entities[1].GetProperty("linePointThickness").GetDouble());
+        Assert.Equal(-1, entities[1].GetProperty("linePointExtrusion").GetProperty("z").GetDouble());
+        Assert.False(entities[2].TryGetProperty("linePointExtrusion", out _));
+        Assert.False(entities[2].TryGetProperty("linePointThickness", out _));
+        Assert.False(entities[3].TryGetProperty("linePointExtrusion", out _));
+        Assert.Equal(3.5, entities[3].GetProperty("linePointThickness").GetDouble());
+    }
+
+    [Fact]
     public void Write_NonFiniteHeaderVariables_WritesNullAndRecordsDiagnostic()
     {
         // A header double is stored as raw bits, so a damaged or unusual drawing can hold NaN or infinity there.

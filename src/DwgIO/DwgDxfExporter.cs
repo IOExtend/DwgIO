@@ -999,11 +999,26 @@ public static class DwgDxfExporter
             return;
         }
 
+        bool usableLinePointExtrusion = entity.Kind is DwgEntityKind.Line or DwgEntityKind.Point
+            && IsUsableNormal(entity.LinePointExtrusion);
+        if (usableLinePointExtrusion && entity.LinePointThickness != 0 && double.IsFinite(entity.LinePointThickness))
+        {
+            dxf.Pair(39, entity.LinePointThickness);
+        }
+
         var corners = solid?.Corners ?? circularCenter ?? geometry;
         dxf.Vector(10, corners[0], corners[1], corners[2]);
-        if (kind == DwgEntityKind.Line)
+        if (kind is DwgEntityKind.Line or DwgEntityKind.Point)
         {
-            dxf.Vector(11, geometry[3], geometry[4], geometry[5]);
+            if (kind == DwgEntityKind.Line)
+            {
+                dxf.Vector(11, geometry[3], geometry[4], geometry[5]);
+            }
+
+            if (usableLinePointExtrusion && entity.LinePointExtrusion is { } linePointNormal)
+            {
+                WriteUnitDirection(dxf, 210, linePointNormal.X, linePointNormal.Y, linePointNormal.Z);
+            }
         }
         else if (kind is DwgEntityKind.Face3d or DwgEntityKind.Solid)
         {
