@@ -150,6 +150,7 @@ internal static class EntityDecoder
         DwgDimensionData? dimensionData = null;
         DwgHatchData? hatchData = null;
         DwgPoint3D? polylineExtrusion = null;
+        double legacyPolylineThickness = 0;
         DwgLwPolylineAppearance? lwPolylineAppearance = null;
         DwgPoint3D? linePointExtrusion = null;
         double linePointThickness = 0;
@@ -177,8 +178,8 @@ internal static class EntityDecoder
             0x08 => WithNoText(DecodeInsert(reader, year, isMInsert: true, out ownedAttributeCount)),
             0x0A => WithNoText(DecodeVertex2d(reader, year)),
             0x0B => WithNoText(DecodeVertex3d(reader, objectDataEndBit, handleStreamUnreadable, out vertex3dFlags)),
-            0x0F => WithNoText(DecodePolyline2d(reader, year, objectDataEndBit, out polylineExtrusion, out ownedVertexCount,
-                out ownedVertexCountComplete)),
+            0x0F => WithNoText(DecodePolyline2d(reader, year, objectDataEndBit, out polylineExtrusion, out legacyPolylineThickness,
+                out ownedVertexCount, out ownedVertexCountComplete)),
             0x10 => WithNoText(DecodePolyline3d(reader, year, objectDataEndBit, out ownedVertexCount, out polyline3dFitted)),
             0x11 => WithNoText(DecodeArc(reader, out circularExtrusion, out circularThickness)),
             0x12 => WithNoText(DecodeCircle(reader, out circularExtrusion, out circularThickness)),
@@ -227,6 +228,7 @@ internal static class EntityDecoder
             Kind = body?.kind ?? DwgEntityKind.Unknown,
             Geometry = body?.geometry,
             PolylineExtrusion = polylineExtrusion,
+            LegacyPolylineThickness = legacyPolylineThickness,
             LwPolylineAppearance = lwPolylineAppearance,
             IsPolyline3dFitted = polyline3dFitted,
             LinePointExtrusion = linePointExtrusion,
@@ -911,13 +913,13 @@ internal static class EntityDecoder
     }
 
     private static (DwgEntityKind, double[]) DecodePolyline2d(BitReaderMsb reader, int year, int dataEndBit,
-        out DwgPoint3D? extrusion, out uint ownedVertexCount, out bool ownedVertexCountComplete)
+        out DwgPoint3D? extrusion, out double thickness, out uint ownedVertexCount, out bool ownedVertexCountComplete)
     {
         uint flags = reader.ReadPackedShort();
         _ = reader.ReadPackedShort(); // curve type
         _ = reader.ReadPackedDouble(); // start width
         _ = reader.ReadPackedDouble(); // end width
-        _ = ReadThickness(reader);
+        thickness = ReadThickness(reader);
         double elevation = reader.ReadPackedDouble();
         var normal = ReadExtrusion(reader);
         extrusion = normal[0] == 0 && normal[1] == 0 && normal[2] == 1
