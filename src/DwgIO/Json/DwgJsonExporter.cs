@@ -325,6 +325,17 @@ public static partial class DwgJsonExporter
                 }
             }
 
+            if (entity.LinePointExtrusion is { } linePointNormal
+                && double.IsFinite(linePointNormal.X) && double.IsFinite(linePointNormal.Y) && double.IsFinite(linePointNormal.Z))
+            {
+                WritePoint3D(writer, "linePointExtrusion", linePointNormal);
+            }
+
+            if (entity.LinePointThickness != 0 && double.IsFinite(entity.LinePointThickness))
+            {
+                writer.WriteNumber("linePointThickness", entity.LinePointThickness);
+            }
+
             if (entity.CircularExtrusion is { } normal
                 && double.IsFinite(normal.X) && double.IsFinite(normal.Y) && double.IsFinite(normal.Z))
             {
