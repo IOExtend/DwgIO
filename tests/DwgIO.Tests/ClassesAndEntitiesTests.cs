@@ -792,6 +792,36 @@ public class ClassesAndEntitiesTests : IDisposable
     }
 
     [Fact]
+    public void LegacyPolylines_JsonRetainsHeaderAndVertexRoleFlagsInAssemblyOrder()
+    {
+        var doc = DwgDocument.Open(TestFiles.PublicDrawing("legacy-polyline-flags-ac1032.dwg"));
+        var polylines = doc.Entities.Where(e => e.TypeCode == 0x0F).OrderBy(e => e.Handle).ToArray();
+        Assert.Equal(3, polylines.Length);
+        Assert.Equal(new uint?[] { 1, 129, 5 }, polylines.Select(p => p.Polyline2dFlags));
+        Assert.Equal(new uint?[] { 0, 0, 6 }, polylines.Select(p => p.Polyline2dCurveType));
+        Assert.Equal(new byte[] { 0, 0, 0 }, polylines[0].Polyline2dVertexFlags);
+        Assert.Equal(new byte[] { 0, 0, 0 }, polylines[1].Polyline2dVertexFlags);
+        Assert.Equal(new byte[] { 16, 8, 16 }, polylines[2].Polyline2dVertexFlags);
+        Assert.All(polylines, p => Assert.Equal(1, p.Geometry![0]));
+
+        using var output = new MemoryStream();
+        DwgIO.Json.DwgJsonExporter.Write(doc, output, DwgIO.Json.DwgJsonExportOptions.Default);
+        using var json = JsonDocument.Parse(output.ToArray());
+        var rows = json.RootElement.GetProperty("entities").EnumerateArray()
+            .Where(e => e.GetProperty("type").GetString() == "POLYLINE_2D").ToArray();
+        Assert.False(rows[0].TryGetProperty("polyline2dFlags", out _));
+        Assert.False(rows[0].TryGetProperty("polyline2dCurveType", out _));
+        Assert.False(rows[0].TryGetProperty("polyline2dVertexFlags", out _));
+        Assert.Equal(129, rows[1].GetProperty("polyline2dFlags").GetInt32());
+        Assert.False(rows[1].TryGetProperty("polyline2dCurveType", out _));
+        Assert.False(rows[1].TryGetProperty("polyline2dVertexFlags", out _));
+        Assert.Equal(5, rows[2].GetProperty("polyline2dFlags").GetInt32());
+        Assert.Equal(6, rows[2].GetProperty("polyline2dCurveType").GetInt32());
+        Assert.Equal(new byte[] { 16, 8, 16 },
+            rows[2].GetProperty("polyline2dVertexFlags").EnumerateArray().Select(f => f.GetByte()));
+    }
+
+    [Fact]
     public void LegacyPolylines_JsonRetainsPlaneAndSignedThicknessAfterAssembly()
     {
         var doc = DwgDocument.Open(TestFiles.PublicDrawing("legacy-thickness-ac1032.dwg"));
