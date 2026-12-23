@@ -562,3 +562,32 @@ DwgWriter.Write("legacy-thickness-ac1032.dwg", drawing);
 ```
 
 The independent writer's DWG reader returns all three original thicknesses and the normals.
+
+### Legacy 2D polyline widths
+
+`legacy-widths-ac1032.dwg` is an original MIT-licensed drawing authored with ACadSharp 3.8.35.
+SHA-256: `2eadeda8438f435a6e4b434a4040f498813aeef060d20a61a2f34a232eb8ce75`.
+The two closed legacy polylines share vertices, bulge, elevation and an inclined plane; the
+first has header widths (0.75, 1.25) and vertex width pairs (0.5, 0.5), (0.125, 0.875), (0, 0).
+The second stores zero widths. The equal nonzero pair tests decoding equal start and end widths.
+Regenerate using the pinned disposable console project:
+
+```csharp
+using ACadSharp;
+using ACadSharp.Entities;
+using ACadSharp.IO;
+using CSMath;
+var drawing = new CadDocument(ACadVersion.AC1032);
+foreach (bool widths in new[] { true, false })
+{
+    var p = new Polyline2D { Normal = new XYZ(0,.6,.8), Thickness = 2.5, Elevation = 5, IsClosed = true,
+        StartWidth = widths ? .75 : 0, EndWidth = widths ? 1.25 : 0 };
+    p.Vertices.Add(new Vertex2D { Location = new XYZ(1,2,0), StartWidth = widths ? .5 : 0, EndWidth = widths ? .5 : 0 });
+    p.Vertices.Add(new Vertex2D { Location = new XYZ(4,2,0), Bulge = .25, StartWidth = widths ? .125 : 0, EndWidth = widths ? .875 : 0 });
+    p.Vertices.Add(new Vertex2D { Location = new XYZ(4,3,0), StartWidth = 0, EndWidth = 0 });
+    drawing.Entities.Add(p);
+}
+DwgWriter.Write("legacy-widths-ac1032.dwg", drawing);
+```
+
+The independent DWG reader recovers both headers and all six vertex width pairs.
