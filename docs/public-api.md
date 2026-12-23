@@ -210,6 +210,13 @@ uses a label based on its override text or recorded measurement at its text midp
 
 `DwgIO.Scene` provides `DwgSceneExport` for OBJ/GLB, `DwgSvgExporter` for SVG and `DwgViewerExport` for standalone 3D HTML.
 
+For legacy POLYLINE_2D, `DwgEntity.Polyline2dFlags` and `Polyline2dCurveType` expose
+the raw stored header values, including zero. `Polyline2dVertexFlags` retains complete stored
+VERTEX_2D role flags in the same assembled order as coordinates and bulges, including zero entries;
+null means unavailable. Native JSON emits the raw header flags when bits other than closure are set,
+the curve type when nonzero, and the complete vertex-role list when at least one flag is nonzero.
+Fitted geometry is not reconstructed by this metadata.
+
 For LWPOLYLINE and legacy POLYLINE_2D, `DwgEntity.PolylineExtrusion` exposes the stored extrusion
 normal when present. Their `Geometry` arrays retain the OCS vertices, bulges and elevation, and
 `PolylineThickness` retains signed thickness in drawing units. `PolylineConstantWidth` exposes the
