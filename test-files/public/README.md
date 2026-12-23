@@ -624,3 +624,34 @@ DwgWriter.Write("legacy-polyline-flags-ac1032.dwg", doc);
 
 The independent DWG reader reports header flags 1, 129 and 5; curve types 0, 0 and 6;
 and vertex flags (0,0,0), (0,0,0) and (16,8,16) respectively.
+
+
+### Plain legacy 2D polyline DXF export
+
+`plain-legacy-2d-ac1032.dwg` is an original MIT-licensed drawing authored with ACadSharp 3.8.35.
+SHA-256: `7ea1266bacc33f106eb19515ab6e84b7ab5d2afda1813a178db8a2c185328995`.
+Two plain polylines store explicit flags 129 and 128, tilted and inverted planes,
+signed thicknesses, unequal default widths, an equal-width vertex, a tapered bulged vertex and explicit zero widths.
+Regenerate using the pinned disposable console project:
+
+```csharp
+using ACadSharp;
+using ACadSharp.Entities;
+using ACadSharp.IO;
+using CSMath;
+var drawing = new CadDocument(ACadVersion.AC1032);
+foreach (bool closed in new[] { true, false })
+{
+    var p = new Polyline2D { Normal = closed ? new XYZ(0,.6,.8) : new XYZ(0,0,-1), Thickness = closed ? 2.5 : -1.5, Elevation = 5,
+        Flags = (closed ? PolylineFlags.ClosedPolylineOrClosedPolygonMeshInM : PolylineFlags.Default) | PolylineFlags.ContinuousLinetypePattern,
+        StartWidth = .75, EndWidth = 1.25 };
+    p.Vertices.Add(new Vertex2D { Location = new XYZ(1,2,0), StartWidth = .5, EndWidth = .5 });
+    p.Vertices.Add(new Vertex2D { Location = new XYZ(4,2,0), Bulge = .25, StartWidth = .125, EndWidth = .875 });
+    p.Vertices.Add(new Vertex2D { Location = new XYZ(4,3,0), StartWidth = 0, EndWidth = 0 });
+    drawing.Entities.Add(p);
+}
+DwgWriter.Write("plain-legacy-2d-ac1032.dwg", drawing);
+```
+
+Independent DWG readback confirms all stored fields. Independent DXF readback
+confirms world vertices, header and vertex widths, bulges, flags and thickness.

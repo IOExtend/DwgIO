@@ -114,7 +114,7 @@ When history bytes are available, `appInfoHistory` reports `size`. It also repor
 ## Partial DXF export (`DwgIO.Dxf`)
 
 `DwgDxfExporter.Write(document, stream)` writes UTF-8 ASCII DXF (AC1021) for
-decoded model-space LINE, POINT, CIRCLE, ARC, LWPOLYLINE, 3D POLYLINE, SPLINE, ELLIPSE, RAY, XLINE, 3DFACE, SOLID, TRACE and TEXT. It leaves the stream open.
+decoded model-space LINE, POINT, CIRCLE, ARC, LWPOLYLINE, plain 2D/3D POLYLINE, SPLINE, ELLIPSE, RAY, XLINE, 3DFACE, SOLID, TRACE and TEXT. It leaves the stream open.
 The result reports the written count and separate counts for non-model-space,
 invalid and unsupported entities. Coordinates stay in drawing units; absent
 or unrepresentable insertion units are marked unitless rather than assumed.
@@ -125,7 +125,7 @@ An LWPOLYLINE whose constant or vertex width is negative or non-finite, whose th
 or whose width pairs do not match its vertex count is counted as invalid.
 3D POLYLINE keeps decoded world-space XYZ vertices and closure; curve-fit and spline-fit 3D polylines
 keep their fit marker in `DwgEntity.IsPolyline3dFitted` and are reported as unsupported until their fitted
-geometry can be exported. Legacy 2D POLYLINE remains unsupported.
+geometry can be exported. Plain legacy 2D POLYLINE preserves the stored plane, elevation, closure, bulges, signed thickness, default/vertex widths and continuous-linetype flag when its exact vertex and SEQEND sequence is complete. Fitted or unverified legacy sequences remain unsupported.
 SPLINE exports only open, nonperiodic, clamped control-point curves, keeping their original
 degree, knots, world-coordinate control points and rational weights rather than preview samples.
 Fit-point, closed and periodic splines are reported as unsupported; invalid or non-clamped

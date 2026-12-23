@@ -1089,6 +1089,16 @@ public sealed partial class DwgDocument
                 }
             }
 
+            // An ownerless 2D SEQEND is recoverable only through a unique reference; a stored
+            // owner settles the claim on its own. Keep the established 3D recovery unchanged.
+            var twoDimensionalTerminatorClaims = new Dictionary<ulong, int>();
+            foreach (var references in vertexLists2d.Values)
+            {
+                if (!references.Failed && references.Handles is not null && references.Terminator != 0)
+                    twoDimensionalTerminatorClaims[references.Terminator] =
+                        twoDimensionalTerminatorClaims.GetValueOrDefault(references.Terminator) + 1;
+            }
+
             for (int i = 0; i < entities.Count; i++)
             {
                 var entity = entities[i];
@@ -1125,44 +1135,37 @@ public sealed partial class DwgDocument
                 if (entity.TypeCode == 0x0F)
                 {
                     double elevation = entity.Geometry is { Length: > 1 } ? entity.Geometry[1] : verts[0].Z;
+                    ulong[]? verifiedChildren = null;
                     if (vertexLists2d.TryGetValue(entity.Handle, out var referenceList)
+                        && !referenceList.Failed
                         && referenceList.Handles is { } orderedHandles && orderedHandles.Length == verts.Count
+                        && referenceList.Terminator != 0
                         && seqEndsByHandle.TryGetValue(referenceList.Terminator, out var terminatorOwner)
-                        && terminatorOwner == entity.Handle
+                        && (terminatorOwner == entity.Handle
+                            || (terminatorOwner is null
+                                && twoDimensionalTerminatorClaims.GetValueOrDefault(referenceList.Terminator) == 1
+                                && !seqEndClaimOwners.ContainsKey(referenceList.Terminator)))
                         && !verts.Exists(v => v.OwnerReadFailed))
                     {
-                        // Record order is only a fallback. Prefer a complete stored sequence for this owner.
-                        bool alreadyOrdered = true;
-                        for (int v = 0; v < verts.Count; v++)
+                        // Require a complete, distinct stored vertex sequence, rather than
+                        // certifying geometry assembled from the fallback record order.
+                        var byHandle = new Dictionary<ulong, (double X, double Y, double Z, double Bulge, ulong Handle, bool OwnerReadFailed, DwgPoint2D? Widths, byte? Flags)>(verts.Count);
+                        foreach (var vertex in verts)
                         {
-                            alreadyOrdered &= verts[v].Handle == orderedHandles[v];
+                            if (!byHandle.TryAdd(vertex.Handle, vertex)) break;
                         }
-
-                        if (!alreadyOrdered)
+                        var inOrder = new List<(double X, double Y, double Z, double Bulge, ulong Handle, bool OwnerReadFailed, DwgPoint2D? Widths, byte? Flags)>(verts.Count);
+                        foreach (ulong handle in orderedHandles)
                         {
-                            var byHandle = new Dictionary<ulong, (double X, double Y, double Z, double Bulge, ulong Handle, bool OwnerReadFailed, DwgPoint2D? Widths, byte? Flags)>(verts.Count);
-                            foreach (var vertex in verts)
-                            {
-                                if (!byHandle.TryAdd(vertex.Handle, vertex))
-                                {
-                                    break;
-                                }
-                            }
-                            var inOrder = new List<(double X, double Y, double Z, double Bulge, ulong Handle, bool OwnerReadFailed, DwgPoint2D? Widths, byte? Flags)>(verts.Count);
-                            foreach (ulong handle in orderedHandles)
-                            {
-                                if (!byHandle.Remove(handle, out var vertex))
-                                {
-                                    break;
-                                }
-
-                                inOrder.Add(vertex);
-                            }
-
-                            if (inOrder.Count == verts.Count)
-                            {
-                                verts = inOrder;
-                            }
+                            if (handle == 0 || !byHandle.Remove(handle, out var vertex))
+                                break;
+                            inOrder.Add(vertex);
+                        }
+                        if (inOrder.Count == verts.Count)
+                        {
+                            verts = inOrder;
+                            if (verts.All(v => v.Widths.HasValue && v.Flags.HasValue))
+                                verifiedChildren = [.. orderedHandles, referenceList.Terminator];
                         }
                     }
 
@@ -1184,7 +1187,8 @@ public sealed partial class DwgDocument
                         widths = verts.Select(v => v.Widths!.Value).ToArray();
                     }
                     byte[]? flags = verts.All(v => v.Flags.HasValue) ? verts.Select(v => v.Flags!.Value).ToArray() : null;
-                    entities[i] = WithGeometry(entity, payload, legacyPolylineVertexWidths: widths, polyline2dVertexFlags: flags);
+                    entities[i] = WithGeometry(entity, payload, legacyPolylineVertexWidths: widths, polyline2dVertexFlags: flags,
+                        polyline2dChildHandles: verifiedChildren);
                 }
                 else
                 {
@@ -1300,7 +1304,7 @@ public sealed partial class DwgDocument
 
     private static DwgEntity WithGeometry(DwgEntity source, double[]? geometry, bool fitted = false,
         ulong[]? polyline3dChildHandles = null, DwgPoint2D[]? legacyPolylineVertexWidths = null,
-        byte[]? polyline2dVertexFlags = null) => new()
+        byte[]? polyline2dVertexFlags = null, ulong[]? polyline2dChildHandles = null) => new()
     {
         Handle = source.Handle,
         TypeCode = source.TypeCode,
@@ -1316,6 +1320,7 @@ public sealed partial class DwgDocument
         LegacyPolylineVertexWidths = legacyPolylineVertexWidths,
         IsPolyline3dFitted = source.IsPolyline3dFitted || fitted,
         Polyline3dChildHandles = polyline3dChildHandles,
+        Polyline2dChildHandles = polyline2dChildHandles,
         Text = source.Text,
         IsInvisible = source.IsInvisible,
         IsModelSpace = source.IsModelSpace,

@@ -181,7 +181,7 @@ internal static class EntityDecoder
             0x06 => (DwgEntityKind.SeqEnd, null, null),
             0x07 => WithNoText(DecodeInsert(reader, year, isMInsert: false, out ownedAttributeCount)),
             0x08 => WithNoText(DecodeInsert(reader, year, isMInsert: true, out ownedAttributeCount)),
-            0x0A => WithNoText(DecodeVertex2d(reader, year, out legacyVertex2dWidths, out legacyVertex2dFlags)),
+            0x0A => WithNoText(DecodeVertex2d(reader, year, objectDataEndBit, out legacyVertex2dWidths, out legacyVertex2dFlags)),
             0x0B => WithNoText(DecodeVertex3d(reader, objectDataEndBit, handleStreamUnreadable, out vertex3dFlags)),
             0x0F => WithNoText(DecodePolyline2d(reader, year, objectDataEndBit, out polylineExtrusion, out legacyPolylineThickness, out polylineDefaultWidths,
                 out polyline2dFlags, out polyline2dCurveType, out ownedVertexCount, out ownedVertexCountComplete)),
@@ -953,24 +953,42 @@ internal static class EntityDecoder
         return (DwgEntityKind.Polyline, [(flags & 1) != 0 ? 1.0 : 0.0, elevation]);
     }
 
-    private static (DwgEntityKind, double[]) DecodeVertex2d(BitReaderMsb reader, int year, out DwgPoint2D? widths, out byte? flags)
+    private static (DwgEntityKind, double[]) DecodeVertex2d(BitReaderMsb reader, int year, int dataEndBit,
+        out DwgPoint2D? widths, out byte? flags)
     {
+        void EnsureWithinBody()
+        {
+            if (reader.PositionBit > dataEndBit)
+            {
+                throw new DwgException("VERTEX_2D body crosses the handle stream boundary.");
+            }
+        }
+
         flags = reader.ReadRawByte();
+        EnsureWithinBody();
         double x = reader.ReadPackedDouble();
+        EnsureWithinBody();
         double y = reader.ReadPackedDouble();
+        EnsureWithinBody();
         double z = reader.ReadPackedDouble();
+        EnsureWithinBody();
         double startWidth = reader.ReadPackedDouble();
+        EnsureWithinBody();
         // A negative first width encodes the same positive value at both ends.
         double endWidth = startWidth < 0 ? -startWidth : reader.ReadPackedDouble();
+        EnsureWithinBody();
         widths = new DwgPoint2D(Math.Abs(startWidth), endWidth);
 
         double bulge = reader.ReadPackedDouble();
+        EnsureWithinBody();
         if (year >= 2010)
         {
             _ = reader.ReadPackedInt(); // vertex id
+            EnsureWithinBody();
         }
 
         _ = reader.ReadPackedDouble(); // tangent dir
+        EnsureWithinBody();
         return (DwgEntityKind.Unknown, [x, y, z, bulge]);
     }
 
