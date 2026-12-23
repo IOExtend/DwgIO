@@ -127,8 +127,14 @@ public sealed class DwgEntity
     /// <summary>LWPOLYLINE constant width in drawing units, or zero when not stored.</summary>
     public double PolylineConstantWidth => LwPolylineAppearance?.ConstantWidth ?? 0;
 
-    /// <summary>Complete stored LWPOLYLINE width pairs in vertex order (X = start, Y = end), or null.</summary>
-    public IReadOnlyList<DwgPoint2D>? PolylineVertexWidths => LwPolylineAppearance?.VertexWidths;
+    /// <summary>Legacy POLYLINE_2D stored default start/end widths (X/Y), or null when both are zero.</summary>
+    public DwgPoint2D? PolylineDefaultWidths { get; init; }
+
+    /// <summary>Complete stored 2D polyline width pairs in vertex order (X = start, Y = end), or null.</summary>
+    public IReadOnlyList<DwgPoint2D>? PolylineVertexWidths => LwPolylineAppearance?.VertexWidths ?? LegacyPolylineVertexWidths;
+
+    internal DwgPoint2D? LegacyVertex2dWidths { get; init; }
+    internal DwgPoint2D[]? LegacyPolylineVertexWidths { get; init; }
 
     internal double LegacyPolylineThickness { get; init; }
 

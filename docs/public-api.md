@@ -212,12 +212,14 @@ uses a label based on its override text or recorded measurement at its text midp
 
 For LWPOLYLINE and legacy POLYLINE_2D, `DwgEntity.PolylineExtrusion` exposes the stored extrusion
 normal when present. Their `Geometry` arrays retain the OCS vertices, bulges and elevation, and
-`PolylineThickness` retains signed thickness in drawing units. For LWPOLYLINE,
-`PolylineConstantWidth` and `PolylineVertexWidths` expose the stored constant width and complete
-per-vertex start/end width pairs (X/Y). The equivalent native JSON fields are `polylineExtrusion`,
-`polylineThickness`, `polylineConstantWidth` and `polylineVertexWidths` (objects with start/end).
+`PolylineThickness` retains signed thickness in drawing units. `PolylineConstantWidth` exposes the
+stored LWPOLYLINE constant width, and `PolylineDefaultWidths` exposes the legacy POLYLINE_2D
+default start/end pair (X/Y). `PolylineVertexWidths` returns stored pairs in the assembled vertex
+order for either kind. The equivalent native JSON fields are `polylineExtrusion`, `polylineThickness`,
+`polylineConstantWidth`, `polylineDefaultWidths` and `polylineVertexWidths` (objects with start/end).
 Default plane and zero scalar fields are omitted; incomplete width arrays are not written.
-Legacy vertex widths are not decoded. The SVG exporter projects
+Legacy width data is omitted when entirely zero and does not change centerline geometry.
+The SVG exporter projects
 LWPOLYLINE and HATCH into the world top view and reports skipped hatches through
 `DwgSvgOptions.ReportDiagnostic` when supplied. In the default extrusion plane, SVG retains the
 precision of arc radii and endpoints so that short bulged segments keep their shape and fit the viewBox.

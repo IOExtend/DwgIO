@@ -765,6 +765,33 @@ public class ClassesAndEntitiesTests : IDisposable
     }
 
     [Fact]
+    public void LegacyPolylines_JsonPreservesStoredDefaultAndVertexWidthPairs()
+    {
+        var doc = DwgDocument.Open(TestFiles.PublicDrawing("legacy-widths-ac1032.dwg"));
+        using var output = new MemoryStream();
+        DwgIO.Json.DwgJsonExporter.Write(doc, output, DwgIO.Json.DwgJsonExportOptions.Default);
+        using var json = JsonDocument.Parse(output.ToArray());
+        var rows = json.RootElement.GetProperty("entities").EnumerateArray()
+            .Where(e => e.GetProperty("type").GetString() == "POLYLINE_2D").ToArray();
+        Assert.Equal(2, rows.Length);
+        var defaults = rows[0].GetProperty("polylineDefaultWidths");
+        Assert.Equal(0.75, defaults.GetProperty("start").GetDouble());
+        Assert.Equal(1.25, defaults.GetProperty("end").GetDouble());
+        var widths = rows[0].GetProperty("polylineVertexWidths").EnumerateArray()
+            .Select(w => new DwgPoint2D(w.GetProperty("start").GetDouble(), w.GetProperty("end").GetDouble())).ToArray();
+        Assert.Equal(new DwgPoint2D[] { new(0.5, 0.5), new(0.125, 0.875), new(0, 0) }, widths);
+        Assert.False(rows[1].TryGetProperty("polylineDefaultWidths", out _));
+        Assert.False(rows[1].TryGetProperty("polylineVertexWidths", out _));
+        var polylines = doc.Entities.Where(e => e.TypeCode == 0x0F).OrderBy(e => e.Handle).ToArray();
+        Assert.Equal(new DwgPoint2D(0.75, 1.25), polylines[0].PolylineDefaultWidths);
+        Assert.Equal(widths, polylines[0].PolylineVertexWidths);
+        Assert.Null(polylines[1].PolylineDefaultWidths);
+        Assert.Null(polylines[1].PolylineVertexWidths);
+        Assert.All(doc.Entities.Where(e => e.TypeCode == 0x0F), e =>
+            Assert.Equal(new double[] { 1, 5, 1, 2, 0, 4, 2, 0.25, 4, 3, 0 }, e.Geometry));
+    }
+
+    [Fact]
     public void LegacyPolylines_JsonRetainsPlaneAndSignedThicknessAfterAssembly()
     {
         var doc = DwgDocument.Open(TestFiles.PublicDrawing("legacy-thickness-ac1032.dwg"));

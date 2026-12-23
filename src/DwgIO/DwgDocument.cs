@@ -985,7 +985,7 @@ public sealed partial class DwgDocument
 
         int year = FileHeader.Version.Year;
         var entities = new List<DwgEntity>();
-        var polylineVerticesByOwner = new Dictionary<ulong, List<(double X, double Y, double Z, double Bulge, ulong Handle, bool OwnerReadFailed)>>();
+        var polylineVerticesByOwner = new Dictionary<ulong, List<(double X, double Y, double Z, double Bulge, ulong Handle, bool OwnerReadFailed, DwgPoint2D? Widths)>>();
         var vertices3d = new Dictionary<ulong, EntityDecoder.Vertex3d>();
         var vertexLists3d = new Dictionary<ulong, EntityDecoder.OwnedVertexList>();
         var vertexLists2d = new Dictionary<ulong, EntityDecoder.OwnedVertexList>();
@@ -1038,7 +1038,7 @@ public sealed partial class DwgDocument
                                 polylineVerticesByOwner[ownerKey] = list;
                             }
 
-                            list.Add((vg[0], vg[1], vg[2], vg[3], entity.Handle, ownerReadFailed));
+                            list.Add((vg[0], vg[1], vg[2], vg[3], entity.Handle, ownerReadFailed, entity.LegacyVertex2dWidths));
                         }
 
                         entity = WithGeometry(entity, null);
@@ -1140,7 +1140,7 @@ public sealed partial class DwgDocument
 
                         if (!alreadyOrdered)
                         {
-                            var byHandle = new Dictionary<ulong, (double X, double Y, double Z, double Bulge, ulong Handle, bool OwnerReadFailed)>(verts.Count);
+                            var byHandle = new Dictionary<ulong, (double X, double Y, double Z, double Bulge, ulong Handle, bool OwnerReadFailed, DwgPoint2D? Widths)>(verts.Count);
                             foreach (var vertex in verts)
                             {
                                 if (!byHandle.TryAdd(vertex.Handle, vertex))
@@ -1148,7 +1148,7 @@ public sealed partial class DwgDocument
                                     break;
                                 }
                             }
-                            var inOrder = new List<(double X, double Y, double Z, double Bulge, ulong Handle, bool OwnerReadFailed)>(verts.Count);
+                            var inOrder = new List<(double X, double Y, double Z, double Bulge, ulong Handle, bool OwnerReadFailed, DwgPoint2D? Widths)>(verts.Count);
                             foreach (ulong handle in orderedHandles)
                             {
                                 if (!byHandle.Remove(handle, out var vertex))
@@ -1177,7 +1177,13 @@ public sealed partial class DwgDocument
                         payload[o + 2] = verts[v].Bulge;
                     }
 
-                    entities[i] = WithGeometry(entity, payload);
+                    DwgPoint2D[]? widths = null;
+                    if (verts.All(v => v.Widths.HasValue) &&
+                        (entity.PolylineDefaultWidths.HasValue || verts.Any(v => v.Widths != new DwgPoint2D(0, 0))))
+                    {
+                        widths = verts.Select(v => v.Widths!.Value).ToArray();
+                    }
+                    entities[i] = WithGeometry(entity, payload, legacyPolylineVertexWidths: widths);
                 }
                 else
                 {
@@ -1292,7 +1298,7 @@ public sealed partial class DwgDocument
     }
 
     private static DwgEntity WithGeometry(DwgEntity source, double[]? geometry, bool fitted = false,
-        ulong[]? polyline3dChildHandles = null) => new()
+        ulong[]? polyline3dChildHandles = null, DwgPoint2D[]? legacyPolylineVertexWidths = null) => new()
     {
         Handle = source.Handle,
         TypeCode = source.TypeCode,
@@ -1301,6 +1307,8 @@ public sealed partial class DwgDocument
         Geometry = geometry,
         PolylineExtrusion = source.PolylineExtrusion,
         LegacyPolylineThickness = source.LegacyPolylineThickness,
+        PolylineDefaultWidths = source.PolylineDefaultWidths,
+        LegacyPolylineVertexWidths = legacyPolylineVertexWidths,
         IsPolyline3dFitted = source.IsPolyline3dFitted || fitted,
         Polyline3dChildHandles = polyline3dChildHandles,
         Text = source.Text,

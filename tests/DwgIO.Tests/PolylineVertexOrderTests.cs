@@ -548,17 +548,17 @@ public class PolylineVertexOrderTests
         {
             p.WritePackedShortRaw(1); // Closed.
             p.WritePackedShortRaw(0); // No curve fitting.
-            p.WriteTwoBits(2); // Default start/end widths.
-            p.WriteTwoBits(2);
+            p.WriteTwoBits(0); p.WriteRawDouble(0.75); // Default start width.
+            p.WriteTwoBits(0); p.WriteRawDouble(1.25); // Default end width.
             p.WriteBit(true); // Default thickness.
             p.WriteTwoBits(0); p.WriteRawDouble(5); // Elevation.
             p.WriteBit(true); // Default OCS normal.
             p.WriteTwoBits(1); p.WriteRawByte(3);
         }, [0x51, 0x52, 0x53, 0x54], omitOwner: true);
 
-        var vertices = new (ulong Handle, double X, double Y, double Bulge)[]
+        var vertices = new (ulong Handle, double X, double Y, double Bulge, double WidthStart, double WidthEnd)[]
         {
-            (0x51, 1, 2, 0.4), (0x52, 4, 2, -0.15), (0x53, 4, 3, 0.25),
+            (0x51, 1, 2, 0.4, -0.5, 0.5), (0x52, 4, 2, -0.15, 0.125, 0.875), (0x53, 4, 3, 0.25, 0, 0),
         };
         if (reverseRecords)
             Array.Reverse(vertices);
@@ -571,7 +571,8 @@ public class PolylineVertexOrderTests
                 p.WriteTwoBits(0); p.WriteRawDouble(v.X);
                 p.WriteTwoBits(0); p.WriteRawDouble(v.Y);
                 p.WriteTwoBits(2); // Z.
-                p.WriteTwoBits(2); p.WriteTwoBits(2); // Widths.
+                p.WriteTwoBits(0); p.WriteRawDouble(v.WidthStart);
+                if (v.WidthStart >= 0) { p.WriteTwoBits(0); p.WriteRawDouble(v.WidthEnd); }
                 p.WriteTwoBits(0); p.WriteRawDouble(v.Bulge);
                 p.WriteTwoBits(2); // Vertex ID.
                 p.WriteTwoBits(2); // No tangent.
@@ -585,6 +586,11 @@ public class PolylineVertexOrderTests
             ? [1, 5, 1, 2, 0.4, 4, 2, -0.15, 4, 3, 0.25]
             : [1, 5, 4, 3, 0.25, 4, 2, -0.15, 1, 2, 0.4];
         Assert.Equal(expected, poly.Geometry!);
+        Assert.Equal(new DwgPoint2D(0.75, 1.25), poly.PolylineDefaultWidths);
+        DwgPoint2D[] expectedWidths = validTerminator
+            ? [new(0.5, 0.5), new(0.125, 0.875), new(0, 0)]
+            : [new(0, 0), new(0.125, 0.875), new(0.5, 0.5)];
+        Assert.Equal(expectedWidths, poly.PolylineVertexWidths);
     }
 
     [Fact]

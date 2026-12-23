@@ -343,6 +343,15 @@ public static partial class DwgJsonExporter
                     writer.WriteNumber("polylineConstantWidth", entity.PolylineConstantWidth);
                 }
 
+                if (entity.PolylineDefaultWidths is { } defaults &&
+                    double.IsFinite(defaults.X) && double.IsFinite(defaults.Y))
+                {
+                    writer.WriteStartObject("polylineDefaultWidths");
+                    writer.WriteNumber("start", defaults.X);
+                    writer.WriteNumber("end", defaults.Y);
+                    writer.WriteEndObject();
+                }
+
                 if (entity.PolylineVertexWidths is { } widths && entity.Geometry is { Length: >= 2 } polyline
                     && (polyline.Length - 2) % 3 == 0 && widths.Count == (polyline.Length - 2) / 3
                     && widths.All(w => double.IsFinite(w.X) && double.IsFinite(w.Y)))

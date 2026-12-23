@@ -8,6 +8,9 @@ API between minor releases.
 
 ### Fixed
 
+- Preserve stored legacy POLYLINE_2D default and per-vertex width pairs in native JSON and the API,
+  in assembled vertex order, without changing centerline exports.
+
 - Native JSON preserves the 2D polyline plane and signed thickness, plus LWPOLYLINE constant and
   per-vertex widths. Legacy polyline thickness survives vertex assembly; centerline exports are unchanged.
 
