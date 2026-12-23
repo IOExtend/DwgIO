@@ -133,6 +133,17 @@ public sealed class DwgEntity
     /// <summary>Complete stored 2D polyline width pairs in vertex order (X = start, Y = end), or null.</summary>
     public IReadOnlyList<DwgPoint2D>? PolylineVertexWidths => LwPolylineAppearance?.VertexWidths ?? LegacyPolylineVertexWidths;
 
+    /// <summary>Raw stored POLYLINE_2D header flags, including closure, fitting and linetype generation; null for other entity types.</summary>
+    public uint? Polyline2dFlags { get; init; }
+
+    /// <summary>Raw stored POLYLINE_2D curve type, including zero for no fit; null for other entity types.</summary>
+    public uint? Polyline2dCurveType { get; init; }
+
+    /// <summary>Complete stored VERTEX_2D role flags in assembled vertex order, including zero entries; null when unavailable.</summary>
+    public IReadOnlyList<byte>? Polyline2dVertexFlags { get; init; }
+
+    internal byte? LegacyVertex2dFlags { get; init; }
+
     internal DwgPoint2D? LegacyVertex2dWidths { get; init; }
     internal DwgPoint2D[]? LegacyPolylineVertexWidths { get; init; }
 
