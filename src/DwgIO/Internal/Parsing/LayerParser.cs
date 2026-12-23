@@ -16,6 +16,16 @@ internal static class LayerParser
         106, 120, 140, 158, 200, 211, -3, -3, -3, -3, -3, -3, -2, -3,
     ];
 
+    // The explicit lineweight codes are shared between layer and entity records.
+    internal static short? DecodeEntityLineWeight(byte index) => index switch
+    {
+        < 24 => LineWeightTable[index],
+        29 => -1, // BYLAYER
+        30 => -2, // BYBLOCK
+        31 => -3, // DEFAULT
+        _ => null,
+    };
+
     public static DwgLayerInfo Parse(DwgObjectInfo info, byte[] stream, int year, ushort codepage)
     {
         var reader = new BitReaderMsb(stream[info.BitsStart..(info.BitsStart + info.BitsLength)]);

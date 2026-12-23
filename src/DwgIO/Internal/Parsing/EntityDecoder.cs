@@ -139,7 +139,7 @@ internal static class EntityDecoder
         }
 
         bool isInvisible = (reader.ReadPackedShort() & 1) != 0;
-        reader.ReadRawByte(); // lineweight (R2000+)
+        short? lineWeight = LayerParser.DecodeEntityLineWeight(reader.ReadRawByte()); // R2000+
 
         DwgViewportData? viewportData = null;
         uint frozenViewportLayerCount = 0;
@@ -241,6 +241,7 @@ internal static class EntityDecoder
             TrueColorRgb = trueColorRgb,
             ColorBookHandle = bookColorHandle,
             LineTypeScale = lineTypeScale,
+            LineWeight = lineWeight,
             IsInvisible = isInvisible,
             IsModelSpace = isModelSpace,
             OwnerHandle = ownerHandle,
