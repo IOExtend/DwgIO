@@ -126,6 +126,12 @@ public sealed class DwgEntity
     /// unsupported by DXF export until their fitted geometry can be reconstructed.</summary>
     public bool IsPolyline3dFitted { get; init; }
 
+    /// <summary>LINE/POINT extrusion direction. Null is the default (0, 0, 1); their stored positions remain in WCS.</summary>
+    public DwgPoint3D? LinePointExtrusion { get; init; }
+
+    /// <summary>LINE/POINT signed thickness in drawing units along the extrusion direction.</summary>
+    public double LinePointThickness { get; init; }
+
     /// <summary>ARC/CIRCLE extrusion normal. A non-default value puts the center and angles in that object's coordinate system;
     /// null indicates the default normal (0, 0, 1). The geometry array retains its stored coordinates.</summary>
     public DwgPoint3D? CircularExtrusion { get; init; }
