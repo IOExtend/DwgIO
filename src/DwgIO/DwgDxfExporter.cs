@@ -30,7 +30,7 @@ public static class DwgDxfExporter
     private const double CircularDisplacementRatio = 1e-6;
 
     /// <summary>
-    /// Writes LINE, POINT, CIRCLE, ARC, LWPOLYLINE, plain 3D POLYLINE, open clamped SPLINE, ELLIPSE, RAY, XLINE,
+    /// Writes LINE, POINT, CIRCLE, ARC, LWPOLYLINE, plain 2D and 3D POLYLINE, open clamped SPLINE, ELLIPSE, RAY, XLINE,
     /// 3DFACE, SOLID, TRACE and TEXT in drawing units. SPLINE uses the stored control points, knots and weights;
     /// fit-point, closed and periodic splines are not reconstructed.
     /// Curve-fit and spline-fit 3D polylines are reported as unsupported.
@@ -70,6 +70,10 @@ public static class DwgDxfExporter
                 {
                     extraVertexHandles += (ulong)((vertices.Length - 1) / 3);
                 }
+                else if (entity.TypeCode == 0x0F && entity.Geometry is { Length: >= 8 } vertices2d)
+                {
+                    extraVertexHandles += (ulong)((vertices2d.Length - 2) / 3);
+                }
             }
         }
 
@@ -79,7 +83,7 @@ public static class DwgDxfExporter
         dxf.Section("HEADER");
         dxf.Pair(9, "$ACADVER"); dxf.Pair(1, "AC1021");
         dxf.Pair(9, "$HANDSEED");
-        // Reserve two handles per source (split arc/ellipse or POLYLINE + SEQEND), plus 3D vertices.
+        // Reserve two handles per source (split arc/ellipse or POLYLINE + SEQEND), plus polyline vertices.
         dxf.Handle(5, FirstLayerHandle + (ulong)layers.Count + 2UL * (ulong)document.Entities.Count + extraVertexHandles);
         dxf.Pair(9, "$INSUNITS");
         var units = document.HeaderVariables?.InsUnits ?? DwgInsUnits.Unitless;
@@ -109,9 +113,10 @@ public static class DwgDxfExporter
         WriteSpaceBlock(dxf, PaperRecord, "*Paper_Space", "1F", "20");
         dxf.EndSection();
 
-        // The vertex and SEQEND records folded into a written 3D polyline are part of its written sequence.
+        // The vertex and SEQEND records folded into a written polyline are part of its written sequence.
         // Only the exact records that were validated and assembled into it are consumed.
         var consumedPolyline3dChildren = new HashSet<ulong>();
+        var consumedPolyline2dChildren = new HashSet<ulong>();
         foreach (var entity in document.Entities)
         {
             if (entity.Kind == DwgEntityKind.Polyline3d && entity.Polyline3dChildHandles is { } children
@@ -119,6 +124,12 @@ public static class DwgDxfExporter
                 && LayerName(entity, layersByHandle) is not null && IsValidGeometry(entity, out _))
             {
                 consumedPolyline3dChildren.UnionWith(children);
+            }
+            if (entity.Polyline2dChildHandles is { } children2d && entity.IsModelSpace
+                && IsSupported(entity) && LayerName(entity, layersByHandle) is not null
+                && IsValidGeometry(entity, out _) && TryPreparePolylineNormal(entity, out _))
+            {
+                consumedPolyline2dChildren.UnionWith(children2d);
             }
         }
 
@@ -130,7 +141,8 @@ public static class DwgDxfExporter
         dxf.Section("ENTITIES");
         foreach (var entity in document.Entities)
         {
-            if (entity.TypeCode is (0x0B or 0x06) && consumedPolyline3dChildren.Contains(entity.Handle))
+            if ((entity.TypeCode is (0x0B or 0x06) && consumedPolyline3dChildren.Contains(entity.Handle))
+                || (entity.TypeCode is (0x0A or 0x06) && consumedPolyline2dChildren.Contains(entity.Handle)))
             {
                 continue;
             }
@@ -200,7 +212,10 @@ public static class DwgDxfExporter
         || entity is { Kind: DwgEntityKind.Text, TypeCode: 0x01 }
         || entity is { Kind: DwgEntityKind.Solid, TypeCode: 0x1F or 0x20 }
         || entity is { Kind: DwgEntityKind.Polyline3d, TypeCode: 0x10, IsPolyline3dFitted: false }
-        || entity is { Kind: DwgEntityKind.Polyline, TypeCode: 0x4D }; // LWPOLYLINE, not legacy POLYLINE_2D.
+        || entity is { Kind: DwgEntityKind.Polyline, TypeCode: 0x4D }
+        || (entity is { Kind: DwgEntityKind.Polyline, TypeCode: 0x0F, Polyline2dCurveType: 0 }
+            && entity.Polyline2dChildHandles is not null && entity.Polyline2dFlags is uint flags
+            && entity.Polyline2dVertexFlags is { } roles && (flags & ~129u) == 0 && roles.All(f => f == 0));
 
     private static bool IsValidGeometry(DwgEntity entity, out string? encodedText)
     {
@@ -238,6 +253,19 @@ public static class DwgDxfExporter
                      widths.Any(w => !double.IsFinite(w.X) || !double.IsFinite(w.Y) || w.X < 0 || w.Y < 0)))))
             {
                 return false;
+            }
+
+            if (entity.TypeCode == 0x0F)
+            {
+                int count = (geometry.Length - 2) / 3;
+                if (!double.IsFinite(entity.PolylineThickness)
+                    || entity.Polyline2dChildHandles?.Length != count + 1
+                    || entity.Polyline2dVertexFlags?.Count != count
+                    || (entity.Polyline2dFlags.GetValueOrDefault() & 1u) != (uint)geometry[0]
+                    || (entity.PolylineDefaultWidths is { } defaults && !IsValidWidthPair(defaults))
+                    || (entity.PolylineVertexWidths is { } legacyWidths
+                        && (legacyWidths.Count != count || legacyWidths.Any(w => !IsValidWidthPair(w)))))
+                    return false;
             }
 
             required = geometry.Length;
@@ -284,6 +312,9 @@ public static class DwgDxfExporter
         return entity.Kind is not (DwgEntityKind.Circle or DwgEntityKind.Arc)
             || (geometry[3] > 0 && IsUsableNormal(entity.CircularExtrusion));
     }
+
+    private static bool IsValidWidthPair(DwgPoint2D pair) =>
+        double.IsFinite(pair.X) && double.IsFinite(pair.Y) && pair.X >= 0 && pair.Y >= 0;
 
     private static bool IsValidSpline(DwgSplineDefinition spline)
     {
@@ -801,7 +832,24 @@ public static class DwgDxfExporter
         }
 
         DwgPoint3D? polylineNormal = null;
-        if (kind == DwgEntityKind.Polyline && entity.PolylineExtrusion is { } storedNormal)
+        if (kind == DwgEntityKind.Polyline && !TryPreparePolylineNormal(entity, out polylineNormal))
+            return 0;
+
+        if (kind == DwgEntityKind.Polyline && entity.TypeCode == 0x0F)
+        {
+            WritePolyline2d(dxf, entity, layer, ref handle, polylineNormal);
+            return 1;
+        }
+
+        WritePrimitive(dxf, entity, layer, handle++, kind, start, end, solid, encodedText, polylineNormal, circularNormal,
+            circularCenter);
+        return 1;
+    }
+
+    private static bool TryPreparePolylineNormal(DwgEntity entity, out DwgPoint3D? polylineNormal)
+    {
+        polylineNormal = null;
+        if (entity.PolylineExtrusion is { } storedNormal)
         {
             // DXF readers normalize extrusion differently. At the arbitrary-axis cutoff,
             // a rounding difference can rotate the entire polyline into another OCS basis.
@@ -810,7 +858,7 @@ public static class DwgDxfExporter
             if (!TryStabilizeOcsDirection(UnitDirection(storedNormal.X, storedNormal.Y, storedNormal.Z),
                     worldY, preserveBasis: true, out var written, out bool adjusted))
             {
-                return 0;
+                return false;
             }
 
             if (!adjusted && NormalizesToOcsAxisInEveryOrder(storedNormal.X, storedNormal.Y, storedNormal.Z, worldY))
@@ -825,15 +873,13 @@ public static class DwgDxfExporter
 
             if (!HasSafePolylineVertices(entity.Geometry!, source, written))
             {
-                return 0;
+                return false;
             }
 
             polylineNormal = new DwgPoint3D(written.X, written.Y, written.Z);
         }
 
-        WritePrimitive(dxf, entity, layer, handle++, kind, start, end, solid, encodedText, polylineNormal, circularNormal,
-            circularCenter);
-        return 1;
+        return true;
     }
 
     private static void WriteSpline(Groups dxf, DwgEntity entity, string layer, ulong handle)
@@ -856,6 +902,40 @@ public static class DwgDxfExporter
         }
 
         foreach (var point in spline.Controls) dxf.Vector(10, point.X, point.Y, point.Z);
+    }
+
+    private static void WritePolyline2d(Groups dxf, DwgEntity entity, string layer, ref ulong handle,
+        DwgPoint3D? normal)
+    {
+        var geometry = entity.Geometry!;
+        ulong polylineHandle = handle++;
+        BeginModelEntity(dxf, entity, layer, polylineHandle, "POLYLINE");
+        dxf.Pair(100, "AcDb2dPolyline");
+        dxf.Pair(66, 1);
+        dxf.Vector(10, 0, 0, geometry[1]);
+        dxf.Pair(70, (int)entity.Polyline2dFlags!.Value);
+        var defaults = entity.PolylineDefaultWidths.GetValueOrDefault();
+        dxf.Pair(40, defaults.X);
+        dxf.Pair(41, defaults.Y);
+        dxf.Pair(39, entity.PolylineThickness);
+        if (normal is { } extrusion)
+            dxf.Vector(210, extrusion.X, extrusion.Y, extrusion.Z);
+
+        for (int i = 2; i < geometry.Length; i += 3)
+        {
+            dxf.Pair(0, "VERTEX"); dxf.Handle(5, handle++); dxf.Handle(330, polylineHandle);
+            dxf.Pair(100, "AcDbEntity"); dxf.Pair(8, layer);
+            dxf.Pair(100, "AcDbVertex"); dxf.Pair(100, "AcDb2dVertex");
+            dxf.Vector(10, geometry[i], geometry[i + 1], 0);
+            var widths = entity.PolylineVertexWidths?[(i - 2) / 3] ?? default;
+            dxf.Pair(40, widths.X);
+            dxf.Pair(41, widths.Y);
+            dxf.Pair(42, geometry[i + 2]);
+            dxf.Pair(70, 0);
+        }
+
+        dxf.Pair(0, "SEQEND"); dxf.Handle(5, handle++); dxf.Handle(330, polylineHandle);
+        dxf.Pair(100, "AcDbEntity"); dxf.Pair(8, layer);
     }
 
     private static void WritePolyline3d(Groups dxf, DwgEntity entity, string layer, ref ulong handle)
