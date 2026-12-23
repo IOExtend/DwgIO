@@ -1893,7 +1893,66 @@ public class DwgDxfExporterTests
     }
 
     [Fact]
-    public void Write_ExportsOnlyLightweightPolylines()
+    public void Write_PlainLegacyPolylinesPreservePlaneWidthsAndSequence()
+    {
+        var document = DwgDocument.Open(TestFiles.PublicDrawing("plain-legacy-2d-ac1032.dwg"));
+        using var stream = new MemoryStream();
+        var result = DwgDxfExporter.Write(document, stream);
+        Assert.Equal(2, result.Written);
+        Assert.Equal(0, result.Invalid);
+        Assert.False(result.UnsupportedByKind.ContainsKey(DwgEntityKind.Polyline));
+        Assert.False(result.UnsupportedByKind.ContainsKey(DwgEntityKind.Unknown));
+        Assert.False(result.UnsupportedByKind.ContainsKey(DwgEntityKind.SeqEnd));
+        string text = Encoding.UTF8.GetString(stream.ToArray());
+        var records = Entities(text);
+        Assert.Equal(["POLYLINE", "VERTEX", "VERTEX", "VERTEX", "SEQEND",
+            "POLYLINE", "VERTEX", "VERTEX", "VERTEX", "SEQEND"], records.Select(r => r[0].Single()));
+        for (int i = 0; i < 2; i++)
+        {
+            var parent = records[i * 5];
+            Assert.Equal("AcDb2dPolyline", parent[100].Last());
+            Assert.Equal(i == 0 ? 129 : 128, Group(parent, 70));
+            Assert.Equal(5, Group(parent, 30));
+            Assert.Equal(i == 0 ? 2.5 : -1.5, Group(parent, 39));
+            Assert.Equal(0.75, Group(parent, 40));
+            Assert.Equal(1.25, Group(parent, 41));
+            Assert.Equal(i == 0 ? 0.6 : 0, Group(parent, 220));
+            Assert.Equal(i == 0 ? 0.8 : -1, Group(parent, 230));
+            var children = records.Skip(i * 5 + 1).Take(4).ToArray();
+            Assert.All(children, child => Assert.Equal(parent[5].Single(), child[330].Single()));
+            var vertices = children.Take(3).ToArray();
+            Assert.All(vertices, v => Assert.Equal("AcDb2dVertex", v[100].Last()));
+            Assert.Equal(new double[] { 1, 2, 0, 4, 2, 0, 4, 3, 0 },
+                vertices.SelectMany(v => PolylineDxfCoordinateCodes.Select(code => Group(v, code))));
+            Assert.Equal(new double[] { 0.5, 0.125, 0 }, vertices.Select(v => Group(v, 40)));
+            Assert.Equal(new double[] { 0.5, 0.875, 0 }, vertices.Select(v => Group(v, 41)));
+            Assert.Equal(new double[] { 0, 0.25, 0 }, vertices.Select(v => Group(v, 42)));
+        }
+        ulong[] handles = records.Select(r => ulong.Parse(r[5].Single(), NumberStyles.HexNumber, CultureInfo.InvariantCulture)).ToArray();
+        Assert.Equal(handles.Length, handles.Distinct().Count());
+        string[] lines = text.Split("\r\n");
+        int seed = Array.IndexOf(lines, "$HANDSEED");
+        Assert.True(ulong.Parse(lines[seed + 2], NumberStyles.HexNumber, CultureInfo.InvariantCulture) > handles.Max());
+
+        static double Group(ILookup<int, string> r, int code) => double.Parse(r[code].Single(), CultureInfo.InvariantCulture);
+    }
+
+    [Fact]
+    public void Write_LegacyPolylineKeepsPlainAndContinuousButNotFittedVertices()
+    {
+        var document = DwgDocument.Open(TestFiles.PublicDrawing("legacy-polyline-flags-ac1032.dwg"));
+        using var stream = new MemoryStream();
+        var result = DwgDxfExporter.Write(document, stream);
+        Assert.Equal(2, result.Written);
+        Assert.Equal(0, result.Invalid);
+        Assert.Equal(1, result.UnsupportedByKind[DwgEntityKind.Polyline]);
+        var records = Entities(Encoding.UTF8.GetString(stream.ToArray()));
+        Assert.Equal(10, records.Count);
+        Assert.Equal(["1", "129"], records.Where(r => r[0].Single() == "POLYLINE").Select(r => r[70].Single()));
+    }
+
+    [Fact]
+    public void Write_ExportsLightweightButNotUnverifiedLegacyPolylines()
     {
         var document = CreateDrawing([
             Entity(DwgEntityKind.Polyline, [0, 0, 0, 0, 0, 8, 0, 0], "Lightweight"),
