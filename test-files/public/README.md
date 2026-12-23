@@ -510,3 +510,28 @@ DwgWriter.Write("line-point-thickness-ac1032.dwg", d);
 
 The independent writer's equivalent DXF records the same positions, thicknesses
 and extrusion directions.
+
+### ARC and CIRCLE signed thickness
+
+`circular-thickness-ac1032.dwg` is an original MIT-licensed drawing authored with
+ACadSharp 3.8.35 (SHA-256:
+`eeffb686c07d7eef764502a76a997e35a6e0718d29068f7f368cc7b24c907909`).
+It contains two arcs and two circles with signed thickness, inclined/inverted normals
+and nonzero OCS centre coordinates, plus a sharp zero-thickness arc and circle.
+Regenerate with the pinned console project:
+
+```csharp
+using System;
+using ACadSharp;
+using ACadSharp.Entities;
+using ACadSharp.IO;
+using CSMath;
+var d = new CadDocument(ACadVersion.AC1032);
+d.Entities.Add(new Arc(new XYZ(1, 2, 3), 4, Math.PI / 6, Math.PI / 2) { Thickness = 2.5, Normal = new XYZ(0, 0.6, 0.8) });
+d.Entities.Add(new Arc(new XYZ(11, 2, 3), 4, Math.PI / 3, Math.PI) { Thickness = -1.5, Normal = new XYZ(0, 0, -1) });
+d.Entities.Add(new Circle(new XYZ(21, 2, 3), 5) { Thickness = 1.25, Normal = new XYZ(0.6, 0, 0.8) });
+d.Entities.Add(new Circle(new XYZ(31, 2, 3), 5) { Thickness = -3.5, Normal = new XYZ(0, 0, -1) });
+d.Entities.Add(new Arc(new XYZ(41, 2, 3), 4, Math.PI / 6, Math.PI / 2));
+d.Entities.Add(new Circle(new XYZ(51, 2, 3), 5));
+DwgWriter.Write("circular-thickness-ac1032.dwg", d);
+```
