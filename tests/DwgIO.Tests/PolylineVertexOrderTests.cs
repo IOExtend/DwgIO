@@ -597,6 +597,36 @@ public class PolylineVertexOrderTests
     }
 
     [Fact]
+    public void LegacyPolylineVertexBodyCrossingHandleStreamIsRejectedWithDiagnostic()
+    {
+        var stream = NewObjectStream();
+        WriteLegacyPolyline2d(stream, 0x50, 0, layer: 0);
+        WriteLegacyVertex2d(stream, 0x51, 0x50, 1, 2, 0.4);
+        WriteLegacyVertex2d(stream, 0x52, 0x50, 4, 2, -0.15, shortBulge: true);
+        WriteLegacyVertex2d(stream, 0x53, 0x50, 4, 3, 0.25);
+        WriteSeqEnd(stream, 0x54, 0x50);
+
+        var doc = OpenSyntheticObjectStream(stream);
+
+        string diagnostic = Assert.Single(doc.Diagnostics);
+        Assert.Contains("entity 52", diagnostic, StringComparison.Ordinal);
+        Assert.Contains("VERTEX_2D body crosses the handle stream boundary", diagnostic, StringComparison.Ordinal);
+        Assert.DoesNotContain(doc.Entities, e => e.Handle == 0x52);
+        var polyline = Assert.Single(doc.Entities, e => e.TypeCode == 0x0F);
+        Assert.Null(polyline.Polyline2dChildHandles);
+        Assert.Equal([1, 5, 1, 2, 0.4, 4, 3, 0.25], polyline.Geometry!);
+
+        using var output = new MemoryStream();
+        var result = DwgDxfExporter.Write(doc, output);
+        Assert.Equal(0, result.Written);
+        Assert.Equal(0, result.Invalid);
+        Assert.Equal(new KeyValuePair<DwgEntityKind, int>(DwgEntityKind.Polyline, 1),
+            Assert.Single(result.UnsupportedByKind));
+        Assert.Empty(DxfEntities(Encoding.UTF8.GetString(output.ToArray())));
+        Assert.Throws<DwgException>(() => OpenSyntheticObjectStream(stream, strict: true));
+    }
+
+    [Fact]
     public void LegacyPolylineCountBorrowingHandleBitKeepsRecordOrder()
     {
         static RecordBitWriter Build(bool omitLastCountBit)
@@ -974,7 +1004,7 @@ public class PolylineVertexOrderTests
 
     private static void WriteLegacyVertex2d(RecordBitWriter stream, ulong handle, ulong owner,
         double x, double y, double bulge, byte flags = 0, double startWidth = 0, double endWidth = 0,
-        bool badOwnerLength = false, bool omitOwner = false)
+        bool badOwnerLength = false, bool omitOwner = false, bool shortBulge = false)
     {
         WriteEntityRecord(stream, 0x0A, handle, owner, 0, p =>
         {
@@ -992,7 +1022,20 @@ public class PolylineVertexOrderTests
                 p.WriteTwoBits(0); p.WriteRawDouble(endWidth);
             }
 
-            p.WriteTwoBits(0); p.WriteRawDouble(bulge);
+            p.WriteTwoBits(0); // Bulge.
+            if (shortBulge)
+            {
+                byte[] bytes = BitConverter.GetBytes(bulge);
+                for (int i = 0; i < 7; i++)
+                {
+                    p.WriteRawByte(bytes[i]);
+                }
+            }
+            else
+            {
+                p.WriteRawDouble(bulge);
+            }
+
             p.WriteTwoBits(2); // Vertex ID.
             p.WriteTwoBits(2); // No tangent.
         }, [], badOwnerLength: badOwnerLength, omitOwner: omitOwner);
