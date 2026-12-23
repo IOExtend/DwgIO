@@ -325,6 +325,41 @@ public static partial class DwgJsonExporter
                 }
             }
 
+            if (entity.Kind == DwgEntityKind.Polyline)
+            {
+                if (entity.PolylineExtrusion is { } polylineNormal && polylineNormal != new DwgPoint3D(0, 0, 1)
+                    && double.IsFinite(polylineNormal.X) && double.IsFinite(polylineNormal.Y) && double.IsFinite(polylineNormal.Z))
+                {
+                    WritePoint3D(writer, "polylineExtrusion", polylineNormal);
+                }
+
+                if (entity.PolylineThickness != 0 && double.IsFinite(entity.PolylineThickness))
+                {
+                    writer.WriteNumber("polylineThickness", entity.PolylineThickness);
+                }
+
+                if (entity.PolylineConstantWidth != 0 && double.IsFinite(entity.PolylineConstantWidth))
+                {
+                    writer.WriteNumber("polylineConstantWidth", entity.PolylineConstantWidth);
+                }
+
+                if (entity.PolylineVertexWidths is { } widths && entity.Geometry is { Length: >= 2 } polyline
+                    && (polyline.Length - 2) % 3 == 0 && widths.Count == (polyline.Length - 2) / 3
+                    && widths.All(w => double.IsFinite(w.X) && double.IsFinite(w.Y)))
+                {
+                    writer.WriteStartArray("polylineVertexWidths");
+                    foreach (var width in widths)
+                    {
+                        writer.WriteStartObject();
+                        writer.WriteNumber("start", width.X);
+                        writer.WriteNumber("end", width.Y);
+                        writer.WriteEndObject();
+                        FlushWhenReady(writer);
+                    }
+                    writer.WriteEndArray();
+                }
+            }
+
             if (entity.LinePointExtrusion is { } linePointNormal
                 && double.IsFinite(linePointNormal.X) && double.IsFinite(linePointNormal.Y) && double.IsFinite(linePointNormal.Z))
             {
