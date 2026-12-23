@@ -151,6 +151,8 @@ internal static class EntityDecoder
         DwgHatchData? hatchData = null;
         DwgPoint3D? polylineExtrusion = null;
         double legacyPolylineThickness = 0;
+        DwgPoint2D? polylineDefaultWidths = null;
+        DwgPoint2D? legacyVertex2dWidths = null;
         DwgLwPolylineAppearance? lwPolylineAppearance = null;
         DwgPoint3D? linePointExtrusion = null;
         double linePointThickness = 0;
@@ -176,9 +178,9 @@ internal static class EntityDecoder
             0x06 => (DwgEntityKind.SeqEnd, null, null),
             0x07 => WithNoText(DecodeInsert(reader, year, isMInsert: false, out ownedAttributeCount)),
             0x08 => WithNoText(DecodeInsert(reader, year, isMInsert: true, out ownedAttributeCount)),
-            0x0A => WithNoText(DecodeVertex2d(reader, year)),
+            0x0A => WithNoText(DecodeVertex2d(reader, year, out legacyVertex2dWidths)),
             0x0B => WithNoText(DecodeVertex3d(reader, objectDataEndBit, handleStreamUnreadable, out vertex3dFlags)),
-            0x0F => WithNoText(DecodePolyline2d(reader, year, objectDataEndBit, out polylineExtrusion, out legacyPolylineThickness,
+            0x0F => WithNoText(DecodePolyline2d(reader, year, objectDataEndBit, out polylineExtrusion, out legacyPolylineThickness, out polylineDefaultWidths,
                 out ownedVertexCount, out ownedVertexCountComplete)),
             0x10 => WithNoText(DecodePolyline3d(reader, year, objectDataEndBit, out ownedVertexCount, out polyline3dFitted)),
             0x11 => WithNoText(DecodeArc(reader, out circularExtrusion, out circularThickness)),
@@ -229,6 +231,8 @@ internal static class EntityDecoder
             Geometry = body?.geometry,
             PolylineExtrusion = polylineExtrusion,
             LegacyPolylineThickness = legacyPolylineThickness,
+            PolylineDefaultWidths = polylineDefaultWidths,
+            LegacyVertex2dWidths = legacyVertex2dWidths,
             LwPolylineAppearance = lwPolylineAppearance,
             IsPolyline3dFitted = polyline3dFitted,
             LinePointExtrusion = linePointExtrusion,
@@ -913,12 +917,14 @@ internal static class EntityDecoder
     }
 
     private static (DwgEntityKind, double[]) DecodePolyline2d(BitReaderMsb reader, int year, int dataEndBit,
-        out DwgPoint3D? extrusion, out double thickness, out uint ownedVertexCount, out bool ownedVertexCountComplete)
+        out DwgPoint3D? extrusion, out double thickness, out DwgPoint2D? defaultWidths,
+        out uint ownedVertexCount, out bool ownedVertexCountComplete)
     {
         uint flags = reader.ReadPackedShort();
         _ = reader.ReadPackedShort(); // curve type
-        _ = reader.ReadPackedDouble(); // start width
-        _ = reader.ReadPackedDouble(); // end width
+        double startWidth = reader.ReadPackedDouble();
+        double endWidth = reader.ReadPackedDouble();
+        defaultWidths = startWidth == 0 && endWidth == 0 ? null : new DwgPoint2D(startWidth, endWidth);
         thickness = ReadThickness(reader);
         double elevation = reader.ReadPackedDouble();
         var normal = ReadExtrusion(reader);
@@ -940,21 +946,16 @@ internal static class EntityDecoder
         return (DwgEntityKind.Polyline, [(flags & 1) != 0 ? 1.0 : 0.0, elevation]);
     }
 
-    private static (DwgEntityKind, double[]) DecodeVertex2d(BitReaderMsb reader, int year)
+    private static (DwgEntityKind, double[]) DecodeVertex2d(BitReaderMsb reader, int year, out DwgPoint2D? widths)
     {
         _ = reader.ReadRawByte(); // flags
         double x = reader.ReadPackedDouble();
         double y = reader.ReadPackedDouble();
         double z = reader.ReadPackedDouble();
         double startWidth = reader.ReadPackedDouble();
-        if (startWidth < 0)
-        {
-            _ = Math.Abs(startWidth);
-        }
-        else
-        {
-            _ = reader.ReadPackedDouble(); // end width
-        }
+        // A negative first width encodes the same positive value at both ends.
+        double endWidth = startWidth < 0 ? -startWidth : reader.ReadPackedDouble();
+        widths = new DwgPoint2D(Math.Abs(startWidth), endWidth);
 
         double bulge = reader.ReadPackedDouble();
         if (year >= 2010)
