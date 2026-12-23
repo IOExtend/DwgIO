@@ -64,7 +64,8 @@ dwgio dxf drawing.dwg drawing.dxf
 This is a partial export, not a full DWG-to-DXF conversion. Source coordinates and circular
 entity planes are kept, along with supported insertion units, layer names, colours, visibility
 and explicit decoded layer lineweights (for example 0.50 mm). Layers with the default or an
-inherited lineweight use the DXF default; per-entity lineweight overrides are not exported.
+inherited lineweight use the DXF default. Decoded per-entity lineweights preserve explicit values
+and the standard inheritance settings.
 Exact full-turn arcs are written as circles. Near-full arcs with DXF end angles close enough
 for readers to treat as coincident are written as two arcs. Short arcs whose DXF angles round
 to the same value are skipped and counted as invalid.
