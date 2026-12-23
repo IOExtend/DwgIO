@@ -136,6 +136,9 @@ public sealed class DwgEntity
     /// null indicates the default normal (0, 0, 1). The geometry array retains its stored coordinates.</summary>
     public DwgPoint3D? CircularExtrusion { get; init; }
 
+    /// <summary>ARC/CIRCLE signed thickness in drawing units along the extrusion direction.</summary>
+    public double CircularThickness { get; init; }
+
     /// <summary>SOLID/TRACE extrusion normal. Null indicates default (0, 0, 1); stored corners remain in OCS.</summary>
     public DwgPoint3D? SolidExtrusion { get; init; }
 
