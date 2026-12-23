@@ -54,7 +54,7 @@ Export metadata, the section catalog and the decoded entities to JSON:
 dwgio drawing.dwg drawing.json
 ```
 
-Export decoded model-space LINE, POINT, CIRCLE, ARC, LWPOLYLINE, 3D POLYLINE, SPLINE, ELLIPSE, RAY, XLINE, 3DFACE, SOLID, TRACE and TEXT entities to ASCII DXF
+Export decoded model-space LINE, POINT, CIRCLE, ARC, LWPOLYLINE, plain 2D/3D POLYLINE, SPLINE, ELLIPSE, RAY, XLINE, 3DFACE, SOLID, TRACE and TEXT entities to ASCII DXF
 (AutoCAD 2007 format, UTF-8):
 
 ```sh
@@ -88,7 +88,7 @@ LWPOLYLINE export preserves the original plane, elevation, vertices, closure, bu
 complete vertex width pairs and signed thickness.
 Near the DXF arbitrary-axis cutoff, the extrusion can be adjusted slightly to preserve the local axes across readers.
 A polyline is skipped and counted as invalid if its vertices would move too far relative to an adjoining segment or overflow in world coordinates, or if its constant or vertex width is negative or non-finite, its thickness is non-finite, or its width pairs do not match its vertex count.
-3D POLYLINE keeps decoded XYZ vertices in world coordinates and the closed flag; curve-fit and spline-fit 3D polylines are skipped and reported as unsupported. Legacy 2D POLYLINE entities are also skipped. Incomplete width arrays, vertex IDs and linetype generation flags are not exported.
+3D POLYLINE keeps decoded XYZ vertices in world coordinates and the closed flag; curve-fit and spline-fit 3D polylines are skipped and reported as unsupported. Plain legacy 2D POLYLINE preserves its OCS vertices, bulges, elevation, extrusion, signed thickness, default and vertex widths, closure and continuous-linetype flag, when its stored vertex/SEQEND sequence is complete. Fitted or unverified legacy sequences remain unsupported. LWPOLYLINE vertex IDs and linetype generation flags are not exported.
 Open, nonperiodic, clamped control-point SPLINE curves keep their original degree, knots, world-coordinate
 control points and rational weights rather than their preview samples. Fit-point, closed and periodic
 splines remain unsupported; invalid or non-clamped control-point definitions are skipped.
@@ -188,7 +188,7 @@ mesh. Legacy 2D polyline JSON also includes the raw header flags (`polyline2dFla
 flags other than closure are set, nonzero stored curve type (`polyline2dCurveType`) and complete
 vertex-role arrays (`polyline2dVertexFlags`) when any role is nonzero, in assembled vertex order.
 These are stored flags, not a reconstruction
-of curve-fit or spline-fit geometry. DXF export of legacy 2D polylines remains unsupported.
+of curve-fit or spline-fit geometry. DXF exports plain legacy 2D polylines with complete stored sequences; fitted or unverified sequences remain unsupported.
 The drawing itself is still read into memory before export.
 
 `dwgio --version` prints the package version, `dwgio --help` the usage. Errors go to standard error.
