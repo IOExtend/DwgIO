@@ -213,6 +213,9 @@ public sealed class DwgEntity
     /// <summary>DXF 48 linetype scale from the common preamble.</summary>
     public double LineTypeScale { get; init; }
 
+    // DXF group 370 in hundredths of a millimetre or a standard inheritance sentinel.
+    internal short? LineWeight { get; init; }
+
     /// <summary>Resolved handle of the entity's <c>LAYER</c> table record, when decoded.</summary>
     public ulong? LayerHandle { get; init; }
 
