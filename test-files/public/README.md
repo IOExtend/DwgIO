@@ -591,3 +591,36 @@ DwgWriter.Write("legacy-widths-ac1032.dwg", drawing);
 ```
 
 The independent DWG reader recovers both headers and all six vertex width pairs.
+
+### Legacy 2D polyline flags and vertex roles
+
+`legacy-polyline-flags-ac1032.dwg` is an original MIT-licensed drawing authored with ACadSharp 3.8.35.
+SHA-256: `a2c051f5110eb2633d01be23d89123de3f21af03b75630fbddf98d2256b00cbf`.
+Three closed 2D polylines on the same inclined plane have ordinary, continuous-linetype and
+cubic spline-fit flags respectively. The last has two spline-frame control points and one
+spline-generated vertex. These are stored-role controls, not a fitted geometry reference.
+
+```csharp
+using ACadSharp;
+using ACadSharp.Entities;
+using ACadSharp.IO;
+using CSMath;
+var doc = new CadDocument(ACadVersion.AC1032);
+foreach (int mode in new[] { 0, 1, 2 })
+{
+    var p = new Polyline2D { Normal = new XYZ(0,.6,.8), Elevation = 5,
+        Flags = PolylineFlags.ClosedPolylineOrClosedPolygonMeshInM |
+            (mode == 1 ? PolylineFlags.ContinuousLinetypePattern :
+             mode == 2 ? PolylineFlags.SplineFit : PolylineFlags.Default),
+        SmoothSurface = mode == 2 ? SmoothSurfaceType.Cubic : SmoothSurfaceType.NoSmooth };
+    for (int j = 0; j < 3; j++)
+        p.Vertices.Add(new Vertex2D { Location = new XYZ(mode*10+j*2, j == 1 ? 0 : 2, 0),
+            Flags = mode == 2 ? (j == 1 ? VertexFlags.SplineVertexFromSplineFitting :
+                VertexFlags.SplineFrameControlPoint) : VertexFlags.Default });
+    doc.Entities.Add(p);
+}
+DwgWriter.Write("legacy-polyline-flags-ac1032.dwg", doc);
+```
+
+The independent DWG reader reports header flags 1, 129 and 5; curve types 0, 0 and 6;
+and vertex flags (0,0,0), (0,0,0) and (16,8,16) respectively.
