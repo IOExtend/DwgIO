@@ -481,3 +481,32 @@ foreach (var version in new[] { ACadVersion.AC1024, ACadVersion.AC1032 })
     DwgWriter.Write($"entity-lineweights-{version.ToString().ToLowerInvariant()}.dwg", drawing);
 }
 ```
+
+### LINE and POINT signed thickness
+
+`line-point-thickness-ac1032.dwg` is an original MIT-licensed drawing authored
+using ACadSharp 3.8.35. SHA-256:
+`909dbd4d6c0473333afe8b8c2c0a3c601ce200fceea2ef6c700cf3a9a6d0d313`.
+
+It contains six model-space primitives with distinct WCS start/location X coordinates:
+two lines and two points with positive/negative thickness and inclined/inverted
+normals, followed by a zero-thickness line and point. Regenerate with the pinned
+console project:
+
+```csharp
+using ACadSharp;
+using ACadSharp.Entities;
+using ACadSharp.IO;
+using CSMath;
+var d = new CadDocument(ACadVersion.AC1032);
+d.Entities.Add(new Line { StartPoint = new XYZ(1, 2, 3), EndPoint = new XYZ(4, 6, 8), Thickness = 2.5, Normal = new XYZ(0, 0.6, 0.8) });
+d.Entities.Add(new Line { StartPoint = new XYZ(10, 2, 3), EndPoint = new XYZ(14, 6, 8), Thickness = -1.5, Normal = new XYZ(0, 0, -1) });
+d.Entities.Add(new Point { Location = new XYZ(3, 4, 5), Thickness = 1.25, Normal = new XYZ(0.6, 0, 0.8) });
+d.Entities.Add(new Point { Location = new XYZ(13, 4, 5), Thickness = -3.5, Normal = new XYZ(0, 0, -1) });
+d.Entities.Add(new Line { StartPoint = new XYZ(20, 2, 3), EndPoint = new XYZ(24, 6, 8) });
+d.Entities.Add(new Point { Location = new XYZ(23, 4, 5) });
+DwgWriter.Write("line-point-thickness-ac1032.dwg", d);
+```
+
+The independent writer's equivalent DXF records the same positions, thicknesses
+and extrusion directions.
