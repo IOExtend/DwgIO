@@ -42,6 +42,52 @@ public class DwgDxfExporterTests
     }
 
     [Fact]
+    public void Write_PublicLinesAndPointsPreserveWcsCoordinatesAndSignedThickness()
+    {
+        var document = DwgDocument.Open(TestFiles.PublicDrawing("line-point-thickness-ac1032.dwg"));
+        using var stream = new MemoryStream();
+        var result = DwgDxfExporter.Write(document, stream);
+        Assert.Equal(6, result.Written);
+        Assert.Equal(0, result.Invalid);
+        var groups = Entities(Encoding.UTF8.GetString(stream.ToArray()));
+        var expected = new (string Kind, double X, double Y, double Z, double Thickness, DwgPoint3D Normal)[]
+        {
+            ("LINE", 1, 2, 3, 2.5, new(0, 0.6, 0.8)),
+            ("LINE", 10, 2, 3, -1.5, new(0, 0, -1)),
+            ("POINT", 3, 4, 5, 1.25, new(0.6, 0, 0.8)),
+            ("POINT", 13, 4, 5, -3.5, new(0, 0, -1)),
+            ("LINE", 20, 2, 3, 0, new(0, 0, 1)),
+            ("POINT", 23, 4, 5, 0, new(0, 0, 1)),
+        };
+        Assert.Equal(expected.Length, groups.Count);
+        foreach (var value in expected)
+        {
+            var g = Assert.Single(groups, group => Number(group, 10) == value.X);
+            Assert.Equal(value.Kind, g[0].Single());
+            Assert.Equal(value.Y, Number(g, 20));
+            Assert.Equal(value.Z, Number(g, 30));
+            Assert.Equal(value.Thickness, Number(g, 39));
+            Assert.Equal(value.Normal.X, Number(g, 210), 12);
+            Assert.Equal(value.Normal.Y, Number(g, 220), 12);
+            Assert.Equal(value.Normal.Z, Number(g, 230, 1), 12);
+            if (value.Kind == "LINE")
+            {
+                Assert.Equal(value.X == 1 ? 4 : value.X + 4, Number(g, 11));
+                Assert.Equal(6, Number(g, 21));
+                Assert.Equal(8, Number(g, 31));
+            }
+            if (value.Thickness == 0)
+            {
+                Assert.False(g.Contains(39));
+                Assert.False(g.Contains(210));
+            }
+        }
+
+        static double Number(ILookup<int, string> group, int code, double fallback = 0)
+            => group.Contains(code) ? double.Parse(group[code].Single(), CultureInfo.InvariantCulture) : fallback;
+    }
+
+    [Fact]
     public void Write_PublicQuadraticSplinePreservesDegreeKnotsAndControlPoints()
     {
         var document = DwgDocument.Open(TestFiles.PublicDrawing("spline-corner-ac1032.dwg"));
