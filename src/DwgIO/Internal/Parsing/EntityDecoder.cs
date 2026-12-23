@@ -153,6 +153,9 @@ internal static class EntityDecoder
         double legacyPolylineThickness = 0;
         DwgPoint2D? polylineDefaultWidths = null;
         DwgPoint2D? legacyVertex2dWidths = null;
+        uint? polyline2dFlags = null;
+        uint? polyline2dCurveType = null;
+        byte? legacyVertex2dFlags = null;
         DwgLwPolylineAppearance? lwPolylineAppearance = null;
         DwgPoint3D? linePointExtrusion = null;
         double linePointThickness = 0;
@@ -178,10 +181,10 @@ internal static class EntityDecoder
             0x06 => (DwgEntityKind.SeqEnd, null, null),
             0x07 => WithNoText(DecodeInsert(reader, year, isMInsert: false, out ownedAttributeCount)),
             0x08 => WithNoText(DecodeInsert(reader, year, isMInsert: true, out ownedAttributeCount)),
-            0x0A => WithNoText(DecodeVertex2d(reader, year, out legacyVertex2dWidths)),
+            0x0A => WithNoText(DecodeVertex2d(reader, year, out legacyVertex2dWidths, out legacyVertex2dFlags)),
             0x0B => WithNoText(DecodeVertex3d(reader, objectDataEndBit, handleStreamUnreadable, out vertex3dFlags)),
             0x0F => WithNoText(DecodePolyline2d(reader, year, objectDataEndBit, out polylineExtrusion, out legacyPolylineThickness, out polylineDefaultWidths,
-                out ownedVertexCount, out ownedVertexCountComplete)),
+                out polyline2dFlags, out polyline2dCurveType, out ownedVertexCount, out ownedVertexCountComplete)),
             0x10 => WithNoText(DecodePolyline3d(reader, year, objectDataEndBit, out ownedVertexCount, out polyline3dFitted)),
             0x11 => WithNoText(DecodeArc(reader, out circularExtrusion, out circularThickness)),
             0x12 => WithNoText(DecodeCircle(reader, out circularExtrusion, out circularThickness)),
@@ -233,6 +236,9 @@ internal static class EntityDecoder
             LegacyPolylineThickness = legacyPolylineThickness,
             PolylineDefaultWidths = polylineDefaultWidths,
             LegacyVertex2dWidths = legacyVertex2dWidths,
+            Polyline2dFlags = polyline2dFlags,
+            Polyline2dCurveType = polyline2dCurveType,
+            LegacyVertex2dFlags = legacyVertex2dFlags,
             LwPolylineAppearance = lwPolylineAppearance,
             IsPolyline3dFitted = polyline3dFitted,
             LinePointExtrusion = linePointExtrusion,
@@ -918,10 +924,11 @@ internal static class EntityDecoder
 
     private static (DwgEntityKind, double[]) DecodePolyline2d(BitReaderMsb reader, int year, int dataEndBit,
         out DwgPoint3D? extrusion, out double thickness, out DwgPoint2D? defaultWidths,
-        out uint ownedVertexCount, out bool ownedVertexCountComplete)
+        out uint? storedFlags, out uint? curveType, out uint ownedVertexCount, out bool ownedVertexCountComplete)
     {
         uint flags = reader.ReadPackedShort();
-        _ = reader.ReadPackedShort(); // curve type
+        storedFlags = flags;
+        curveType = reader.ReadPackedShort();
         double startWidth = reader.ReadPackedDouble();
         double endWidth = reader.ReadPackedDouble();
         defaultWidths = startWidth == 0 && endWidth == 0 ? null : new DwgPoint2D(startWidth, endWidth);
@@ -946,9 +953,9 @@ internal static class EntityDecoder
         return (DwgEntityKind.Polyline, [(flags & 1) != 0 ? 1.0 : 0.0, elevation]);
     }
 
-    private static (DwgEntityKind, double[]) DecodeVertex2d(BitReaderMsb reader, int year, out DwgPoint2D? widths)
+    private static (DwgEntityKind, double[]) DecodeVertex2d(BitReaderMsb reader, int year, out DwgPoint2D? widths, out byte? flags)
     {
-        _ = reader.ReadRawByte(); // flags
+        flags = reader.ReadRawByte();
         double x = reader.ReadPackedDouble();
         double y = reader.ReadPackedDouble();
         double z = reader.ReadPackedDouble();
