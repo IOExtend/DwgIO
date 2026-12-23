@@ -1300,6 +1300,7 @@ public sealed partial class DwgDocument
         Kind = source.Kind,
         Geometry = geometry,
         PolylineExtrusion = source.PolylineExtrusion,
+        LegacyPolylineThickness = source.LegacyPolylineThickness,
         IsPolyline3dFitted = source.IsPolyline3dFitted || fitted,
         Polyline3dChildHandles = polyline3dChildHandles,
         Text = source.Text,

@@ -535,3 +535,30 @@ d.Entities.Add(new Arc(new XYZ(41, 2, 3), 4, Math.PI / 6, Math.PI / 2));
 d.Entities.Add(new Circle(new XYZ(51, 2, 3), 5));
 DwgWriter.Write("circular-thickness-ac1032.dwg", d);
 ```
+
+### Legacy 2D polyline signed thickness
+
+`legacy-thickness-ac1032.dwg` is an original MIT-licensed drawing created with ACadSharp 3.8.35.
+SHA-256: `2341d6ced163da32b32fbede67a18ca45772e9ab0a731f52dd803bc29287f81d`.
+The three closed legacy polylines use the same vertices at elevation 5, the middle vertex has
+bulge 0.25, and their signed thicknesses are 2.5, -1.5 and zero. Regenerate using the pinned
+console project:
+
+```csharp
+using ACadSharp;
+using ACadSharp.Entities;
+using ACadSharp.IO;
+using CSMath;
+var drawing = new CadDocument(ACadVersion.AC1032);
+foreach (var (normal, thickness) in new[] { (new XYZ(0,.6,.8), 2.5), (new XYZ(0,0,-1), -1.5), (new XYZ(0,0,1), 0.0) })
+{
+    var p = new Polyline2D { Normal = normal, Thickness = thickness, Elevation = 5, IsClosed = true };
+    p.Vertices.Add(new Vertex2D { Location = new XYZ(1, 2, 0) });
+    p.Vertices.Add(new Vertex2D { Location = new XYZ(4, 2, 0), Bulge = .25 });
+    p.Vertices.Add(new Vertex2D { Location = new XYZ(4, 3, 0) });
+    drawing.Entities.Add(p);
+}
+DwgWriter.Write("legacy-thickness-ac1032.dwg", drawing);
+```
+
+The independent writer's DWG reader returns all three original thicknesses and the normals.

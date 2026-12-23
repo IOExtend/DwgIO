@@ -257,6 +257,27 @@ public class ClassesAndEntitiesTests : IDisposable
             PreviewOffset = 0,
             Codepage = 30,
         }, [entity]);
+        using var jsonOutput = new MemoryStream();
+        DwgIO.Json.DwgJsonExporter.Write(doc, jsonOutput, DwgIO.Json.DwgJsonExportOptions.Default);
+        using var json = JsonDocument.Parse(jsonOutput.ToArray());
+        var row = Assert.Single(json.RootElement.GetProperty("entities").EnumerateArray());
+        Assert.Equal(-0.3, entity.PolylineThickness);
+        Assert.Equal(variableWidth ? 0 : 0.25, entity.PolylineConstantWidth);
+        Assert.Equal(appearance.VertexWidths, entity.PolylineVertexWidths);
+        Assert.Equal(-0.3, row.GetProperty("polylineThickness").GetDouble());
+        if (variableWidth)
+        {
+            Assert.False(row.TryGetProperty("polylineConstantWidth", out _));
+            var widths = row.GetProperty("polylineVertexWidths").EnumerateArray()
+                .Select(pair => new DwgPoint2D(pair.GetProperty("start").GetDouble(), pair.GetProperty("end").GetDouble())).ToArray();
+            Assert.Equal(new DwgPoint2D[] { new(0, 0.4), new(0.6, 0), new(0.7, 0.9) }, widths);
+        }
+        else
+        {
+            Assert.Equal(0.25, row.GetProperty("polylineConstantWidth").GetDouble());
+            Assert.False(row.TryGetProperty("polylineVertexWidths", out _));
+        }
+
         using var output = new MemoryStream();
         var result = DwgIO.Dxf.DwgDxfExporter.Write(doc, output);
         Assert.Equal(1, result.Written);
@@ -740,6 +761,33 @@ public class ClassesAndEntitiesTests : IDisposable
             Assert.Equal("matrix(1 0 0 1 -1 -1.4)", (string?)paths[1].Attribute("transform"));
             Assert.StartsWith("M 0 -0 A ", boundaryPath, StringComparison.Ordinal);
             Assert.EndsWith("-3 -0 L -3 0.8 L 0 0.8 Z", boundaryPath, StringComparison.Ordinal);
+        }
+    }
+
+    [Fact]
+    public void LegacyPolylines_JsonRetainsPlaneAndSignedThicknessAfterAssembly()
+    {
+        var doc = DwgDocument.Open(TestFiles.PublicDrawing("legacy-thickness-ac1032.dwg"));
+        var polylines = doc.Entities.Where(e => e.TypeCode == 0x0F).OrderBy(e => e.Handle).ToArray();
+        Assert.Equal(3, polylines.Length);
+        using var output = new MemoryStream();
+        DwgIO.Json.DwgJsonExporter.Write(doc, output, DwgIO.Json.DwgJsonExportOptions.Default);
+        using var json = JsonDocument.Parse(output.ToArray());
+        var rows = json.RootElement.GetProperty("entities").EnumerateArray()
+            .Where(e => e.GetProperty("type").GetString() == "POLYLINE_2D").ToArray();
+        Assert.Equal(3, rows.Length);
+        Assert.Equal(new DwgPoint3D(0, 0.6, 0.8), Normal(rows[0]));
+        Assert.Equal(new DwgPoint3D(0, 0, -1), Normal(rows[1]));
+        Assert.Equal(new[] { 2.5, -1.5, 0 }, polylines.Select(p => p.PolylineThickness));
+        Assert.Equal(2.5, rows[0].GetProperty("polylineThickness").GetDouble());
+        Assert.Equal(-1.5, rows[1].GetProperty("polylineThickness").GetDouble());
+        Assert.False(rows[2].TryGetProperty("polylineExtrusion", out _));
+        Assert.False(rows[2].TryGetProperty("polylineThickness", out _));
+        Assert.All(polylines, entity => Assert.Equal(new double[] { 1, 5, 1, 2, 0, 4, 2, 0.25, 4, 3, 0 }, entity.Geometry));
+        static DwgPoint3D Normal(JsonElement row)
+        {
+            var normal = row.GetProperty("polylineExtrusion");
+            return new(normal.GetProperty("x").GetDouble(), normal.GetProperty("y").GetDouble(), normal.GetProperty("z").GetDouble());
         }
     }
 

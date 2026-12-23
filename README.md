@@ -178,6 +178,11 @@ dwgio drawing.dwg - | jq .summaryInfo
 ```
 
 The JSON writer emits the layer table and entity data incrementally, including on standard output.
+2D polyline geometry is stored in object coordinates: native JSON includes `polylineExtrusion`
+for a finite non-default plane and `polylineThickness` for finite nonzero signed thickness.
+LWPOLYLINE also includes finite nonzero `polylineConstantWidth` and complete finite
+`polylineVertexWidths` pairs (start/end, in vertex order). Legacy vertex widths and DXF export
+of legacy 2D polylines remain unsupported.
 The drawing itself is still read into memory before export.
 
 `dwgio --version` prints the package version, `dwgio --help` the usage. Errors go to standard error.
