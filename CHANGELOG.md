@@ -8,6 +8,9 @@ API between minor releases.
 
 ### Fixed
 
+- Preserve stored POLYLINE_2D header flags, curve type and ordered VERTEX_2D role flags in the API
+  and native JSON; fitted geometry and centerline exports are unchanged.
+
 - Preserve stored legacy POLYLINE_2D default and per-vertex width pairs in native JSON and the API,
   in assembled vertex order, without changing centerline exports.
 
