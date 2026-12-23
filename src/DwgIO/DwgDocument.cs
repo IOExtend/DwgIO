@@ -1089,8 +1089,8 @@ public sealed partial class DwgDocument
                 }
             }
 
-            // 2D sequences require a unique terminator reference even when the stored
-            // SEQEND has no explicit owner. Keep the established 3D recovery unchanged.
+            // An ownerless 2D SEQEND is recoverable only through a unique reference; a stored
+            // owner settles the claim on its own. Keep the established 3D recovery unchanged.
             var twoDimensionalTerminatorClaims = new Dictionary<ulong, int>();
             foreach (var references in vertexLists2d.Values)
             {
@@ -1140,10 +1140,11 @@ public sealed partial class DwgDocument
                         && !referenceList.Failed
                         && referenceList.Handles is { } orderedHandles && orderedHandles.Length == verts.Count
                         && referenceList.Terminator != 0
-                        && twoDimensionalTerminatorClaims.GetValueOrDefault(referenceList.Terminator) == 1
-                        && !seqEndClaimOwners.ContainsKey(referenceList.Terminator)
                         && seqEndsByHandle.TryGetValue(referenceList.Terminator, out var terminatorOwner)
-                        && (terminatorOwner is null || terminatorOwner == entity.Handle)
+                        && (terminatorOwner == entity.Handle
+                            || (terminatorOwner is null
+                                && twoDimensionalTerminatorClaims.GetValueOrDefault(referenceList.Terminator) == 1
+                                && !seqEndClaimOwners.ContainsKey(referenceList.Terminator)))
                         && !verts.Exists(v => v.OwnerReadFailed))
                     {
                         // Require a complete, distinct stored vertex sequence, rather than
