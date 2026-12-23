@@ -13,6 +13,34 @@ public class DwgDxfExporterTests
     private static readonly string[] PrimitiveKinds = ["LINE", "POINT", "ARC", "CIRCLE"];
     private static readonly int[] PolylineDxfCoordinateCodes = [10, 20, 30];
 
+    [Theory]
+    [InlineData("entity-lineweights-ac1024.dwg")]
+    [InlineData("entity-lineweights-ac1032.dwg")]
+    public void Write_PublicLineweightsPreserveExplicitAndInheritedValues(string file)
+    {
+        var document = DwgDocument.Open(TestFiles.PublicDrawing(file));
+        using var stream = new MemoryStream();
+        var result = DwgDxfExporter.Write(document, stream);
+        Assert.Equal(27, result.Written);
+        Assert.Equal(0, result.Invalid);
+        var groups = Entities(Encoding.UTF8.GetString(stream.ToArray()));
+        Assert.Equal(27, groups.Count);
+        int[] expected = [-3, -2, -1, 0, 5, 9, 13, 15, 18, 20, 25, 30, 35, 40, 50, 53,
+            60, 70, 80, 90, 100, 106, 120, 140, 158, 200, 211];
+        var actual = groups.Select(g =>
+        {
+            Assert.Equal("LINE", g[0].Single());
+            int y = int.Parse(g[20].Single(), CultureInfo.InvariantCulture);
+            Assert.Equal(y, int.Parse(g[21].Single(), CultureInfo.InvariantCulture));
+            int weight = g.Contains(370)
+                ? int.Parse(g[370].Single(), CultureInfo.InvariantCulture)
+                : -1;
+            Assert.Equal(y - 10, weight);
+            return weight;
+        }).Order().ToArray();
+        Assert.Equal(expected, actual);
+    }
+
     [Fact]
     public void Write_PublicQuadraticSplinePreservesDegreeKnotsAndControlPoints()
     {
