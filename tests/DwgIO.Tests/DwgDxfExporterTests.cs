@@ -98,6 +98,55 @@ public class DwgDxfExporterTests
             => group.Contains(code) ? double.Parse(group[code].Single(), CultureInfo.InvariantCulture) : fallback;
     }
 
+    [Theory]
+    [InlineData(DwgEntityKind.Arc, double.NaN)]
+    [InlineData(DwgEntityKind.Arc, double.PositiveInfinity)]
+    [InlineData(DwgEntityKind.Arc, double.NegativeInfinity)]
+    [InlineData(DwgEntityKind.Circle, double.NaN)]
+    [InlineData(DwgEntityKind.Circle, double.PositiveInfinity)]
+    [InlineData(DwgEntityKind.Circle, double.NegativeInfinity)]
+    public void Write_CircularEntityOmitsNonFiniteThicknessButRetainsTheBaseCurve(DwgEntityKind kind, double thickness)
+    {
+        bool arc = kind == DwgEntityKind.Arc;
+        string type = arc ? "ARC" : "CIRCLE";
+        double[] geometry = arc ? [2, 3, 4, 5, 0, Math.PI / 2] : [2, 3, 4, 5];
+        var entity = new DwgEntity
+        {
+            Handle = 0x31, TypeCode = arc ? (ushort)0x11 : (ushort)0x12, TypeName = type,
+            Kind = kind, IsModelSpace = true, Geometry = geometry,
+            CircularThickness = thickness, CircularExtrusion = new(0, 0.6, 0.8),
+        };
+        var drawing = CreateDrawing([entity]);
+        using var dxf = new MemoryStream();
+        var result = DwgDxfExporter.Write(drawing, dxf);
+        Assert.Equal(1, result.Written);
+        Assert.Equal(0, result.Invalid);
+        var groups = Assert.Single(Entities(Encoding.UTF8.GetString(dxf.ToArray())));
+        Assert.Equal(type, groups[0].Single());
+        Assert.Equal(("2", "3", "4", "5"), (groups[10].Single(), groups[20].Single(), groups[30].Single(), groups[40].Single()));
+        Assert.False(groups.Contains(39));
+        Assert.Equal("0", groups[210].Single());
+        Assert.Equal(0.6, double.Parse(groups[220].Single(), CultureInfo.InvariantCulture), 12);
+        Assert.Equal(0.8, double.Parse(groups[230].Single(), CultureInfo.InvariantCulture), 12);
+        if (arc)
+        {
+            Assert.Equal("0", groups[50].Single());
+            Assert.Equal("90", groups[51].Single());
+        }
+
+        using var jsonStream = new MemoryStream();
+        DwgIO.Json.DwgJsonExporter.Write(drawing, jsonStream, DwgIO.Json.DwgJsonExportOptions.Default);
+        using var json = System.Text.Json.JsonDocument.Parse(jsonStream.ToArray());
+        var exported = Assert.Single(json.RootElement.GetProperty("entities").EnumerateArray());
+        Assert.Equal(type, exported.GetProperty("type").GetString());
+        Assert.Equal(geometry.Select(v => Math.Round(v, 6)), exported.GetProperty("geometry").EnumerateArray().Select(v => v.GetDouble()));
+        Assert.False(exported.TryGetProperty("circularThickness", out _));
+        var normal = exported.GetProperty("circularExtrusion");
+        Assert.Equal(0, normal.GetProperty("x").GetDouble());
+        Assert.Equal(0.6, normal.GetProperty("y").GetDouble());
+        Assert.Equal(0.8, normal.GetProperty("z").GetDouble());
+    }
+
     [Fact]
     public void Write_DefaultPlaneFullTurnArcBecomesCircleWithThickness()
     {
