@@ -1060,6 +1060,10 @@ public static class DwgDxfExporter
         }
         else if (kind is DwgEntityKind.Circle or DwgEntityKind.Arc)
         {
+            if (entity.CircularThickness != 0 && double.IsFinite(entity.CircularThickness))
+            {
+                dxf.Pair(39, entity.CircularThickness);
+            }
             dxf.Pair(40, geometry[3]);
             if (circularNormal is { } normal)
             {

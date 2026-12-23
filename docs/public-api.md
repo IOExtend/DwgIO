@@ -80,7 +80,8 @@ The four original `Geometry` layouts are kept unchanged, in drawing units:
 | `Circle` | `[centerX, centerY, centerZ, radius]` | Stored object coordinates (OCS) with `CircularExtrusion`. |
 | `Arc` | `[centerX, centerY, centerZ, radius, startRadians, endRadians]` | Stored OCS with `CircularExtrusion`; angles are measured in that plane. |
 
-An absent `CircularExtrusion` means the default normal `(0, 0, 1)`.
+An absent `CircularExtrusion` means the default normal `(0, 0, 1)`. `CircularThickness` is the signed
+thickness along that direction in drawing units.
 Do not infer that every `DwgEntity` has a usable array: geometry can be absent even for a known kind.
 
 The decoded-document JSON keeps the `geometry` member in the same order when present
@@ -217,8 +218,10 @@ precision of arc radii and endpoints so that short bulged segments keep their sh
 Tilted bulged polylines use elliptical arcs in a local coordinate system, with their position applied
 by an SVG translation. Projections that collapse to a line include their interior turning points.
 
-For ARC and CIRCLE, `DwgEntity.CircularExtrusion` exposes the stored non-default normal. JSON includes
-`circularExtrusion` when that normal is finite. The geometry payload keeps the centre and arc angles
+For ARC and CIRCLE, `DwgEntity.CircularExtrusion` exposes the stored non-default normal and
+`CircularThickness` retains the signed thickness. JSON includes `circularExtrusion` when that normal is
+finite and `circularThickness` when nonzero and finite. DXF preserves the thickness in group 39;
+scene and SVG still show the base curve, not the extruded surface. The geometry payload keeps the centre and arc angles
 in object coordinates. The scene and SVG exporters apply the normal when placing the curve and report
 invalid normals that prevent geometry from being exported.
 

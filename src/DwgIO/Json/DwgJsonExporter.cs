@@ -342,6 +342,11 @@ public static partial class DwgJsonExporter
                 WritePoint3D(writer, "circularExtrusion", normal);
             }
 
+            if (entity.CircularThickness != 0 && double.IsFinite(entity.CircularThickness))
+            {
+                writer.WriteNumber("circularThickness", entity.CircularThickness);
+            }
+
             if (entity.SolidExtrusion is { } solidNormal
                 && double.IsFinite(solidNormal.X) && double.IsFinite(solidNormal.Y) && double.IsFinite(solidNormal.Z))
             {
