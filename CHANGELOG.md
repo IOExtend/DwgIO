@@ -8,6 +8,8 @@ API between minor releases.
 
 ### Fixed
 
+- DXF and native JSON exports preserve LINE and POINT signed thickness and extrusion direction without changing their WCS positions.
+
 - Preserve decoded per-entity lineweights in DXF export (#31).
 - Preserve constant and per-vertex widths and signed thickness of LWPOLYLINE entities in DXF export (#31).
 

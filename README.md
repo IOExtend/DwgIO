@@ -66,6 +66,8 @@ entity planes are kept, along with supported insertion units, layer names, colou
 and explicit decoded layer lineweights (for example 0.50 mm). Layers with the default or an
 inherited lineweight use the DXF default. Decoded per-entity lineweights preserve explicit values
 and the standard inheritance settings.
+LINE and POINT retain their world coordinates, signed thickness and extrusion direction
+in the DXF export; the SVG and scene previews still show the centerline or point.
 Exact full-turn arcs are written as circles. Near-full arcs with DXF end angles close enough
 for readers to treat as coincident are written as two arcs. Short arcs whose DXF angles round
 to the same value are skipped and counted as invalid.
