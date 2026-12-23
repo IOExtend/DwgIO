@@ -8,6 +8,9 @@ API between minor releases.
 
 ### Fixed
 
+- Native JSON preserves the 2D polyline plane and signed thickness, plus LWPOLYLINE constant and
+  per-vertex widths. Legacy polyline thickness survives vertex assembly; centerline exports are unchanged.
+
 - Preserve ARC and CIRCLE signed thickness in DXF and native JSON without changing their base curves.
 
 - DXF and native JSON exports preserve LINE and POINT signed thickness and extrusion direction without changing their WCS positions.
