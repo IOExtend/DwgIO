@@ -899,6 +899,11 @@ public static class DwgDxfExporter
         {
             dxf.Pair(420, (int)rgb);
         }
+
+        if (entity.LineWeight is short weight && weight != -1)
+        {
+            dxf.Pair(370, weight);
+        }
     }
 
     private static void WritePrimitive(Groups dxf, DwgEntity entity, string layer, ulong handle,
