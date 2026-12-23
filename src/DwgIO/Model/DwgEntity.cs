@@ -121,6 +121,17 @@ public sealed class DwgEntity
     /// <summary>The stored POLYLINE_2D or LWPOLYLINE extrusion normal. Null indicates the default normal (0, 0, 1).</summary>
     public DwgPoint3D? PolylineExtrusion { get; init; }
 
+    /// <summary>Signed 2D polyline thickness along its extrusion direction, in drawing units.</summary>
+    public double PolylineThickness => LwPolylineAppearance?.Thickness ?? LegacyPolylineThickness;
+
+    /// <summary>LWPOLYLINE constant width in drawing units, or zero when not stored.</summary>
+    public double PolylineConstantWidth => LwPolylineAppearance?.ConstantWidth ?? 0;
+
+    /// <summary>Complete stored LWPOLYLINE width pairs in vertex order (X = start, Y = end), or null.</summary>
+    public IReadOnlyList<DwgPoint2D>? PolylineVertexWidths => LwPolylineAppearance?.VertexWidths;
+
+    internal double LegacyPolylineThickness { get; init; }
+
     /// <summary>Whether a stored <c>POLYLINE_3D</c> carries a curve-fit or spline-fit marker, from its stored curve
     /// type or a fitted child vertex role. Fitted 3D polylines keep their stored vertices but are reported as
     /// unsupported by DXF export until their fitted geometry can be reconstructed.</summary>
