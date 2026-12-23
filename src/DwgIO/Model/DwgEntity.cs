@@ -222,6 +222,10 @@ public sealed class DwgEntity
     /// stored order, then the trailing <c>SEQEND</c> handle. Null when the polyline was not assembled.</summary>
     internal ulong[]? Polyline3dChildHandles { get; init; }
 
+    /// <summary>Exact referenced VERTEX_2D sequence and SEQEND, with complete stored widths.
+    /// Null when geometry is only assembled from record order or widths are unknown.</summary>
+    internal ulong[]? Polyline2dChildHandles { get; init; }
+
     /// <summary>Referenced <c>BLOCK_RECORD</c> handle when the entity is an <c>INSERT</c> or <c>MINSERT</c>.</summary>
     public ulong? BlockHeaderHandle { get; init; }
 
