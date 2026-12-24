@@ -169,11 +169,21 @@ public static partial class DwgJsonExporter
             nonFiniteHeaderValues += WritePoint3D(writer, "extMax", headerVariables.ExtMax);
             nonFiniteHeaderValues += WritePoint2D(writer, "limMin", headerVariables.LimMin);
             nonFiniteHeaderValues += WritePoint2D(writer, "limMax", headerVariables.LimMax);
+            if (headerVariables.LimCheck)
+            {
+                writer.WriteBoolean("limCheck", true);
+            }
+
             nonFiniteHeaderValues += WritePoint3D(writer, "pInsBase", headerVariables.PInsBase);
             nonFiniteHeaderValues += WritePoint3D(writer, "pExtMin", headerVariables.PExtMin);
             nonFiniteHeaderValues += WritePoint3D(writer, "pExtMax", headerVariables.PExtMax);
             nonFiniteHeaderValues += WritePoint2D(writer, "pLimMin", headerVariables.PLimMin);
             nonFiniteHeaderValues += WritePoint2D(writer, "pLimMax", headerVariables.PLimMax);
+            if (headerVariables.PLimCheck)
+            {
+                writer.WriteBoolean("pLimCheck", true);
+            }
+
             if (nonFiniteHeaderValues > 0)
             {
                 options.ReportDiagnostic?.Invoke(

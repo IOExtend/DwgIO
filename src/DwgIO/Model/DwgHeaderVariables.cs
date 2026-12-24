@@ -124,6 +124,9 @@ public sealed class DwgHeaderVariables
     /// <summary>Upper-right model-space limits (<c>$LIMMAX</c>).</summary>
     public DwgPoint2D LimMax { get; init; }
 
+    /// <summary>Whether model-space limits checking is enabled (<c>$LIMCHECK</c>).</summary>
+    public bool LimCheck { get; init; }
+
     /// <summary>Paper-space insertion base point (<c>$PINSBASE</c>).</summary>
     public DwgPoint3D PInsBase { get; init; }
 
@@ -138,6 +141,9 @@ public sealed class DwgHeaderVariables
 
     /// <summary>Upper-right paper-space limits (<c>$PLIMMAX</c>).</summary>
     public DwgPoint2D PLimMax { get; init; }
+
+    /// <summary>Whether paper-space limits checking is enabled (<c>$PLIMCHECK</c>).</summary>
+    public bool PLimCheck { get; init; }
 
     /// <summary>Linear display units format (<c>$LUNITS</c>: 1=Scientific, 2=Decimal, 3=Engineering, 4=Architectural, 5=Fractional).</summary>
     public short LUnits { get; init; }

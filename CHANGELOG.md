@@ -8,6 +8,9 @@ API between minor releases.
 
 ### Fixed
 
+- Preserve the model-space grid limits and limits-checking setting in DXF without clipping existing geometry;
+  expose model and paper-space check flags in the API and native JSON.
+
 - Preserve valid linear and angular display formats and precision and the resolved current layer
   in DXF; existing geometry and insertion units are unchanged.
 
