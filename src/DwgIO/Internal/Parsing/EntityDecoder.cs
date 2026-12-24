@@ -159,6 +159,7 @@ internal static class EntityDecoder
         DwgLwPolylineAppearance? lwPolylineAppearance = null;
         DwgPoint3D? linePointExtrusion = null;
         double linePointThickness = 0;
+        double pointRotation = 0;
         DwgPoint3D? circularExtrusion = null;
         double circularThickness = 0;
         DwgPoint3D? solidExtrusion = null;
@@ -190,7 +191,7 @@ internal static class EntityDecoder
             0x12 => WithNoText(DecodeCircle(reader, out circularExtrusion, out circularThickness)),
             0x13 => WithNoText(DecodeLine(reader, out linePointExtrusion, out linePointThickness)),
             >= 0x14 and <= 0x1A => DecodeDimension(reader, GetStrings(), info.TypeCode, year, out dimensionData),
-            0x1B => WithNoText(DecodePoint(reader, out linePointExtrusion, out linePointThickness)),
+            0x1B => WithNoText(DecodePoint(reader, out linePointExtrusion, out linePointThickness, out pointRotation)),
             0x1C => WithNoText(DecodeFace3d(reader, out faceInvisibleEdges)),
             0x1F or 0x20 => WithNoText(DecodeSolidOrTrace(reader, out solidExtrusion, out solidThickness)),
             0x22 => DecodeViewport(reader, year, out viewportData, out frozenViewportLayerCount),
@@ -243,6 +244,7 @@ internal static class EntityDecoder
             IsPolyline3dFitted = polyline3dFitted,
             LinePointExtrusion = linePointExtrusion,
             LinePointThickness = linePointThickness,
+            PointRotation = pointRotation,
             CircularExtrusion = circularExtrusion,
             CircularThickness = circularThickness,
             SolidExtrusion = solidExtrusion,
@@ -677,7 +679,7 @@ internal static class EntityDecoder
     }
 
     private static (DwgEntityKind, double[]) DecodePoint(BitReaderMsb reader,
-        out DwgPoint3D? extrusion, out double thickness)
+        out DwgPoint3D? extrusion, out double thickness, out double rotation)
     {
         double x = reader.ReadPackedDouble();
         double y = reader.ReadPackedDouble();
@@ -686,7 +688,7 @@ internal static class EntityDecoder
         var normal = ReadExtrusion(reader);
         extrusion = normal[0] == 0 && normal[1] == 0 && normal[2] == 1
             ? null : new DwgPoint3D(normal[0], normal[1], normal[2]);
-        reader.ReadPackedDouble();
+        rotation = reader.ReadPackedDouble();
         return (DwgEntityKind.Point, [x, y, z]);
     }
 
