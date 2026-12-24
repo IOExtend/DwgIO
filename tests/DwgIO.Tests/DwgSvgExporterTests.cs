@@ -2430,6 +2430,70 @@ public class DwgSvgExporterTests
     }
 
     [Fact]
+    public void Write_PublicMTextExactSpacingUsesStoredFactors()
+    {
+        var drawing = DwgDocument.Open(TestFiles.PublicDrawing("mtext-exact-spacing-ac1032.dwg"));
+        var svg = System.Xml.Linq.XDocument.Parse(WriteToString(drawing));
+        var labels = svg.Descendants(XName("text")).ToArray();
+        Assert.Equal(3, labels.Length);
+        Assert.Equal(10, (double?)labels[0].Elements(XName("tspan")).Last().Attribute("dy"));
+        Assert.Equal(20, (double?)labels[1].Elements(XName("tspan")).Last().Attribute("dy"));
+        var spans = labels[2].Elements(XName("tspan")).ToArray();
+        Assert.Equal(2, spans.Length);
+        Assert.Equal(60, (double)spans[1].Attribute("y")! - (double)spans[0].Attribute("y")!);
+    }
+
+    [Theory]
+    [InlineData(1, 2, 1, 10)]
+    [InlineData(1, 2, 2, 20)]
+    [InlineData(1, 2, 4, 40)]
+    [InlineData(1, 1, 2, 7.5)]
+    [InlineData(3, 2, 2, 7.5)]
+    [InlineData(1, 2, 0, 7.5)]
+    [InlineData(1, 2, 5, 7.5)]
+    [InlineData(1, 2, double.NaN, 7.5)]
+    public void Write_UsesExactHorizontalMTextLineSpacing(uint direction, uint style, double factor, double expected)
+    {
+        var label = new DwgEntity
+        {
+            Handle = 1, TypeCode = 0x2C, TypeName = "MTEXT", Kind = DwgEntityKind.MText,
+            Text = @"AAA\PAAA",
+            Geometry = [0, 0, 0, 6, 0, 100, 1],
+            MTextLayout = new(direction, style, factor),
+        };
+        var svg = System.Xml.Linq.XDocument.Parse(WriteToString(CreateDocument(label)));
+        var spans = svg.Descendants(XName("tspan")).ToArray();
+        Assert.Equal(2, spans.Length);
+        Assert.Equal(expected, (double?)spans[1].Attribute("dy"));
+        var view = svg.Root!.Attribute("viewBox")!.Value.Split(' ').Select(Parse).ToArray();
+        Assert.True(view[1] + view[3] >= expected + 6);
+    }
+
+    [Theory]
+    [InlineData(1, 0, 40)]
+    [InlineData(4, -20, 20)]
+    [InlineData(7, -40, 0)]
+    public void Write_ExactSpacingKeepsBlankRowsAndAttachment(int attachment, double first, double last)
+    {
+        var label = new DwgEntity
+        {
+            Handle = 1, TypeCode = 0x2C, TypeName = "MTEXT", Kind = DwgEntityKind.MText,
+            Text = @"AAA\P\PAAA",
+            Geometry = [0, 0, 0, 6, 0, 100, attachment],
+            MTextLayout = new(1, 2, 2),
+        };
+        var svg = System.Xml.Linq.XDocument.Parse(WriteToString(CreateDocument(label)));
+        var spans = svg.Descendants(XName("tspan")).ToArray();
+        Assert.Equal(2, spans.Length);
+        Assert.Equal(first, (double?)spans[0].Attribute("y"));
+        Assert.Equal(last, (double?)spans[1].Attribute("y"));
+        var view = svg.Root!.Attribute("viewBox")!.Value.Split(' ').Select(Parse).ToArray();
+        int row = (attachment - 1) / 3;
+        Assert.True(view[1] <= first - 3 * row);
+        Assert.True(view[1] + view[3] >= last + 6 - 3 * row);
+    }
+
+    [Fact]
     public void Write_IgnoresGeometryOutsideModelSpace()
     {
         var paperLine = new DwgEntity
