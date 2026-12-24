@@ -409,6 +409,11 @@ public static partial class DwgJsonExporter
                 writer.WriteNumber("linePointThickness", entity.LinePointThickness);
             }
 
+            if (entity.Kind == DwgEntityKind.Point && entity.PointRotation != 0 && double.IsFinite(entity.PointRotation))
+            {
+                writer.WriteNumber("pointRotation", entity.PointRotation);
+            }
+
             if (entity.CircularExtrusion is { } normal
                 && double.IsFinite(normal.X) && double.IsFinite(normal.Y) && double.IsFinite(normal.Z))
             {
