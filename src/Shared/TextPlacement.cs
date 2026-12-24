@@ -24,11 +24,11 @@ internal static class TextPlacement
     }
 
     public static (double MinX, double MinY, double MaxX, double MaxY) EstimateBounds(
-        double x, double y, double height, double rotation, string text, int column, int row)
+        double x, double y, double height, double rotation, string text, int column, int row, double lineSpacing = 1.25)
     {
         string[] lines = text.Split('\n');
         double width = lines.Max(line => EstimateLineWidth(line, height));
-        double blockHeight = height * (1 + 1.25 * (lines.Length - 1));
+        double blockHeight = height * (1 + lineSpacing * (lines.Length - 1));
         double left = -width * column / 2;
         double top = row < 0 ? -height : -blockHeight * row / 2;
         double cos = Math.Cos(rotation), sin = Math.Sin(rotation);
