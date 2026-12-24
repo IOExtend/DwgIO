@@ -8,6 +8,8 @@ API between minor releases.
 
 ### Fixed
 
+- Preserve stored POINT display rotation in the API, native JSON and DXF group 50; WCS positions and preview rendering are unchanged.
+
 - Preserve continuous linetype generation for LWPOLYLINE in the API, JSON and DXF; centerline geometry is unchanged.
 
 - Preserve stored POLYLINE_2D header flags, curve type and ordered VERTEX_2D role flags in the API
