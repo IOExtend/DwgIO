@@ -8,6 +8,9 @@ API between minor releases.
 
 ### Fixed
 
+- Preserve valid linear and angular display formats and precision and the resolved current layer
+  in DXF; existing geometry and insertion units are unchanged.
+
 - Preserve the finite non-zero model-space insertion base in DXF so subsequent drawing
   insertion keeps the anchor without shifting source coordinates.
 
