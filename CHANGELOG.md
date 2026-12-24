@@ -8,6 +8,9 @@ API between minor releases.
 
 ### Fixed
 
+- Expose decoded per-entity lineweights in the public model and native JSON, preserving
+  explicit and inherited assignments while leaving DXF and display geometry unchanged.
+
 - Preserve finite positive non-default per-entity linetype scales in native JSON and DXF group 48,
   including assembled legacy polylines. Custom linetype patterns remain unsupported.
 
