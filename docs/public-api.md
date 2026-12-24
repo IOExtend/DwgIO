@@ -119,8 +119,8 @@ The result reports the written count and separate counts for non-model-space,
 invalid and unsupported entities. Coordinates stay in drawing units; absent
 or unrepresentable insertion units are marked unitless rather than assumed.
 LWPOLYLINE preserves its OCS vertices, elevation, closure, extrusion, bulges, constant width,
-complete start/end width pairs and signed thickness. Incomplete width arrays, vertex IDs and linetype
-generation flags are not exported; the centerline Geometry and JSON are unchanged.
+complete start/end width pairs, signed thickness and continuous linetype generation. Incomplete width arrays
+and vertex IDs are not exported; the centerline Geometry is unchanged.
 An LWPOLYLINE whose constant or vertex width is negative or non-finite, whose thickness is non-finite,
 or whose width pairs do not match its vertex count is counted as invalid.
 3D POLYLINE keeps decoded world-space XYZ vertices and closure; curve-fit and spline-fit 3D polylines
@@ -220,10 +220,12 @@ Fitted geometry is not reconstructed by this metadata.
 For LWPOLYLINE and legacy POLYLINE_2D, `DwgEntity.PolylineExtrusion` exposes the stored extrusion
 normal when present. Their `Geometry` arrays retain the OCS vertices, bulges and elevation, and
 `PolylineThickness` retains signed thickness in drawing units. `PolylineConstantWidth` exposes the
-stored LWPOLYLINE constant width, and `PolylineDefaultWidths` exposes the legacy POLYLINE_2D
+stored LWPOLYLINE constant width; `LwPolylineLinetypeGeneration` exposes the continuous-linetype setting,
+and `PolylineDefaultWidths` exposes the legacy POLYLINE_2D
 default start/end pair (X/Y). `PolylineVertexWidths` returns stored pairs in the assembled vertex
 order for either kind. The equivalent native JSON fields are `polylineExtrusion`, `polylineThickness`,
 `polylineConstantWidth`, `polylineDefaultWidths` and `polylineVertexWidths` (objects with start/end).
+The JSON property `lwPolylineLinetypeGeneration` is written only when enabled.
 Default plane and zero scalar fields are omitted; incomplete width arrays are not written.
 Legacy width data is omitted when entirely zero and does not change centerline geometry.
 The SVG exporter projects
