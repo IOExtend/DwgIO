@@ -11,6 +11,9 @@ API between minor releases.
 - Preserve the finite non-zero model-space insertion base in DXF so subsequent drawing
   insertion keeps the anchor without shifting source coordinates.
 
+- Preserve finite positive linetype scales and default text height, and a resolved built-in current
+  linetype in DXF, independently of existing entity scales and heights.
+
 - Use stored exact horizontal MTEXT line spacing for SVG line breaks, including blank
   rows, attachment and viewport bounds; other layout modes retain the preview approximation.
 
