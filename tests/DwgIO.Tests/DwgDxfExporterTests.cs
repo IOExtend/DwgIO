@@ -212,6 +212,26 @@ public class DwgDxfExporterTests
     }
 
     [Fact]
+    public void Write_PublicEntityLinetypeScaleUsesCommonGroup48()
+    {
+        var document = DwgDocument.Open(TestFiles.PublicDrawing("entity-linetype-scale-ac1032.dwg"));
+        using var stream = new MemoryStream();
+        var result = DwgDxfExporter.Write(document, stream);
+        Assert.Equal(4, result.Written);
+        Assert.Equal(0, result.Invalid);
+        var records = Entities(Encoding.UTF8.GetString(stream.ToArray()));
+        var scaled = records.Where(g => g.Contains(48)).ToArray();
+        Assert.Equal(3, scaled.Length);
+        var types = scaled.ToDictionary(g => g[0].Single(),
+            g => double.Parse(g[48].Single(), CultureInfo.InvariantCulture));
+        Assert.Equal(0.125, types["LINE"]);
+        Assert.Equal(3.5, types["CIRCLE"]);
+        Assert.Equal(2.25, types["POLYLINE"]);
+        Assert.All(records.Where(g => g[0].Single() is "VERTEX" or "SEQEND"),
+            child => Assert.False(child.Contains(48)));
+    }
+
+    [Fact]
     public void Write_PublicPointRotationUsesDxfDegreesAndLeavesCoordinates()
     {
         var document = DwgDocument.Open(TestFiles.PublicDrawing("point-rotation-ac1032.dwg"));
