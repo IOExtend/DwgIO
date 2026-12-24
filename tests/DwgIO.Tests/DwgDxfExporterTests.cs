@@ -2756,6 +2756,46 @@ public class DwgDxfExporterTests
     }
 
     [Fact]
+    public void Write_PublicModelInsertionBasePreservesAnchorWithoutMovingEntities()
+    {
+        var document = DwgDocument.Open(TestFiles.PublicDrawing("model-insbase-ac1032.dwg"));
+        Assert.Equal(new DwgPoint3D(11.25, -7.5, 3.125), document.HeaderVariables!.InsBase);
+        using var stream = new MemoryStream();
+        var result = DwgDxfExporter.Write(document, stream);
+        Assert.Equal(1, result.Written);
+        Assert.Equal(0, result.Invalid);
+        string text = Encoding.UTF8.GetString(stream.ToArray());
+        string header = text[..text.IndexOf("0\r\nENDSEC\r\n", StringComparison.Ordinal)];
+        Assert.Contains("9\r\n$INSBASE\r\n10\r\n11.25\r\n20\r\n-7.5\r\n30\r\n3.125\r\n", header, StringComparison.Ordinal);
+        Assert.Contains("9\r\n$INSUNITS\r\n70\r\n4\r\n", header, StringComparison.Ordinal);
+        var line = Assert.Single(Entities(text));
+        Assert.Equal("LINE", line[0].Single());
+        Assert.Equal(("11.25", "-7.5", "3.125", "13.25", "-4.5", "7.125"),
+            (line[10].Single(), line[20].Single(), line[30].Single(), line[11].Single(), line[21].Single(), line[31].Single()));
+    }
+
+    [Theory]
+    [InlineData(0.0, 0.0, 0.0)]
+    [InlineData(double.NaN, 1.0, 2.0)]
+    [InlineData(1.0, double.PositiveInfinity, 2.0)]
+    [InlineData(1.0, 2.0, double.NegativeInfinity)]
+    public void Write_OmitsDefaultOrNonFiniteInsertionBaseWithoutMovingEntities(double x, double y, double z)
+    {
+        var document = CreateDrawing([Entity(DwgEntityKind.Line, [1, 2, 3, 4, 5, 6])],
+            new DwgHeaderVariables { InsBase = new(x, y, z), PInsBase = new(7, 8, 9) });
+        using var stream = new MemoryStream();
+        var result = DwgDxfExporter.Write(document, stream);
+        Assert.Equal(1, result.Written);
+        Assert.Equal(0, result.Invalid);
+        string text = Encoding.UTF8.GetString(stream.ToArray());
+        Assert.DoesNotContain("$INSBASE", text, StringComparison.Ordinal);
+        Assert.DoesNotContain("$PINSBASE", text, StringComparison.Ordinal);
+        var line = Assert.Single(Entities(text));
+        Assert.Equal(("1", "2", "3", "4", "5", "6"),
+            (line[10].Single(), line[20].Single(), line[30].Single(), line[11].Single(), line[21].Single(), line[31].Single()));
+    }
+
+    [Fact]
     public void Cli_ExportsKnownPrimitivesAndRejectsInputAsTheOutput()
     {
         string directory = Directory.CreateTempSubdirectory().FullName;
