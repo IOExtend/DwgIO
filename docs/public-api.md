@@ -48,6 +48,9 @@ change in any release and is visible only to the test project through `Internals
 
 For MTEXT, the anchor is in drawing coordinates. `MTextExtrusion` / `mtextExtrusion` exposes a non-default
 plane normal; its absence means (0, 0, 1). Model-space SVG projects the glyph plane in top view.
+The optional `MTextLayout` / `mtextLayout` exposes the stored drawing-direction code, line-spacing
+style and relative line-spacing factor (including defaults). The JSON object omits a non-finite factor,
+but retains the two integer codes. These are metadata only; the preview layout is unchanged.
 
 For MTEXT, `PlainText` turns `\P` into a line break, strips recognized paragraph properties and preserves text following malformed paragraph commands.
 
