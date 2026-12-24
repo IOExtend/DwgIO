@@ -343,6 +343,11 @@ public static partial class DwgJsonExporter
                     writer.WriteNumber("polylineConstantWidth", entity.PolylineConstantWidth);
                 }
 
+                if (entity.LwPolylineLinetypeGeneration)
+                {
+                    writer.WriteBoolean("lwPolylineLinetypeGeneration", true);
+                }
+
                 // Closure is already carried in the geometry; only extra header flags need a JSON member.
                 if (entity.Polyline2dFlags is uint flags && (flags & ~1u) != 0)
                 {
