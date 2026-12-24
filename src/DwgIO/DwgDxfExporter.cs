@@ -984,6 +984,11 @@ public static class DwgDxfExporter
         {
             dxf.Pair(370, weight);
         }
+
+        if (entity.LineTypeScale > 0 && entity.LineTypeScale != 1 && double.IsFinite(entity.LineTypeScale))
+        {
+            dxf.Pair(48, entity.LineTypeScale);
+        }
     }
 
     private static void WritePrimitive(Groups dxf, DwgEntity entity, string layer, ulong handle,
