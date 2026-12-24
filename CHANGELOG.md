@@ -8,6 +8,9 @@ API between minor releases.
 
 ### Fixed
 
+- Read the drawing's default thickness and polyline width in the API and native JSON;
+  preserve valid non-default values in DXF without altering existing entities.
+
 - Preserve the model-space grid limits and limits-checking setting in DXF without clipping existing geometry;
   expose model and paper-space check flags in the API and native JSON.
 
