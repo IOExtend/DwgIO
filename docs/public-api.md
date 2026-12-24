@@ -168,6 +168,10 @@ The finite positive `$LTSCALE`, `$CELTSCALE` and `$TEXTSIZE` header variables ar
 The API exposes `Thickness` and `PlineWid`; native JSON writes `thickness` and `plineWid` when nonzero
 (non-finite values are reported as null). DXF writes finite nonzero signed `$THICKNESS` and finite
 positive `$PLINEWID`; existing entities retain their own geometry, widths and thickness.
+The API exposes `AngDir`, `MirrText` and `PlineGen`; native JSON emits `angDir`, `mirrText` and
+`plineGen` when true. DXF writes explicit on/off values for `$ANGDIR`, `$MIRRTEXT` and `$PLINEGEN`
+when a header is available. Existing entity angles, text orientation and linetype generation flags
+remain independent of these drawing settings. The UCS-relative angular base is not exported.
 `$CELTYPE` is kept only when its nonzero handle uniquely identifies an exported built-in linetype
 (BYLAYER, BYBLOCK or CONTINUOUS). Unresolved or custom current linetypes are omitted.
 SOLID and TRACE keep their original object-coordinate corners, elevation, extrusion direction,
