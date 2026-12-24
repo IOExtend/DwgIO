@@ -859,3 +859,36 @@ doc.saveas("source.dxf")
 Then use `DwgWriter.Write("drawing-edit-settings-ac1032.dwg", DxfReader.Read("source.dxf"))`.
 The corresponding independent DWG-to-DXF readback confirms the six header values
 and both entity types; the DXF regression verifies the exported settings, layer and geometry.
+
+
+### Model-space drawing limits
+
+`model-limits-ac1032.dwg` (SHA-256
+`c8a0e6163e13bc29cfa3fc9b7b61f275ea438d140ef40376292b10243de353d7`) and
+`model-limits-ac1024.dwg` (SHA-256
+`078dc50ce8f9464a52e784fa2990e15e5d2c3d5c4b7ca718214b284be1999248`) are original
+MIT-licensed fixtures authored in ezdxf 1.4.5 and saved/read by ACadSharp 3.8.35.
+They have model limits (-12.5, -7.25) to (123.75, 56.5), paper limits (-2, -3) to (20, 30),
+and opposite model/paper check flags. A LINE deliberately extends outside the model limits;
+the CIRCLE lies inside. Regenerate the authored DXF files:
+
+```python
+import ezdxf
+
+for version in ["R2018", "R2010"]:
+    doc = ezdxf.new(version)
+    doc.header["$DIMSTYLE"] = "Standard"
+    doc.header["$INSUNITS"] = 4
+    doc.header["$LIMCHECK"] = int(version == "R2018")
+    doc.header["$PLIMCHECK"] = int(version == "R2010")
+    doc.modelspace().reset_limits((-12.5, -7.25), (123.75, 56.5))
+    doc.layout().reset_limits((-2, -3), (20, 30))
+    doc.modelspace().add_line((-20, 1, 3), (150, 6, 8), dxfattribs={"lineweight": 13})
+    doc.modelspace().add_circle((10, 20, 0), 4)
+    doc.saveas(f"{version}-limits.dxf")
+```
+
+Then use `DwgWriter.Write(path, DxfReader.Read(source))` for each file.
+Independent DWG readback confirms both rectangles and check flags through ACadSharp's public header API.
+The regression checks that only model-space limits and the correct model flag reach DXF,
+and the LINE endpoints and lineweight remain unchanged.
