@@ -459,6 +459,11 @@ public static partial class DwgJsonExporter
                 writer.WriteNumber("lineTypeScale", entity.LineTypeScale);
             }
 
+            if (entity.LineWeight is short lineWeight)
+            {
+                writer.WriteNumber("lineWeight", lineWeight);
+            }
+
             // Written always: 0 (BYBLOCK) and 256 (BYLAYER) must be distinguishable.
             writer.WriteNumber("colorIndex", entity.ColorIndex);
             if (entity.TrueColorRgb is { } trueColor)
