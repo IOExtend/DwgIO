@@ -8,6 +8,9 @@ API between minor releases.
 
 ### Fixed
 
+- Preserve finite positive non-default per-entity linetype scales in native JSON and DXF group 48,
+  including assembled legacy polylines. Custom linetype patterns remain unsupported.
+
 - Preserve stored POINT display rotation in the API, native JSON and DXF group 50; WCS positions and preview rendering are unchanged.
 
 - Preserve continuous linetype generation for LWPOLYLINE in the API, JSON and DXF; centerline geometry is unchanged.
