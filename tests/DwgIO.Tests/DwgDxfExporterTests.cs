@@ -407,6 +407,60 @@ public class DwgDxfExporterTests
     }
 
     [Fact]
+    public void Write_PublicClosedSplinesKeepClosureAndWeights()
+    {
+        var document = DwgDocument.Open(TestFiles.PublicDrawing("closed-clamped-splines-ac1032.dwg"));
+        using var output = new MemoryStream();
+        var result = DwgDxfExporter.Write(document, output);
+        Assert.Equal(2, result.Written);
+        var splines = Entities(Encoding.UTF8.GetString(output.ToArray()));
+        var lens = Assert.Single(splines, groups => groups[70].Single() == "1");
+        var circle = Assert.Single(splines, groups => groups[70].Single() == "5");
+        Assert.Equal([13d, 15, 17, 15, 13], Numbers(lens, 10));
+        Assert.Equal([20d, 23, 20, 17, 20], Numbers(lens, 20));
+        Assert.Equal([8d, 9, 8, 7, 8], Numbers(lens, 30));
+        Assert.Equal([0d, 0, 0, .5, .5, 1, 1, 1], Numbers(lens, 40));
+        Assert.Equal([33d, 33, 30, 27, 27, 27, 30, 33, 33], Numbers(circle, 10));
+        Assert.Equal([20d, 23, 23, 23, 20, 17, 17, 17, 20], Numbers(circle, 20));
+        Assert.Equal([0d, 0, 0, .25, .25, .5, .5, .75, .75, 1, 1, 1], Numbers(circle, 40));
+        double w = Math.Sqrt(0.5);
+        Assert.Equal([1d, w, 1, w, 1, w, 1, w, 1], Numbers(circle, 41));
+
+        static double[] Numbers(ILookup<int, string> groups, int code) =>
+            groups[code].Select(value => double.Parse(value, CultureInfo.InvariantCulture)).ToArray();
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void Write_ClosedClampedSplineKeepsNativeControlPointCurve(bool rational)
+    {
+        double weight = rational ? Math.Sqrt(0.5) : 1;
+        var definition = new DwgSplineDefinition(2, rational, true, false, 1e-7, 2e-7,
+            [0, 0, 0, .5, .5, 1, 1, 1],
+            [(13, 20, 8, 1), (15, 23, 9, weight), (17, 20, 8, 1), (15, 17, 7, weight), (13, 20, 8, 1)]);
+        using var output = new MemoryStream();
+        var result = DwgDxfExporter.Write(CreateDrawing([Spline(definition)]), output);
+        Assert.Equal(1, result.Written);
+        Assert.Equal(0, result.Invalid);
+        var groups = Assert.Single(Entities(Encoding.UTF8.GetString(output.ToArray())));
+        Assert.Equal("SPLINE", groups[0].Single());
+        Assert.Equal(rational ? "5" : "1", groups[70].Single());
+        Assert.Equal("2", groups[71].Single());
+        Assert.Equal("8", groups[72].Single());
+        Assert.Equal("5", groups[73].Single());
+        Assert.Equal("0", groups[74].Single());
+        Assert.Equal(definition.Knots, Numbers(40));
+        Assert.Equal([13d, 15, 17, 15, 13], Numbers(10));
+        Assert.Equal([20d, 23, 20, 17, 20], Numbers(20));
+        Assert.Equal([8d, 9, 8, 7, 8], Numbers(30));
+        if (rational) Assert.Equal([1d, weight, 1, weight, 1], Numbers(41));
+        else Assert.False(groups.Contains(41));
+
+        double[] Numbers(int code) => groups[code].Select(value => double.Parse(value, CultureInfo.InvariantCulture)).ToArray();
+    }
+
+    [Fact]
     public void Write_UnsupportedSplineFormsDoNotBecomeSampledPolylines()
     {
         var definition = new DwgSplineDefinition(2, false, false, false, 1e-7, 1e-7,
@@ -421,8 +475,8 @@ public class DwgDxfExporterTests
         ]);
         var result = DwgDxfExporter.Write(document, output);
         Assert.Equal(1, result.Written);
-        Assert.Equal(3, result.UnsupportedByKind[DwgEntityKind.Spline]);
-        Assert.Equal(1, result.Invalid);
+        Assert.Equal(2, result.UnsupportedByKind[DwgEntityKind.Spline]);
+        Assert.Equal(2, result.Invalid);
         Assert.Equal("LINE", Assert.Single(Entities(Encoding.UTF8.GetString(output.ToArray())))[0].Single());
     }
 
