@@ -136,6 +136,46 @@ public class JsonExporterTests
         Assert.Empty(document.Diagnostics);
     }
 
+    [Theory]
+    [InlineData("entity-lineweights-ac1024.dwg")]
+    [InlineData("entity-lineweights-ac1032.dwg")]
+    public void PublicDrawing_EntityLineweightsPreserveExplicitAndInheritedValues(string file)
+    {
+        var document = DwgDocument.Open(TestFiles.PublicDrawing(file));
+        int[] expected = [-3, -2, -1, 0, 5, 9, 13, 15, 18, 20, 25, 30, 35, 40, 50, 53,
+            60, 70, 80, 90, 100, 106, 120, 140, 158, 200, 211];
+        var lines = document.Entities.Where(e => e.Kind == DwgEntityKind.Line)
+            .OrderBy(e => e.Geometry![1]).ToArray();
+        Assert.Equal(expected.Length, lines.Length);
+        using var stream = new MemoryStream();
+        DwgJsonExporter.Write(document, stream, DwgJsonExportOptions.Default);
+        using var json = JsonDocument.Parse(stream.ToArray());
+        var exported = json.RootElement.GetProperty("entities").EnumerateArray()
+            .Where(e => e.GetProperty("type").GetString() == "LINE")
+            .OrderBy(e => e.GetProperty("geometry")[1].GetDouble()).ToArray();
+        Assert.Equal(expected.Length, exported.Length);
+        for (int i = 0; i < expected.Length; i++)
+        {
+            Assert.Equal(expected[i] + 10, lines[i].Geometry![1]);
+            Assert.Equal((short)expected[i], lines[i].LineWeight);
+            Assert.Equal(expected[i] + 10, exported[i].GetProperty("geometry")[1].GetDouble());
+            Assert.Equal(expected[i], exported[i].GetProperty("lineWeight").GetInt32());
+        }
+    }
+
+    [Fact]
+    public void Write_UnknownEntityLineweightIsNotReportedAsAnInheritedOrExplicitValue()
+    {
+        var document = CreateDocument(CreateEntity([1, 2, 3, 4, 5, 6]));
+        Assert.Null(document.Entities[0].LineWeight);
+        using var stream = new MemoryStream();
+        DwgJsonExporter.Write(document, stream, DwgJsonExportOptions.Default);
+        using var json = JsonDocument.Parse(stream.ToArray());
+        var entity = json.RootElement.GetProperty("entities")[0];
+        Assert.False(entity.TryGetProperty("lineWeight", out _));
+        Assert.Equal(2, entity.GetProperty("geometry")[1].GetDouble());
+    }
+
     [Fact]
     public void PublicDrawing_EntityLinetypeScalePreservesAssembledPolylineAndDefault()
     {
