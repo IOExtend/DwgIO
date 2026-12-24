@@ -160,6 +160,16 @@ public static partial class DwgJsonExporter
             nonFiniteHeaderValues += WriteNumberOrNull(writer, "pdSize", headerVariables.PdSize);
             nonFiniteHeaderValues += WriteNumberOrNull(writer, "ltScale", headerVariables.LtScale);
             nonFiniteHeaderValues += WriteNumberOrNull(writer, "textSize", headerVariables.TextSize);
+            if (headerVariables.Thickness != 0)
+            {
+                nonFiniteHeaderValues += WriteNumberOrNull(writer, "thickness", headerVariables.Thickness);
+            }
+
+            if (headerVariables.PlineWid != 0)
+            {
+                nonFiniteHeaderValues += WriteNumberOrNull(writer, "plineWid", headerVariables.PlineWid);
+            }
+
             nonFiniteHeaderValues += WriteNumberOrNull(writer, "ceLtScale", headerVariables.CeLtScale);
             nonFiniteHeaderValues += WriteNumberOrNull(writer, "dimScale", headerVariables.DimScale);
             writer.WriteNumber("ceColorIndex", headerVariables.CeColorIndex);
