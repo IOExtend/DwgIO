@@ -89,9 +89,10 @@ complete vertex width pairs and signed thickness.
 Near the DXF arbitrary-axis cutoff, the extrusion can be adjusted slightly to preserve the local axes across readers.
 A polyline is skipped and counted as invalid if its vertices would move too far relative to an adjoining segment or overflow in world coordinates, or if its constant or vertex width is negative or non-finite, its thickness is non-finite, or its width pairs do not match its vertex count.
 3D POLYLINE keeps decoded XYZ vertices in world coordinates and the closed flag; curve-fit and spline-fit 3D polylines are skipped and reported as unsupported. Plain legacy 2D POLYLINE preserves its OCS vertices, bulges, elevation, extrusion, signed thickness, default and vertex widths, closure and continuous-linetype flag, when its stored vertex/SEQEND sequence is complete. Fitted or unverified legacy sequences remain unsupported. LWPOLYLINE preserves its continuous-linetype flag; vertex IDs are not exported.
-Open, nonperiodic, clamped control-point SPLINE curves keep their original degree, knots, world-coordinate
-control points and rational weights rather than their preview samples. Fit-point, closed and periodic
-splines remain unsupported; invalid or non-clamped control-point definitions are skipped.
+Open and closed nonperiodic, clamped control-point SPLINE curves keep their original degree, knots, world-coordinate
+control points, closure flag and rational weights rather than their preview samples. Closed curves require coincident
+first and last control positions; mismatching endpoints are not repaired. Fit-point and periodic splines remain
+unsupported; invalid or non-clamped control-point definitions are skipped.
 ELLIPSE keeps the world-coordinate centre, major axis and plane, along with the axis ratio
 and the start/end parameters in radians. The extrusion is written as a unit direction. Full ellipses use the standard DXF parameter range.
 Near-full arcs with nearly coincident parameters are split into two elliptical arcs; a tiny
