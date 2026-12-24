@@ -2725,6 +2725,11 @@ public class DwgDxfExporterTests
         Assert.Contains("9\r\n$INSUNITS\r\n70\r\n0\r\n", text, StringComparison.Ordinal);
         Assert.DoesNotContain("$PDMODE", text, StringComparison.Ordinal);
         Assert.DoesNotContain("$PDSIZE", text, StringComparison.Ordinal);
+        Assert.DoesNotContain("$LUNITS", text, StringComparison.Ordinal);
+        Assert.DoesNotContain("$LUPREC", text, StringComparison.Ordinal);
+        Assert.DoesNotContain("$AUNITS", text, StringComparison.Ordinal);
+        Assert.DoesNotContain("$AUPREC", text, StringComparison.Ordinal);
+        Assert.DoesNotContain("$CLAYER", text, StringComparison.Ordinal);
     }
 
     [Theory]
@@ -2753,6 +2758,113 @@ public class DwgDxfExporterTests
         var point = Assert.Single(Entities(text));
         Assert.Equal("POINT", point[0].Single());
         Assert.False(point.Contains(60)); // Visibility comes from the drawing's point style.
+    }
+
+    [Fact]
+    public void Write_PublicEditingSettingsPreservesDisplayFormatsAndUnusedCurrentLayer()
+    {
+        var document = DwgDocument.Open(TestFiles.PublicDrawing("drawing-edit-settings-ac1032.dwg"));
+        var variables = Assert.IsType<DwgHeaderVariables>(document.HeaderVariables);
+        Assert.Equal((4, 3, 3, 5), ((int)variables.LUnits, (int)variables.LUprec, (int)variables.AUnits, (int)variables.AUprec));
+        Assert.Equal("Active_Čelik", Assert.Single(document.Layers, l => l.Handle == variables.Handles.CurrentLayer).Name);
+
+        using var stream = new MemoryStream();
+        var result = DwgDxfExporter.Write(document, stream);
+        Assert.Equal(2, result.Written);
+        Assert.Equal(0, result.Invalid);
+        string text = Encoding.UTF8.GetString(stream.ToArray());
+        string header = text[..text.IndexOf("0\r\nENDSEC\r\n", StringComparison.Ordinal)];
+        Assert.Contains("9\r\n$INSUNITS\r\n70\r\n1\r\n", header, StringComparison.Ordinal);
+        Assert.Contains("9\r\n$LUNITS\r\n70\r\n4\r\n", header, StringComparison.Ordinal);
+        Assert.Contains("9\r\n$LUPREC\r\n70\r\n3\r\n", header, StringComparison.Ordinal);
+        Assert.Contains("9\r\n$AUNITS\r\n70\r\n3\r\n", header, StringComparison.Ordinal);
+        Assert.Contains("9\r\n$AUPREC\r\n70\r\n5\r\n", header, StringComparison.Ordinal);
+        Assert.Contains("9\r\n$CLAYER\r\n8\r\nActive_Čelik\r\n", header, StringComparison.Ordinal);
+        var entities = Entities(text).ToArray();
+        Assert.All(entities, entity => Assert.Equal("Čelik", entity[8].Single()));
+        var line = Assert.Single(entities, e => e[0].Single() == "LINE");
+        Assert.Equal(("11.25", "-7.5", "3.125", "13.25", "-4.5", "7.125"),
+            (line[10].Single(), line[20].Single(), line[30].Single(), line[11].Single(), line[21].Single(), line[31].Single()));
+        var arc = Assert.Single(entities, e => e[0].Single() == "ARC");
+        Assert.Equal(15, double.Parse(arc[50].Single(), CultureInfo.InvariantCulture), 10);
+        Assert.Equal(70, double.Parse(arc[51].Single(), CultureInfo.InvariantCulture), 10);
+    }
+
+    [Theory]
+    [InlineData(1, 0, 0, 0)]
+    [InlineData(2, 8, 1, 8)]
+    [InlineData(3, 4, 2, 2)]
+    [InlineData(4, 5, 3, 6)]
+    [InlineData(5, 6, 4, 7)]
+    [InlineData(0, -1, -1, -1)]
+    [InlineData(6, 9, 5, 9)]
+    [InlineData(2, 9, 5, 0)]
+    public void Write_OnlyEmitsValidDisplayFormatsAndPrecisions(int linear, int linearPrecision, int angular, int angularPrecision)
+    {
+        var document = CreateDrawing([], new DwgHeaderVariables
+        {
+            LUnits = (short)linear,
+            LUprec = (short)linearPrecision,
+            AUnits = (short)angular,
+            AUprec = (short)angularPrecision,
+        });
+        using var stream = new MemoryStream();
+        DwgDxfExporter.Write(document, stream);
+        string text = Encoding.UTF8.GetString(stream.ToArray());
+
+        Check("$LUNITS", linear, 1, 5);
+        Check("$LUPREC", linearPrecision, 0, 8);
+        Check("$AUNITS", angular, 0, 4);
+        Check("$AUPREC", angularPrecision, 0, 8);
+
+        void Check(string variable, int value, int minimum, int maximum)
+        {
+            if (value >= minimum && value <= maximum)
+                Assert.Contains($"9\r\n{variable}\r\n70\r\n{value}\r\n", text, StringComparison.Ordinal);
+            else
+                Assert.DoesNotContain(variable, text, StringComparison.Ordinal);
+        }
+    }
+
+    [Theory]
+    [InlineData("Current", false, false, false, true)]
+    [InlineData("Current", false, true, true, true)]
+    [InlineData("Current", true, false, false, false)]
+    [InlineData("External|Layer", false, false, false, false)]
+    [InlineData("0", false, false, false, false)]
+    public void Write_CurrentLayerMustBeRepresentableAndThawed(string name, bool frozen, bool off, bool locked, bool expected)
+    {
+        var header = new DwgHeaderVariables { Handles = new DwgHeaderHandles { CurrentLayer = 42 } };
+        var document = CreateDrawing([], header, [new DwgLayerInfo
+        {
+            Handle = 42, Name = name, IsFrozen = frozen, IsOff = off, IsLocked = locked,
+        }]);
+        using var stream = new MemoryStream();
+        DwgDxfExporter.Write(document, stream);
+        string text = Encoding.UTF8.GetString(stream.ToArray());
+        if (expected)
+            Assert.Contains($"9\r\n$CLAYER\r\n8\r\n{name}\r\n", text, StringComparison.Ordinal);
+        else
+            Assert.DoesNotContain("$CLAYER", text, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void Write_UnresolvedOrAmbiguousCurrentLayerIsOmitted()
+    {
+        foreach (ulong handle in new ulong[] { 0, 42, 43 })
+        {
+            var document = CreateDrawing([], new DwgHeaderVariables
+            {
+                Handles = new DwgHeaderHandles { CurrentLayer = handle },
+            },
+            [
+                new DwgLayerInfo { Handle = 11, Name = "Current" },
+                new DwgLayerInfo { Handle = 43, Name = "current" },
+            ]);
+            using var stream = new MemoryStream();
+            DwgDxfExporter.Write(document, stream);
+            Assert.DoesNotContain("$CLAYER", Encoding.UTF8.GetString(stream.ToArray()), StringComparison.Ordinal);
+        }
     }
 
     [Fact]

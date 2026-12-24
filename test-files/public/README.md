@@ -800,3 +800,35 @@ doc.saveas("model-insbase.dxf")
 Then use `DwgWriter.Write("model-insbase-ac1032.dwg", DxfReader.Read("model-insbase.dxf"))`.
 The DXF regression checks the original header anchor and unchanged WCS line endpoints;
 an independent DWG-to-DXF readback confirms both.
+
+
+### Drawing editing settings
+
+`drawing-edit-settings-ac1032.dwg` (SHA-256
+`932fb67f21e9d90200f0fe775ce5bde5c2df929d3ffb77f99dfd8585f87c5612`) is an original
+MIT-licensed sample authored with ezdxf 1.4.5 and saved as DWG with ACadSharp 3.8.35.
+It has inch insertion units, architectural display with precision 3, angular radians
+with precision 5, and current layer `Active_Čelik` with no entities on that layer.
+A LINE and ARC on layer `Čelik` serve as geometry controls. To regenerate the source:
+
+```python
+import ezdxf
+
+doc = ezdxf.new("R2018")
+doc.header["$DIMSTYLE"] = "Standard"
+doc.header["$INSUNITS"] = 1
+doc.header["$LUNITS"] = 4
+doc.header["$LUPREC"] = 3
+doc.header["$AUNITS"] = 3
+doc.header["$AUPREC"] = 5
+doc.layers.new("Čelik", dxfattribs={"color": 3})
+doc.layers.new("Active_Čelik", dxfattribs={"color": 5})
+doc.header["$CLAYER"] = "Active_Čelik"
+doc.modelspace().add_line((11.25, -7.5, 3.125), (13.25, -4.5, 7.125), dxfattribs={"layer": "Čelik"})
+doc.modelspace().add_arc((1, 2, 3), 4, 15, 70, dxfattribs={"layer": "Čelik"})
+doc.saveas("source.dxf")
+```
+
+Then use `DwgWriter.Write("drawing-edit-settings-ac1032.dwg", DxfReader.Read("source.dxf"))`.
+The corresponding independent DWG-to-DXF readback confirms the six header values
+and both entity types; the DXF regression verifies the exported settings, layer and geometry.

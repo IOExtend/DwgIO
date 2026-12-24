@@ -101,6 +101,34 @@ public static class DwgDxfExporter
                 dxf.Pair(30, insBase.Z);
             }
 
+            // Display formats and precision are independent of stored drawing coordinates and INSUNITS.
+            if (header.LUnits is >= 1 and <= 5)
+            {
+                dxf.Pair(9, "$LUNITS"); dxf.Pair(70, header.LUnits);
+            }
+            if (header.LUprec is >= 0 and <= 8)
+            {
+                dxf.Pair(9, "$LUPREC"); dxf.Pair(70, header.LUprec);
+            }
+            if (header.AUnits is >= 0 and <= 4)
+            {
+                dxf.Pair(9, "$AUNITS"); dxf.Pair(70, header.AUnits);
+            }
+            if (header.AUprec is >= 0 and <= 8)
+            {
+                dxf.Pair(9, "$AUPREC"); dxf.Pair(70, header.AUprec);
+            }
+
+            // CLAYER references the exported table name, not the source handle. A frozen
+            // layer cannot be current, and a discarded duplicate must not select another layer.
+            ulong currentHandle = header.Handles.CurrentLayer;
+            if (currentHandle != 0 && layersByHandle.TryGetValue(currentHandle, out string? currentName)
+                && layers.TryGetValue(currentName, out var currentLayer) && currentLayer.Handle == currentHandle
+                && !currentLayer.IsFrozen && currentLayer.Name != "0")
+            {
+                dxf.Pair(9, "$CLAYER"); dxf.Pair(8, currentLayer.Name);
+            }
+
             if (header.Measurement is 0 or 1)
             {
                 dxf.Pair(9, "$MEASUREMENT"); dxf.Pair(70, header.Measurement.Value);
