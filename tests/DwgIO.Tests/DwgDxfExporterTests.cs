@@ -13,6 +13,90 @@ public class DwgDxfExporterTests
     private static readonly string[] PrimitiveKinds = ["LINE", "POINT", "ARC", "CIRCLE"];
     private static readonly int[] PolylineDxfCoordinateCodes = [10, 20, 30];
 
+    [Fact]
+    public void Write_PublicEditingDefaultsPreserveHeaderWithoutChangingEntities()
+    {
+        var document = DwgDocument.Open(TestFiles.PublicDrawing("editing-defaults-ac1032.dwg"));
+        var settings = Assert.IsType<DwgHeaderVariables>(document.HeaderVariables);
+        Assert.Equal(2.75, settings.LtScale);
+        Assert.Equal(0.375, settings.CeLtScale);
+        Assert.Equal(7.125, settings.TextSize);
+        Assert.NotEqual(0UL, settings.Handles.CurrentLinetype);
+        Assert.Equal(settings.Handles.ByBlockLinetype, settings.Handles.CurrentLinetype);
+        using var stream = new MemoryStream();
+        Assert.Equal(2, DwgDxfExporter.Write(document, stream).Written);
+        string text = Encoding.UTF8.GetString(stream.ToArray());
+        Assert.Contains("9\r\n$LTSCALE\r\n40\r\n2.75\r\n", text, StringComparison.Ordinal);
+        Assert.Contains("9\r\n$CELTSCALE\r\n40\r\n0.375\r\n", text, StringComparison.Ordinal);
+        Assert.Contains("9\r\n$TEXTSIZE\r\n40\r\n7.125\r\n", text, StringComparison.Ordinal);
+        Assert.Contains("9\r\n$CELTYPE\r\n6\r\nBYBLOCK\r\n", text, StringComparison.Ordinal);
+        var entities = Entities(text);
+        var line = Assert.Single(entities, e => e[0].Single() == "LINE");
+        Assert.Equal(("1", "2", "3", "4", "6", "8"), (line[10].Single(), line[20].Single(), line[30].Single(),
+            line[11].Single(), line[21].Single(), line[31].Single()));
+        Assert.Equal("1.5", line[48].Single());
+        var label = Assert.Single(entities, e => e[0].Single() == "TEXT");
+        Assert.Equal("2.5", label[40].Single());
+        Assert.Equal("Existing label", label[1].Single());
+    }
+
+    [Theory]
+    [InlineData(0.25, 2.5, 4.0, "0.25", "2.5", "4")]
+    [InlineData(1, 1, 1, "1", "1", "1")]
+    [InlineData(0, -2, double.NaN, null, null, null)]
+    [InlineData(double.PositiveInfinity, double.NegativeInfinity, 0, null, null, null)]
+    [InlineData(5.5, double.NaN, 3.125, "5.5", null, "3.125")]
+    public void Write_OnlyFinitePositiveEditingDefaults(double global, double current, double height,
+        string? globalText, string? currentText, string? heightText)
+    {
+        var document = CreateDrawing([], new DwgHeaderVariables
+        {
+            LtScale = global,
+            CeLtScale = current,
+            TextSize = height,
+        });
+        using var stream = new MemoryStream();
+        DwgDxfExporter.Write(document, stream);
+        string text = Encoding.UTF8.GetString(stream.ToArray());
+        foreach (var (name, value) in new[] { ("$LTSCALE", globalText), ("$CELTSCALE", currentText), ("$TEXTSIZE", heightText) })
+        {
+            if (value is null)
+                Assert.DoesNotContain(name, text, StringComparison.Ordinal);
+            else
+                Assert.Contains($"9\r\n{name}\r\n40\r\n{value}\r\n", text, StringComparison.Ordinal);
+        }
+    }
+
+    [Theory]
+    [InlineData(1, 1, 2, 3, "BYLAYER")]
+    [InlineData(2, 1, 2, 3, "BYBLOCK")]
+    [InlineData(3, 1, 2, 3, "CONTINUOUS")]
+    [InlineData(0, 0, 0, 0, null)]
+    [InlineData(4, 1, 2, 3, null)]
+    [InlineData(2, 2, 2, 3, null)]
+    [InlineData(3, 1, 3, 3, null)]
+    public void Write_CurrentLinetypeRequiresUnambiguousBuiltInHandle(int current, int byLayer, int byBlock, int continuous,
+        string? expected)
+    {
+        var document = CreateDrawing([], new DwgHeaderVariables
+        {
+            Handles = new DwgHeaderHandles
+            {
+                CurrentLinetype = (ulong)current,
+                ByLayerLinetype = (ulong)byLayer,
+                ByBlockLinetype = (ulong)byBlock,
+                ContinuousLinetype = (ulong)continuous,
+            },
+        });
+        using var stream = new MemoryStream();
+        DwgDxfExporter.Write(document, stream);
+        string text = Encoding.UTF8.GetString(stream.ToArray());
+        if (expected is null)
+            Assert.DoesNotContain("$CELTYPE", text, StringComparison.Ordinal);
+        else
+            Assert.Contains($"9\r\n$CELTYPE\r\n6\r\n{expected}\r\n", text, StringComparison.Ordinal);
+    }
+
     [Theory]
     [InlineData("entity-lineweights-ac1024.dwg")]
     [InlineData("entity-lineweights-ac1032.dwg")]
