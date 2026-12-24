@@ -169,6 +169,7 @@ internal static class EntityDecoder
         DwgSplineDefinition? splineDefinition = null;
         DwgPoint3D? mtextXAxis = null;
         DwgPoint3D? mtextExtrusion = null;
+        DwgMTextLayout? mtextLayout = null;
         byte faceInvisibleEdges = 0;
         bool polyline3dFitted = false;
         byte vertex3dFlags = 0;
@@ -198,7 +199,7 @@ internal static class EntityDecoder
             0x23 => WithNoText(DecodeEllipse(reader)),
             0x24 => WithNoText(DecodeSpline(reader, year, out splineDefinition)),
             0x28 or 0x29 => WithNoText(DecodeRayOrXLine(reader, info.TypeCode == 0x28 ? DwgEntityKind.Ray : DwgEntityKind.XLine)),
-            0x2C => DecodeMText(reader, GetStrings(), year, out mtextXAxis, out mtextExtrusion),
+            0x2C => DecodeMText(reader, GetStrings(), year, out mtextXAxis, out mtextExtrusion, out mtextLayout),
             0x2D => WithNoText(DecodeLeader(reader)),
             0x4D => WithNoText(DecodeLwPolyline(reader, year, objectDataEndBit, out polylineExtrusion, out lwPolylineAppearance)),
             0x4E => DecodeHatch(reader, GetStrings(), year, out hatchData),
@@ -254,6 +255,7 @@ internal static class EntityDecoder
             SplineDefinition = splineDefinition,
             MTextXAxis = mtextXAxis,
             MTextExtrusion = mtextExtrusion,
+            MTextLayout = mtextLayout,
             FaceInvisibleEdges = faceInvisibleEdges,
             Vertex3dFlags = vertex3dFlags,
             Text = body?.text,
@@ -558,7 +560,7 @@ internal static class EntityDecoder
     }
 
     private static (DwgEntityKind, double[], string) DecodeMText(BitReaderMsb reader, RecordStringStream strings, int year,
-        out DwgPoint3D? xAxis, out DwgPoint3D? extrusion)
+        out DwgPoint3D? xAxis, out DwgPoint3D? extrusion, out DwgMTextLayout? layout)
     {
         double x = reader.ReadPackedDouble();
         double y = reader.ReadPackedDouble();
@@ -584,14 +586,15 @@ internal static class EntityDecoder
 
         double textHeight = reader.ReadPackedDouble();
         uint attachment = reader.ReadPackedShort();
-        _ = reader.ReadPackedShort(); // DrawingDir
+        uint drawingDirection = reader.ReadPackedShort();
         _ = reader.ReadPackedDouble(); // ExtentsHeight
         _ = reader.ReadPackedDouble(); // ExtentsWidth
 
         string text = strings.Read(reader, "MTEXT", year);
 
-        _ = reader.ReadPackedShort(); // LinespacingStyle
-        _ = reader.ReadPackedDouble(); // LinespacingFactor
+        uint lineSpacingStyle = reader.ReadPackedShort();
+        double lineSpacingFactor = reader.ReadPackedDouble();
+        layout = new DwgMTextLayout(drawingDirection, lineSpacingStyle, lineSpacingFactor);
         _ = reader.ReadBit(); // Unknown
         if (year >= 2004)
         {
@@ -1194,7 +1197,7 @@ internal static class EntityDecoder
             byte mtextType = reader.ReadRawByte();
             if (mtextType > 1 && reader.RemainingBits > 64)
             {
-                (_, _, string embedded) = DecodeMText(reader, strings, year, out _, out _);
+                (_, _, string embedded) = DecodeMText(reader, strings, year, out _, out _, out _);
                 if (string.IsNullOrEmpty(text))
                 {
                     text = embedded;
