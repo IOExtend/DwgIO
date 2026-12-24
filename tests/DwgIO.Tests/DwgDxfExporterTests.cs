@@ -211,6 +211,61 @@ public class DwgDxfExporterTests
             => group.Contains(code) ? double.Parse(group[code].Single(), CultureInfo.InvariantCulture) : fallback;
     }
 
+    [Theory]
+    [InlineData(0d)]
+    [InlineData(-2d)]
+    [InlineData(double.NaN)]
+    [InlineData(double.PositiveInfinity)]
+    [InlineData(double.NegativeInfinity)]
+    public void Write_OmitsInvalidLinetypeScaleButRetainsLine(double scale)
+    {
+        var entity = new DwgEntity
+        {
+            Handle = 0x31, TypeCode = 0x13, TypeName = "LINE",
+            Kind = DwgEntityKind.Line, IsModelSpace = true,
+            Geometry = [1, 2, 3, 4, 5, 6], LineTypeScale = scale,
+        };
+        var drawing = CreateDrawing([entity]);
+        using var dxf = new MemoryStream();
+        var result = DwgDxfExporter.Write(drawing, dxf);
+        Assert.Equal(1, result.Written);
+        Assert.Equal(0, result.Invalid);
+        var groups = Assert.Single(Entities(Encoding.UTF8.GetString(dxf.ToArray())));
+        Assert.Equal("LINE", groups[0].Single());
+        Assert.Equal(("1", "2", "3", "4", "5", "6"),
+            (groups[10].Single(), groups[20].Single(), groups[30].Single(),
+             groups[11].Single(), groups[21].Single(), groups[31].Single()));
+        Assert.False(groups.Contains(48));
+
+        using var jsonStream = new MemoryStream();
+        DwgIO.Json.DwgJsonExporter.Write(drawing, jsonStream, DwgIO.Json.DwgJsonExportOptions.Default);
+        using var json = System.Text.Json.JsonDocument.Parse(jsonStream.ToArray());
+        var exported = Assert.Single(json.RootElement.GetProperty("entities").EnumerateArray());
+        Assert.Equal("LINE", exported.GetProperty("type").GetString());
+        Assert.Equal(entity.Geometry!, exported.GetProperty("geometry").EnumerateArray().Select(v => v.GetDouble()));
+        Assert.False(exported.TryGetProperty("lineTypeScale", out _));
+    }
+
+    [Fact]
+    public void Write_PublicEntityLinetypeScaleUsesCommonGroup48()
+    {
+        var document = DwgDocument.Open(TestFiles.PublicDrawing("entity-linetype-scale-ac1032.dwg"));
+        using var stream = new MemoryStream();
+        var result = DwgDxfExporter.Write(document, stream);
+        Assert.Equal(4, result.Written);
+        Assert.Equal(0, result.Invalid);
+        var records = Entities(Encoding.UTF8.GetString(stream.ToArray()));
+        var scaled = records.Where(g => g.Contains(48)).ToArray();
+        Assert.Equal(3, scaled.Length);
+        var types = scaled.ToDictionary(g => g[0].Single(),
+            g => double.Parse(g[48].Single(), CultureInfo.InvariantCulture));
+        Assert.Equal(0.125, types["LINE"]);
+        Assert.Equal(3.5, types["CIRCLE"]);
+        Assert.Equal(2.25, types["POLYLINE"]);
+        Assert.All(records.Where(g => g[0].Single() is "VERTEX" or "SEQEND"),
+            child => Assert.False(child.Contains(48)));
+    }
+
     [Fact]
     public void Write_PublicPointRotationUsesDxfDegreesAndLeavesCoordinates()
     {

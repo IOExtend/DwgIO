@@ -702,3 +702,32 @@ d.Entities.Add(new Point { Location = new XYZ(23, 4, 5) });
 d.Entities.Add(new Line { StartPoint = new XYZ(30, 2, 3), EndPoint = new XYZ(34, 6, 8) });
 DwgWriter.Write("point-rotation-ac1032.dwg", d);
 ```
+
+### Per-entity linetype scale
+
+`entity-linetype-scale-ac1032.dwg` is an original MIT-licensed drawing authored with
+ACadSharp 3.8.35. SHA-256: `23735c351496d0358f06940eabb0060997b63abc45d27972187f8f1cc6bddd96`.
+
+The four model-space entities have scales 0.125, 3.5, 2.25 and the default 1.
+The polyline uses legacy 2D vertices to check that its assembled header retains its common scale.
+Regenerate with the pinned console project:
+
+```csharp
+using ACadSharp;
+using ACadSharp.Entities;
+using ACadSharp.IO;
+using CSMath;
+var d = new CadDocument(ACadVersion.AC1032);
+d.Entities.Add(new Line { StartPoint = new XYZ(1,2,3), EndPoint = new XYZ(4,6,8), LineTypeScale = 0.125 });
+d.Entities.Add(new Circle { Center = new XYZ(10,2,3), Radius = 2, LineTypeScale = 3.5 });
+var p = new Polyline2D { Elevation = 5, LineTypeScale = 2.25 };
+p.Vertices.Add(new Vertex2D { Location = new XYZ(20,2,0) });
+p.Vertices.Add(new Vertex2D { Location = new XYZ(23,6,0) });
+p.Vertices.Add(new Vertex2D { Location = new XYZ(26,2,0) });
+d.Entities.Add(p);
+d.Entities.Add(new Line { StartPoint = new XYZ(30,2,3), EndPoint = new XYZ(34,6,8) });
+DwgWriter.Write("entity-linetype-scale-ac1032.dwg", d);
+```
+
+The independent readback confirms these scale values. No custom linetype
+pattern is required for this metadata-only fixture.

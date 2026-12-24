@@ -137,6 +137,30 @@ public class JsonExporterTests
     }
 
     [Fact]
+    public void PublicDrawing_EntityLinetypeScalePreservesAssembledPolylineAndDefault()
+    {
+        var document = DwgDocument.Open(TestFiles.PublicDrawing("entity-linetype-scale-ac1032.dwg"));
+        var line = Assert.Single(document.Entities, e => e.Kind == DwgEntityKind.Line && e.Geometry![0] == 1);
+        var circle = Assert.Single(document.Entities, e => e.Kind == DwgEntityKind.Circle);
+        var polyline = Assert.Single(document.Entities, e => e.Kind == DwgEntityKind.Polyline);
+        Assert.Equal(0.125, line.LineTypeScale);
+        Assert.Equal(3.5, circle.LineTypeScale);
+        Assert.Equal(2.25, polyline.LineTypeScale);
+        using var stream = new MemoryStream();
+        DwgJsonExporter.Write(document, stream, DwgJsonExportOptions.Default);
+        using var json = JsonDocument.Parse(stream.ToArray());
+        var entities = json.RootElement.GetProperty("entities").EnumerateArray().ToArray();
+        JsonElement ByHandle(DwgEntity entity) => Assert.Single(entities, e =>
+            e.GetProperty("handle").GetString() == entity.Handle.ToString("X", System.Globalization.CultureInfo.InvariantCulture));
+        Assert.Equal(0.125, ByHandle(line).GetProperty("lineTypeScale").GetDouble());
+        Assert.Equal(3.5, ByHandle(circle).GetProperty("lineTypeScale").GetDouble());
+        Assert.Equal(2.25, ByHandle(polyline).GetProperty("lineTypeScale").GetDouble());
+        var defaultLine = Assert.Single(document.Entities, e => e.Kind == DwgEntityKind.Line && e.Geometry![0] == 30);
+        Assert.Equal(1, defaultLine.LineTypeScale);
+        Assert.False(ByHandle(defaultLine).TryGetProperty("lineTypeScale", out _));
+    }
+
+    [Fact]
     public void PublicDrawing_PointRotationUsesStoredRadiansWithoutChangingPosition()
     {
         var document = DwgDocument.Open(TestFiles.PublicDrawing("point-rotation-ac1032.dwg"));
