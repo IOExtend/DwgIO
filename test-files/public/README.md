@@ -767,3 +767,13 @@ Their stored direction, line-spacing style and factor respectively are DEFAULT (
 COMPACT (1, 2, 0.75), VERTICAL (3, 2, 1.5) and STYLE (5, 1, 2.25).
 A plain LINE serves as a control. The authored values were independently read back by
 ACadSharp and checked against the corresponding DXF groups 72, 73 and 44.
+
+
+### Exact horizontal MTEXT line spacing
+
+`mtext-exact-spacing-ac1032.dwg` (AC1032; SHA-256
+`94e85b9b54341d8384f66eef2d087480c37050eefc471bb87b19508c0ac862df`)
+was authored from scratch with ACadSharp 3.8.35 and is distributed under the repository MIT licence.
+It contains three horizontal exact-spacing MTEXT labels of height 6, at X = 1, 51
+and 101, Y = 20, Z = 3; the factors are 1, 2 and 3. The last contains an empty
+middle row. Independent readback confirms these layout values.
