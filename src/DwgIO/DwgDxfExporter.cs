@@ -131,6 +131,12 @@ public static class DwgDxfExporter
                 dxf.Pair(9, "$AUPREC"); dxf.Pair(70, header.AUprec);
             }
 
+            // Editing settings are independent of existing angles, text and polyline entity flags.
+            // Explicit false values are necessary because DXF readers may use different defaults.
+            dxf.Pair(9, "$ANGDIR"); dxf.Pair(70, header.AngDir ? 1 : 0);
+            dxf.Pair(9, "$MIRRTEXT"); dxf.Pair(70, header.MirrText ? 1 : 0);
+            dxf.Pair(9, "$PLINEGEN"); dxf.Pair(70, header.PlineGen ? 1 : 0);
+
             // CLAYER references the exported table name, not the source handle. A frozen
             // layer cannot be current, and a discarded duplicate must not select another layer.
             ulong currentHandle = header.Handles.CurrentLayer;
