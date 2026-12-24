@@ -1099,6 +1099,11 @@ public static class DwgDxfExporter
             {
                 WriteUnitDirection(dxf, 210, linePointNormal.X, linePointNormal.Y, linePointNormal.Z);
             }
+
+            if (kind == DwgEntityKind.Point && entity.PointRotation != 0 && double.IsFinite(entity.PointRotation))
+            {
+                dxf.Pair(50, ToDegrees(entity.PointRotation));
+            }
         }
         else if (kind is DwgEntityKind.Face3d or DwgEntityKind.Solid)
         {

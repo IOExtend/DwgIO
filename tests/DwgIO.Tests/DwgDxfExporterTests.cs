@@ -212,6 +212,32 @@ public class DwgDxfExporterTests
     }
 
     [Fact]
+    public void Write_PublicPointRotationUsesDxfDegreesAndLeavesCoordinates()
+    {
+        var document = DwgDocument.Open(TestFiles.PublicDrawing("point-rotation-ac1032.dwg"));
+        using var stream = new MemoryStream();
+        var result = DwgDxfExporter.Write(document, stream);
+        Assert.Equal(4, result.Written);
+        Assert.Equal(0, result.Invalid);
+        var groups = Entities(Encoding.UTF8.GetString(stream.ToArray()));
+        var expected = new (double X, double Angle)[] { (3, 30), (13, 315), (23, 0) };
+        foreach (var value in expected)
+        {
+            var g = Assert.Single(groups, group => Number(group, 10) == value.X);
+            Assert.Equal("POINT", g[0].Single());
+            Assert.Equal(4, Number(g, 20));
+            Assert.Equal(5, Number(g, 30));
+            Assert.Equal(value.Angle, Number(g, 50), 12);
+            Assert.Equal(value.Angle != 0, g.Contains(50));
+        }
+
+        Assert.False(Assert.Single(groups, g => g[0].Single() == "LINE").Contains(50));
+
+        static double Number(ILookup<int, string> g, int code)
+            => g.Contains(code) ? double.Parse(g[code].Single(), CultureInfo.InvariantCulture) : 0;
+    }
+
+    [Fact]
     public void Write_LineAndPointKeepCoordinatesWhenThicknessOrExtrusionIsUnusable()
     {
         static DwgEntity Line(double thickness, DwgPoint3D? extrusion) => new()

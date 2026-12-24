@@ -137,6 +137,33 @@ public class JsonExporterTests
     }
 
     [Fact]
+    public void PublicDrawing_PointRotationUsesStoredRadiansWithoutChangingPosition()
+    {
+        var document = DwgDocument.Open(TestFiles.PublicDrawing("point-rotation-ac1032.dwg"));
+        var points = document.Entities.Where(e => e.Kind == DwgEntityKind.Point).OrderBy(e => e.Geometry![0]).ToArray();
+        Assert.Equal(3, points.Length);
+        Assert.Equal(Math.PI / 6, points[0].PointRotation, 12);
+        Assert.Equal(-Math.PI / 4, points[1].PointRotation, 12);
+        Assert.Equal(0, points[2].PointRotation);
+        Assert.Equal([3d, 4d, 5d], points[0].Geometry!);
+        Assert.Equal([13d, 4d, 5d], points[1].Geometry!);
+        Assert.Equal([23d, 4d, 5d], points[2].Geometry!);
+        Assert.Equal(1.25, points[0].LinePointThickness);
+        Assert.Equal(-3.5, points[1].LinePointThickness);
+        using var stream = new MemoryStream();
+        DwgJsonExporter.Write(document, stream, DwgJsonExportOptions.Default);
+        using var json = JsonDocument.Parse(stream.ToArray());
+        var entities = json.RootElement.GetProperty("entities").EnumerateArray()
+            .Where(e => e.GetProperty("type").GetString() is "POINT" or "LINE").ToArray();
+        Assert.Equal(4, entities.Length);
+        JsonElement At(double x) => Assert.Single(entities, e => e.GetProperty("geometry")[0].GetDouble() == x);
+        Assert.Equal(Math.PI / 6, At(3).GetProperty("pointRotation").GetDouble(), 12);
+        Assert.Equal(-Math.PI / 4, At(13).GetProperty("pointRotation").GetDouble(), 12);
+        Assert.False(At(23).TryGetProperty("pointRotation", out _));
+        Assert.False(At(30).TryGetProperty("pointRotation", out _));
+    }
+
+    [Fact]
     public void PublicDrawing_LineAndPointExtrusionAndThickness_ArePreserved()
     {
         var document = DwgDocument.Open(TestFiles.PublicDrawing("line-point-thickness-ac1032.dwg"));

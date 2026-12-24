@@ -163,6 +163,9 @@ public sealed class DwgEntity
     /// <summary>LINE/POINT signed thickness in drawing units along the extrusion direction.</summary>
     public double LinePointThickness { get; init; }
 
+    /// <summary>Stored POINT display rotation in radians, relative to the UCS at creation. Its position remains in WCS.</summary>
+    public double PointRotation { get; init; }
+
     /// <summary>ARC/CIRCLE extrusion normal. A non-default value puts the center and angles in that object's coordinate system;
     /// null indicates the default normal (0, 0, 1). The geometry array retains its stored coordinates.</summary>
     public DwgPoint3D? CircularExtrusion { get; init; }
