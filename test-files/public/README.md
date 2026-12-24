@@ -777,3 +777,26 @@ was authored from scratch with ACadSharp 3.8.35 and is distributed under the rep
 It contains three horizontal exact-spacing MTEXT labels of height 6, at X = 1, 51
 and 101, Y = 20, Z = 3; the factors are 1, 2 and 3. The last contains an empty
 middle row. Independent readback confirms these layout values.
+
+### Model-space drawing insertion base
+
+`model-insbase-ac1032.dwg` is an original MIT-licensed drawing authored with ezdxf 1.4.5
+and saved to DWG with ACadSharp 3.8.35. Its SHA-256 is
+`a74e4a1f806f335a0167989b29afb8da1f4f98f05ca1f2c0b293f6471629196f`.
+The model-space insertion base is (11.25, −7.5, 3.125), with millimetre insertion units.
+A line starts at that anchor and ends at (13.25, −4.5, 7.125). To regenerate the source DXF:
+
+```python
+import ezdxf
+
+doc = ezdxf.new("R2018")
+doc.header["$DIMSTYLE"] = "Standard"
+doc.header["$INSBASE"] = (11.25, -7.5, 3.125)
+doc.header["$INSUNITS"] = 4
+doc.modelspace().add_line((11.25, -7.5, 3.125), (13.25, -4.5, 7.125))
+doc.saveas("model-insbase.dxf")
+```
+
+Then use `DwgWriter.Write("model-insbase-ac1032.dwg", DxfReader.Read("model-insbase.dxf"))`.
+The DXF regression checks the original header anchor and unchanged WCS line endpoints;
+an independent DWG-to-DXF readback confirms both.
