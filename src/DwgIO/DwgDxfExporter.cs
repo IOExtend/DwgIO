@@ -91,6 +91,16 @@ public static class DwgDxfExporter
         dxf.Pair(70, units <= DwgInsUnits.Parsecs ? (int)units : 0);
         if (document.HeaderVariables is { } header)
         {
+            // INSBASE is an independent WCS insertion anchor; do not shift the exported entities.
+            var insBase = header.InsBase;
+            if (insBase != default && double.IsFinite(insBase.X) && double.IsFinite(insBase.Y) && double.IsFinite(insBase.Z))
+            {
+                dxf.Pair(9, "$INSBASE");
+                dxf.Pair(10, insBase.X);
+                dxf.Pair(20, insBase.Y);
+                dxf.Pair(30, insBase.Z);
+            }
+
             if (header.Measurement is 0 or 1)
             {
                 dxf.Pair(9, "$MEASUREMENT"); dxf.Pair(70, header.Measurement.Value);

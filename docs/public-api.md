@@ -124,6 +124,8 @@ decoded model-space LINE, POINT, CIRCLE, ARC, LWPOLYLINE, plain 2D/3D POLYLINE, 
 The result reports the written count and separate counts for non-model-space,
 invalid and unsupported entities. Coordinates stay in drawing units; absent
 or unrepresentable insertion units are marked unitless rather than assumed.
+The finite non-zero model-space insertion base (`$INSBASE`) is kept as a WCS header point.
+It does not shift the exported entities. Default and non-finite bases and paper-space insertion data are omitted.
 LWPOLYLINE preserves its OCS vertices, elevation, closure, extrusion, bulges, constant width,
 complete start/end width pairs, signed thickness and continuous linetype generation. Incomplete width arrays
 and vertex IDs are not exported; the centerline Geometry is unchanged.

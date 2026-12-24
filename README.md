@@ -66,6 +66,8 @@ entity planes are kept, along with supported insertion units, layer names, colou
 and explicit decoded layer lineweights (for example 0.50 mm). Layers with the default or an
 inherited lineweight use the DXF default. Decoded per-entity lineweights preserve explicit values
 and the standard inheritance settings.
+A finite non-zero model-space insertion base (`$INSBASE`) is kept in the DXF header
+without translating the entities; paper-space insertion data is not exported.
 LINE and POINT retain their world coordinates, signed thickness and extrusion direction
 in the DXF export; the SVG and scene previews still show the centerline or point.
 A non-finite thickness is omitted. An unusable (zero or non-finite) extrusion omits both
