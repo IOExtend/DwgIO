@@ -8,6 +8,9 @@ API between minor releases.
 
 ### Fixed
 
+- Preserve angular direction, text mirroring and default continuous polyline linetype
+  settings in the API, native JSON and DXF without changing existing entities.
+
 - Read the drawing's default thickness and polyline width in the API and native JSON;
   preserve valid non-default values in DXF without altering existing entities.
 
