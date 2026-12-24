@@ -202,14 +202,16 @@ public class ClassesAndEntitiesTests : IDisposable
     }
 
     [Theory]
-    [InlineData(false)]
-    [InlineData(true)]
-    public void EntityDecoder_AndDxfExportPreserveLwPolylineWidthAndThickness(bool variableWidth)
+    [InlineData(false, false)]
+    [InlineData(false, true)]
+    [InlineData(true, false)]
+    [InlineData(true, true)]
+    public void EntityDecoder_AndDxfExportPreserveLwPolylineWidthAndThickness(bool variableWidth, bool continuousLinetype)
     {
         var stream = BuildStream(0x4D, w =>
         {
             // Closed, elevation, thickness, bulges, plus either constant width or vertex IDs and widths.
-            w.WritePackedShortRaw((ushort)(0x21A | (variableWidth ? 0x420 : 4)));
+            w.WritePackedShortRaw((ushort)(0x21A | (variableWidth ? 0x420 : 4) | (continuousLinetype ? 0x100 : 0)));
             if (!variableWidth)
                 WritePackedDouble(w, 0.25);
             WritePackedDouble(w, 5);
@@ -261,6 +263,10 @@ public class ClassesAndEntitiesTests : IDisposable
         DwgIO.Json.DwgJsonExporter.Write(doc, jsonOutput, DwgIO.Json.DwgJsonExportOptions.Default);
         using var json = JsonDocument.Parse(jsonOutput.ToArray());
         var row = Assert.Single(json.RootElement.GetProperty("entities").EnumerateArray());
+        Assert.Equal(continuousLinetype, entity.LwPolylineLinetypeGeneration);
+        Assert.Equal(continuousLinetype, row.TryGetProperty("lwPolylineLinetypeGeneration", out var continuous));
+        if (continuousLinetype)
+            Assert.True(continuous.GetBoolean());
         Assert.Equal(-0.3, entity.PolylineThickness);
         Assert.Equal(variableWidth ? 0 : 0.25, entity.PolylineConstantWidth);
         Assert.Equal(appearance.VertexWidths, entity.PolylineVertexWidths);
@@ -283,6 +289,7 @@ public class ClassesAndEntitiesTests : IDisposable
         Assert.Equal(1, result.Written);
         Assert.Equal(0, result.Invalid);
         string text = Encoding.UTF8.GetString(output.ToArray());
+        Assert.Contains($"90\r\n3\r\n70\r\n{(continuousLinetype ? 129 : 1)}\r\n", text, StringComparison.Ordinal);
         Assert.Contains("39\r\n-0.3\r\n", text, StringComparison.Ordinal);
         if (variableWidth)
         {
@@ -295,6 +302,25 @@ public class ClassesAndEntitiesTests : IDisposable
         {
             Assert.Contains("43\r\n0.25\r\n", text, StringComparison.Ordinal);
         }
+    }
+
+    [Fact]
+    public void LwPolyline_RealFlagsPreserveClosureAndContinuousLinetype()
+    {
+        var doc = DwgDocument.Open(TestFiles.PublicDrawing("lw-plinegen-ac1032.dwg"));
+        var polylines = doc.Entities.Where(e => e.TypeCode == 0x4D).OrderBy(e => e.Handle).ToArray();
+        Assert.Equal(4, polylines.Length);
+        bool[] expectedLinetypeFlags = [false, false, true, true];
+        Assert.Equal(expectedLinetypeFlags, polylines.Select(e => e.LwPolylineLinetypeGeneration));
+        Assert.Equal(new double[] { 0, 1, 0, 1 }, polylines.Select(e => e.Geometry![0]));
+        Assert.All(polylines, e => Assert.Equal(11, e.Geometry!.Length));
+
+        using var output = new MemoryStream();
+        var result = DwgIO.Dxf.DwgDxfExporter.Write(doc, output);
+        Assert.Equal(4, result.Written);
+        string text = Encoding.UTF8.GetString(output.ToArray());
+        foreach (int flags in new[] { 0, 1, 128, 129 })
+            Assert.Contains($"90\r\n3\r\n70\r\n{flags}\r\n", text, StringComparison.Ordinal);
     }
 
     [Theory]
