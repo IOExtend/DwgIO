@@ -136,6 +136,49 @@ public class JsonExporterTests
         Assert.Empty(document.Diagnostics);
     }
 
+    [Fact]
+    public void PublicDrawing_InvisibilityIsStoredOnTheInsertNotInheritedByItsAttributes()
+    {
+        var document = DwgDocument.Open(TestFiles.PublicDrawing("insert-owned-attribs-ac1032.dwg"));
+        var hidden = Assert.Single(document.Entities, e => e.Kind == DwgEntityKind.Insert && e.IsInvisible);
+        var visible = Assert.Single(document.Entities, e => e.Kind == DwgEntityKind.Insert && !e.IsInvisible);
+        var attributes = document.Entities.Where(e => e.Kind == DwgEntityKind.Attrib).ToArray();
+        using var stream = new MemoryStream();
+        DwgJsonExporter.Write(document, stream, DwgJsonExportOptions.Default);
+        using var json = JsonDocument.Parse(stream.ToArray());
+        var entities = json.RootElement.GetProperty("entities").EnumerateArray().ToArray();
+        JsonElement ByHandle(DwgEntity entity) => Assert.Single(entities, e =>
+            e.GetProperty("handle").GetString() == entity.Handle.ToString("X", System.Globalization.CultureInfo.InvariantCulture));
+
+        Assert.True(ByHandle(hidden).GetProperty("isInvisible").GetBoolean());
+        Assert.False(ByHandle(visible).TryGetProperty("isInvisible", out _));
+        Assert.Equal(4, attributes.Length);
+        foreach (var attribute in attributes)
+        {
+            Assert.False(attribute.IsInvisible);
+            Assert.False(ByHandle(attribute).TryGetProperty("isInvisible", out _));
+            Assert.Equal(attribute.Text, ByHandle(attribute).GetProperty("text").GetString());
+        }
+    }
+
+    [Fact]
+    public void PublicDrawing_OffAndFrozenLayersDoNotSetTheEntityInvisibilityFlag()
+    {
+        var document = DwgDocument.Open(TestFiles.PublicDrawing("global-layer-visibility-ac1032.dwg"));
+        using var stream = new MemoryStream();
+        DwgJsonExporter.Write(document, stream, DwgJsonExportOptions.Default);
+        using var json = JsonDocument.Parse(stream.ToArray());
+        var layers = json.RootElement.GetProperty("layers").EnumerateArray().ToArray();
+        Assert.False(Assert.Single(layers, l => l.GetProperty("name").GetString() == "SwitchOff").GetProperty("isOn").GetBoolean());
+        Assert.True(Assert.Single(layers, l => l.GetProperty("name").GetString() == "Frozen").GetProperty("isFrozen").GetBoolean());
+        var lines = json.RootElement.GetProperty("entities").EnumerateArray()
+            .Where(e => e.GetProperty("type").GetString() == "LINE").ToArray();
+        var off = Assert.Single(lines, e => e.GetProperty("geometry")[0].GetDouble() == 100);
+        var frozen = Assert.Single(lines, e => e.GetProperty("geometry")[0].GetDouble() == 200);
+        Assert.False(off.TryGetProperty("isInvisible", out _));
+        Assert.False(frozen.TryGetProperty("isInvisible", out _));
+    }
+
     [Theory]
     [InlineData("entity-lineweights-ac1024.dwg")]
     [InlineData("entity-lineweights-ac1032.dwg")]

@@ -849,6 +849,11 @@ internal static class Program
                 writer.WriteEndArray();
             }
 
+            if (entity.IsInvisible)
+            {
+                writer.WriteBoolean("isInvisible", true);
+            }
+
             writer.WriteNumber("colorIndex", entity.ColorIndex);
             if (entity.TrueColorRgb is { } trueColor)
             {

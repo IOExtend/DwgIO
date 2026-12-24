@@ -157,6 +157,22 @@ public class CliEntitiesTests
     }
 
     [Fact]
+    public void EntitiesDocument_Json_PreservesTheStoredInvisibilityOfAHiddenInsert()
+    {
+        var document = DwgDocument.Open(TestFiles.PublicDrawing("insert-owned-attribs-ac1032.dwg"));
+        using var output = new StringWriter();
+        Assert.Equal(0, Program.EntitiesDocument(document, json: true, filter: ["INSERT"], output));
+        using var json = JsonDocument.Parse(output.ToString());
+        var inserts = json.RootElement.EnumerateArray().ToArray();
+        Assert.Equal(2, inserts.Length);
+        var hidden = Assert.Single(document.Entities, e => e.Kind == DwgEntityKind.Insert && e.IsInvisible);
+        var hiddenJson = Assert.Single(inserts, e =>
+            e.GetProperty("handle").GetString() == hidden.Handle.ToString("X", System.Globalization.CultureInfo.InvariantCulture));
+        Assert.True(hiddenJson.GetProperty("isInvisible").GetBoolean());
+        Assert.Single(inserts, e => !e.TryGetProperty("isInvisible", out _));
+    }
+
+    [Fact]
     public void Export_Dash_WritesTheSameJsonToStandardOutputAsToFile()
     {
         var document = CreateDocument(
