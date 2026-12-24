@@ -682,3 +682,23 @@ DwgWriter.Write("lw-plinegen-ac1032.dwg", drawing);
 ```
 
 The independent reader confirms all four flags and vertex counts.
+
+### POINT display rotation
+
+`point-rotation-ac1032.dwg` is an original MIT-licensed drawing, authored with ACadSharp 3.8.35.
+SHA-256: `a6ea5fa863001e372926b4fb9eae4710773e73e173726bcb2982e044e87558f1`.
+
+The three points have default, positive, and negative authored display rotations, with different extrusion directions and thicknesses. A LINE is the non-point control. The independent DWG reader returned radians π/6, −π/4 and 0, while the corresponding DXF group 50 values are 30°, 315° and 0°. Regenerate with the pinned console project:
+
+```csharp
+using ACadSharp;
+using ACadSharp.Entities;
+using ACadSharp.IO;
+using CSMath;
+var d = new CadDocument(ACadVersion.AC1032);
+d.Entities.Add(new Point { Location = new XYZ(3, 4, 5), Rotation = Math.PI / 6, Thickness = 1.25, Normal = new XYZ(0.6, 0, 0.8) });
+d.Entities.Add(new Point { Location = new XYZ(13, 4, 5), Rotation = -Math.PI / 4, Thickness = -3.5, Normal = new XYZ(0, 0, -1) });
+d.Entities.Add(new Point { Location = new XYZ(23, 4, 5) });
+d.Entities.Add(new Line { StartPoint = new XYZ(30, 2, 3), EndPoint = new XYZ(34, 6, 8) });
+DwgWriter.Write("point-rotation-ac1032.dwg", d);
+```
