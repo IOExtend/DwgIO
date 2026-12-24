@@ -8,6 +8,9 @@ API between minor releases.
 
 ### Fixed
 
+- Preserve the finite non-zero model-space insertion base in DXF so subsequent drawing
+  insertion keeps the anchor without shifting source coordinates.
+
 - Use stored exact horizontal MTEXT line spacing for SVG line breaks, including blank
   rows, attachment and viewport bounds; other layout modes retain the preview approximation.
 
