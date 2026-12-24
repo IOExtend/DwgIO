@@ -101,6 +101,18 @@ public static class DwgDxfExporter
                 dxf.Pair(30, insBase.Z);
             }
 
+            // Editing limits are a WCS rectangle, not the extents of the exported geometry.
+            // Write the pair atomically; never enable checks against missing or invalid limits.
+            var limMin = header.LimMin;
+            var limMax = header.LimMax;
+            double limitWidth = limMax.X - limMin.X, limitHeight = limMax.Y - limMin.Y;
+            if (double.IsFinite(limitWidth) && limitWidth > 0 && double.IsFinite(limitHeight) && limitHeight > 0)
+            {
+                dxf.Pair(9, "$LIMMIN"); dxf.Pair(10, limMin.X); dxf.Pair(20, limMin.Y);
+                dxf.Pair(9, "$LIMMAX"); dxf.Pair(10, limMax.X); dxf.Pair(20, limMax.Y);
+                dxf.Pair(9, "$LIMCHECK"); dxf.Pair(70, header.LimCheck ? 1 : 0);
+            }
+
             // Display formats and precision are independent of stored drawing coordinates and INSUNITS.
             if (header.LUnits is >= 1 and <= 5)
             {
