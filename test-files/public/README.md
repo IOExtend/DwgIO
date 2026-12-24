@@ -263,6 +263,30 @@ drawing.Entities.Add(spline);
 DwgWriter.Write("spline-corner-ac1032.dwg", drawing);
 ```
 
+### Closed nonperiodic spline reference
+
+`closed-clamped-splines-ac1032.dwg` is an original MIT-licensed drawing generated with ACadSharp 3.8.35.
+SHA-256: `5148659e7d1b714e5c31b9b58af6443050cf0d6d1e6424cd3846f632c5f3b5d3`.
+It contains a closed nonperiodic quadratic 3D lens and a closed rational circle with radius 3.
+Both curves have clamped knots and coincident first/last XYZ control points. To regenerate:
+
+```csharp
+var d = new CadDocument(ACadVersion.AC1032);
+var lens = new Spline { Degree = 2, IsClosed = true };
+lens.ControlPoints.AddRange([new(13,20,8), new(15,23,9), new(17,20,8), new(15,17,7), new(13,20,8)]);
+lens.Knots.AddRange([0,0,0,.5,.5,1,1,1]);
+d.Entities.Add(lens);
+var circle = new Spline { Degree = 2, IsClosed = true };
+circle.Flags |= SplineFlags.Rational;
+circle.ControlPoints.AddRange([new(33,20,8), new(33,23,8), new(30,23,8),
+    new(27,23,8), new(27,20,8), new(27,17,8), new(30,17,8), new(33,17,8), new(33,20,8)]);
+circle.Knots.AddRange([0,0,0,.25,.25,.5,.5,.75,.75,1,1,1]);
+double w = Math.Sqrt(.5);
+circle.Weights.AddRange([1,w,1,w,1,w,1,w,1]);
+d.Entities.Add(circle);
+DwgWriter.Write("closed-clamped-splines-ac1032.dwg", d);
+```
+
 ### Global layer visibility
 
 `global-layer-visibility-ac1032.dwg` is an original MIT-licensed drawing
