@@ -126,6 +126,10 @@ invalid and unsupported entities. Coordinates stay in drawing units; absent
 or unrepresentable insertion units are marked unitless rather than assumed.
 The finite non-zero model-space insertion base (`$INSBASE`) is kept as a WCS header point.
 It does not shift the exported entities. Default and non-finite bases and paper-space insertion data are omitted.
+The header also retains valid `$LUNITS` (1–5), `$LUPREC` (0–8), `$AUNITS` (0–4) and
+`$AUPREC` (0–8) display settings without rounding geometry or changing its units.
+`$CLAYER` keeps the resolved, non-default current layer name when the corresponding layer is exported and not frozen;
+missing or unrepresentable values are omitted.
 LWPOLYLINE preserves its OCS vertices, elevation, closure, extrusion, bulges, constant width,
 complete start/end width pairs, signed thickness and continuous linetype generation. Incomplete width arrays
 and vertex IDs are not exported; the centerline Geometry is unchanged.
