@@ -44,6 +44,7 @@ public class TextEntitiesTests
         var entity = EntityDecoder.Decode(info, stream2018, year: 2018, layersByHandle: layers);
         Assert.NotNull(entity);
         Assert.Equal(DwgEntityKind.Text, entity!.Kind);
+        Assert.Null(entity.MTextLayout);
         Assert.Equal("Level 1 Plan", entity.Text);
         Assert.Equal("Level 1 Plan", entity.PlainText);
         Assert.Equal("Annotations", entity.LayerName);
@@ -199,6 +200,35 @@ public class TextEntitiesTests
         Assert.Equal(plain, text.PlainText);
     }
 
+    [Fact]
+    public void DecodeMText_PublicDrawingPreservesLayoutInJson()
+    {
+        var drawing = DwgDocument.Open(TestFiles.PublicDrawing("mtext-layout-ac1032.dwg"));
+        using var json = JsonDocument.Parse(drawing.ToJson());
+        var entries = json.RootElement.GetProperty("entities").EnumerateArray().ToArray();
+        var expected = new (string Label, uint Direction, uint Style, double Factor)[]
+        {
+            ("DEFAULT", 1, 1, 1),
+            ("COMPACT", 1, 2, 0.75),
+            ("VERTICAL", 3, 2, 1.5),
+            ("STYLE", 5, 1, 2.25),
+        };
+        Assert.Equal(expected.Length, entries.Count(e => e.GetProperty("type").GetString() == "MTEXT"));
+        foreach (var row in expected)
+        {
+            string text = row.Label + @"\PSECOND";
+            var entity = Assert.Single(drawing.Entities, e => e.Kind == DwgEntityKind.MText && e.Text == text);
+            Assert.Equal(new DwgMTextLayout(row.Direction, row.Style, row.Factor), entity.MTextLayout);
+            var entry = Assert.Single(entries, e => e.TryGetProperty("text", out var value) && value.GetString() == text);
+            var layout = entry.GetProperty("mtextLayout");
+            Assert.Equal(row.Direction, layout.GetProperty("drawingDirection").GetUInt32());
+            Assert.Equal(row.Style, layout.GetProperty("lineSpacingStyle").GetUInt32());
+            Assert.Equal(row.Factor, layout.GetProperty("lineSpacingFactor").GetDouble());
+        }
+
+        Assert.False(Assert.Single(entries, e => e.GetProperty("type").GetString() == "LINE").TryGetProperty("mtextLayout", out _));
+    }
+
     [Theory]
     [InlineData(0)]
     [InlineData(0.5)]
@@ -239,6 +269,7 @@ public class TextEntitiesTests
         Assert.Equal(Math.PI / 2, mtext.Geometry![4], 9);
         Assert.Equal(30.0, mtext.Geometry![5]);
         Assert.Equal(5.0, mtext.Geometry![6]);
+        Assert.Equal(new DwgMTextLayout(1, 1, 1), mtext.MTextLayout);
 
         var doc = new DwgDocument(
             "text.dwg",
