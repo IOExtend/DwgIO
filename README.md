@@ -68,6 +68,8 @@ inherited lineweight use the DXF default. Decoded per-entity lineweights preserv
 and the standard inheritance settings.
 A finite non-zero model-space insertion base (`$INSBASE`) is kept in the DXF header
 without translating the entities; paper-space insertion data is not exported.
+A finite, ordered model-space grid rectangle (`$LIMMIN`, `$LIMMAX`) and its limits-checking setting
+(`$LIMCHECK`) are preserved. They do not clip existing entities; invalid limits and paper-space limits are omitted.
 Valid linear and angular display formats and precisions are retained, as is the current layer
 when its non-default name resolves to an exported, thawed layer. These settings do not change
 entity coordinates, DXF angles or insertion units.
