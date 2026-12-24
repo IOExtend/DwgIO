@@ -1,5 +1,6 @@
 using System.Globalization;
 using System.Text;
+using System.Text.Json;
 using DwgIO.Cli;
 using DwgIO.Dxf;
 using DwgIO.Internal.Parsing;
@@ -12,6 +13,80 @@ public class DwgDxfExporterTests
 {
     private static readonly string[] PrimitiveKinds = ["LINE", "POINT", "ARC", "CIRCLE"];
     private static readonly int[] PolylineDxfCoordinateCodes = [10, 20, 30];
+
+    [Theory]
+    [InlineData("model-limits-ac1032.dwg", true)]
+    [InlineData("model-limits-ac1024.dwg", false)]
+    public void Write_PublicModelLimitsKeepGridAndExistingOutsideGeometry(string file, bool check)
+    {
+        var document = DwgDocument.Open(TestFiles.PublicDrawing(file));
+        var header = Assert.IsType<DwgHeaderVariables>(document.HeaderVariables);
+        Assert.Equal(new DwgPoint2D(-12.5, -7.25), header.LimMin);
+        Assert.Equal(new DwgPoint2D(123.75, 56.5), header.LimMax);
+        Assert.Equal(new DwgPoint2D(-2, -3), header.PLimMin);
+        Assert.Equal(new DwgPoint2D(20, 30), header.PLimMax);
+        Assert.Equal(check, header.LimCheck);
+        Assert.Equal(!check, header.PLimCheck);
+        using var json = JsonDocument.Parse(document.ToJson());
+        var written = json.RootElement.GetProperty("headerVariables");
+        Assert.Equal(check, written.TryGetProperty("limCheck", out var modelCheck));
+        if (check) Assert.True(modelCheck.GetBoolean());
+        Assert.Equal(!check, written.TryGetProperty("pLimCheck", out var paperCheck));
+        if (!check) Assert.True(paperCheck.GetBoolean());
+
+        using var stream = new MemoryStream();
+        Assert.Equal(2, DwgDxfExporter.Write(document, stream).Written);
+        string text = Encoding.UTF8.GetString(stream.ToArray());
+        Assert.Contains("9\r\n$LIMMIN\r\n10\r\n-12.5\r\n20\r\n-7.25\r\n", text, StringComparison.Ordinal);
+        Assert.Contains("9\r\n$LIMMAX\r\n10\r\n123.75\r\n20\r\n56.5\r\n", text, StringComparison.Ordinal);
+        Assert.Contains($"9\r\n$LIMCHECK\r\n70\r\n{(check ? 1 : 0)}\r\n", text, StringComparison.Ordinal);
+        Assert.DoesNotContain("$PLIMMIN", text, StringComparison.Ordinal);
+        Assert.DoesNotContain("$PLIMMAX", text, StringComparison.Ordinal);
+        Assert.DoesNotContain("$PLIMCHECK", text, StringComparison.Ordinal);
+        var line = Assert.Single(Entities(text), e => e[0].Single() == "LINE");
+        Assert.Equal(("-20", "1", "3", "150", "6", "8"), (line[10].Single(), line[20].Single(), line[30].Single(),
+            line[11].Single(), line[21].Single(), line[31].Single()));
+        Assert.Equal("13", line[370].Single());
+    }
+
+    [Theory]
+    [InlineData(0, 0, 10, 20, true)]
+    [InlineData(-8, -9, -3, -1, true)]
+    [InlineData(2, 3, 2, 10, false)]
+    [InlineData(2, 3, 10, 3, false)]
+    [InlineData(2, 3, -1, 10, false)]
+    [InlineData(2, 3, 10, -1, false)]
+    [InlineData(double.NaN, 0, 10, 20, false)]
+    [InlineData(0, double.NegativeInfinity, 10, 20, false)]
+    [InlineData(0, 0, double.PositiveInfinity, 20, false)]
+    [InlineData(0, 0, 10, double.NaN, false)]
+    [InlineData(-double.MaxValue, 0, double.MaxValue, 20, false)]
+    [InlineData(0, -double.MaxValue, 10, double.MaxValue, false)]
+    public void Write_ModelLimitsRequireAFiniteOrderedRectangle(double xmin, double ymin, double xmax, double ymax, bool valid)
+    {
+        var document = CreateDrawing([Entity(DwgEntityKind.Line, [1, 2, 3, 4, 5, 6])], new DwgHeaderVariables
+        {
+            LimMin = new(xmin, ymin),
+            LimMax = new(xmax, ymax),
+            LimCheck = !valid,
+            PLimCheck = true,
+        });
+        using var stream = new MemoryStream();
+        Assert.Equal(1, DwgDxfExporter.Write(document, stream).Written);
+        string text = Encoding.UTF8.GetString(stream.ToArray());
+        if (valid)
+        {
+            Assert.Contains(FormattableString.Invariant($"9\r\n$LIMMIN\r\n10\r\n{xmin:R}\r\n20\r\n{ymin:R}\r\n"), text, StringComparison.Ordinal);
+            Assert.Contains(FormattableString.Invariant($"9\r\n$LIMMAX\r\n10\r\n{xmax:R}\r\n20\r\n{ymax:R}\r\n"), text, StringComparison.Ordinal);
+            Assert.Contains("9\r\n$LIMCHECK\r\n70\r\n0\r\n", text, StringComparison.Ordinal);
+        }
+        else
+        {
+            Assert.DoesNotContain("$LIMMIN", text, StringComparison.Ordinal);
+            Assert.DoesNotContain("$LIMMAX", text, StringComparison.Ordinal);
+            Assert.DoesNotContain("$LIMCHECK", text, StringComparison.Ordinal);
+        }
+    }
 
     [Fact]
     public void Write_PublicEditingDefaultsPreserveHeaderWithoutChangingEntities()

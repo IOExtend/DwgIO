@@ -45,6 +45,24 @@ public class HeaderLayoutTests
     }
 
     [Theory]
+    [InlineData(2004, true, false)]
+    [InlineData(2007, false, true)]
+    [InlineData(2010, true, true)]
+    [InlineData(2013, false, false)]
+    [InlineData(2018, true, false)]
+    [InlineData(2018, false, true)]
+    public void SyntheticHeader_ReadsLimitChecksIndependently(int year, bool model, bool paper)
+    {
+        var sample = Sample with { LimCheck = model, PLimCheck = paper };
+        var parsed = HeaderParser.Parse(BuildHeader(year, sample), year, codepage: 30, maintenanceVersion: 6);
+        Assert.Equal(model, parsed.LimCheck);
+        Assert.Equal(paper, parsed.PLimCheck);
+        Assert.Equal((short)35, parsed.PdMode);
+        Assert.Equal(Sample.LimMin, parsed.LimMin);
+        Assert.Equal(Sample.PLimMax, parsed.PLimMax);
+    }
+
+    [Theory]
     [InlineData(2004)]
     [InlineData(2007)]
     [InlineData(2010)]
@@ -239,11 +257,13 @@ public class HeaderLayoutTests
         public DwgPoint3D ExtMax { get; init; } = new(1852.25, 111.5, 5.25);
         public DwgPoint2D LimMin { get; init; } = new(-5, -6);
         public DwgPoint2D LimMax { get; init; } = new(420, 297);
+        public bool LimCheck { get; init; }
         public DwgPoint3D PInsBase { get; init; } = new(0.25, 0.5, 7);
         public DwgPoint3D PExtMin { get; init; } = new(1.125, 0.75, 0);
         public DwgPoint3D PExtMax { get; init; } = new(10.25, 7.125, 0);
         public DwgPoint2D PLimMin { get; init; } = new(-0.25, -0.5);
         public DwgPoint2D PLimMax { get; init; } = new(11.5, 8.5);
+        public bool PLimCheck { get; init; }
         public string HyperlinkBase { get; init; } = "https://example.invalid/base/";
         public short CePsnType { get; init; }
         public bool WriteStrings { get; init; } = true;
@@ -263,9 +283,9 @@ public class HeaderLayoutTests
         w.Bd(412148564080.0, 1, 1, 1);
         w.Tv("m", "", "", "");
         w.Bl(24, 0);
-        w.B(false, true, false, false, true, true, false, true, false); // DIMASO .. LIMCHECK
+        w.B(false, true, false, false, true, true, false, true, sample.LimCheck); // DIMASO .. LIMCHECK
         w.B(false); // undocumented, R2004+
-        w.B(true, false, false, false, false, true, true, false, true, true, false); // USRTIMER .. PELLIPSE
+        w.B(true, false, false, false, false, true, true, sample.PLimCheck, true, true, false); // USRTIMER .. PELLIPSE
         w.Bs(1, 3); // PROXYGRAPHICS, TREEDEPTH
         w.Bs(2, 3, 1, 2); // LUNITS, LUPREC, AUNITS, AUPREC
         w.Bs(1, 35); // ATTMODE, PDMODE
