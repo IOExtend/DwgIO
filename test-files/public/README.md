@@ -892,3 +892,34 @@ Then use `DwgWriter.Write(path, DxfReader.Read(source))` for each file.
 Independent DWG readback confirms both rectangles and check flags through ACadSharp's public header API.
 The regression checks that only model-space limits and the correct model flag reach DXF,
 and the LINE endpoints and lineweight remain unchanged.
+
+
+### Polyline width and thickness editing defaults
+
+`polyline-edit-defaults-ac1024.dwg` (SHA-256
+`6122aae12e942b21ce5fd82bf5b36e3e6789fd083445ec0bfd218cd8131ed5ce`) and
+`polyline-edit-defaults-ac1032.dwg` (SHA-256
+`d9b40e17795017611cdf96ee50b04444ca1e35298a70827b0bf3b8dc93c5e5d2`) are original
+MIT-licensed fixtures authored with ezdxf 1.4.5 and saved/read using ACadSharp 3.8.35.
+They have distinct positive and negative drawing thickness defaults and positive polyline width
+defaults, different from the existing entities' thickness and widths. Regenerate the source DXF:
+
+```python
+import ezdxf
+
+for version, thickness, width in [("R2010", 3.25, 5.5), ("R2018", -2.75, 4.125)]:
+    d = ezdxf.new(version)
+    d.header["$DIMSTYLE"] = "Standard"
+    d.header["$THICKNESS"] = thickness
+    d.header["$PLINEWID"] = width
+    d.header["$INSUNITS"] = 4
+    m = d.modelspace()
+    m.add_line((1, 2, 3), (4, 6, 8), dxfattribs={"thickness": 1.25})
+    m.add_lwpolyline([(2, 3), (8, 10)], dxfattribs={"const_width": 0.75, "thickness": -0.5})
+    m.add_lwpolyline([(20, 30), (80, 100)])
+    d.saveas(f"{version}-defaults.dxf")
+```
+
+Then use `DwgWriter.Write(path, DxfReader.Read(source))` for each source.
+The independent DWG readback verifies both header defaults through the public API.
+The regression verifies the DXF settings and the original per-entity values, including zero defaults.

@@ -168,6 +168,17 @@ public static class DwgDxfExporter
                 dxf.Pair(9, "$TEXTSIZE"); dxf.Pair(40, header.TextSize);
             }
 
+            // These are defaults for future entities, not replacements for entity widths or thickness.
+            if (header.Thickness != 0 && double.IsFinite(header.Thickness))
+            {
+                dxf.Pair(9, "$THICKNESS"); dxf.Pair(40, header.Thickness);
+            }
+
+            if (header.PlineWid > 0 && double.IsFinite(header.PlineWid))
+            {
+                dxf.Pair(9, "$PLINEWID"); dxf.Pair(40, header.PlineWid);
+            }
+
             // Only built-in linetypes exist in the exported table. An unknown or ambiguous
             // handle must not silently select an unrelated linetype.
             var handles = header.Handles;

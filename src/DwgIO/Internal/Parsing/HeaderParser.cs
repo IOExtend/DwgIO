@@ -150,9 +150,11 @@ internal static class HeaderParser
 
         double ltScale = f.Bd();
         double textSize = f.Bd();
-        f.SkipBd(5); // TRACEWID, SKETCHINC, FILLETRAD, THICKNESS, ANGBASE
+        f.SkipBd(3); // TRACEWID, SKETCHINC, FILLETRAD
+        double thickness = f.Bd();
+        f.SkipBd(1); // ANGBASE
         double pdSize = f.Bd();
-        f.SkipBd(1); // PLINEWID
+        double plineWid = f.Bd();
         f.SkipBd(5); // USERR1..5
         f.SkipBd(4); // CHAMFERA..D
         f.SkipBd(2); // FACETRES, CMLSCALE
@@ -346,6 +348,8 @@ internal static class HeaderParser
             PdSize = pdSize,
             LtScale = ltScale,
             TextSize = textSize,
+            Thickness = thickness,
+            PlineWid = plineWid,
             CeLtScale = ceLtScale,
             DimScale = dimScale,
             CeColorIndex = ceColorIndex,

@@ -169,6 +169,12 @@ public sealed class DwgHeaderVariables
     /// <summary>Default text height (<c>$TEXTSIZE</c>).</summary>
     public double TextSize { get; init; }
 
+    /// <summary>Signed current drawing thickness (<c>$THICKNESS</c>), in drawing units.</summary>
+    public double Thickness { get; init; }
+
+    /// <summary>Default polyline width (<c>$PLINEWID</c>), in drawing units.</summary>
+    public double PlineWid { get; init; }
+
     /// <summary>Current entity linetype scale (<c>$CELTSCALE</c>).</summary>
     public double CeLtScale { get; init; }
 

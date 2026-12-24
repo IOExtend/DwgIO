@@ -122,6 +122,8 @@ Original fonts, MTEXT and block attributes are not exported.
 Finite positive global and current-entity linetype scales (`$LTSCALE`, `$CELTSCALE`) and default text height
 (`$TEXTSIZE`) are retained, along with a built-in current linetype (`$CELTYPE`) when unambiguously identified.
 These are editing defaults; existing entity heights and scales are unchanged, and custom linetypes are not reconstructed.
+The finite non-zero signed drawing thickness (`$THICKNESS`) and positive default polyline width
+(`$PLINEWID`) are also retained without applying them to existing entities.
 SOLID and TRACE keep their original object-coordinate corners, elevation, extrusion direction,
 and signed thickness. The extrusion is written as a unit direction. Near the arbitrary OCS axis cutoff,
 the direction moves by about 1e-14 and the corners are re-expressed to preserve their world positions.
