@@ -8,6 +8,9 @@ API between minor releases.
 
 ### Fixed
 
+- Preserve the stored entity invisibility flag in native JSON and `dwgio entities --json`
+  without filtering hidden geometry or conflating it with inherited layer visibility.
+
 - Expose decoded per-entity lineweights in the public model and native JSON, preserving
   explicit and inherited assignments while leaving DXF and display geometry unchanged.
 
