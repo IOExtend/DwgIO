@@ -778,6 +778,33 @@ It contains three horizontal exact-spacing MTEXT labels of height 6, at X = 1, 5
 and 101, Y = 20, Z = 3; the factors are 1, 2 and 3. The last contains an empty
 middle row. Independent readback confirms these layout values.
 
+
+### DXF editing defaults
+
+`editing-defaults-ac1032.dwg` is an original MIT-licensed drawing authored with ezdxf 1.4.5
+and saved to DWG using ACadSharp 3.8.35. SHA-256:
+`2471174f1f014b473feedc2961b095403ed1ac32514e325eb528e7c72b4533ac`.
+It contains a line with an explicit scale of 1.5 and a text entity of height 2.5,
+distinct from the drawing's current defaults. Regenerate the DXF:
+
+```python
+import ezdxf
+
+doc = ezdxf.new("R2018")
+doc.header["$DIMSTYLE"] = "Standard"
+doc.header["$LTSCALE"] = 2.75
+doc.header["$CELTSCALE"] = 0.375
+doc.header["$TEXTSIZE"] = 7.125
+doc.header["$CELTYPE"] = "BYBLOCK"
+doc.modelspace().add_line((1, 2, 3), (4, 6, 8), dxfattribs={"ltscale": 1.5, "color": 3})
+doc.modelspace().add_text("Existing label", dxfattribs={"insert": (10, 20, 0), "height": 2.5})
+doc.saveas("editing-defaults.dxf")
+```
+
+Then use `DwgWriter.Write("editing-defaults-ac1032.dwg", DxfReader.Read("editing-defaults.dxf"))`.
+Independent DWG readback confirms the four header settings and the two entity values.
+
+
 ### Model-space drawing insertion base
 
 `model-insbase-ac1032.dwg` is an original MIT-licensed drawing authored with ezdxf 1.4.5
