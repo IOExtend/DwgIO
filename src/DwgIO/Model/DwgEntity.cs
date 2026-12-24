@@ -205,6 +205,9 @@ public sealed class DwgEntity
     /// <summary>Stored MTEXT plane normal. Null indicates (0, 0, 1); the anchor remains in drawing coordinates.</summary>
     public DwgPoint3D? MTextExtrusion { get; init; }
 
+    /// <summary>Stored MTEXT drawing direction and line spacing, when a standalone MTEXT body was decoded.</summary>
+    public DwgMTextLayout? MTextLayout { get; init; }
+
     /// <summary>Whether the common DWG entity visibility flag hides this entity.</summary>
     public bool IsInvisible { get; init; }
 
@@ -552,6 +555,12 @@ public sealed class DwgEntity
         return start;
     }
 }
+
+/// <summary>Raw paragraph layout settings of an MTEXT entity, independent of preview rendering.</summary>
+/// <param name="DrawingDirection">Stored direction code (for example 1: left to right; 3: top to bottom; 5: by style).</param>
+/// <param name="LineSpacingStyle">Stored line spacing mode (1: at least; 2: exact).</param>
+/// <param name="LineSpacingFactor">Multiplier of the default line spacing, not a distance in drawing units.</param>
+public readonly record struct DwgMTextLayout(uint DrawingDirection, uint LineSpacingStyle, double LineSpacingFactor);
 
 internal sealed record DwgSplineDefinition(int Degree, bool Rational, bool Closed, bool Periodic,
     double KnotTolerance, double ControlTolerance, double[] Knots, (double X, double Y, double Z, double W)[] Controls);
