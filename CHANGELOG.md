@@ -8,6 +8,9 @@ API between minor releases.
 
 ### Fixed
 
+- Preserve MTEXT drawing direction and line-spacing settings in the public model and native JSON
+  without changing preview layout or existing geometry offsets.
+
 - Preserve the stored entity invisibility flag in native JSON and `dwgio entities --json`
   without filtering hidden geometry or conflating it with inherited layer visibility.
 
