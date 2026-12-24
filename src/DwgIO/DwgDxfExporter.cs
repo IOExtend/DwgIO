@@ -111,6 +111,42 @@ public static class DwgDxfExporter
             {
                 dxf.Pair(9, "$PDSIZE"); dxf.Pair(40, header.PdSize);
             }
+
+            // Editing defaults do not replace the scales or heights already stored on entities.
+            if (header.LtScale > 0 && double.IsFinite(header.LtScale))
+            {
+                dxf.Pair(9, "$LTSCALE"); dxf.Pair(40, header.LtScale);
+            }
+
+            if (header.CeLtScale > 0 && double.IsFinite(header.CeLtScale))
+            {
+                dxf.Pair(9, "$CELTSCALE"); dxf.Pair(40, header.CeLtScale);
+            }
+
+            if (header.TextSize > 0 && double.IsFinite(header.TextSize))
+            {
+                dxf.Pair(9, "$TEXTSIZE"); dxf.Pair(40, header.TextSize);
+            }
+
+            // Only built-in linetypes exist in the exported table. An unknown or ambiguous
+            // handle must not silently select an unrelated linetype.
+            var handles = header.Handles;
+            ulong current = handles.CurrentLinetype;
+            if (current != 0)
+            {
+                string? name = (current == handles.ByLayerLinetype, current == handles.ByBlockLinetype,
+                    current == handles.ContinuousLinetype) switch
+                {
+                    (true, false, false) => "BYLAYER",
+                    (false, true, false) => "BYBLOCK",
+                    (false, false, true) => "CONTINUOUS",
+                    _ => null,
+                };
+                if (name is not null)
+                {
+                    dxf.Pair(9, "$CELTYPE"); dxf.Pair(6, name);
+                }
+            }
         }
 
         dxf.EndSection();
