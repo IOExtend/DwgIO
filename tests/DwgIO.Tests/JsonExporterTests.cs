@@ -243,6 +243,31 @@ public class JsonExporterTests
         Assert.False(ByHandle(defaultLine).TryGetProperty("lineTypeScale", out _));
     }
 
+    [Theory]
+    [InlineData(double.NaN)]
+    [InlineData(double.PositiveInfinity)]
+    [InlineData(double.NegativeInfinity)]
+    public void Write_MTextLayoutOmitsNonFiniteSpacingFactorButKeepsCodes(double factor)
+    {
+        var entity = new DwgEntity
+        {
+            Handle = 0x2A,
+            TypeCode = 0x2C,
+            TypeName = "MTEXT",
+            Kind = DwgEntityKind.MText,
+            Geometry = [1, 2, 3, 2, 0, 30, 1],
+            Text = "Label",
+            MTextLayout = new DwgMTextLayout(3, 2, factor),
+        };
+        using var stream = new MemoryStream();
+        DwgJsonExporter.Write(CreateDocument(entity), stream, DwgJsonExportOptions.Default);
+        using var json = JsonDocument.Parse(stream.ToArray());
+        var layout = json.RootElement.GetProperty("entities")[0].GetProperty("mtextLayout");
+        Assert.Equal(3u, layout.GetProperty("drawingDirection").GetUInt32());
+        Assert.Equal(2u, layout.GetProperty("lineSpacingStyle").GetUInt32());
+        Assert.False(layout.TryGetProperty("lineSpacingFactor", out _));
+    }
+
     [Fact]
     public void PublicDrawing_PointRotationUsesStoredRadiansWithoutChangingPosition()
     {

@@ -755,3 +755,15 @@ DwgWriter.Write("entity-linetype-scale-ac1032.dwg", d);
 
 The independent readback confirms these scale values. No custom linetype
 pattern is required for this metadata-only fixture.
+
+
+### MTEXT paragraph layout settings
+
+`mtext-layout-ac1032.dwg` (AC1032; SHA-256
+`633590bd485956aa60a60b11687b2e3e14f4eafd35aff45527186e6f2b43b7c7`)
+was authored from scratch with ACadSharp 3.8.35 and is distributed under the repository MIT licence.
+It contains four two-line MTEXT labels at X = 1, 41, 81 and 121, Y = 20, Z = 3.
+Their stored direction, line-spacing style and factor respectively are DEFAULT (1, 1, 1),
+COMPACT (1, 2, 0.75), VERTICAL (3, 2, 1.5) and STYLE (5, 1, 2.25).
+A plain LINE serves as a control. The authored values were independently read back by
+ACadSharp and checked against the corresponding DXF groups 72, 73 and 44.

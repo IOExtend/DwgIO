@@ -449,6 +449,18 @@ public static partial class DwgJsonExporter
                 WritePoint3D(writer, "mtextXAxis", mtextXAxis);
             }
 
+            if (entity.Kind == DwgEntityKind.MText && entity.MTextLayout is { } layout)
+            {
+                writer.WriteStartObject("mtextLayout");
+                writer.WriteNumber("drawingDirection", layout.DrawingDirection);
+                writer.WriteNumber("lineSpacingStyle", layout.LineSpacingStyle);
+                if (double.IsFinite(layout.LineSpacingFactor))
+                {
+                    writer.WriteNumber("lineSpacingFactor", layout.LineSpacingFactor);
+                }
+                writer.WriteEndObject();
+            }
+
             if (entity.Kind == DwgEntityKind.Face3d && entity.FaceInvisibleEdges != 0)
             {
                 writer.WriteNumber("faceInvisibleEdges", entity.FaceInvisibleEdges);
