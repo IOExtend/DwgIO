@@ -118,15 +118,18 @@ internal static class HeaderParser
             f.SkipH(1); // current viewport entity header
         }
 
-        // DIMASO, DIMSHO, PLINEGEN, ORTHOMODE, REGENMODE, FILLMODE, QTEXTMODE, PSLTSCALE, LIMCHECK.
-        f.SkipB(9);
+        // DIMASO, DIMSHO, PLINEGEN, ORTHOMODE, REGENMODE, FILLMODE, QTEXTMODE, PSLTSCALE.
+        f.SkipB(8);
+        bool limCheck = f.B();
         if (r2004Plus)
         {
             f.SkipB(1); // undocumented
         }
 
-        // USRTIMER, SKPOLY, ANGDIR, SPLFRAME, MIRRTEXT, WORLDVIEW, TILEMODE, PLIMCHECK, VISRETAIN, DISPSILH, PELLIPSE.
-        f.SkipB(11);
+        // USRTIMER, SKPOLY, ANGDIR, SPLFRAME, MIRRTEXT, WORLDVIEW, TILEMODE.
+        f.SkipB(7);
+        bool pLimCheck = f.B();
+        f.SkipB(3); // VISRETAIN, DISPSILH, PELLIPSE
 
         f.SkipBs(2); // PROXYGRAPHICS, TREEDEPTH
         short lUnits = f.Bs();
@@ -328,11 +331,13 @@ internal static class HeaderParser
             ExtMax = extMax,
             LimMin = limMin,
             LimMax = limMax,
+            LimCheck = limCheck,
             PInsBase = pInsBase,
             PExtMin = pExtMin,
             PExtMax = pExtMax,
             PLimMin = pLimMin,
             PLimMax = pLimMax,
+            PLimCheck = pLimCheck,
             LUnits = lUnits,
             LUprec = lUprec,
             AUnits = aUnits,
@@ -499,6 +504,8 @@ internal static class HeaderParser
             main.SeekBit(32);
             return new HeaderFieldReader(main, strings, handles, encoding, year);
         }
+
+        public bool B() => _data.ReadBit();
 
         public short Bs() => (short)_data.ReadPackedShort();
 
