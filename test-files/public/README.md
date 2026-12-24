@@ -923,3 +923,36 @@ for version, thickness, width in [("R2010", 3.25, 5.5), ("R2018", -2.75, 4.125)]
 Then use `DwgWriter.Write(path, DxfReader.Read(source))` for each source.
 The independent DWG readback verifies both header defaults through the public API.
 The regression verifies the DXF settings and the original per-entity values, including zero defaults.
+
+### Angular direction, text mirroring and polyline generation settings
+
+`editing-flags-ac1024.dwg` (SHA-256
+`7c80db7a7c35b2676630c918e14087cd361f868990407b7699d1d6a77e317b49`) and
+`editing-flags-ac1032.dwg` (SHA-256
+`550e7b5da1337010fda076629c3b8c501cc30fa2f269fcbc5079aed7979dc316`) are original
+MIT-licensed fixtures authored with ezdxf 1.4.5 and saved/read using ACadSharp 3.8.35.
+They use opposite drawing settings and retain a polyline whose own generation flag is opposite
+to the drawing default. Regenerate the source DXF:
+
+```python
+import ezdxf
+
+for version, direction, mirror, generation in [("R2010", 1, 0, 1), ("R2018", 0, 1, 0)]:
+    d = ezdxf.new(version)
+    d.header["$DIMSTYLE"] = "Standard"
+    d.header["$ANGBASE"] = 0
+    d.header["$ANGDIR"] = direction
+    d.header["$MIRRTEXT"] = mirror
+    d.header["$PLINEGEN"] = generation
+    d.header["$INSUNITS"] = 4
+    m = d.modelspace()
+    m.add_arc((4, 5, 0), 3, 17, 98)
+    m.add_line((1, 2, 3), (4, 5, 6))
+    m.add_lwpolyline([(0, 0), (1, 2), (3, 4)], dxfattribs={"flags": 0 if generation else 128})
+    m.add_text("Existing text", dxfattribs={"insert": (5, 6, 0), "rotation": 25, "height": 1.5})
+    d.saveas(f"{version}-angles.dxf")
+```
+
+Then use `DwgWriter.Write(path, DxfReader.Read(source))` for each source.
+Independent readback verifies all three flags through the public header API; existing arc angles,
+text placement and polyline flags are independent of the drawing settings.
