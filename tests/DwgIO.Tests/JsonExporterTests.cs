@@ -385,6 +385,8 @@ public class JsonExporterTests
         var variables = new DwgHeaderVariables
         {
             LtScale = double.NaN,
+            Thickness = double.PositiveInfinity,
+            PlineWid = double.NaN,
             TextSize = 2.5,
             DimScale = double.PositiveInfinity,
             ExtMin = new DwgPoint3D(1, double.NegativeInfinity, 3),
@@ -400,13 +402,15 @@ public class JsonExporterTests
         var written = json.RootElement.GetProperty("headerVariables");
         Assert.Equal(JsonValueKind.Null, written.GetProperty("ltScale").ValueKind);
         Assert.Equal(2.5, written.GetProperty("textSize").GetDouble());
+        Assert.Equal(JsonValueKind.Null, written.GetProperty("thickness").ValueKind);
+        Assert.Equal(JsonValueKind.Null, written.GetProperty("plineWid").ValueKind);
         Assert.Equal(JsonValueKind.Null, written.GetProperty("dimScale").ValueKind);
         Assert.Equal(1, written.GetProperty("extMin").GetProperty("x").GetDouble());
         Assert.Equal(JsonValueKind.Null, written.GetProperty("extMin").GetProperty("y").ValueKind);
         Assert.Equal(3, written.GetProperty("extMin").GetProperty("z").GetDouble());
         Assert.Equal(JsonValueKind.Null, written.GetProperty("limMax").GetProperty("x").ValueKind);
         Assert.Equal(297, written.GetProperty("limMax").GetProperty("y").GetDouble());
-        Assert.Equal("headerVariables: 4 non-finite value(s) written as null", Assert.Single(diagnostics));
+        Assert.Equal("headerVariables: 6 non-finite value(s) written as null", Assert.Single(diagnostics));
     }
 
     [Fact]

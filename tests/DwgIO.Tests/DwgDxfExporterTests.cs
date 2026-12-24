@@ -15,6 +15,73 @@ public class DwgDxfExporterTests
     private static readonly int[] PolylineDxfCoordinateCodes = [10, 20, 30];
 
     [Theory]
+    [InlineData("polyline-edit-defaults-ac1024.dwg", "3.25", "5.5")]
+    [InlineData("polyline-edit-defaults-ac1032.dwg", "-2.75", "4.125")]
+    public void Write_PublicPolylineEditingDefaultsDoNotOverrideEntityGeometry(string file, string thickness, string width)
+    {
+        var document = DwgDocument.Open(TestFiles.PublicDrawing(file));
+        using var stream = new MemoryStream();
+        Assert.Equal(3, DwgDxfExporter.Write(document, stream).Written);
+        string text = Encoding.UTF8.GetString(stream.ToArray());
+        Assert.Contains($"9\r\n$THICKNESS\r\n40\r\n{thickness}\r\n", text, StringComparison.Ordinal);
+        Assert.Contains($"9\r\n$PLINEWID\r\n40\r\n{width}\r\n", text, StringComparison.Ordinal);
+        var header = Assert.IsType<DwgHeaderVariables>(document.HeaderVariables);
+        Assert.Equal(double.Parse(thickness, CultureInfo.InvariantCulture), header.Thickness);
+        Assert.Equal(double.Parse(width, CultureInfo.InvariantCulture), header.PlineWid);
+        using var json = JsonDocument.Parse(document.ToJson());
+        var written = json.RootElement.GetProperty("headerVariables");
+        Assert.Equal(header.Thickness, written.GetProperty("thickness").GetDouble());
+        Assert.Equal(header.PlineWid, written.GetProperty("plineWid").GetDouble());
+        var entities = Entities(text);
+        var line = Assert.Single(entities, e => e[0].Single() == "LINE");
+        Assert.Equal("1.25", line[39].Single());
+        Assert.Equal(("1", "2", "3", "4", "6", "8"), (line[10].Single(), line[20].Single(), line[30].Single(),
+            line[11].Single(), line[21].Single(), line[31].Single()));
+        var polylines = entities.Where(e => e[0].Single() == "LWPOLYLINE").ToArray();
+        Assert.Equal(2, polylines.Length);
+        var wide = Assert.Single(polylines, e => e[10].First() == "2");
+        Assert.Equal("0.75", wide[43].Single());
+        Assert.Equal("-0.5", wide[39].Single());
+        var thin = Assert.Single(polylines, e => e[10].First() == "20");
+        Assert.False(thin.Contains(39));
+        Assert.False(thin.Contains(43));
+    }
+
+    [Theory]
+    [InlineData(0, 0, null, null)]
+    [InlineData(-2.5, 0.5, "-2.5", "0.5")]
+    [InlineData(3.125, -1, "3.125", null)]
+    [InlineData(double.NaN, double.PositiveInfinity, null, null)]
+    [InlineData(double.NegativeInfinity, double.NaN, null, null)]
+    public void Write_PolylineEditingDefaultsOmitDefaultAndInvalidValues(double thickness, double width,
+        string? thicknessText, string? widthText)
+    {
+        var document = CreateDrawing([], new DwgHeaderVariables { Thickness = thickness, PlineWid = width });
+        using var stream = new MemoryStream();
+        DwgDxfExporter.Write(document, stream);
+        string text = Encoding.UTF8.GetString(stream.ToArray());
+        foreach (var (name, value) in new[] { ("$THICKNESS", thicknessText), ("$PLINEWID", widthText) })
+        {
+            if (value is null)
+                Assert.DoesNotContain(name, text, StringComparison.Ordinal);
+            else
+                Assert.Contains($"9\r\n{name}\r\n40\r\n{value}\r\n", text, StringComparison.Ordinal);
+        }
+        using var json = JsonDocument.Parse(document.ToJson());
+        var written = json.RootElement.GetProperty("headerVariables");
+        foreach (var (name, value) in new[] { ("thickness", thickness), ("plineWid", width) })
+        {
+            Assert.Equal(value != 0, written.TryGetProperty(name, out var property));
+            if (value == 0)
+                continue;
+            if (!double.IsFinite(value))
+                Assert.Equal(JsonValueKind.Null, property.ValueKind);
+            else
+                Assert.Equal(value, property.GetDouble());
+        }
+    }
+
+    [Theory]
     [InlineData("model-limits-ac1032.dwg", true)]
     [InlineData("model-limits-ac1024.dwg", false)]
     public void Write_PublicModelLimitsKeepGridAndExistingOutsideGeometry(string file, bool check)
