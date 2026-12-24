@@ -39,6 +39,8 @@ API between minor releases.
 
 ### Added
 
+- Export closed nonperiodic clamped control-point SPLINE curves with the native closure flag and weights (#31).
+
 - Export plain legacy 2D POLYLINE sequences to DXF with stored plane, bulges, widths, thickness and linetype generation (#31).
 
 - Export open, clamped control-point SPLINE entities to DXF with their native knots, control points and weights, not sampled polylines.
