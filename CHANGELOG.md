@@ -8,6 +8,9 @@ API between minor releases.
 
 ### Fixed
 
+- Use stored exact horizontal MTEXT line spacing for SVG line breaks, including blank
+  rows, attachment and viewport bounds; other layout modes retain the preview approximation.
+
 - Preserve MTEXT drawing direction and line-spacing settings in the public model and native JSON
   without changing preview layout or existing geometry offsets.
 

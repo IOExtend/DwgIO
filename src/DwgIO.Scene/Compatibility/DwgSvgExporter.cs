@@ -205,7 +205,7 @@ public static class DwgSvgExporter
                     string[] lines = label.Text.Split('\n');
                     bool hasBlankRows = lines.Length > 1 && lines.Any(string.IsNullOrWhiteSpace);
                     double firstRowShift = label.Row > 0 && lines.Length > 1
-                        ? -(lines.Length - 1) * label.Height * 1.25 * label.Row / 2 : 0;
+                        ? -(lines.Length - 1) * label.Height * label.LineSpacing * label.Row / 2 : 0;
                     if (!hasBlankRows && label.Row > 0 && lines.Length > 1)
                     {
                         writer.WriteAttributeString("dy", Num(firstRowShift));
@@ -227,11 +227,11 @@ public static class DwgSvgExporter
                             if (hasBlankRows)
                             {
                                 double textY = label.Projection is null ? labelY : 0;
-                                writer.WriteAttributeString("y", Num(textY + firstRowShift + li * label.Height * 1.25));
+                                writer.WriteAttributeString("y", Num(textY + firstRowShift + li * label.Height * label.LineSpacing));
                             }
                             else if (li > 0)
                             {
-                                writer.WriteAttributeString("dy", Num(label.Height * 1.25));
+                                writer.WriteAttributeString("dy", Num(label.Height * label.LineSpacing));
                             }
 
                             writer.WriteString(lines[li]);
@@ -335,6 +335,7 @@ public static class DwgSvgExporter
     {
         public (double A, double B, double C, double D)? Projection { get; init; }
         public bool HasObliqueShear { get; init; }
+        public double LineSpacing { get; init; } = 1.25;
     }
 
     // Conservative depth of ink that can extend past an alignment-resolved text box,
@@ -600,7 +601,15 @@ public static class DwgSvgExporter
                             row,
                             colorIndex,
                             trueColor)
-                        { Projection = projection, HasObliqueShear = sheared });
+                        {
+                            Projection = projection,
+                            HasObliqueShear = sheared,
+                            // DXF group 44 scales the nominal 5/3-height baseline distance.
+                            // Variable-height AtLeast and non-horizontal flow still use the preview approximation.
+                            LineSpacing = entity.Kind == DwgEntityKind.MText &&
+                                entity.MTextLayout is { DrawingDirection: 1, LineSpacingStyle: 2, LineSpacingFactor: >= 0.25 and <= 4 } layout
+                                ? layout.LineSpacingFactor * (5.0 / 3.0) : 1.25,
+                        });
                     }
 
                     break;
@@ -2625,7 +2634,7 @@ public static class DwgSvgExporter
                 case SvgText label:
                     var (labelX, labelY) = label.Position.RelativeTo(frame);
                     var textBounds = TextPlacement.EstimateBounds(
-                        labelX, labelY, label.Height, label.Projection is null ? label.RotationRad : 0, label.Text, label.Column, label.Row);
+                        labelX, labelY, label.Height, label.Projection is null ? label.RotationRad : 0, label.Text, label.Column, label.Row, label.LineSpacing);
                     if (label.HasObliqueShear)
                     {
                         // Ink can extend past the alignment-resolved box, and shearing moves
