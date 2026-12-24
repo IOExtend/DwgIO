@@ -165,6 +165,9 @@ ALIGNED and FIT text needs a measurable span between its anchors in both object 
 The exporter also checks the fitted scale and outline reach, including slant, for overflow.
 Original fonts, MTEXT and block attributes are not exported.
 The finite positive `$LTSCALE`, `$CELTSCALE` and `$TEXTSIZE` header variables are kept.
+The API exposes `Thickness` and `PlineWid`; native JSON writes `thickness` and `plineWid` when nonzero
+(non-finite values are reported as null). DXF writes finite nonzero signed `$THICKNESS` and finite
+positive `$PLINEWID`; existing entities retain their own geometry, widths and thickness.
 `$CELTYPE` is kept only when its nonzero handle uniquely identifies an exported built-in linetype
 (BYLAYER, BYBLOCK or CONTINUOUS). Unresolved or custom current linetypes are omitted.
 SOLID and TRACE keep their original object-coordinate corners, elevation, extrusion direction,
