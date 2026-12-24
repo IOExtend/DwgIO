@@ -30,9 +30,9 @@ public static class DwgDxfExporter
     private const double CircularDisplacementRatio = 1e-6;
 
     /// <summary>
-    /// Writes LINE, POINT, CIRCLE, ARC, LWPOLYLINE, plain 2D and 3D POLYLINE, open clamped SPLINE, ELLIPSE, RAY, XLINE,
+    /// Writes LINE, POINT, CIRCLE, ARC, LWPOLYLINE, plain 2D and 3D POLYLINE, nonperiodic clamped SPLINE, ELLIPSE, RAY, XLINE,
     /// 3DFACE, SOLID, TRACE and TEXT in drawing units. SPLINE uses the stored control points, knots and weights;
-    /// fit-point, closed and periodic splines are not reconstructed.
+    /// closed curves require coincident endpoint control positions; fit-point and periodic splines are not reconstructed.
     /// Curve-fit and spline-fit 3D polylines are reported as unsupported.
     /// Full-turn arcs are written as circles. Near-full arcs whose DXF angles round to the same
     /// value are written as two arcs; short arcs with coincident DXF angles are counted as invalid.
@@ -208,7 +208,7 @@ public static class DwgDxfExporter
     private static bool IsSupported(DwgEntity entity) =>
         entity.Kind is DwgEntityKind.Line or DwgEntityKind.Point or DwgEntityKind.Circle or DwgEntityKind.Arc or DwgEntityKind.Ellipse
             or DwgEntityKind.Ray or DwgEntityKind.XLine or DwgEntityKind.Face3d
-        || entity is { Kind: DwgEntityKind.Spline, TypeCode: 0x24, SplineDefinition: { Closed: false, Periodic: false } }
+        || entity is { Kind: DwgEntityKind.Spline, TypeCode: 0x24, SplineDefinition: { Periodic: false } }
         || entity is { Kind: DwgEntityKind.Text, TypeCode: 0x01 }
         || entity is { Kind: DwgEntityKind.Solid, TypeCode: 0x1F or 0x20 }
         || entity is { Kind: DwgEntityKind.Polyline3d, TypeCode: 0x10, IsPolyline3dFitted: false }
@@ -342,6 +342,15 @@ public static class DwgDxfExporter
             if (!double.IsFinite(point.X) || !double.IsFinite(point.Y) || !double.IsFinite(point.Z)
                 || !double.IsFinite(point.W) || point.W <= 0)
                 return false;
+        }
+
+        // A clamped curve interpolates its first and last control locations. Closing
+        // different endpoints would change the native curve, so do not repair it.
+        if (spline.Closed)
+        {
+            var first = spline.Controls[0];
+            var last = spline.Controls[^1];
+            if (first.X != last.X || first.Y != last.Y || first.Z != last.Z) return false;
         }
 
         return true;
@@ -888,7 +897,7 @@ public static class DwgDxfExporter
         bool rational = spline.Rational || spline.Controls.Any(point => point.W != 1);
         BeginModelEntity(dxf, entity, layer, handle, "SPLINE");
         dxf.Pair(100, "AcDbSpline");
-        dxf.Pair(70, rational ? 4 : 0);
+        dxf.Pair(70, (rational ? 4 : 0) | (spline.Closed ? 1 : 0));
         dxf.Pair(71, spline.Degree);
         dxf.Pair(72, spline.Knots.Length);
         dxf.Pair(73, spline.Controls.Length);
