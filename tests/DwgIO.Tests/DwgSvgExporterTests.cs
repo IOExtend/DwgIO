@@ -2456,7 +2456,10 @@ public class DwgSvgExporterTests
     {
         var label = new DwgEntity
         {
-            Handle = 1, TypeCode = 0x2C, TypeName = "MTEXT", Kind = DwgEntityKind.MText,
+            Handle = 1,
+            TypeCode = 0x2C,
+            TypeName = "MTEXT",
+            Kind = DwgEntityKind.MText,
             Text = @"AAA\PAAA",
             Geometry = [0, 0, 0, 6, 0, 100, 1],
             MTextLayout = new(direction, style, factor),
@@ -2477,7 +2480,10 @@ public class DwgSvgExporterTests
     {
         var label = new DwgEntity
         {
-            Handle = 1, TypeCode = 0x2C, TypeName = "MTEXT", Kind = DwgEntityKind.MText,
+            Handle = 1,
+            TypeCode = 0x2C,
+            TypeName = "MTEXT",
+            Kind = DwgEntityKind.MText,
             Text = @"AAA\P\PAAA",
             Geometry = [0, 0, 0, 6, 0, 100, attachment],
             MTextLayout = new(1, 2, 2),
