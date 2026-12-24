@@ -129,10 +129,10 @@ or whose width pairs do not match its vertex count is counted as invalid.
 3D POLYLINE keeps decoded world-space XYZ vertices and closure; curve-fit and spline-fit 3D polylines
 keep their fit marker in `DwgEntity.IsPolyline3dFitted` and are reported as unsupported until their fitted
 geometry can be exported. Plain legacy 2D POLYLINE preserves the stored plane, elevation, closure, bulges, signed thickness, default/vertex widths and continuous-linetype flag when its exact vertex and SEQEND sequence is complete. Fitted or unverified legacy sequences remain unsupported.
-SPLINE exports only open, nonperiodic, clamped control-point curves, keeping their original
-degree, knots, world-coordinate control points and rational weights rather than preview samples.
-Fit-point, closed and periodic splines are reported as unsupported; invalid or non-clamped
-control-point definitions are counted as invalid.
+SPLINE exports open and closed nonperiodic, clamped control-point curves, keeping their original
+degree, knots, world-coordinate control points, closure flag and rational weights rather than preview samples.
+A closed curve must have equal first and last XYZ control positions. Fit-point and periodic splines are
+reported as unsupported; invalid or non-clamped control-point definitions are counted as invalid.
 ELLIPSE keeps the world-coordinate centre, major axis and plane, along with the axis ratio
 and the start/end parameters in radians. The extrusion is written as a unit direction. Full ellipses use the standard DXF parameter range.
 Near-full arcs with nearly coincident parameters are split into two elliptical arcs; a tiny
