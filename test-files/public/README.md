@@ -655,3 +655,30 @@ DwgWriter.Write("plain-legacy-2d-ac1032.dwg", drawing);
 
 Independent DWG readback confirms all stored fields. Independent DXF readback
 confirms world vertices, header and vertex widths, bulges, flags and thickness.
+
+### Lightweight polyline continuous linetype generation
+
+`lw-plinegen-ac1032.dwg` is an original MIT-licensed drawing authored with ACadSharp 3.8.35.
+SHA-256: `6009ad37f5aef900d92991e2bdd99717352797259b2c69bddc190880fe1aab2c`.
+Its four three-vertex LWPOLYLINEs carry DXF flags 0, 1, 128 and 129 and a middle-vertex bulge of 0.25.
+Regenerate with the pinned console project:
+
+```csharp
+using System;
+using System.Linq;
+using ACadSharp;
+using ACadSharp.Entities;
+using ACadSharp.IO;
+var drawing = new CadDocument(ACadVersion.AC1032);
+foreach (int flags in new[] {0, 1, 128, 129})
+{
+    var p = new LwPolyline { Flags = (LwPolylineFlags)flags };
+    p.Vertices.Add(new LwPolyline.Vertex(flags, 0));
+    p.Vertices.Add(new LwPolyline.Vertex(flags + 2, 1) { Bulge = .25 });
+    p.Vertices.Add(new LwPolyline.Vertex(flags + 3, 3));
+    drawing.Entities.Add(p);
+}
+DwgWriter.Write("lw-plinegen-ac1032.dwg", drawing);
+```
+
+The independent reader confirms all four flags and vertex counts.

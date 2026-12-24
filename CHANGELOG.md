@@ -8,6 +8,8 @@ API between minor releases.
 
 ### Fixed
 
+- Preserve continuous linetype generation for LWPOLYLINE in the API, JSON and DXF; centerline geometry is unchanged.
+
 - Preserve stored POLYLINE_2D header flags, curve type and ordered VERTEX_2D role flags in the API
   and native JSON; fitted geometry and centerline exports are unchanged.
 

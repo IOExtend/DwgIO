@@ -1039,7 +1039,7 @@ public static class DwgDxfExporter
         if (kind == DwgEntityKind.Polyline)
         {
             dxf.Pair(90, (geometry.Length - 2) / 3);
-            dxf.Pair(70, (int)geometry[0]);
+            dxf.Pair(70, (int)geometry[0] | (entity.LwPolylineLinetypeGeneration ? 128 : 0));
             dxf.Pair(38, geometry[1]);
             var appearance = entity.LwPolylineAppearance;
             var widths = appearance?.VertexWidths;

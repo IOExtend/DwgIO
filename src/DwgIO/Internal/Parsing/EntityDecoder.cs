@@ -816,8 +816,9 @@ internal static class EntityDecoder
         // Do not substitute a constant width for a width array that was not decoded.
         if (widthCount != 0 && widths is null)
             constantWidth = 0;
-        appearance = constantWidth != 0 || thickness != 0 || widths is not null
-            ? new(constantWidth, thickness, widths) : null;
+        bool linetypeGeneration = (flags & 0x100) != 0;
+        appearance = constantWidth != 0 || thickness != 0 || widths is not null || linetypeGeneration
+            ? new(constantWidth, thickness, widths, linetypeGeneration) : null;
 
         bool isClosed = (flags & 0x200) != 0;
         var payload = new double[2 + (int)pointCount * 3];

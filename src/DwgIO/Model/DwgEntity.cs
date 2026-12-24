@@ -127,6 +127,9 @@ public sealed class DwgEntity
     /// <summary>LWPOLYLINE constant width in drawing units, or zero when not stored.</summary>
     public double PolylineConstantWidth => LwPolylineAppearance?.ConstantWidth ?? 0;
 
+    /// <summary>Whether the stored LWPOLYLINE linetype pattern continues across vertices.</summary>
+    public bool LwPolylineLinetypeGeneration => LwPolylineAppearance?.LinetypeGeneration ?? false;
+
     /// <summary>Legacy POLYLINE_2D stored default start/end widths (X/Y), or null when both are zero.</summary>
     public DwgPoint2D? PolylineDefaultWidths { get; init; }
 
@@ -551,4 +554,4 @@ internal sealed record DwgSplineDefinition(int Degree, bool Rational, bool Close
 
 internal sealed record DwgTextPlacement(DwgPoint3D Insert, DwgPoint3D? Alignment, double Thickness, int GenerationFlags);
 
-internal sealed record DwgLwPolylineAppearance(double ConstantWidth, double Thickness, DwgPoint2D[]? VertexWidths);
+internal sealed record DwgLwPolylineAppearance(double ConstantWidth, double Thickness, DwgPoint2D[]? VertexWidths, bool LinetypeGeneration = false);
