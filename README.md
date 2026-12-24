@@ -117,6 +117,9 @@ escape that the source does not contain. Text longer than 2,049 bytes after enco
 ALIGNED and FIT text needs a measurable span between its anchors in both object and world coordinates.
 The exporter also checks the fitted scale and outline reach, including slant, for overflow.
 Original fonts, MTEXT and block attributes are not exported.
+Finite positive global and current-entity linetype scales (`$LTSCALE`, `$CELTSCALE`) and default text height
+(`$TEXTSIZE`) are retained, along with a built-in current linetype (`$CELTYPE`) when unambiguously identified.
+These are editing defaults; existing entity heights and scales are unchanged, and custom linetypes are not reconstructed.
 SOLID and TRACE keep their original object-coordinate corners, elevation, extrusion direction,
 and signed thickness. The extrusion is written as a unit direction. Near the arbitrary OCS axis cutoff,
 the direction moves by about 1e-14 and the corners are re-expressed to preserve their world positions.
