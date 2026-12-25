@@ -25,6 +25,10 @@ API between minor releases.
 
 ### Fixed
 
+- **Behavior change:** `DwgBlockInfo.IsLoaded` was inverted for external references, because the drawing stores
+  whether a reference is unloaded. It is now true for a reference that is not marked unloaded and false for an
+  unloaded one, so code that negated the old value must stop doing so. Other blocks still report false.
+
 - Decode the `AcDb:Template` description as UTF-16 in R2007 and later drawings so `$MEASUREMENT`
   reads the stored unit system instead of bytes from the description.
 

@@ -36,6 +36,24 @@ public class BlockTableTests
         }
     }
 
+    public static TheoryData<int, bool, bool> ReferenceStates
+    {
+        get
+        {
+            var data = new TheoryData<int, bool, bool>();
+            foreach (int year in new[] { 2004, 2010, 2013, 2018 })
+            {
+                foreach (bool overlay in new[] { false, true })
+                {
+                    data.Add(year, overlay, false);
+                    data.Add(year, overlay, true);
+                }
+            }
+
+            return data;
+        }
+    }
+
     [Theory]
     [MemberData(nameof(RecordLayouts))]
     public void BlockRecordFieldsAndReferencesAreReadInStoredOrder(int year, bool hasExtensionDictionary, bool flag64)
@@ -49,7 +67,7 @@ public class BlockTableTests
         Assert.True(info.HasAttributes);
         Assert.False(info.IsXref);
         Assert.False(info.IsXrefOverlay);
-        Assert.True(info.IsLoaded);
+        Assert.False(info.IsLoaded);
         Assert.Null(info.XrefPath);
         Assert.Equal(new DwgPoint3D(1, -2.5, 0), info.BasePoint);
         Assert.Equal([0x44UL, 0x45UL], info.OwnedEntityHandles);
@@ -67,19 +85,30 @@ public class BlockTableTests
     }
 
     [Theory]
-    [MemberData(nameof(SupportedYears))]
-    public void ExternalReferenceKeepsItsPathAndFlags(int year)
+    [MemberData(nameof(ReferenceStates))]
+    public void ExternalReferenceKeepsItsPathAndFlags(int year, bool overlay, bool unloaded)
     {
-        var record = ParseBlock(year, [(5, 0), (3, 0x43), (3, 0x46), (4, 0x47), (4, 0x48), (5, 0)], xrefPath: "R.dwg");
+        var record = ParseBlock(year, [(5, 0), (3, 0x43), (3, 0x46), (4, 0x47), (4, 0x48), (5, 0)],
+            xrefPath: "R.dwg", overlay: overlay, unloaded: unloaded);
 
         Assert.True(record.IsComplete);
         Assert.True(record.Info.IsXref);
+        Assert.Equal(overlay, record.Info.IsXrefOverlay);
+        Assert.Equal(!unloaded, record.Info.IsLoaded);
         Assert.Equal("R.dwg", record.Info.XrefPath);
         Assert.Equal(new DwgPoint3D(1, -2.5, 0), record.Info.BasePoint);
         Assert.Empty(record.Info.OwnedEntityHandles);
         Assert.Equal([0x47UL, 0x48UL], record.Inserts.Select(r => r.Target));
         Assert.Null(record.Info.LayoutHandle);
         Assert.True(record.Layout!.Value.IsNull);
+    }
+
+    [Theory]
+    [MemberData(nameof(SupportedYears))]
+    public void AnOrdinaryBlockIsNotReportedAsLoaded(int year)
+    {
+        Assert.False(ParseBlock(year, BlockReferences).Info.IsLoaded);
+        Assert.False(ParseBlock(year, BlockReferences, unloaded: true).Info.IsLoaded);
     }
 
     [Theory]
@@ -430,16 +459,18 @@ public class BlockTableTests
 
     private static BlockRecord ParseBlock(
         int year, (byte, ulong)[] references, bool hasExtensionDictionary = false, bool flag64 = false,
-        string? xrefPath = null, byte ownedCount = 2, byte insertCount = 2)
+        string? xrefPath = null, byte ownedCount = 2, byte insertCount = 2, bool overlay = false, bool unloaded = false)
     {
-        byte[] payload = BuildBlock(year, references, hasExtensionDictionary, flag64, xrefPath, ownedCount, insertCount);
+        byte[] payload = BuildBlock(year, references, hasExtensionDictionary, flag64, xrefPath, ownedCount, insertCount,
+            overlay: overlay, unloaded: unloaded);
         return BlockRecordParser.Parse(
             Info(payload, BlockRecordParser.BlockRecordTypeCode, Block), payload, year, codepage: 30, KnownLayouts);
     }
 
     private static byte[] BuildBlock(
         int year, (byte, ulong)[] references, bool hasExtensionDictionary = false, bool flag64 = false,
-        string? xrefPath = null, byte ownedCount = 2, byte insertCount = 2, string name = "*U", ulong handle = Block)
+        string? xrefPath = null, byte ownedCount = 2, byte insertCount = 2, string name = "*U", ulong handle = Block,
+        bool overlay = false, bool unloaded = false)
     {
         (byte, ulong)[] all = hasExtensionDictionary
             ? [(4, Control), (3, 0x42), .. references]
@@ -457,8 +488,8 @@ public class BlockTableTests
             w.WriteBit(true); // anonymous
             w.WriteBit(true); // has attributes
             w.WriteBit(xrefPath is not null);
-            w.WriteBit(false); // overlay
-            w.WriteBit(true); // loaded
+            w.WriteBit(overlay);
+            w.WriteBit(unloaded); // set when an external reference is unloaded
             if (xrefPath is null)
             {
                 w.WriteTwoBits(1);
