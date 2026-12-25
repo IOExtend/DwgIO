@@ -249,7 +249,7 @@ public sealed class DwgEntity
     /// Null when geometry is only assembled from record order or widths are unknown.</summary>
     internal ulong[]? Polyline2dChildHandles { get; init; }
 
-    /// <summary>Referenced <c>BLOCK_RECORD</c> handle when the entity is an <c>INSERT</c> or <c>MINSERT</c>.</summary>
+    /// <summary>Referenced <c>BLOCK_RECORD</c> handle when the entity is an <c>INSERT</c>, <c>MINSERT</c> or dimension.</summary>
     public ulong? BlockHeaderHandle { get; init; }
 
     /// <summary>Decoded Paper Space viewport portal data when the entity is a <c>VIEWPORT</c>.</summary>
@@ -261,7 +261,7 @@ public sealed class DwgEntity
     /// <summary>Stored control points and knots, or fit points, when the entity is a <c>SPLINE</c>.</summary>
     public DwgSplineData? Spline { get; init; }
 
-    /// <summary>Decoded dimension definition points and measurement when the entity is a <c>DIMENSION_*</c>.</summary>
+    /// <summary>Decoded dimension data when the entity is a <c>DIMENSION_*</c> or <c>ARC_DIMENSION</c>.</summary>
     public DwgDimensionData? Dimension { get; init; }
 
     /// <summary>Decoded boundary paths and fill metadata when the entity is a <c>HATCH</c>.</summary>

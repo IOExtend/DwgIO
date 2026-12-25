@@ -42,7 +42,7 @@ public class EntityRecordBuilderTests
 
             Assert.Equal(record.BodyStartBit, reader.PositionBit);
             Assert.Equal(record.BodyEndBit, strings.BodyEndBit);
-            EntityDecoder.DecodeDimension(reader, strings, LinearDimension, year, out var dimension);
+            EntityDecoder.DecodeDimension(reader, strings, EntityDecoder.DimensionVariant.Linear, year, out var dimension);
 
             Assert.Equal(text, dimension.UserText);
             Assert.Equal(strings.BodyEndBit, reader.PositionBit);

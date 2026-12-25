@@ -1273,6 +1273,74 @@ The writer stores the STYLE control object where other writers store the null ex
 record, does not set the shape-file flag, and like the R2004 primitives gives a malformed `AcDb:AppInfo`
 string in the AC1018 file.
 
+### Dimension variants
+
+| Drawing | SHA-256 |
+| --- | --- |
+| `dimensions-ac1018.dwg` | `a0dbfcff26c740b2b93254a84f8db257808d20721c8d6b1eeabd0d9cc2d445b9` |
+| `dimensions-ac1024.dwg` | `3851c3f5bdce465cd12555989db7f817ff43afb00f6b09164cbad90d65204253` |
+| `dimensions-ac1027.dwg` | `119859dd1df3dd78d61be79a91b0a16a5d1814b07725bb7d1759522b2d9adcdc` |
+| `dimensions-ac1032.dwg` | `3baf40f1321346cb761626b08594f790a26335e083ddeb8f229dd626b34b450e` |
+
+These original MIT-licensed drawings were created from scratch with ACadSharp 3.8.35. Each holds one dimension of
+every decoded variant: ordinate, linear, aligned, 3-point angular, 2-line angular, radius, diameter and arc length.
+The authored values differ per field and per dimension, and the block of dimension n holds one line at x = n.
+The dimensions are not geometrically meaningful; the writer computes the stored measurement. The project setup is
+the one described for the primitives; the recipe is:
+
+```csharp
+using ACadSharp;
+using ACadSharp.Entities;
+using ACadSharp.IO;
+using ACadSharp.Tables;
+using CSMath;
+
+foreach (var version in new[] { ACadVersion.AC1018, ACadVersion.AC1024, ACadVersion.AC1027, ACadVersion.AC1032 })
+{
+    var drawing = new CadDocument(version);
+    var style = new DimensionStyle("Sizes");
+    drawing.DimensionStyles.Add(style);
+    int n = 0;
+
+    void Add(Dimension dimension)
+    {
+        n++;
+        var block = new BlockRecord($"*D{n}");
+        block.Entities.Add(new Line(new XYZ(n, 0, 0), new XYZ(n, n, 0)));
+        drawing.BlockRecords.Add(block);
+        dimension.Block = block;
+        dimension.Style = style;
+        dimension.Text = $"size {n}";
+        dimension.TextMiddlePoint = new XYZ(100 + n, 200 + n, 0.5);
+        dimension.InsertionPoint = new XYZ(300 + n, 400 + n, 0.5);
+        dimension.TextRotation = 0.125 * n;
+        dimension.HorizontalDirection = 0.0625 * n;
+        dimension.AttachmentPoint = (AttachmentPointType)n;
+        dimension.LineSpacingStyle = LineSpacingStyleType.Exact;
+        dimension.LineSpacingFactor = 1 + 0.25 * n;
+        dimension.FlipArrow1 = n % 2 == 1;
+        dimension.FlipArrow2 = n % 2 == 0;
+        drawing.Entities.Add(dimension);
+    }
+
+    Add(new DimensionOrdinate { DefinitionPoint = new(1, 2, 3), FeatureLocation = new(4, 5, 6), LeaderEndpoint = new(7, 8, 9), IsOrdinateTypeX = true });
+    Add(new DimensionLinear { FirstPoint = new(11, 12, 13), SecondPoint = new(14, 15, 16), DefinitionPoint = new(17, 18, 19), ExtLineRotation = 0.5, Rotation = 0.75 });
+    Add(new DimensionAligned { FirstPoint = new(21, 22, 23), SecondPoint = new(24, 25, 26), DefinitionPoint = new(27, 28, 29), ExtLineRotation = 0.625 });
+    Add(new DimensionAngular3Pt { DefinitionPoint = new(31, 32, 33), FirstPoint = new(34, 35, 36), SecondPoint = new(37, 38, 39), AngleVertex = new(30, 31, 30) });
+    Add(new DimensionAngular2Line { DimensionArc = new(41, 42, 0.5), FirstPoint = new(43, 44, 45), SecondPoint = new(46, 47, 48), AngleVertex = new(49, 50, 51), DefinitionPoint = new(52, 54, 53) });
+    Add(new DimensionRadius { DefinitionPoint = new(61, 62, 63), AngleVertex = new(64, 65, 66), LeaderLength = 2.5 });
+    Add(new DimensionDiameter { AngleVertex = new(71, 72, 73), DefinitionPoint = new(74, 75, 76), LeaderLength = 3.5 });
+    Add(new DimensionArc
+    {
+        DefinitionPoint = new(81, 82, 83), FirstPoint = new(84, 85, 86), SecondPoint = new(87, 88, 89), Center = new(90, 91, 92),
+        IsPartial = true, StartAngle = 0.375, EndAngle = 1.375, HasLeader = true, LeaderPoint1 = new(93, 94, 95), LeaderPoint2 = new(96, 97, 98),
+    });
+    DwgWriter.Write($"dimensions-{version.ToString().ToLowerInvariant()}.dwg", drawing);
+}
+```
+
+Like the other R2004 drawings of this writer, the AC1018 file has a malformed `AcDb:AppInfo` string.
+
 ### Indexed colour MTEXT DXF
 
 `mtext-indexed-colours-ac1032.dwg` (SHA-256 `4ae217f824cbb57f2f0e61eacfc6b823dfda3556b71503f8a08c64c787566481`) is an original MIT-licensed drawing
