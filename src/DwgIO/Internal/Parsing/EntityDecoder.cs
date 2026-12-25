@@ -5,8 +5,8 @@ namespace DwgIO.Internal.Parsing;
 
 /// <summary>
 /// Decodes entity records: the common entity preamble followed by the
-/// type-specific body for LINE, CIRCLE, ARC, POINT, LWPOLYLINE, ELLIPSE, SOLID, TRACE, 3DFACE, RAY and XLINE;
-/// other entity codes are reported by name only.
+/// type-specific body for LINE, CIRCLE, ARC, POINT, LWPOLYLINE, ELLIPSE, SOLID, TRACE, 3DFACE, RAY, XLINE,
+/// INSERT, MINSERT and BLOCK; other entity codes are reported by name only.
 /// </summary>
 internal static partial class EntityDecoder
 {
@@ -51,7 +51,9 @@ internal static partial class EntityDecoder
         bool HasFaceVisualStyle,
         bool HasEdgeVisualStyle,
         bool IsInvisible,
-        short? LineWeight);
+        short? LineWeight,
+        EntityLinkPlacement Links = EntityLinkPlacement.None,
+        uint? ObjectSizeBits = null);
 
     /// <summary>Name for a fixed type code, via <see cref="DwgObjectTypes.Name"/>.</summary>
     public static string TypeName(ushort typeCode) => DwgObjectTypes.Name(typeCode);
@@ -108,21 +110,23 @@ internal static partial class EntityDecoder
         byte[] record = stream[info.BitsStart..(info.BitsStart + info.BitsLength)];
         var reader = new BitReaderMsb(record);
         ulong handleStreamBits = ObjectRecordPreamble.ReadUpToHandle(reader, year, info.BitsLength * 8);
-        int objectDataEndBit = info.BitsLength * 8;
-        bool handleStreamUnreadable = false;
-        if (ObjectRecordPreamble.HasHandleStreamPosition(year))
+        CommonEntityData common = ReadCommonEntityData(reader, year, info.Handle);
+        if (common.ObjectSizeBits is uint objectSizeBits)
         {
-            if (handleStreamBits > 0 && handleStreamBits <= (ulong)info.BitsLength * 8)
-            {
-                objectDataEndBit -= (int)handleStreamBits;
-            }
-            else
-            {
-                handleStreamUnreadable = true;
-            }
+            handleStreamBits = ObjectRecordPreamble.HandleStreamBits(objectSizeBits, info.BitsLength * 8);
         }
 
-        CommonEntityData common = ReadCommonEntityData(reader, year, info.Handle);
+        int objectDataEndBit = info.BitsLength * 8;
+        bool handleStreamUnreadable = false;
+        if (handleStreamBits > 0 && handleStreamBits <= (ulong)info.BitsLength * 8)
+        {
+            objectDataEndBit -= (int)handleStreamBits;
+        }
+        else
+        {
+            handleStreamUnreadable = true;
+        }
+
         RecordStringStream? strings = null;
         RecordStringStream GetStrings() =>
             strings ??= RecordStringStream.Open(info, stream, year, codepage, handleStreamBits, reader.PositionBit, info.TypeName);
@@ -130,6 +134,8 @@ internal static partial class EntityDecoder
         DwgViewportData? viewportData = null;
         uint frozenViewportLayerCount = 0;
         DwgAttribData? attribData = null;
+        DwgInsertData? insertData = null;
+        string? blockName = null;
         uint ownedAttributeCount = 0;
         uint ownedVertexCount = 0;
         bool ownedVertexCountComplete = true;
@@ -165,13 +171,13 @@ internal static partial class EntityDecoder
         (DwgEntityKind kind, double[]? geometry, string? text)? body = info.TypeCode switch
         {
             0x01 => DecodeText(reader, GetStrings(), year, out textExtrusion, out textPlacement),
-            0x02 => DecodeAttribOrAttDef(reader, GetStrings(), year, isAttDef: false, out attribData, out textExtrusion),
-            0x03 => DecodeAttribOrAttDef(reader, GetStrings(), year, isAttDef: true, out attribData, out textExtrusion),
-            0x04 => (DwgEntityKind.Block, null, null),
+            0x02 => DecodeAttribOrAttDef(reader, GetStrings(), year, isAttDef: false, out attribData, out textExtrusion, out textPlacement),
+            0x03 => DecodeAttribOrAttDef(reader, GetStrings(), year, isAttDef: true, out attribData, out textExtrusion, out textPlacement),
+            0x04 => DecodeBlock(reader, GetStrings(), year, out blockName),
             0x05 => (DwgEntityKind.EndBlk, null, null),
             0x06 => (DwgEntityKind.SeqEnd, null, null),
-            0x07 => WithNoText(DecodeInsert(reader, year, isMInsert: false, out ownedAttributeCount)),
-            0x08 => WithNoText(DecodeInsert(reader, year, isMInsert: true, out ownedAttributeCount)),
+            0x07 => WithNoText(DecodeInsert(reader, year, isMInsert: false, out insertData, out ownedAttributeCount)),
+            0x08 => WithNoText(DecodeInsert(reader, year, isMInsert: true, out insertData, out ownedAttributeCount)),
             0x0A => WithNoText(DecodeVertex2d(reader, year, objectDataEndBit, out legacyVertex2dWidths, out legacyVertex2dFlags)),
             0x0B => WithNoText(DecodeVertex3d(reader, objectDataEndBit, handleStreamUnreadable, out vertex3dFlags)),
             0x0C or 0x0D => WithNoText(DecodeVertex3d(reader, objectDataEndBit, handleStreamUnreadable, out vertex3dFlags)),
@@ -202,25 +208,16 @@ internal static partial class EntityDecoder
             _ => null,
         };
 
-        HandleStreamReader handles;
-        if (ObjectRecordPreamble.HasHandleStreamPosition(year))
-        {
-            // SEQEND and VERTEX_3D bodies are always read to their end, so their references cannot start earlier.
-            handles = HandleStreamReader.Open(
-                record, info.Handle, handleStreamBits, info.TypeCode is 0x06 or 0x0B ? reader.PositionBit : 0);
-        }
-        else
-        {
-            // Without a stored position the references can only be found right after a decoded body.
-            handles = new HandleStreamReader(body is null ? null : reader, info.Handle);
-        }
-
+        // SEQEND and VERTEX_3D bodies are always read to their end, so their references cannot start earlier.
+        var handles = HandleStreamReader.Open(
+            record, info.Handle, handleStreamBits, info.TypeCode is 0x06 or 0x0B ? reader.PositionBit : 0);
         var commonHandles = EntityHandles.Read(handles, new EntityHandleFlags
         {
             EntityMode = (byte)common.EntityMode,
             ReactorCount = common.ReactorCount,
             HasExtensionDictionary = !common.NoXDictionary,
             HasBookColor = common.HasBookColor,
+            Links = common.Links,
             Linetype = (EntityPropertySource)common.LineTypeFlags,
             PlotStyle = (EntityPropertySource)common.PlotStyleFlags,
             Material = (EntityPropertySource)common.MaterialFlags,
@@ -233,7 +230,9 @@ internal static partial class EntityDecoder
         ulong? layerHandle = commonHandles.Layer?.TargetOrNull;
         ulong? blockHeaderHandle = ReadTypeSpecificHandles(
             handles, commonHandles.IsComplete, info.TypeCode, year, viewportData, frozenViewportLayerCount,
-            dimensionData, hatchData, leaderData, multiLeaderData, report, ownedAttributeCount, ownedVertexCount, ownedVertexCountComplete, out var ownedAttributeHandles, out ownedVertexList);
+            dimensionData, hatchData, leaderData, multiLeaderData, report, hasAttributes: insertData?.HasAttributes ?? false,
+            ownedAttributeCount, ownedVertexCount, ownedVertexCountComplete,
+            out var ownedAttributeHandles, out var seqEndHandle, out ownedVertexList);
         ReportMissingBoundaryHandles(hatchData, report);
         DwgLayerInfo? layer = layerHandle is ulong lh && layersByHandle is not null && layersByHandle.TryGetValue(lh, out var resolved)
             ? resolved
@@ -283,6 +282,9 @@ internal static partial class EntityDecoder
             OwnerHandle = commonHandles.Owner?.TargetOrNull,
             BlockHeaderHandle = blockHeaderHandle,
             OwnedAttributeHandles = ownedAttributeHandles,
+            SeqEndHandle = seqEndHandle,
+            Insert = insertData,
+            BlockName = blockName,
             Viewport = viewportData,
             Attrib = attribData,
             Dimension = dimensionData,
@@ -316,13 +318,16 @@ internal static partial class EntityDecoder
         DwgLeaderData? leader,
         DwgMultiLeaderData? multiLeader,
         Action<string>? report,
+        bool hasAttributes,
         uint ownedAttributeCount,
         uint ownedVertexCount,
         bool ownedVertexCountComplete,
         out ulong[]? ownedAttributeHandles,
+        out ulong? seqEndHandle,
         out OwnedVertexList ownedVertexList)
     {
         ownedAttributeHandles = null;
+        seqEndHandle = null;
         ownedVertexList = typeCode is 0x10 or 0x1D or 0x1E && year >= 2004
             ? new(null, 0, Failed: true)
             : default;
@@ -336,7 +341,7 @@ internal static partial class EntityDecoder
         {
             if (typeCode is 0x07 or 0x08)
             {
-                ReadInsertHandles(handles, ownedAttributeCount, ref blockHeaderHandle, ref ownedAttributeHandles);
+                ReadInsertHandles(handles, year, hasAttributes, ownedAttributeCount, ref blockHeaderHandle, ref ownedAttributeHandles, ref seqEndHandle);
             }
             else if (typeCode is 0x0F or 0x10 or 0x1D or 0x1E && year >= 2004)
             {
@@ -358,7 +363,7 @@ internal static partial class EntityDecoder
             {
                 ReadHatchHandles(handles, hatch);
             }
-            else if (viewport is not null && ObjectRecordPreamble.HasHandleStreamPosition(year))
+            else if (viewport is not null)
             {
                 ReadViewportHandles(handles, viewport, frozenViewportLayerCount);
             }
@@ -375,18 +380,18 @@ internal static partial class EntityDecoder
         return blockHeaderHandle;
     }
 
-    private static void ReadInsertHandles(HandleStreamReader handles, uint ownedAttributeCount,
-        ref ulong? blockHeaderHandle, ref ulong[]? ownedAttributeHandles)
+    private static void ReadInsertHandles(HandleStreamReader handles, int year, bool hasAttributes, uint ownedAttributeCount,
+        ref ulong? blockHeaderHandle, ref ulong[]? ownedAttributeHandles, ref ulong? seqEndHandle)
     {
         blockHeaderHandle = handles.Read(HandleReferenceKind.HardPointer).TargetOrNull;
 
         // ODA INSERT/MINSERT (R2004+): the BLOCK_RECORD reference is
         // followed by one handle per owned ATTRIB, then SEQEND.
-        if (ownedAttributeCount > 0 && ownedAttributeCount < handles.MaxRemaining)
+        if (hasAttributes && year >= 2004 && ownedAttributeCount < handles.MaxRemaining)
         {
             ulong[] attributes = ReadTargets(handles, ownedAttributeCount);
-            _ = handles.Read(); // SEQEND; don't publish a truncated list.
-            ownedAttributeHandles = attributes;
+            seqEndHandle = handles.Read().TargetOrNull;
+            ownedAttributeHandles = attributes; // only after SEQEND: don't publish a truncated list.
         }
     }
 
@@ -411,8 +416,7 @@ internal static partial class EntityDecoder
 
     /// <summary>
     /// Reads from the extended data through the lineweight, leaving the reader at the first entity-specific
-    /// field. The releases that added each field are those of ODA 20.2 and 20.4.1. Releases older than R2004
-    /// are not opened, so the fields that R2000 and R2004 introduced are read unconditionally.
+    /// field. The releases that store each field are those of ODA 20.2 and 20.4.1.
     /// </summary>
     internal static CommonEntityData ReadCommonEntityData(BitReaderMsb reader, int year, ulong handle)
     {
@@ -428,16 +432,37 @@ internal static partial class EntityDecoder
             reader.SkipBytes((int)graphicsSize);
         }
 
+        // R13 and R14 store the object size here, R2000 to R2007 right after the object type.
+        uint? objectSizeBits = year < 2000 ? reader.ReadRawUInt32() : null;
         uint entityMode = reader.ReadTwoBits();
         uint reactorCount = reader.ReadPackedInt();
-        bool noXdic = reader.ReadBit(); // no extension dictionary flag (R2004+)
+        // Without the flag (before R2004) the extension dictionary reference is always stored.
+        bool noXdic = year >= 2004 && reader.ReadBit();
         if (year >= 2013)
         {
             reader.ReadBit(); // has AcDs binary data
         }
 
+        uint ltypeFlags = 0;
+        if (year < 2000)
+        {
+            // R13 and R14 only tell BYLAYER from a stored reference; BYBLOCK and CONTINUOUS are references too.
+            ltypeFlags = (uint)(reader.ReadBit() ? EntityPropertySource.ByLayer : EntityPropertySource.Handle);
+        }
+
+        var links = EntityLinkPlacement.None;
+        if (year < 2004 && !reader.ReadBit())
+        {
+            links = year < 2000 ? EntityLinkPlacement.AfterLinetype : EntityLinkPlacement.BeforeLayer;
+        }
+
         uint colorValue = reader.ReadPackedShort();
         int colorIndex = (int)(colorValue & 0x1FF);
+        if (year < 2004)
+        {
+            colorValue = 0; // a plain colour index; the flags below came with R2004
+        }
+
         // ODA 2.11: ENC flags are independent of the nine-bit ACI. A book colour uses
         // a handle instead of inline RGB, even though the complex-colour bit is also set.
         bool hasBookColor = (colorValue & 0x4000) != 0;
@@ -454,7 +479,11 @@ internal static partial class EntityDecoder
 
         // ENC has no inline colour-name strings; those belong to CMC.
         double lineTypeScale = reader.ReadPackedDouble();
-        uint ltypeFlags = reader.ReadTwoBits(); // linetype flags
+        if (year >= 2000)
+        {
+            ltypeFlags = reader.ReadTwoBits();
+        }
+
         uint materialFlags = 0;
         if (year >= 2007)
         {
@@ -464,7 +493,7 @@ internal static partial class EntityDecoder
 
         // ODA 20.4.1 lists the plot-style flags right after the linetype flags. Observed R2010, R2013 and
         // R2018 records store them after the shadow flags; both orders take the same number of bits.
-        uint plotFlags = reader.ReadTwoBits(); // plot-style flags (R2000+)
+        uint plotFlags = year >= 2000 ? reader.ReadTwoBits() : 0; // plot-style flags (R2000+)
 
         bool hasFullVisualStyle = false;
         bool hasFaceVisualStyle = false;
@@ -477,11 +506,11 @@ internal static partial class EntityDecoder
         }
 
         bool isInvisible = (reader.ReadPackedShort() & 1) != 0;
-        short? lineWeight = LayerParser.DecodeEntityLineWeight(reader.ReadRawByte()); // R2000+
+        short? lineWeight = year >= 2000 ? LayerParser.DecodeEntityLineWeight(reader.ReadRawByte()) : null; // R2000+
 
         return new CommonEntityData(entityMode, reactorCount, noXdic, colorIndex, hasBookColor, trueColorRgb,
             lineTypeScale, ltypeFlags, plotFlags, materialFlags, hasFullVisualStyle, hasFaceVisualStyle,
-            hasEdgeVisualStyle, isInvisible, lineWeight);
+            hasEdgeVisualStyle, isInvisible, lineWeight, links, objectSizeBits);
     }
 
     internal static void SkipExtendedData(BitReaderMsb reader)
@@ -581,22 +610,100 @@ internal static partial class EntityDecoder
         _ = reader.ReadBit(); // Unknown
         if (year >= 2004)
         {
+            // Bit 1 is a background fill; bit 16 is a text frame (R2018+), which stores the same fields.
             uint bgFlags = reader.ReadPackedInt();
-            if ((bgFlags & 0x01) != 0)
+            if ((bgFlags & 0x01) != 0 || (year >= 2018 && (bgFlags & 0x10) != 0))
             {
                 _ = reader.ReadPackedDouble(); // BackgroundScaleFactor
-                _ = reader.ReadPackedShort();
-                _ = reader.ReadPackedInt();
-                _ = reader.ReadRawByte();
-                if ((bgFlags & 0x02) == 0)
+                _ = reader.ReadPackedShort(); // fill colour index
+                _ = reader.ReadPackedInt(); // fill colour RGB
+                byte colorNames = reader.ReadRawByte();
+                if ((colorNames & 0x01) != 0)
                 {
-                    _ = reader.ReadPackedInt();
+                    _ = strings.Read(reader, "MTEXT.fillColorName", year);
                 }
+
+                if ((colorNames & 0x02) != 0)
+                {
+                    _ = strings.Read(reader, "MTEXT.fillColorBook", year);
+                }
+
+                _ = reader.ReadPackedInt(); // fill transparency, also stored for the drawing window colour
             }
         }
 
         double rotation = Math.Atan2(xAxisY, xAxisX);
         return (DwgEntityKind.MText, [x, y, z, textHeight, rotation, rectWidth, attachment], text);
+    }
+
+    /// <summary>
+    /// Reads the MTEXT stored inside a multiline R2018+ ATTRIB or ATTDEF and returns its text.
+    /// </summary>
+    /// <remarks>
+    /// The embedded object has no size, type or handle of its own. It starts at the entity mode of the common
+    /// entity data, continues with the MTEXT body, and ends with the annotation fields that R2018 appends to MTEXT.
+    /// Its handles follow those of the attribute in the handle stream.
+    /// </remarks>
+    private static string ReadEmbeddedMText(BitReaderMsb reader, RecordStringStream strings, int year)
+    {
+        _ = reader.ReadTwoBits(); // entity mode
+        _ = reader.ReadPackedInt(); // reactor count
+        _ = reader.ReadBit(); // no extension dictionary
+        _ = reader.ReadBit(); // has AcDs binary data
+        uint color = reader.ReadPackedShort();
+        if ((color & 0xC000) == 0x8000)
+        {
+            _ = reader.ReadPackedInt(); // RGB; a book colour is a handle instead
+        }
+
+        if ((color & 0x2000) != 0)
+        {
+            _ = reader.ReadPackedInt(); // transparency
+        }
+
+        _ = reader.ReadPackedDouble(); // linetype scale
+        _ = reader.ReadBits(2 + 2 + 8 + 2); // linetype, material, shadow and plot style flags
+        _ = reader.ReadBits(3); // visual style flags
+        _ = reader.ReadPackedShort(); // invisibility
+        _ = reader.ReadRawByte(); // lineweight
+
+        (_, _, string text) = DecodeMText(reader, strings, year, out _, out _, out _);
+
+        bool isNotAnnotative = reader.ReadBit();
+        if (!isNotAnnotative)
+        {
+            return text;
+        }
+
+        _ = reader.ReadPackedShort(); // class version
+        _ = reader.ReadBit(); // default flag
+        _ = reader.ReadPackedInt(); // attachment
+        _ = ReadPackedPoint3d(reader); // X axis direction
+        _ = ReadPackedPoint3d(reader); // insertion point
+        for (int i = 0; i < 4; i++)
+        {
+            _ = reader.ReadPackedDouble(); // rectangle width and height, extents width and height
+        }
+
+        uint columnType = reader.ReadPackedShort();
+        if (columnType != 0)
+        {
+            uint columnCount = reader.ReadPackedInt();
+            _ = reader.ReadPackedDouble(); // column width
+            _ = reader.ReadPackedDouble(); // gutter
+            bool autoHeight = reader.ReadBit();
+            _ = reader.ReadBit(); // flow reversed
+            if (!autoHeight && columnType == 2)
+            {
+                // Each height takes at least two bits, so a damaged count ends at the record's last bit.
+                for (uint i = 0; i < columnCount; i++)
+                {
+                    _ = reader.ReadPackedDouble();
+                }
+            }
+        }
+
+        return text;
     }
 
     private static double ReadThickness(BitReaderMsb reader) => reader.ReadBit() ? 0.0 : reader.ReadPackedDouble();
@@ -729,7 +836,15 @@ internal static partial class EntityDecoder
         return (DwgEntityKind.Face3d, [x1, y1, z1, x2, y2, z2, x3, y3, z3, x4, y4, z4]);
     }
 
-    private static (DwgEntityKind, double[]) DecodeInsert(BitReaderMsb reader, int year, bool isMInsert, out uint ownedAttributeCount)
+    private static (DwgEntityKind kind, double[]? geometry, string? text) DecodeBlock(BitReaderMsb reader,
+        RecordStringStream strings, int year, out string blockName)
+    {
+        blockName = strings.Read(reader, "BLOCK", year);
+        return (DwgEntityKind.Block, null, null);
+    }
+
+    private static (DwgEntityKind, double[]) DecodeInsert(BitReaderMsb reader, int year, bool isMInsert,
+        out DwgInsertData data, out uint ownedAttributeCount)
     {
         double x = reader.ReadPackedDouble();
         double y = reader.ReadPackedDouble();
@@ -764,14 +879,28 @@ internal static partial class EntityDecoder
         bool hasAttribs = reader.ReadBit();
         ownedAttributeCount = hasAttribs && year >= 2004 ? reader.ReadPackedInt() : 0;
 
-        double colCount = 1, rowCount = 1, colSpacing = 0, rowSpacing = 0;
+        int colCount = 1, rowCount = 1;
+        double colSpacing = 0, rowSpacing = 0;
         if (isMInsert)
         {
-            colCount = reader.ReadPackedShort();
-            rowCount = reader.ReadPackedShort();
+            colCount = (int)reader.ReadPackedShort();
+            rowCount = (int)reader.ReadPackedShort();
             colSpacing = reader.ReadPackedDouble();
             rowSpacing = reader.ReadPackedDouble();
         }
+
+        data = new DwgInsertData
+        {
+            InsertionPoint = new DwgPoint3D(x, y, z),
+            Scale = new DwgPoint3D(sx, sy, sz),
+            Rotation = rotation,
+            Extrusion = new DwgPoint3D(nx, ny, nz),
+            HasAttributes = hasAttribs,
+            ColumnCount = colCount,
+            RowCount = rowCount,
+            ColumnSpacing = colSpacing,
+            RowSpacing = rowSpacing,
+        };
 
         return (DwgEntityKind.Insert, [x, y, z, sx, sy, sz, rotation, nx, ny, nz, colCount, rowCount, colSpacing, rowSpacing]);
     }
@@ -848,23 +977,35 @@ internal static partial class EntityDecoder
         int year,
         bool isAttDef,
         out DwgAttribData attrib,
-        out DwgPoint3D? extrusion)
+        out DwgPoint3D? extrusion,
+        out DwgTextPlacement? placement)
     {
-        (_, double[] geometry, string text) = DecodeText(reader, strings, year, out extrusion, out _);
+        (_, double[] geometry, string text) = DecodeText(reader, strings, year, out extrusion, out placement);
         if (year >= 2010)
         {
             _ = reader.ReadRawByte(); // version / is_locked_in_block
         }
 
+        bool hasMTextValue = false;
         if (year >= 2018)
         {
-            byte mtextType = reader.ReadRawByte();
-            if (mtextType > 1 && reader.RemainingBits > 64)
+            // 1 = single line, 2 = multiline ATTRIB, 4 = multiline ATTDEF.
+            byte attributeType = reader.ReadRawByte();
+            if (attributeType > 1)
             {
-                (_, _, string embedded) = DecodeMText(reader, strings, year, out _, out _, out _);
-                if (string.IsNullOrEmpty(text))
+                // The single-line string is a plain copy that can be out of date, so the MTEXT value wins.
+                string embedded = ReadEmbeddedMText(reader, strings, year);
+                if (embedded.Length > 0)
                 {
                     text = embedded;
+                    hasMTextValue = true;
+                }
+
+                uint annotationBytes = reader.ReadPackedShort();
+                if (annotationBytes > 0)
+                {
+                    reader.SkipBytes((int)annotationBytes);
+                    _ = reader.ReadPackedShort(); // the registered application is in the handle stream
                 }
             }
         }
@@ -883,6 +1024,7 @@ internal static partial class EntityDecoder
             Tag = tag,
             Prompt = prompt,
             Flags = flags,
+            HasMTextValue = hasMTextValue,
         };
         return (isAttDef ? DwgEntityKind.AttDef : DwgEntityKind.Attrib, geometry, text);
     }

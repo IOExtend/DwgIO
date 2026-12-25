@@ -138,7 +138,8 @@ public class LeaderEntityTests
         Assert.Null(entity.Geometry);
         Assert.Equal("{\\C1;Note}\\Pline 2", entity.Text);
         Assert.Equal("Note\nline 2", entity.PlainText);
-        Assert.Equal("MULTILEADER 50: 3 leader lines \"Note\nline 2\"", entity.ToString());
+        // The summary is one line, so the stored paragraph break is shown as an escape.
+        Assert.Equal("MULTILEADER 50: 3 leader lines \"Note\\nline 2\"", entity.ToString());
         var leader = Assert.IsType<DwgMultiLeaderData>(entity.MultiLeader);
         bool r2010 = year >= 2010;
 

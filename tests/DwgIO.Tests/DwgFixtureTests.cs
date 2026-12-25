@@ -175,6 +175,23 @@ public class DwgFixtureTests
     });
 
     [SkippableFact]
+    public void ClassCodedObjects_ResolveToAClass() => CheckAll(path =>
+    {
+        var doc = DwgDocument.Open(path);
+        var codes = doc.Objects.Select(o => o.TypeCode).Where(code => code >= 500).Distinct().ToArray();
+        if (codes.Length == 0 || !HasReadableSection(doc, "AcDb:Classes"))
+        {
+            return false;
+        }
+
+        var numbers = doc.Classes.Select(c => c.ClassNumber).ToHashSet();
+        var unresolved = codes.Where(code => !numbers.Contains(code)).ToArray();
+        Assert.True(unresolved.Length == 0,
+            $"{unresolved.Length} class-coded object type(s) have no class; diagnostics: {Diagnostics(doc)}");
+        return true;
+    }, "an object with a class type code");
+
+    [SkippableFact]
     public void SummaryInfo_ParsesWhenPresent() => CheckAll(path =>
     {
         var doc = DwgDocument.Open(path);
@@ -201,7 +218,8 @@ public class DwgFixtureTests
         }
 
         // The pinned R2004 writer produced a malformed AppInfo string in these specific public fixtures.
-        if (doc.AppInfo is null && Path.GetFileName(path) is (R2004Primitives or R2004SymbolTables or R2004Curves or R2004Leaders or R2004Dimensions or R2004Hatches)
+        if (doc.AppInfo is null && Path.GetFileName(path) is (R2004Primitives or R2004SymbolTables or R2004Curves or R2004Leaders or R2004Dimensions or R2004Hatches
+                or "block-references-ac1018.dwg")
             && File.ReadAllBytes(path).AsSpan().SequenceEqual(File.ReadAllBytes(TestFiles.PublicDrawing(Path.GetFileName(path)))))
         {
             Assert.Contains("AcDb:AppInfo: Metadata section truncated.", doc.Diagnostics);

@@ -168,6 +168,48 @@ public class HeaderLayoutTests
     [InlineData(2010)]
     [InlineData(2013)]
     [InlineData(2018)]
+    public void SyntheticHeader_ReadsExplicitAndByBlockLineWeight(int year)
+    {
+        var explicitWeight = HeaderParser.Parse(
+            BuildHeader(year, Sample with { CeLWeight = 7 }), year, codepage: 30, maintenanceVersion: 6);
+        Assert.Equal((short)25, explicitWeight.CeLWeight);
+        Assert.Equal((short)25, explicitWeight.Variables["$CELWEIGHT"]);
+
+        var byBlock = HeaderParser.Parse(
+            BuildHeader(year, Sample with { CeLWeight = 30 }), year, codepage: 30, maintenanceVersion: 6);
+        Assert.Equal((short)-2, byBlock.CeLWeight);
+        Assert.Equal((short)-2, byBlock.Variables["$CELWEIGHT"]);
+    }
+
+    [Theory]
+    [InlineData(2004)]
+    [InlineData(2007)]
+    [InlineData(2010)]
+    [InlineData(2013)]
+    [InlineData(2018)]
+    public void SyntheticHeader_ReadsIndexedAndByBlockCurrentColor(int year)
+    {
+        // The top byte of the RGB word overrides the stored index; a non-zero stored index shows the override.
+        var indexed = HeaderParser.Parse(
+            BuildHeader(year, Sample with { CeColor = 0xC3000001 }), year, codepage: 30, maintenanceVersion: 6);
+        Assert.Equal((short)1, indexed.CeColorIndex);
+        Assert.Null(indexed.CeTrueColorRgb);
+        Assert.Equal((short)1, indexed.Variables["$CECOLOR"]);
+
+        var byBlock = HeaderParser.Parse(
+            BuildHeader(year, Sample with { CeColor = 0xC1000000, CeColorIndex = 5 }),
+            year, codepage: 30, maintenanceVersion: 6);
+        Assert.Equal((short)0, byBlock.CeColorIndex);
+        Assert.Null(byBlock.CeTrueColorRgb);
+        Assert.Equal((short)0, byBlock.Variables["$CECOLOR"]);
+    }
+
+    [Theory]
+    [InlineData(2004)]
+    [InlineData(2007)]
+    [InlineData(2010)]
+    [InlineData(2013)]
+    [InlineData(2018)]
     public void SyntheticHeader_ReadsHandleReferences(int year)
     {
         var parsed = HeaderParser.Parse(BuildHeader(year, Sample), year, codepage: 30, maintenanceVersion: 6);
@@ -318,7 +360,7 @@ public class HeaderLayoutTests
     }
 
     /// <summary>Values the synthetic builder writes; the handle values sit inline (R2004) or in the handle stream.</summary>
-    private sealed record HeaderSample
+    internal sealed record HeaderSample
     {
         public DwgPoint3D InsBase { get; init; } = new(1, 2, 3);
         public DwgPoint3D ExtMin { get; init; } = new(-10, -20, -1);
@@ -344,12 +386,17 @@ public class HeaderLayoutTests
         public short CePsnType { get; init; }
         public bool WriteStrings { get; init; } = true;
         public bool TruncatedProjectName { get; init; }
+        public uint CeColor { get; init; } = 0xC3000001;
+        public short CeColorIndex { get; init; }
+        public byte CeLWeight { get; init; } = 29;
+        public double Latitude { get; init; } = 37.795;
+        public int StringLimit { get; init; } = int.MaxValue;
     }
 
-    private static byte[] BuildHeader(int year, HeaderSample sample)
+    internal static byte[] BuildHeader(int year, HeaderSample sample)
     {
         bool separate = year >= 2007;
-        var w = new HeaderWriter(separate, sample.WriteStrings);
+        var w = new HeaderWriter(separate, sample.WriteStrings, sample.StringLimit);
 
         if (year >= 2013)
         {
@@ -378,7 +425,7 @@ public class HeaderLayoutTests
         w.Bl(2460311, 43_200_000, 2460312, 0); // TDCREATE, TDUPDATE
         w.Bl(0, 0, 0); // unknown longs, R2004+
         w.Bl(0, 1000, 0, 0); // TDINDWG, TDUSRTIMER
-        w.Cmc(0xC3000001, "Red"); // CECOLOR, with a colour name to exercise the string routing
+        w.Cmc(sample.CeColor, "Red", sample.CeColorIndex); // CECOLOR, with a colour name to exercise the string routing
         w.HandleInData(0x1234); // HANDSEED
         w.H(0x10, 0x11, 0x15); // CLAYER, TEXTSTYLE, CELTYPE
         if (separate)
@@ -446,7 +493,7 @@ public class HeaderLayoutTests
         w.H(0x11, 0, 0, 0, 0); // DIMTXSTY, DIMLDRBLK, DIMBLK, DIMBLK1, DIMBLK2
         if (separate)
         {
-            w.H(0, 0, 0); // DIMLTYPE, DIMLTEX1, DIMLTEX2
+            w.H(0x61, 0x62, 0x63); // DIMLTYPE, DIMLTEX1, DIMLTEX2
         }
 
         w.Bs(0xFFFE, 0xFFFE); // DIMLWD, DIMLWE (-2)
@@ -466,7 +513,7 @@ public class HeaderLayoutTests
             w.H(0x9A); // undocumented
         }
 
-        w.Bl(0x2A1F); // flags: CELWEIGHT 31 (BYLAYER)
+        w.Bl(0x2A00u | sample.CeLWeight); // flags: CELWEIGHT in the low five bits
         w.Bs((ushort)DwgInsUnits.Millimeters);
         w.Bs((ushort)sample.CePsnType);
         if (sample.CePsnType == 3)
@@ -490,7 +537,22 @@ public class HeaderLayoutTests
         w.H(0x1B, 0x1F, 0x14, 0x13, 0x16); // *PAPER_SPACE, *MODEL_SPACE, BYLAYER, BYBLOCK, CONTINUOUS
         if (separate)
         {
-            w.B(true); // CAMERADISPLAY: the R2007+ tail continues; the parser stops before it
+            w.B(true); // CAMERADISPLAY
+            w.Bl(0, 0); // unknown longs
+            w.Bd(0); // unknown double
+            w.Bd(2.5, 6.5, 2, 50, 70); // STEPSPERSEC, STEPSIZE, 3DDWFPREC, LENSLENGTH, CAMERAHEIGHT
+            w.Rc(1, 1); // SOLIDHIST, SHOWHIST
+            w.Bd(0.25, 80, 1.5, 1.625, 0.125, 0.375); // PSOLWIDTH, PSOLHEIGHT, LOFTANG1/2, LOFTMAG1/2
+            w.Bs(7); // LOFTPARAM
+            w.Rc(1); // LOFTNORMALS
+            w.Bd(sample.Latitude, -122.394, 0.3); // LATITUDE, LONGITUDE, NORTHDIRECTION
+            w.Bl(unchecked((uint)-8000)); // TIMEZONE
+            w.Rc(1, 0, 2, 1); // LIGHTGLYPHDISPLAY, TILEMODELIGHTSYNCH, DWFFRAME, DGNFRAME
+            w.B(false); // unknown
+            w.Cmc(0xC2112233, null); // INTERFERECOLOR, a true colour
+            w.H(0x81, 0x82, 0x83); // INTERFEREOBJVS, INTERFEREVPVS, DRAGVS
+            w.Rc(3); // CSHADOW
+            w.Bd(12.5); // SHADOWPLANELOCATION
         }
 
         byte[] payload = w.ToPayload();
@@ -504,12 +566,13 @@ public class HeaderLayoutTests
     }
 
     /// <summary>Writes header fields to the data stream, routing strings and handles like the R2007+ layout.</summary>
-    private sealed class HeaderWriter(bool separate, bool writeStrings)
+    private sealed class HeaderWriter(bool separate, bool writeStrings, int stringLimit)
     {
         private readonly RecordBitWriter _data = new();
         private readonly RecordBitWriter _handles = new();
         private readonly RecordBitWriter _strings = new();
         private bool _anyString;
+        private int _stringCount;
 
         public void B(params bool[] values)
         {
@@ -611,7 +674,7 @@ public class HeaderLayoutTests
                     continue;
                 }
 
-                if (!writeStrings)
+                if (!writeStrings || _stringCount++ >= stringLimit)
                 {
                     continue;
                 }
@@ -636,9 +699,9 @@ public class HeaderLayoutTests
 
         public void HandleInData(ulong value) => WriteHandle(_data, value);
 
-        public void Cmc(uint rgb, string? name)
+        public void Cmc(uint rgb, string? name, short index = 0)
         {
-            Bs(0);
+            Bs((ushort)index);
             Bl(rgb);
             _data.WriteRawByte(name is null ? (byte)0 : (byte)1);
             if (name is not null)

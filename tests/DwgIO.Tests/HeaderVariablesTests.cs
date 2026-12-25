@@ -41,8 +41,10 @@ public class HeaderVariablesTests
         Assert.Equal(2.5, hv.TextSize);
         Assert.Equal(1.0, hv.CeLtScale);
         Assert.Equal(1.0, hv.DimScale);
-        Assert.Equal((short)0, hv.CeColorIndex);
-        Assert.Equal((short)-1, hv.CeLWeight);
+        Assert.Equal((short)256, hv.CeColorIndex); // BYLAYER
+        // The fixture writer stores lineweight code 31, which AutoCAD uses for DEFAULT (29 is BYLAYER).
+        Assert.Equal((short)-3, hv.CeLWeight);
+        Assert.DoesNotContain(doc.Diagnostics, message => message.StartsWith("AcDb:Header", StringComparison.Ordinal));
         Assert.Equal(0x4CUL, hv.Handseed);
         Assert.NotNull(hv.CreatedUtc);
         Assert.NotNull(hv.ModifiedUtc);

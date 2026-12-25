@@ -12,11 +12,11 @@ change in any release and is visible only to the test project through `Internals
 
 | Type | Use |
 |---|---|
-| `DwgDocument` | Opens a drawing (`Open` / `OpenAsync` from path or stream) and gives `SourcePath` (null for streams), `Path`, `Version`, file and container headers, header variables (`HeaderVariables`), the tables `Layers`, `Linetypes`, `TextStyles` and `Blocks`, section catalog, metadata, handle map, object inventory, entities and `Diagnostics`. `ReadSection(name)` returns decompressed section bytes; `ReleaseSectionBuffers()` drops retained raw buffers; `SaveJson` / `ToJson` write JSON. |
+| `DwgDocument` | Opens a drawing (`Open` / `OpenAsync` from path or stream) and gives `SourcePath` (null for streams), `Path`, `Version`, file and container headers, header variables (`HeaderVariables`), the tables `Layers`, `Linetypes`, `TextStyles` and `Blocks`, section catalog, metadata, handle map, object inventory, entities and `Diagnostics`. `Open` reads pages on demand from a file or a seekable stream and buffers other streams; `OpenAsync` always buffers. `ReadSection(name)` returns decompressed section bytes and reads them from the same file or stream, which must still be available and unchanged; the caller owns the stream. `ReleaseSectionBuffers()` drops the raw input; `SaveJson` / `ToJson` write JSON. |
 | `DwgReaderOptions` | What `Open` reads and enforces: `ReadSectionMap`, `ReadSummaryInfo`, `ReadMetadata`, `ReadHeader`, `ReadClasses`, `ReadObjects`, `ReadLayers`, `ReadEntities`, `VerifyChecksums`, `Strict` (throws on diagnostics), `ReleaseSectionBuffers`, `MaxFileBytes`, `MaxSectionBytes`, `MaxDecompressedBytes`, `MaxObjectCount`, `Progress` and `DiagnosticOutput`. |
 | `DwgReadProgress` | Synchronous phase updates (`Phase`, `Completed`, `Total`) delivered via `DwgReaderOptions.Progress`. |
 | `DwgExitCodes` | Standard CLI exit codes (`Ok = 0`, `Usage = 1`, `FileNotFound = 2`, `UnsupportedVersion = 3`, `ParseError = 4`, `NoPreview = 5`). |
-| `DwgException` | Thrown for a damaged or truncated file, exceeded reader limits, `Strict` diagnostic failures, and by `ReadSection` when buffers were released or a section is missing. |
+| `DwgException` | Thrown for a damaged or truncated file, exceeded reader limits, `Strict` diagnostic failures, and by `ReadSection` when the input was released, closed, removed or changed, or a section is missing. |
 | `DwgUnsupportedVersionException` | Thrown when the version is not recognised or its container is not implemented yet (R13 to R2000, R2007). Derives from `DwgException`. |
 
 `DwgDocument.Open` throws `FileNotFoundException` when the file does not exist.
@@ -40,14 +40,14 @@ change in any release and is visible only to the test project through `Internals
 | `DwgLayerInfo` | One layer record (`0x33`) from `AcDb:AcDbObjects`: `Handle`, `Name`, `ColorIndex`, `TrueColorRgb`, `IsFrozen`, `IsOff`/`IsOn`, `IsLocked`, `IsPlottable`, `LineWeight` and `IsVisible`. |
 | `DwgLinetypeInfo`, `DwgLinetypeDash` | One linetype record (`0x39`): `Handle`, `Name`, `Description`, `PatternLength` and the `Dashes` with their length and optional text or shape. `ByLayer` and `ByBlock` are listed like any other linetype. |
 | `DwgTextStyleInfo` | One text style record (`0x35`): `Handle`, `Name`, `FontFile`, `BigFontFile`, `FixedHeight`, `WidthFactor`, `ObliqueAngleRadians` and orientation flags. `IsShapeFile` marks a shape file loaded for linetypes. |
-| `DwgBlockInfo`, `DwgSpace` | One block record (`0x31`): `Handle`, `Name`, base point, external reference data, `LayoutHandle`, `OwnedEntityHandles` and `Space` (`Model`, `Paper`, `BlockDefinition` or `Unknown`). |
-| `DwgEntity`, `DwgEntityKind` | A decoded entity with its handle, type, colour (`ColorIndex`, `TrueColorRgb`, optional `ColorBookHandle` identifying a referenced DBCOLOR object without resolving its RGB, and BYLAYER-resolved `EffectiveColorIndex`/`EffectiveTrueColorRgb`), layer (`Layer`, `LayerHandle`, `LayerName`), linetype (`Linetype`, `EffectiveLinetype`, `LinetypeSource`), owner and space (`OwnerHandle`, `Space`), linetype scale (`LineTypeScale`; finite positive non-default values also in native JSON and DXF), decoded lineweight (`LineWeight`, nullable), LINE/POINT signed thickness and extrusion direction (`LinePointThickness`, `LinePointExtrusion`), POINT display rotation in radians (`PointRotation`), `IsModelSpace` and stored `IsInvisible` flags, `Text`/`PlainText` and decoded `Geometry` for LINE, CIRCLE, ARC, POINT, LWPOLYLINE, ELLIPSE, SOLID/TRACE, 3DFACE, RAY, XLINE, TEXT and MTEXT. |
+| `DwgBlockInfo`, `DwgSpace` | One block record (`0x31`): `Handle`, `Name`, base point, external reference data, `LayoutHandle`, `OwnedEntityHandles` and `Space` (`Model`, `Paper`, `BlockDefinition` or `Unknown`). `IsLoaded` is true for an external reference that the host does not mark as unloaded; it does not check the referenced file. |
+| `DwgEntity`, `DwgEntityKind` | A decoded entity with its handle, type, colour (`ColorIndex`, `TrueColorRgb`, optional `ColorBookHandle` identifying a referenced DBCOLOR object without resolving its RGB, and BYLAYER-resolved `EffectiveColorIndex`/`EffectiveTrueColorRgb`), layer (`Layer`, `LayerHandle`, `LayerName`), linetype (`Linetype`, `EffectiveLinetype`, `LinetypeSource`), owner and space (`OwnerHandle`, `Space`), linetype scale (`LineTypeScale`; finite positive non-default values also in native JSON and DXF), decoded lineweight (`LineWeight`, nullable), LINE/POINT signed thickness and extrusion direction (`LinePointThickness`, `LinePointExtrusion`), POINT display rotation in radians (`PointRotation`), `IsModelSpace` and stored `IsInvisible` flags, `Text`/`PlainText` and decoded `Geometry` for LINE, CIRCLE, ARC, POINT, LWPOLYLINE, ELLIPSE, SOLID/TRACE, 3DFACE, RAY, XLINE, TEXT, MTEXT, ATTRIB and ATTDEF. |
 | `DwgSplineData` | The stored definition of a SPLINE (`DwgEntity.Spline`): degree, the rational, closed and periodic flags, and either knots, control points, optional weights and two tolerances, or fit points with their tolerance and end tangents. AutoCAD 2013 and later drawings also give the raw spline flags and knot parameterization code. Points and tangents are in world coordinates. |
 | `DwgDocument.AppInfoHistory` | Decompressed bytes of `AcDb:AppInfoHistory` when available. May contain personal data. |
 | `DwgDocument.AppInfoHistoryInfo` | Entry count and recorded application version for the recognized UTF-16 AppInfoDataList variant. It is null, with a diagnostic, when the stored pages do not cover the declared section size. Embedded history properties are not included in JSON or CLI summaries. |
 | `DwgRevHistory` | The save references of `AcDb:RevHistory`: layout version pair and one value per recorded save. |
 | `DwgAuxHeader` | The auxiliary header of `AcDb:AuxHeader`: version pair, save counter, creation and last-update times, next handle. |
-| `DwgHeaderVariables`, `DwgHeaderHandles`, `DwgInsUnits`, `DwgPoint2D`, `DwgPoint3D` | Drawing system variables from `AcDb:Header`: `$INSUNITS` (`TryGetSceneUnit`), `$MEASUREMENT`, model-space `$INSBASE`/`$EXTMIN`/`$EXTMAX`/`$LIMMIN`/`$LIMMAX`, paper-space `$PINSBASE`/`$PEXTMIN`/`$PEXTMAX`/`$PLIMMIN`/`$PLIMMAX`, `$LUNITS`/`$LUPREC`, `$AUNITS`/`$AUPREC`, `$PDMODE`/`$PDSIZE`, `$LTSCALE`/`$CELTSCALE`/`$DIMSCALE`, `$CELWEIGHT`, `$TDCREATE`/`$TDUPDATE`, `$HANDSEED`, `$HYPERLINKBASE`, `$FINGERPRINTGUID` and `$VERSIONGUID`. `Handles` holds the header's object references: current layer, text style, linetype, material, dimension and multiline styles, the table control objects, the named object dictionary and the group, multiline style, layout, plot settings, plot style, material, colour and visual style dictionaries, the `*Model_Space` and `*Paper_Space` block records and the `ByLayer`, `ByBlock` and `Continuous` linetypes (0 when absent). |
+| `DwgHeaderVariables`, `DwgHeaderHandles`, `DwgInsUnits`, `DwgPoint2D`, `DwgPoint3D` | Drawing system variables from `AcDb:Header`: `$INSUNITS` (`TryGetSceneUnit`), `$MEASUREMENT`, model-space `$INSBASE`/`$EXTMIN`/`$EXTMAX`/`$LIMMIN`/`$LIMMAX`, paper-space `$PINSBASE`/`$PEXTMIN`/`$PEXTMAX`/`$PLIMMIN`/`$PLIMMAX`, `$LUNITS`/`$LUPREC`, `$AUNITS`/`$AUPREC`, `$PDMODE`/`$PDSIZE`, `$LTSCALE`/`$CELTSCALE`/`$DIMSCALE`, `$CELWEIGHT`, `$TDCREATE`/`$TDUPDATE`, `$HANDSEED`, `$HYPERLINKBASE`, `$FINGERPRINTGUID` and `$VERSIONGUID`. `Variables` maps every decoded variable by name, including those without a property (dimension, user, UCS, camera, loft, location and visual style variables); its remarks list the value types. `Handles` holds the header's object references: current layer, text style, linetype, material, dimension and multiline styles, the table control objects, the named object dictionary and the group, multiline style, layout, plot settings, plot style, material, colour and visual style dictionaries, the `*Model_Space` and `*Paper_Space` block records and the `ByLayer`, `ByBlock` and `Continuous` linetypes (0 when absent). |
 | `DwgTemplate` | The template description of `AcDb:Template`: description and unit system (English/metric). |
 
 For MTEXT, the anchor is in drawing coordinates. `MTextExtrusion` / `mtextExtrusion` exposes a non-default
@@ -56,7 +56,17 @@ The optional `MTextLayout` / `mtextLayout` exposes the stored drawing-direction 
 style and relative line-spacing factor (including defaults). The JSON object omits a non-finite factor,
 but retains the two integer codes. These are metadata only; the preview layout is unchanged.
 
-For MTEXT, `PlainText` turns `\P` into a line break, strips recognized paragraph properties and preserves text following malformed paragraph commands.
+For MTEXT, `PlainText` turns `\P`, `\N` and `\X` into line breaks, converts the caret codes `^I` (tab),
+`^J` (line break), `^M` (dropped) and `^ ` (literal caret), strips recognized paragraph properties and
+preserves text following malformed paragraph commands. `\M+` multibyte character escapes are left as
+stored, and superscript or subscript stacks keep a `/`.
+
+TEXT, ATTRIB and ATTDEF share one `Geometry` layout,
+`[x, y, elevation, height, rotationRadians, widthFactor, obliqueRadians, horizontalAlignment, verticalAlignment]`,
+in object coordinates (`TextExtrusion`). The `[x, y, elevation]` anchor is the alignment point of justified
+text (other than aligned or fit), and the insertion point otherwise. `TextInsertionPoint` always holds the
+stored insertion point, and `TextAlignmentPoint` is non-null only for justified text; both JSON listings write
+`textInsertionPoint` and `textAlignmentPoint` in that case only.
 
 For a SPLINE defined by control points, the reader adds interior knots that can form corners to the uniform
 sample grid. If the combined sample set would exceed the point budget, the reader keeps the uniform grid.
@@ -152,8 +162,19 @@ array offsets. For example:
 - Use `Text` for the stored string and `PlainText` for its display form. `Attrib` and
   `Dimension` hold their own metadata rather than encoding it in numeric slots.
 - Use `Leader` and `MultiLeader` for leaders, see [Leaders](#leaders).
-- Use `BlockHeaderHandle` to resolve an INSERT, MINSERT or dimension against `DwgDocument.Blocks`;
-  the block name belongs to the referenced record, not in the INSERT geometry array.
+- Use `BlockHeaderHandle` to resolve an INSERT, MINSERT or dimension against `DwgDocument.Blocks`.
+- On an INSERT or MINSERT, `BlockName` is the name of the record in `DwgDocument.Blocks` that
+  `BlockHeaderHandle` references; on a `BLOCK` record it is the stored name. An anonymous block
+  record (`*U`, `*D` and so on, other than model and paper space) is named there without its
+  number, so for it `BlockName` is the name of the `BLOCK` record that it owns (`*U25`), or the
+  name in `Blocks` if there is no such record. The name is not part of the INSERT geometry array.
+  `Insert` (`DwgInsertData`) holds the stored insertion point, three scale factors, rotation in
+  radians, extrusion, attribute flag and MINSERT column/row layout. The insertion point is in the
+  object coordinate system of the extrusion.
+- `Attributes` lists the `ATTRIB` entities an INSERT or MINSERT references, in reference order; read
+  each tag from `Attrib.Tag` and the value from `Text` or `PlainText`. The same entities stay in
+  `DwgDocument.Entities`. A missing block record, `ATTRIB` or `SEQEND` is reported in
+  `Diagnostics`; `BlockName` is then null or the affected attribute is left out.
 - Use `Hatch.Loops` for hatch boundaries, see [Hatches](#hatches), and `Viewport` for decoded paper-space viewport data.
   The existing polyline arrays are still used where documented on `DwgEntity.Geometry`; do not
   append unrelated fields or use spare numeric slots for future structured data. A sampled SPLINE
@@ -185,6 +206,15 @@ the sampled boundary points of a hatch are available only through the API.
 The `spline` object has the members of `DwgSplineData` in camel case. Points and tangents are `[x,y,z]` arrays,
 numbers are not rounded, a non-finite number is written as null and reported once per entity, and a member whose
 value is null is left out. ELLIPSE has no such object: `geometry` holds all its stored fields.
+
+Native JSON adds three members to each `INSERT` and `MINSERT` entry (`dwgio entities --json` does not):
+
+- `block`: the block name, omitted when the block record does not resolve.
+- `insert`: `insertionPoint` (object coordinates of the extrusion), `scale` and `extrusion` as
+  `{x, y, z}`, and `rotation` in radians; `MINSERT` adds `columnCount`, `rowCount`, `columnSpacing`
+  and `rowSpacing`. These are not rounded, unlike `geometry`; a non-finite number is `null`.
+- `attributes`: `{handle, tag, value}` in reference order, empty when there are none. `value` is the
+  stored text. The `ATTRIB` entry with the same handle holds the rest of the record.
 
 ### Leaders
 

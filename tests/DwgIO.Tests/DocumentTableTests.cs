@@ -177,6 +177,28 @@ public class DocumentTableTests
     }
 
     [Fact]
+    public void TheSheetThatListsAnEntityOwnsIt()
+    {
+        DwgEntity[] entities = [Entity(1, mode: 1), Entity(2, mode: 1), Entity(3, mode: 1), Entity(4, mode: 2)];
+
+        // Without a control object, two sheets of the same name leave the active one open.
+        var blocks = new BlockTable(null,
+        [
+            Block(Model, "*Model_Space"), Block(Paper, "*Paper_Space", 1), Block(Sheet, "*Paper_Space", 2, 4), Block(Door, "Door", 3),
+        ]);
+        EntityLinker.Link(entities, Tables(), blocks, header: null);
+
+        Assert.Equal([Paper, Sheet, null, Model], entities.Select(e => e.OwnerHandle));
+        Assert.Equal([DwgSpace.Paper, DwgSpace.Paper, DwgSpace.Paper, DwgSpace.Model], entities.Select(e => e.Space));
+
+        // The list also decides when the active sheet is known.
+        blocks = new BlockTable(null, [Block(Paper, "*Paper_Space"), Block(Sheet, "*Paper_Space0", 2)]);
+        EntityLinker.Link(entities, Tables(), blocks, header: null);
+
+        Assert.Equal([Paper, Sheet, Paper, null], entities.Select(e => e.OwnerHandle));
+    }
+
+    [Fact]
     public void UnresolvedOwnersLeaveTheSpaceUnknown()
     {
         DwgEntity[] entities =
@@ -277,9 +299,9 @@ public class DocumentTableTests
         return entities[0];
     }
 
-    private static BlockRecord Block(ulong handle, string name) => new()
+    private static BlockRecord Block(ulong handle, string name, params ulong[] owned) => new()
     {
-        Info = new DwgBlockInfo { Handle = handle, Name = name }, CommonHandles = new ObjectHandles(),
+        Info = new DwgBlockInfo { Handle = handle, Name = name, OwnedEntityHandles = owned }, CommonHandles = new ObjectHandles(),
     };
 
     /// <summary>A line with the given stored references. Its layer uses the linetype Gas_Test.</summary>

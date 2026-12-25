@@ -47,7 +47,12 @@ dwgio inspect drawing.dwg --header-only
 ```
 
 When the drawing header is available, `inspect` reports insertion units, stored model-space
-extents (not a new geometry measurement) and the current layer when a handle was decoded.
+extents (not a new geometry measurement) and the current layer: its name and handle, `unresolved` when
+no layer has that handle, or `not set` when the drawing stores no reference.
+
+The library exposes common header variables as properties of `DwgDocument.HeaderVariables` and all
+decoded ones by name in `HeaderVariables.Variables` (`Variables["$LATITUDE"]`); the JSON export writes
+both, the latter as `headerVariables.variables`.
 
 Export metadata, the section catalog and the decoded entities to JSON:
 
@@ -200,7 +205,8 @@ dwgio drawing.dwg drawing-slate.html --mode 2d --bg slate
 dwgio drawing.dwg drawing-3d.html --mode 3d
 ```
 
-List the decoded entities, one line each, optionally filtered by type and as JSON:
+List the decoded entities, one line each, optionally filtered by type and as JSON. TEXT, MTEXT,
+ATTRIB and ATTDEF entries carry `text`, `plainText` when it differs, and `attrib` for attributes:
 
 ```sh
 dwgio entities drawing.dwg --type LINE,CIRCLE
@@ -214,6 +220,8 @@ dwgio drawing.dwg - | jq .summaryInfo
 ```
 
 The JSON writer emits the layer and block tables and entity data incrementally, including on standard output.
+Each INSERT and MINSERT entry names its `block`, holds its placement and array layout in `insert` and
+lists its `attributes` with tags and values; see [Public API](docs/public-api.md).
 A SPLINE carries its stored definition in `spline`: degree and flags with either knots, control points and weights,
 or fit points, their tolerance and end tangents. The `geometry` of a fit-point spline is the fit points; the curve
 through them is not rebuilt.
@@ -229,7 +237,7 @@ vertex-role arrays (`polyline2dVertexFlags`) when any role is nonzero, in assemb
 These are stored flags, not a reconstruction
 of curve-fit or spline-fit geometry. Polyface and polygon meshes have their stored vertices and faces
 in `polyfaceMesh` and `polygonMesh`. DXF exports plain legacy 2D polylines with complete stored sequences; fitted or unverified sequences remain unsupported.
-The drawing itself is still read into memory before export.
+The decoded drawing is still held in memory during export.
 
 `dwgio --version` prints the package version, `dwgio --help` the usage. Errors go to standard error.
 
@@ -246,7 +254,7 @@ The drawing itself is still read into memory before export.
 
 ## Library
 
-Open a drawing (from a path or from a stream — a network handle, an archive entry, an already-open file; the stream is read to the end once and `Open(Stream)` gives the same results as `Open(path)`; set `ReadSectionMap = false` to inspect only the shared file header without buffering the full input), list its sections and read one of them:
+Open a drawing (from a path or from a stream — a network handle, an archive entry, an already-open file; `Open(Stream)` gives the same results as `Open(path)`; set `ReadSectionMap = false` to inspect only the shared file header), list its sections and read one of them:
 
 ```csharp
 using System;
@@ -271,6 +279,11 @@ foreach (var entity in doc.Entities)
     Console.WriteLine(entity);
 }
 ```
+
+`Open` reads only the pages it needs. `ReadSection` reads further pages from the same file or stream later, so keep a
+seekable stream open, and the file in place and unchanged, until the last call. The caller always owns the stream.
+A stream that cannot seek, such as a network response, is buffered in memory, and so is the input of `OpenAsync`. For
+metadata only, set `ReadObjects = false`: the object data is then not read at all.
 
 `DwgDocument.Open` throws `FileNotFoundException` for a missing file, `DwgUnsupportedVersionException` for a version whose container is not implemented yet, and `DwgException` for a damaged or truncated file. The library writes nothing to the console: parts of a drawing that could not be decoded are listed in `DwgDocument.Diagnostics`. `DwgReaderOptions` selects what is read and turns on checksum verification (`VerifyChecksums`).
 

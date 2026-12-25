@@ -173,7 +173,11 @@ internal static class Program
         output.WriteLine(
             $"Header: insunits={hv.InsUnits}  lunits={hv.LUnits}  pdmode={hv.PdMode}  ltscale={Plain(hv.LtScale)}  handseed={hv.Handseed:X}");
         output.WriteLine($"  Stored model extents: min={Point(hv.ExtMin)}  max={Point(hv.ExtMax)}");
-        if (hv.Handles.CurrentLayer is not 0)
+        if (hv.Handles.CurrentLayer is 0)
+        {
+            output.WriteLine("  Current layer: not set");
+        }
+        else
         {
             string layer = layerName is null ? "" : $"{layerName}  ";
             output.WriteLine($"  Current layer: {layer}(handle={hv.Handles.CurrentLayer:X})");
@@ -288,6 +292,19 @@ internal static class Program
             foreach (var entity in doc.Entities.Where(e => e.Kind is not (DwgEntityKind.Unknown or DwgEntityKind.Vertex)).Take(5))
             {
                 output.WriteLine($"  {entity}");
+            }
+
+            // Annotations usually follow the first records, so they get samples of their own.
+            var annotations = doc.Entities
+                .Where(e => e.Kind is DwgEntityKind.Text or DwgEntityKind.MText or DwgEntityKind.Attrib or DwgEntityKind.AttDef)
+                .GroupBy(e => e.Kind).OrderBy(g => g.Key).SelectMany(g => g.Take(2)).ToList();
+            if (annotations.Count > 0)
+            {
+                output.WriteLine("Text samples:");
+                foreach (var entity in annotations)
+                {
+                    output.WriteLine($"  {Truncate(entity.ToString(), 160)}");
+                }
             }
         }
 
@@ -860,11 +877,62 @@ internal static class Program
                 writer.WriteString("trueColorRgb", $"#{trueColor:X6}");
             }
 
+            WriteEntityText(writer, entity);
             writer.WriteEndObject();
             if (writer.BytesPending >= flushThreshold) writer.Flush();
         }
 
         writer.WriteEndArray();
+    }
+
+    // Same member names and omission rules as the native drawing JSON.
+    private static void WriteEntityText(Utf8JsonWriter writer, DwgEntity entity)
+    {
+        if (entity.TextAlignmentPoint is { } alignment && entity.TextInsertionPoint is { } insertion)
+        {
+            WriteTextPoint(writer, "textInsertionPoint", insertion);
+            WriteTextPoint(writer, "textAlignmentPoint", alignment);
+        }
+
+        if (entity.Text is { } rawText)
+        {
+            writer.WriteString("text", rawText);
+            if (entity.PlainText is { } plainText && plainText != rawText)
+            {
+                writer.WriteString("plainText", plainText);
+            }
+        }
+
+        if (entity.Attrib is { } attrib)
+        {
+            writer.WriteStartObject("attrib");
+            writer.WriteString("tag", attrib.Tag);
+            if (!string.IsNullOrEmpty(attrib.Prompt))
+            {
+                writer.WriteString("prompt", attrib.Prompt);
+            }
+
+            writer.WriteNumber("flags", attrib.Flags);
+            writer.WriteEndObject();
+        }
+    }
+
+    private static void WriteTextPoint(Utf8JsonWriter writer, string name, DwgPoint3D point)
+    {
+        writer.WriteStartObject(name);
+        foreach (var (axis, value) in new[] { ("x", point.X), ("y", point.Y), ("z", point.Z) })
+        {
+            if (double.IsFinite(value))
+            {
+                writer.WriteNumber(axis, value);
+            }
+            else
+            {
+                writer.WriteNull(axis);
+            }
+        }
+
+        writer.WriteEndObject();
     }
 
     private static bool CheckOutputDistinct(string inputPath, string outputPath, TextWriter error)

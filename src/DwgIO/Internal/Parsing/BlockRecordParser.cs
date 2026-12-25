@@ -30,7 +30,7 @@ internal static class BlockRecordParser
         bool hasAttributes = data.ReadBit();
         bool isXref = data.ReadBit();
         bool isXrefOverlay = data.ReadBit();
-        bool isLoaded = data.ReadBit();
+        bool isUnloaded = data.ReadBit(); // 0 for a loaded external reference and for any other block
         uint ownedCount = isXref || isXrefOverlay ? 0 : data.ReadPackedInt(); // not stored for an external reference
         var basePoint = new DwgPoint3D(data.ReadPackedDouble(), data.ReadPackedDouble(), data.ReadPackedDouble());
         string? xrefPath = isXref ? record.ReadString() : null;
@@ -71,7 +71,7 @@ internal static class BlockRecordParser
                 HasAttributes = hasAttributes,
                 IsXref = isXref,
                 IsXrefOverlay = isXrefOverlay,
-                IsLoaded = isLoaded,
+                IsLoaded = (isXref || isXrefOverlay) && !isUnloaded,
                 XrefPath = string.IsNullOrWhiteSpace(xrefPath) ? null : xrefPath,
                 BasePoint = basePoint,
                 LayoutHandle = layout is { } l && knownLayoutHandles.Contains(l.Target) ? l.Target : null,
