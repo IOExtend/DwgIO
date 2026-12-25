@@ -295,8 +295,10 @@ spline-fit 3D polylines, references to missing blocks, references that make a bl
 by incremental saves.
 
 Not kept, because the reader does not decode it: dimension styles and multileader styles (dimensions and leaders refer to
-a style `Standard`, which has the current dimension variables of the drawing), plot settings, transparency, MTEXT
-backgrounds and columns, colour book names, groups and extended data. A multiline attribute value is written on one line.
+a style `Standard`, which has the current dimension variables of the drawing, the current arrowhead blocks and the
+dimension text fill colour), multiline styles (so `$CMLSTYLE` is left out), plot settings and plot style objects (so
+`$CEPSNTYPE` is left out when it names a plot style by object), transparency, MTEXT backgrounds and columns, colour
+book names, groups and extended data. A multiline attribute value is written on one line.
 The output was compared with DXF files that AutoCAD saved from the same drawings, but was not opened in AutoCAD itself.
 
 ## Partial DXF export (`DwgIO.Dxf`)
