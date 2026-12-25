@@ -471,18 +471,18 @@ public class AnnotationTextTests
 
     private static void WriteDouble(RecordBitWriter w, double value)
     {
-        if (value == 0)
+        switch (value)
         {
-            w.WriteTwoBits(2);
-        }
-        else if (value == 1)
-        {
-            w.WriteTwoBits(1);
-        }
-        else
-        {
-            w.WriteTwoBits(0);
-            w.WriteRawDouble(value);
+            case 0.0:
+                w.WriteTwoBits(2);
+                break;
+            case 1.0:
+                w.WriteTwoBits(1);
+                break;
+            default:
+                w.WriteTwoBits(0);
+                w.WriteRawDouble(value);
+                break;
         }
     }
 }

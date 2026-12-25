@@ -203,7 +203,8 @@ public sealed class DwgEntity
     /// <summary>Stored alignment point of justified TEXT, ATTRIB or ATTDEF in object coordinates, or null when the
     /// horizontal and vertical justification are both the default (left, baseline).</summary>
     public DwgPoint3D? TextAlignmentPoint =>
-        Geometry is { Length: >= 9 } g && (g[7] != 0 || g[8] != 0) ? TextPlacement?.Alignment : null;
+        // The geometry holds the two justification codes as whole numbers.
+        Geometry is { Length: >= 9 } g && ((int)g[7] | (int)g[8]) != 0 ? TextPlacement?.Alignment : null;
 
     /// <summary>Stored VERTEX_3D role flags, read while the vertex is folded into its owning 3D polyline.</summary>
     internal byte Vertex3dFlags { get; init; }
