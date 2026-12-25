@@ -3410,7 +3410,8 @@ public class DwgDxfExporterTests
         using var output = new MemoryStream();
         var result = DwgDxfExporter.Write(document, output);
         Assert.Equal(5, result.Written); // Four paragraphs and one line; rich text and long text remain unsupported.
-        Assert.Equal(2, result.Invalid);
+        Assert.Equal(0, result.Invalid);
+        Assert.Equal(2, result.UnsupportedByKind[DwgEntityKind.MText]);
         string text = Encoding.UTF8.GetString(output.ToArray());
         var labels = Entities(text).Where(e => e[0].Single() == "MTEXT").ToArray();
         Assert.Equal(4, labels.Length);
@@ -3448,14 +3449,16 @@ public class DwgDxfExporterTests
     }
 
     [Theory]
-    [InlineData("mtext-layout-ac1032.dwg", 4)]
-    [InlineData("mtext-exact-spacing-ac1032.dwg", 3)]
-    [InlineData("mtext-plane-ac1032.dwg", 0)] // Undocumented spacing style 0 must not be guessed.
-    public void Write_PublicMTextLayoutPreservesSupportedRecords(string file, int expected)
+    [InlineData("mtext-layout-ac1032.dwg", 4, 0)]
+    [InlineData("mtext-exact-spacing-ac1032.dwg", 3, 0)]
+    [InlineData("mtext-plane-ac1032.dwg", 0, 3)] // Undocumented spacing style 0 must not be guessed.
+    public void Write_PublicMTextLayoutPreservesSupportedRecords(string file, int expected, int unsupported)
     {
         var document = DwgDocument.Open(TestFiles.PublicDrawing(file));
         using var output = new MemoryStream();
-        DwgDxfExporter.Write(document, output);
+        var result = DwgDxfExporter.Write(document, output);
+        Assert.Equal(0, result.Invalid);
+        Assert.Equal(unsupported, result.UnsupportedByKind.GetValueOrDefault(DwgEntityKind.MText));
         var source = document.Entities.Where(e => e.Kind == DwgEntityKind.MText && e.IsModelSpace
             && e.MTextLayout is { LineSpacingStyle: 1 or 2 }).ToArray();
         Assert.Equal(expected, source.Length);
@@ -3486,7 +3489,8 @@ public class DwgDxfExporterTests
         using var output = new MemoryStream();
         var result = DwgDxfExporter.Write(CreateDrawing([PlainMText(text)]), output);
         Assert.Equal(0, result.Written);
-        Assert.Equal(1, result.Invalid);
+        Assert.Equal(0, result.Invalid);
+        Assert.Equal(1, result.UnsupportedByKind[DwgEntityKind.MText]);
     }
 
     [Fact]
@@ -3520,7 +3524,8 @@ public class DwgDxfExporterTests
         using var output = new MemoryStream();
         var result = DwgDxfExporter.Write(CreateDrawing(labels), output);
         Assert.Equal(0, result.Written);
-        Assert.Equal(labels.Length, result.Invalid);
+        Assert.Equal(9, result.Invalid);
+        Assert.Equal(2, result.UnsupportedByKind[DwgEntityKind.MText]);
         Assert.Empty(Entities(Encoding.UTF8.GetString(output.ToArray())));
     }
 

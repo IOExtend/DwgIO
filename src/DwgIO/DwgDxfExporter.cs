@@ -264,7 +264,15 @@ public static class DwgDxfExporter
             {
                 skipped[entity.Kind] = skipped.GetValueOrDefault(entity.Kind) + 1;
             }
-            else if (LayerName(entity, layersByHandle) is not { } layer || !IsValidGeometry(entity, out string? encodedText))
+            else if (LayerName(entity, layersByHandle) is not { } layer)
+            {
+                invalid++;
+            }
+            else if (IsUnsupportedMText(entity))
+            {
+                skipped[entity.Kind] = skipped.GetValueOrDefault(entity.Kind) + 1;
+            }
+            else if (!IsValidGeometry(entity, out string? encodedText))
             {
                 invalid++;
             }
@@ -475,19 +483,65 @@ public static class DwgDxfExporter
     private static bool IsValidMText(DwgEntity entity, double[] geometry, out string? encodedText)
     {
         encodedText = null;
+        if (!TryReadValidMText(entity, geometry, out var layout, out string text)
+            || !IsSupportedMTextContent(layout, text))
+        {
+            return false;
+        }
+
+        encodedText = text;
+        return true;
+    }
+
+    private static bool IsUnsupportedMText(DwgEntity entity) =>
+        entity is { Kind: DwgEntityKind.MText, Geometry: { } geometry }
+        && TryReadValidMText(entity, geometry, out var layout, out string text)
+        && !IsSupportedMTextContent(layout, text);
+
+    private static bool TryReadValidMText(DwgEntity entity, double[] geometry,
+        out DwgMTextLayout layout, out string text)
+    {
+        layout = default;
+        text = null!;
         if (geometry.Length != 7 || geometry[3] <= 0 || geometry[5] < 0
             || geometry[6] is < 1 or > 9 || geometry[6] != (int)geometry[6]
-            || entity.MTextLayout is not { } layout || layout.DrawingDirection is not (1 or 3 or 5)
-            || layout.LineSpacingStyle is not (1 or 2) || !double.IsFinite(layout.LineSpacingFactor)
-            || layout.LineSpacingFactor is < 0.25 or > 4 || !IsUsableNormal(entity.MTextExtrusion)
-            || entity.Text is not { Length: > 0 and < 250 } text)
+            || entity.MTextLayout is not { } storedLayout
+            || !double.IsFinite(storedLayout.LineSpacingFactor)
+            || storedLayout.LineSpacingFactor is < 0.25 or > 4 || !IsUsableNormal(entity.MTextExtrusion)
+            || entity.Text is not { Length: > 0 } storedText)
+        {
+            return false;
+        }
+
+        layout = storedLayout;
+        text = storedText;
+        var baseline = MTextBaseline(entity, geometry);
+        if (!IsUsableNormal(baseline)) return false;
+        var x = RenormalizeDirection(baseline.X, baseline.Y, baseline.Z);
+        var sourceNormal = entity.MTextExtrusion ?? new DwgPoint3D(0, 0, 1);
+        var n = RenormalizeDirection(sourceNormal.X, sourceNormal.Y, sourceNormal.Z);
+        if (Math.Abs(x.X * n.X + x.Y * n.Y + x.Z * n.Z) > 1e-9) return false;
+
+        // Conservatively bound the outline near the WCS anchor, including the paragraph layout.
+        double reach = geometry[5] + geometry[3] * (2 + 2 * text.Length * Math.Max(1, layout.LineSpacingFactor));
+        return double.IsFinite(reach) && Math.Abs(geometry[0]) + reach <= WorldLimit
+            && Math.Abs(geometry[1]) + reach <= WorldLimit && Math.Abs(geometry[2]) + reach <= WorldLimit;
+    }
+
+    // Unsupported-content checks: formatting and control tokens, excess length and undocumented
+    // spacing or direction codes are reported as unsupported, not as invalid geometry.
+    private static bool IsSupportedMTextContent(DwgMTextLayout layout, string text)
+    {
+        if (layout.DrawingDirection is not (1 or 3 or 5) || layout.LineSpacingStyle is not (1 or 2)
+            || text.Length >= 250)
         {
             return false;
         }
 
         // A first subset: a single short DXF group 1 with plain text and paragraph breaks.
         // Do not reinterpret fields, font/style commands, Unicode escapes or DXF control tokens.
-        if (text.Contains("%%", StringComparison.Ordinal) || text.Contains("%<", StringComparison.Ordinal)) return false;
+        if (text.Contains("%%", StringComparison.Ordinal) || text.Contains("%<", StringComparison.Ordinal))
+            return false;
         var remaining = text.AsSpan();
         while (!remaining.IsEmpty)
         {
@@ -502,22 +556,8 @@ public static class DwgDxfExporter
                 || Rune.IsControl(rune) || rune.Value is '{' or '}' or '^' or 0x2028 or 0x2029) return false;
             remaining = remaining[consumed..];
         }
-        if (Utf8.GetByteCount(text) >= 250) return false;
 
-        var baseline = MTextBaseline(entity, geometry);
-        if (!IsUsableNormal(baseline)) return false;
-        var x = RenormalizeDirection(baseline.X, baseline.Y, baseline.Z);
-        var sourceNormal = entity.MTextExtrusion ?? new DwgPoint3D(0, 0, 1);
-        var n = RenormalizeDirection(sourceNormal.X, sourceNormal.Y, sourceNormal.Z);
-        if (Math.Abs(x.X * n.X + x.Y * n.Y + x.Z * n.Z) > 1e-9) return false;
-
-        // Conservatively bound the outline near the WCS anchor, including the paragraph layout.
-        double reach = geometry[5] + geometry[3] * (2 + 2 * text.Length * Math.Max(1, layout.LineSpacingFactor));
-        if (!double.IsFinite(reach) || Math.Abs(geometry[0]) + reach > WorldLimit
-            || Math.Abs(geometry[1]) + reach > WorldLimit || Math.Abs(geometry[2]) + reach > WorldLimit) return false;
-
-        encodedText = text;
-        return true;
+        return Utf8.GetByteCount(text) < 250;
     }
 
     private static DwgPoint3D MTextBaseline(DwgEntity entity, double[] geometry) =>
