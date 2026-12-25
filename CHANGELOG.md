@@ -8,8 +8,16 @@ API between minor releases.
 
 ### Fixed
 
+- Decode the `AcDb:Template` description as UTF-16 in R2007 and later drawings so `$MEASUREMENT`
+  reads the stored unit system instead of bytes from the description.
+
 - Preserve R2007 MTEXT indexed colour changes in DXF; malformed commands and true-colour
   formatting remain unsupported.
+
+- Take the entity flag of every fixed object type from one table instead of a code range.
+  Reserved codes are now named `RESERVED_XX` (code 0 is `UNUSED`), a class entry numbered
+  below 500 no longer changes a fixed type, `objects.byTypeName` in JSON adds up types that
+  share a name instead of repeating the key, and entity diagnostics name the type (#20).
 
 - Keep the stored insertion and alignment points of justified TEXT, ATTRIB and ATTDEF available
   in the API and JSON, list their text and attribute data in `dwgio entities --json`, and show

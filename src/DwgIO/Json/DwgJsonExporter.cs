@@ -275,9 +275,10 @@ public static partial class DwgJsonExporter
 
         writer.WriteEndObject();
         writer.WriteStartObject("byTypeName");
-        foreach (var group in typesByCode)
+        // Grouped by name, as inspect counts them: a class can share its name with a fixed type.
+        foreach (var group in document.Objects.GroupBy(o => o.TypeName).OrderByDescending(g => g.Count()))
         {
-            writer.WriteNumber(group.First().TypeName, group.Count());
+            writer.WriteNumber(group.Key, group.Count());
         }
 
         writer.WriteEndObject();
