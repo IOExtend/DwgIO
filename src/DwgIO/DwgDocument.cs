@@ -1208,7 +1208,83 @@ public sealed partial class DwgDocument
         }
 
         LinkOwnedAttributes(entities);
+        LinkBlockReferences(entities, Blocks, AddDiagnostic);
         return entities;
+    }
+
+    /// <summary>Gives each INSERT and MINSERT its block name and ATTRIB entities by following its handle
+    /// references. Run after <see cref="LinkOwnedAttributes"/>, which settles the ATTRIB owners.</summary>
+    internal static void LinkBlockReferences(IReadOnlyList<DwgEntity> entities,
+        IReadOnlyList<DwgBlockInfo> blocks, Action<string> report)
+    {
+        var blockNames = new Dictionary<ulong, string>(blocks.Count);
+        foreach (var block in blocks)
+        {
+            blockNames.TryAdd(block.Handle, block.Name);
+        }
+
+        var children = new Dictionary<ulong, DwgEntity>();
+        foreach (var entity in entities)
+        {
+            if (entity.Kind is DwgEntityKind.Attrib or DwgEntityKind.SeqEnd)
+            {
+                children.TryAdd(entity.Handle, entity);
+            }
+        }
+
+        foreach (var insert in entities)
+        {
+            if (insert.Kind != DwgEntityKind.Insert)
+            {
+                continue;
+            }
+
+            if (insert.BlockHeaderHandle is not ulong blockHandle)
+            {
+                report($"entity {insert.Handle:X}: no block record reference");
+            }
+            else if (blockNames.TryGetValue(blockHandle, out string? name))
+            {
+                insert.ReferencedBlockName = name;
+            }
+            else
+            {
+                report($"entity {insert.Handle:X}: block record {blockHandle:X} not found");
+            }
+
+            if (insert.OwnedAttributeHandles is not { } handles)
+            {
+                if (insert.Insert is { HasAttributes: true })
+                {
+                    report($"entity {insert.Handle:X}: attribute references could not be read");
+                }
+
+                continue;
+            }
+
+            var attributes = new List<DwgEntity>(handles.Length);
+            var listed = new HashSet<ulong>();
+            foreach (ulong handle in handles)
+            {
+                if (listed.Add(handle) && children.TryGetValue(handle, out var attribute)
+                    && attribute.Kind == DwgEntityKind.Attrib && attribute.OwnerHandle == insert.Handle)
+                {
+                    attributes.Add(attribute);
+                }
+                else
+                {
+                    report($"entity {insert.Handle:X}: attribute reference {handle:X} is repeated or is not an ATTRIB of this insert");
+                }
+            }
+
+            insert.Attributes = attributes.AsReadOnly();
+
+            if (insert.SeqEndHandle is not ulong seqEnd || !children.TryGetValue(seqEnd, out var terminator)
+                || terminator.Kind != DwgEntityKind.SeqEnd)
+            {
+                report($"entity {insert.Handle:X}: SEQEND not found");
+            }
+        }
     }
 
     internal static void LinkOwnedAttributes(IReadOnlyList<DwgEntity> entities)

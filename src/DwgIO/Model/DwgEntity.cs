@@ -244,8 +244,24 @@ public sealed class DwgEntity
     /// <summary>Decoded placement when the entity is an <c>INSERT</c> or <c>MINSERT</c>.</summary>
     public DwgInsertData? Insert { get; init; }
 
-    /// <summary>Name stored in a <c>BLOCK</c> record; null for other entity types.</summary>
-    public string? BlockName { get; init; }
+    private readonly string? _storedBlockName;
+
+    /// <summary>Block name: the name stored in a <c>BLOCK</c> record, or, for an <c>INSERT</c> or <c>MINSERT</c>,
+    /// the name of the block record it references. Null for other entity types and when the reference does not
+    /// resolve.</summary>
+    public string? BlockName
+    {
+        get => _storedBlockName ?? ReferencedBlockName;
+        init => _storedBlockName = value;
+    }
+
+    internal string? ReferencedBlockName { get; set; }
+
+    /// <summary>The <c>ATTRIB</c> entities of an <c>INSERT</c> or <c>MINSERT</c>, in the order of its attribute
+    /// references: <see cref="Attrib"/> holds the tag and <see cref="Text"/> the value. A reference that does not
+    /// resolve is left out and reported in <see cref="DwgDocument.Diagnostics"/>. Empty for other entity
+    /// types.</summary>
+    public IReadOnlyList<DwgEntity> Attributes { get; internal set; } = [];
 
     /// <summary>Decoded Paper Space viewport portal data when the entity is a <c>VIEWPORT</c>.</summary>
     public DwgViewportData? Viewport { get; init; }
