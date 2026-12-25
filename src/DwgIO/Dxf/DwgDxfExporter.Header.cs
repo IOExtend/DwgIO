@@ -36,7 +36,7 @@ public static partial class DwgDxfExporter
             (2, ["$FINGERPRINTGUID", "$VERSIONGUID"]),
         ];
 
-        // AutoCAD refuses zero for these scales and sizes.
+        // Zero is not a meaningful value for these scales and sizes, so it is left out.
         private static readonly string[] PositiveVariables = ["$LTSCALE", "$CELTSCALE", "$TEXTSIZE", "$TRACEWID"];
 
         // Dimension variables with their group code in the HEADER section and in a DIMSTYLE record.

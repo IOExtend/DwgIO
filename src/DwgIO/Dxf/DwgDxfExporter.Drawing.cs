@@ -36,8 +36,8 @@ public static partial class DwgDxfExporter
     /// <summary>
     /// Text as a DXF string: control characters become a caret pair and a caret gets a space, because a reader would
     /// combine it with the next character. A character outside the basic multilingual plane becomes the <c>\U+</c>
-    /// escapes of its two UTF-16 units, because AutoCAD does not open a file that holds its UTF-8 bytes. An unpaired
-    /// surrogate becomes U+FFFD.
+    /// escapes of its two UTF-16 units, because the DXF reader of Autodesk Navisworks does not open a file that holds
+    /// its UTF-8 bytes. An unpaired surrogate becomes U+FFFD.
     /// </summary>
     private static string EncodeString(string value) => EncodeControls(value, encodeCaret: true);
 

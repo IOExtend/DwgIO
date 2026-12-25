@@ -169,8 +169,8 @@ public static partial class DwgDxfExporter
 
             Normal(dimension.Extrusion);
             _dxf.Pair(3, Standard);
-            // The oblique angle goes with the common dimension groups: AutoCAD's reader does not open a file that has it
-            // in the subclass of the aligned or rotated dimension.
+            // The oblique angle goes with the common dimension groups: the DXF reader of Autodesk Navisworks does not
+            // open a file that has it in the subclass of the aligned or rotated dimension.
             if (entity.TypeCode is 0x15 or 0x16 && dimension.ExtensionLineAngleRadians is { } oblique && oblique != 0)
             {
                 _dxf.Angle(52, oblique);
