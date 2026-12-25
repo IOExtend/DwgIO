@@ -54,6 +54,57 @@ public class DwgDxfExporterTests
         Assert.Equal(generation ? 0 : 128, flags & 128);
     }
 
+    [Theory]
+    [InlineData("display-flags-ac1024.dwg", true, false, true, false)]
+    [InlineData("display-flags-ac1032.dwg", false, true, false, true)]
+    public void Write_PublicDisplayFlagsKeepExistingGeometry(string file, bool ortho, bool fill, bool qtext, bool paperScale)
+    {
+        var document = DwgDocument.Open(TestFiles.PublicDrawing(file));
+        var header = Assert.IsType<DwgHeaderVariables>(document.HeaderVariables);
+        Assert.Equal(ortho, header.OrthoMode);
+        Assert.Equal(fill, header.FillMode);
+        Assert.Equal(qtext, header.QTextMode);
+        Assert.Equal(paperScale, header.PsLtScale);
+        using var stream = new MemoryStream();
+        Assert.Equal(4, DwgDxfExporter.Write(document, stream).Written);
+        string text = Encoding.UTF8.GetString(stream.ToArray());
+        using var json = JsonDocument.Parse(document.ToJson());
+        var written = json.RootElement.GetProperty("headerVariables");
+        foreach (var (variable, property, expected) in new[]
+        {
+            ("$ORTHOMODE", "orthoMode", ortho),
+            ("$FILLMODE", "fillMode", fill),
+            ("$QTEXTMODE", "qTextMode", qtext),
+            ("$PSLTSCALE", "psLtScale", paperScale),
+        })
+        {
+            Assert.Contains($"9\r\n{variable}\r\n70\r\n{(expected ? 1 : 0)}\r\n", text, StringComparison.Ordinal);
+            Assert.Equal(expected, written.TryGetProperty(property, out var flag));
+            if (expected) Assert.True(flag.GetBoolean());
+        }
+
+        var entities = Entities(text);
+        var line = Assert.Single(entities, e => e[0].Single() == "LINE");
+        Assert.Equal("1", line[10].Single());
+        Assert.Equal("2", line[20].Single());
+        Assert.Equal("3", line[30].Single());
+        Assert.Equal("5", line[11].Single());
+        Assert.Equal("6", line[21].Single());
+        Assert.Equal("7", line[31].Single());
+        var solid = Assert.Single(entities, e => e[0].Single() == "SOLID");
+        Assert.Equal("1", solid[10].Single());
+        Assert.Equal("1", solid[20].Single());
+        Assert.Equal("2", solid[13].Single());
+        Assert.Equal("3", solid[23].Single());
+        var polyline = Assert.Single(entities, e => e[0].Single() == "LWPOLYLINE");
+        Assert.Equal("0.3,0.8,1.5", string.Join(",", polyline[40]));
+        Assert.Equal("0.8,1.5,0.3", string.Join(",", polyline[41]));
+        var label = Assert.Single(entities, e => e[0].Single() == "TEXT");
+        Assert.Equal("Display settings", label[1].Single());
+        Assert.Equal(25, double.Parse(label[50].Single(), CultureInfo.InvariantCulture), 10);
+        Assert.Equal("1.5", label[40].Single());
+    }
+
     [Fact]
     public void Write_WithoutHeaderDoesNotInventEditingFlags()
     {
@@ -63,6 +114,10 @@ public class DwgDxfExporterTests
         Assert.DoesNotContain("$ANGDIR", text, StringComparison.Ordinal);
         Assert.DoesNotContain("$MIRRTEXT", text, StringComparison.Ordinal);
         Assert.DoesNotContain("$PLINEGEN", text, StringComparison.Ordinal);
+        Assert.DoesNotContain("$ORTHOMODE", text, StringComparison.Ordinal);
+        Assert.DoesNotContain("$FILLMODE", text, StringComparison.Ordinal);
+        Assert.DoesNotContain("$QTEXTMODE", text, StringComparison.Ordinal);
+        Assert.DoesNotContain("$PSLTSCALE", text, StringComparison.Ordinal);
     }
 
     [Theory]

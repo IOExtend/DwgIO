@@ -121,7 +121,11 @@ internal static class HeaderParser
         // DIMASO, DIMSHO, PLINEGEN, ORTHOMODE, REGENMODE, FILLMODE, QTEXTMODE, PSLTSCALE.
         f.SkipB(2); // DIMASO, DIMSHO
         bool plineGen = f.B();
-        f.SkipB(5); // ORTHOMODE .. PSLTSCALE
+        bool orthoMode = f.B();
+        f.SkipB(1); // REGENMODE
+        bool fillMode = f.B();
+        bool qTextMode = f.B();
+        bool psltscale = f.B();
         bool limCheck = f.B();
         if (r2004Plus)
         {
@@ -353,6 +357,10 @@ internal static class HeaderParser
             AngDir = angDir,
             MirrText = mirrText,
             PlineGen = plineGen,
+            OrthoMode = orthoMode,
+            FillMode = fillMode,
+            QTextMode = qTextMode,
+            PsLtScale = psltscale,
             PdMode = pdMode,
             PdSize = pdSize,
             LtScale = ltScale,

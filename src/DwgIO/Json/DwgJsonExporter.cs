@@ -157,6 +157,10 @@ public static partial class DwgJsonExporter
             if (headerVariables.AngDir) writer.WriteBoolean("angDir", true);
             if (headerVariables.MirrText) writer.WriteBoolean("mirrText", true);
             if (headerVariables.PlineGen) writer.WriteBoolean("plineGen", true);
+            if (headerVariables.OrthoMode) writer.WriteBoolean("orthoMode", true);
+            if (headerVariables.FillMode) writer.WriteBoolean("fillMode", true);
+            if (headerVariables.QTextMode) writer.WriteBoolean("qTextMode", true);
+            if (headerVariables.PsLtScale) writer.WriteBoolean("psLtScale", true);
             writer.WriteNumber("pdMode", headerVariables.PdMode);
             // Header doubles are stored as raw bits, so NaN or infinity, which JSON cannot hold, is written as null.
             int nonFiniteHeaderValues = 0;

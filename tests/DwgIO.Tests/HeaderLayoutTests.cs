@@ -74,6 +74,37 @@ public class HeaderLayoutTests
     }
 
     [Theory]
+    [InlineData(2004)]
+    [InlineData(2007)]
+    [InlineData(2010)]
+    [InlineData(2013)]
+    [InlineData(2018)]
+    public void SyntheticHeader_ReadsDisplayFlagsIndependently(int year)
+    {
+        for (int bits = 0; bits < 16; bits++)
+        {
+            var sample = Sample with
+            {
+                OrthoMode = (bits & 1) != 0,
+                FillMode = (bits & 2) != 0,
+                QTextMode = (bits & 4) != 0,
+                PsLtScale = (bits & 8) != 0,
+                PlineGen = (bits & 1) == 0,
+                LimCheck = (bits & 8) == 0,
+                RegenMode = (bits & 2) == 0,
+            };
+            var parsed = HeaderParser.Parse(BuildHeader(year, sample), year, codepage: 30, maintenanceVersion: 6);
+            Assert.Equal(sample.OrthoMode, parsed.OrthoMode);
+            Assert.Equal(sample.FillMode, parsed.FillMode);
+            Assert.Equal(sample.QTextMode, parsed.QTextMode);
+            Assert.Equal(sample.PsLtScale, parsed.PsLtScale);
+            Assert.Equal(sample.PlineGen, parsed.PlineGen);
+            Assert.Equal(sample.LimCheck, parsed.LimCheck);
+            Assert.Equal((short)35, parsed.PdMode);
+        }
+    }
+
+    [Theory]
     [InlineData(2004, true, false)]
     [InlineData(2007, false, true)]
     [InlineData(2010, true, true)]
@@ -292,6 +323,11 @@ public class HeaderLayoutTests
         public bool AngDir { get; init; }
         public bool MirrText { get; init; }
         public bool PlineGen { get; init; }
+        public bool OrthoMode { get; init; }
+        public bool FillMode { get; init; } = true;
+        public bool QTextMode { get; init; }
+        public bool PsLtScale { get; init; } = true;
+        public bool RegenMode { get; init; } = true;
         public DwgPoint3D PInsBase { get; init; } = new(0.25, 0.5, 7);
         public DwgPoint3D PExtMin { get; init; } = new(1.125, 0.75, 0);
         public DwgPoint3D PExtMax { get; init; } = new(10.25, 7.125, 0);
@@ -317,7 +353,8 @@ public class HeaderLayoutTests
         w.Bd(412148564080.0, 1, 1, 1);
         w.Tv("m", "", "", "");
         w.Bl(24, 0);
-        w.B(false, true, sample.PlineGen, false, true, true, false, true, sample.LimCheck); // DIMASO .. LIMCHECK
+        w.B(false, true, sample.PlineGen, sample.OrthoMode, sample.RegenMode, sample.FillMode,
+            sample.QTextMode, sample.PsLtScale, sample.LimCheck); // DIMASO .. LIMCHECK
         w.B(false); // undocumented, R2004+
         w.B(true, false, sample.AngDir, false, sample.MirrText, true, true, sample.PLimCheck, true, true, false); // USRTIMER .. PELLIPSE
         w.Bs(1, 3); // PROXYGRAPHICS, TREEDEPTH

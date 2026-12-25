@@ -956,3 +956,32 @@ for version, direction, mirror, generation in [("R2010", 1, 0, 1), ("R2018", 0, 
 Then use `DwgWriter.Write(path, DxfReader.Read(source))` for each source.
 Independent readback verifies all three flags through the public header API; existing arc angles,
 text placement and polyline flags are independent of the drawing settings.
+
+### Orthogonal input and display flags
+
+`display-flags-ac1024.dwg` (SHA-256
+`c5d937c21c2b06018ca8bc8cec99785c827c456fdb59d7f07582a0992670c4ec`) and
+`display-flags-ac1032.dwg` (SHA-256
+`38a3d6eebc27515db36e2caef0f5fc5f459ad16f91cdccf99210d94f569c77f6`) are original
+MIT-licensed fixtures authored with ezdxf 1.4.5 and saved/read using ACadSharp 3.8.35.
+They use opposite stored header flags and the same geometry. Regenerate the source DXF:
+
+```python
+import ezdxf
+
+for version, ortho, fill, qtext, pslt in [("R2010", 1, 0, 1, 0), ("R2018", 0, 1, 0, 1)]:
+    d = ezdxf.new(version)
+    for key, value in {"$DIMSTYLE": "Standard", "$ORTHOMODE": ortho, "$FILLMODE": fill,
+                       "$QTEXTMODE": qtext, "$PSLTSCALE": pslt, "$INSUNITS": 4}.items():
+        d.header[key] = value
+    m = d.modelspace()
+    m.add_line((1, 2, 3), (5, 6, 7))
+    m.add_solid([(1, 1), (2, 1), (1, 3), (2, 3)])
+    m.add_lwpolyline([(0, 0, .3, .8), (1, 2, .8, 1.5), (3, 4, 1.5, .3)], format="xyse")
+    m.add_text("Display settings", dxfattribs={"insert": (5, 6, 0), "rotation": 25, "height": 1.5})
+    d.saveas(f"{version}-flags.dxf")
+```
+
+Then use `DwgWriter.Write(path, DxfReader.Read(source))` for each source.
+Independent DWG readback verifies the stored header values; entity vertices, widths, and text
+placement remain independent of these settings.

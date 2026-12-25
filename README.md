@@ -126,6 +126,9 @@ The finite non-zero signed drawing thickness (`$THICKNESS`) and positive default
 (`$PLINEWID`) are also retained without applying them to existing entities.
 The angular direction, mirrored-text and default continuous polyline linetype settings
 (`$ANGDIR`, `$MIRRTEXT`, `$PLINEGEN`) retain their explicit on/off values, without changing existing entities.
+The stored orthogonal input, fill, quick-text and paper-space linetype-scaling flags
+(`$ORTHOMODE`, `$FILLMODE`, `$QTEXTMODE`, `$PSLTSCALE`) are retained as DXF header settings only;
+geometry, preview rendering and per-layout scaling are unchanged.
 SOLID and TRACE keep their original object-coordinate corners, elevation, extrusion direction,
 and signed thickness. The extrusion is written as a unit direction. Near the arbitrary OCS axis cutoff,
 the direction moves by about 1e-14 and the corners are re-expressed to preserve their world positions.
