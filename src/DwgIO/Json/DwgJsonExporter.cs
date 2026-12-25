@@ -330,6 +330,30 @@ public static partial class DwgJsonExporter
             writer.WriteEndArray();
         }
 
+        if (document.Blocks.Count > 0)
+        {
+            writer.WriteStartArray("blocks");
+            foreach (var block in document.Blocks)
+            {
+                writer.WriteStartObject();
+                writer.WriteString("handle", block.Handle.ToString("X", System.Globalization.CultureInfo.InvariantCulture));
+                writer.WriteString("name", block.Name);
+                writer.WriteString("space", block.Space.ToString());
+                writer.WriteBoolean("isAnonymous", block.IsAnonymous);
+                writer.WriteBoolean("isXref", block.IsXref);
+                if (block.LayoutHandle is { } layoutHandle)
+                {
+                    writer.WriteString("layoutHandle", layoutHandle.ToString("X", System.Globalization.CultureInfo.InvariantCulture));
+                }
+
+                writer.WriteNumber("entityCount", block.OwnedEntityHandles.Count);
+                writer.WriteEndObject();
+                FlushWhenReady(writer);
+            }
+
+            writer.WriteEndArray();
+        }
+
         writer.WriteNumber("entityCount", document.Entities.Count);
         writer.WriteStartArray("entities");
         foreach (var entity in document.Entities)

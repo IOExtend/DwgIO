@@ -70,12 +70,14 @@ public class BlockTableTests
     [MemberData(nameof(SupportedYears))]
     public void ExternalReferenceKeepsItsPathAndFlags(int year)
     {
-        var record = ParseBlock(year, [(5, 0), (3, 0x43), (3, 0x46), (5, 0)], xrefPath: "R.dwg", ownedCount: 0, insertCount: 0);
+        var record = ParseBlock(year, [(5, 0), (3, 0x43), (3, 0x46), (4, 0x47), (4, 0x48), (5, 0)], xrefPath: "R.dwg");
 
         Assert.True(record.IsComplete);
         Assert.True(record.Info.IsXref);
         Assert.Equal("R.dwg", record.Info.XrefPath);
+        Assert.Equal(new DwgPoint3D(1, -2.5, 0), record.Info.BasePoint);
         Assert.Empty(record.Info.OwnedEntityHandles);
+        Assert.Equal([0x47UL, 0x48UL], record.Inserts.Select(r => r.Target));
         Assert.Null(record.Info.LayoutHandle);
         Assert.True(record.Layout!.Value.IsNull);
     }
@@ -182,12 +184,12 @@ public class BlockTableTests
 
         Assert.Equal(0x1FUL, table.ModelSpaceHandle);
         Assert.Equal(0x20UL, table.PaperSpaceHandle);
-        Assert.Equal(BlockSpace.Model, table.SpaceOf(0x1F));
-        Assert.Equal(BlockSpace.Paper, table.SpaceOf(0x20));
-        Assert.Equal(BlockSpace.Paper, table.SpaceOf(0x31)); // the sheet of another layout
-        Assert.Equal(BlockSpace.None, table.SpaceOf(0x30));
-        Assert.Equal(BlockSpace.None, table.SpaceOf(0x32));
-        Assert.Equal(BlockSpace.None, table.SpaceOf(0x99));
+        Assert.Equal(DwgSpace.Model, table.SpaceOf(0x1F));
+        Assert.Equal(DwgSpace.Paper, table.SpaceOf(0x20));
+        Assert.Equal(DwgSpace.Paper, table.SpaceOf(0x31)); // the sheet of another layout
+        Assert.Equal(DwgSpace.BlockDefinition, table.SpaceOf(0x30));
+        Assert.Equal(DwgSpace.BlockDefinition, table.SpaceOf(0x32));
+        Assert.Equal(DwgSpace.Unknown, table.SpaceOf(0x99));
         Assert.Equal("Door", table.Find(0x32)!.Info.Name);
         Assert.Null(table.Find(0x99));
     }
@@ -204,10 +206,10 @@ public class BlockTableTests
 
         Assert.Equal(0x1FUL, table.ModelSpaceHandle);
         Assert.Equal(0x20UL, table.PaperSpaceHandle);
-        Assert.Equal(BlockSpace.Model, table.SpaceOf(0x1F));
-        Assert.Equal(BlockSpace.Paper, table.SpaceOf(0x20));
-        Assert.Equal(BlockSpace.Paper, table.SpaceOf(0x31));
-        Assert.Equal(BlockSpace.None, table.SpaceOf(0x30));
+        Assert.Equal(DwgSpace.Model, table.SpaceOf(0x1F));
+        Assert.Equal(DwgSpace.Paper, table.SpaceOf(0x20));
+        Assert.Equal(DwgSpace.Paper, table.SpaceOf(0x31));
+        Assert.Equal(DwgSpace.BlockDefinition, table.SpaceOf(0x30));
     }
 
     [Fact]
@@ -250,7 +252,7 @@ public class BlockTableTests
         var marker = Assert.Single(doc.Blocks, b => b.Name == "Marker");
         Assert.Equal(["LINE"], TypeNames(doc, marker.OwnedEntityHandles));
         Assert.Null(marker.LayoutHandle);
-        Assert.Equal(BlockSpace.None, doc.BlockTable.SpaceOf(marker.Handle));
+        Assert.Equal(DwgSpace.BlockDefinition, doc.BlockTable.SpaceOf(marker.Handle));
         Assert.Equal([marker.Handle], doc.BlockTable.Control!.Records.Select(r => r.Target));
         Assert.Equal(["INSERT", "INSERT"], TypeNames(doc, doc.BlockTable.Find(marker.Handle)!.Inserts.Select(r => r.Target)));
     }
@@ -300,7 +302,7 @@ public class BlockTableTests
                 Assert.Equal(0x04, typeCodes[record.BeginBlock!.Value.Target]);
                 Assert.Equal(0x05, typeCodes[record.EndBlock!.Value.Target]);
                 Assert.Equal(record.Layout!.Value.TargetOrNull, record.Info.LayoutHandle);
-                Assert.Equal(record.Info.LayoutHandle is not null, table.SpaceOf(handle) != BlockSpace.None);
+                Assert.Equal(record.Info.LayoutHandle is not null, table.SpaceOf(handle) != DwgSpace.BlockDefinition);
                 if (record.Info.LayoutHandle is ulong layout)
                 {
                     Assert.Equal(handle, doc.Layouts.Single(l => l.Handle == layout).BlockHeaderHandle);
@@ -368,8 +370,12 @@ public class BlockTableTests
             w.WriteBit(xrefPath is not null);
             w.WriteBit(false); // overlay
             w.WriteBit(true); // loaded
-            w.WriteTwoBits(1);
-            w.WriteRawByte(ownedCount);
+            if (xrefPath is null)
+            {
+                w.WriteTwoBits(1);
+                w.WriteRawByte(ownedCount);
+            }
+
             w.WriteTwoBits(1); // base X = 1
             w.WriteTwoBits(0);
             w.WriteRawDouble(-2.5); // base Y

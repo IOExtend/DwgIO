@@ -14,12 +14,14 @@ internal sealed class SymbolTable<T>
         IReadOnlyList<T> records,
         IReadOnlyList<T> unlisted,
         IReadOnlyList<ulong> missingHandles,
+        IReadOnlyList<T> all,
         Dictionary<ulong, T> byHandle)
     {
         Control = control;
         Records = records;
         Unlisted = unlisted;
         MissingHandles = missingHandles;
+        All = all;
         _byHandle = byHandle;
     }
 
@@ -34,6 +36,9 @@ internal sealed class SymbolTable<T>
 
     /// <summary>Records the drawing still holds although its control object does not list them.</summary>
     public IReadOnlyList<T> Unlisted { get; }
+
+    /// <summary>Every record <see cref="Find(ulong)"/> can return, listed or not, in stream order.</summary>
+    public IReadOnlyList<T> All { get; }
 
     /// <summary>Handles the control object lists without a record of the table's type in the drawing.</summary>
     public IReadOnlyList<ulong> MissingHandles { get; }
@@ -50,7 +55,7 @@ internal sealed class SymbolTables
 {
     private Dictionary<ulong, DictionaryRecord> _dictionaries = [];
 
-    private SymbolTables(SymbolTable<DwgLayerInfo> layers, SymbolTable<LinetypeRecord> linetypes, SymbolTable<TextStyleRecord> textStyles)
+    private SymbolTables(SymbolTable<DwgLayerInfo> layers, SymbolTable<DwgLinetypeInfo> linetypes, SymbolTable<DwgTextStyleInfo> textStyles)
     {
         Layers = layers;
         Linetypes = linetypes;
@@ -59,13 +64,13 @@ internal sealed class SymbolTables
 
     /// <summary>The tables of a drawing whose objects were not read.</summary>
     public static SymbolTables Empty { get; } = new(
-        new(null, [], [], [], []), new(null, [], [], [], []), new(null, [], [], [], []));
+        new(null, [], [], [], [], []), new(null, [], [], [], [], []), new(null, [], [], [], [], []));
 
     public SymbolTable<DwgLayerInfo> Layers { get; }
 
-    public SymbolTable<LinetypeRecord> Linetypes { get; }
+    public SymbolTable<DwgLinetypeInfo> Linetypes { get; }
 
-    public SymbolTable<TextStyleRecord> TextStyles { get; }
+    public SymbolTable<DwgTextStyleInfo> TextStyles { get; }
 
     /// <summary>The root dictionary; null when it is missing or unreadable.</summary>
     public DictionaryRecord? NamedObjects { get; private init; }
@@ -88,7 +93,7 @@ internal sealed class SymbolTables
         DwgHeaderHandles? roots,
         Action<DwgObjectInfo, Exception> reportFailure)
     {
-        var current = CurrentRecords(source);
+        var current = new CurrentRecords(source.Objects, source.HandleMap);
         var layersByOffset = new Dictionary<long, DwgLayerInfo>(layers.Count);
         foreach (var layer in layers)
         {
@@ -179,9 +184,10 @@ internal sealed class SymbolTables
                 }
             }
 
+            T[] all = [.. inStreamOrder.Select(r => r.Record)];
             if (control is null)
             {
-                return new SymbolTable<T>(null, [.. inStreamOrder.Select(r => r.Record)], [], [], byHandle);
+                return new SymbolTable<T>(null, all, [], [], all, byHandle);
             }
 
             var listed = new List<T>();
@@ -206,38 +212,8 @@ internal sealed class SymbolTables
             }
 
             return new SymbolTable<T>(
-                control, listed, [.. inStreamOrder.Where(r => !seen.Contains(r.Handle)).Select(r => r.Record)], missing, byHandle);
+                control, listed, [.. inStreamOrder.Where(r => !seen.Contains(r.Handle)).Select(r => r.Record)], missing, all, byHandle);
         }
-    }
-
-    /// <summary>
-    /// One record per handle, in stream order. An incremental save leaves the superseded copies of a record in the
-    /// stream; the handle map points at the current one, which is also the last.
-    /// </summary>
-    private static OrderedRecords CurrentRecords(SymbolTableSource source)
-    {
-        // A damaged map can hold a handle twice, so DwgHandleMap.Find is not used here.
-        var mapped = source.HandleMap?.Entries.Select(e => (e.Handle, e.Offset)).ToHashSet() ?? [];
-        var byHandle = new Dictionary<ulong, DwgObjectInfo>(source.Objects.Count);
-        foreach (var info in source.Objects)
-        {
-            if (!byHandle.TryGetValue(info.Handle, out var other) || !IsMapped(other))
-            {
-                byHandle[info.Handle] = info;
-            }
-        }
-
-        return new OrderedRecords(byHandle, [.. source.Objects.Where(info => ReferenceEquals(byHandle[info.Handle], info))]);
-
-        bool IsMapped(DwgObjectInfo info) => mapped.Contains((info.Handle, (ulong)info.StreamOffset));
-    }
-
-    private sealed class OrderedRecords(Dictionary<ulong, DwgObjectInfo> byHandle, IReadOnlyList<DwgObjectInfo> values)
-    {
-        public IReadOnlyList<DwgObjectInfo> Values => values;
-
-        public bool TryGetValue(ulong handle, [System.Diagnostics.CodeAnalysis.NotNullWhen(true)] out DwgObjectInfo? info) =>
-            byHandle.TryGetValue(handle, out info);
     }
 }
 

@@ -235,6 +235,7 @@ public class SymbolTableTests
         Assert.Equal(5, tables.Linetypes.Records.Count);
         Assert.Equal(0xFFFFUL, Assert.Single(tables.Linetypes.Unlisted).Handle);
         Assert.NotNull(tables.Linetypes.Find(0xFFFF));
+        Assert.Equal(6, tables.Linetypes.All.Count);
     }
 
     [Theory]
@@ -253,11 +254,28 @@ public class SymbolTableTests
             var tables = Read(source with { Objects = objects }, document.Layers, document.HeaderVariables!.Handles);
             Assert.Equal("Gas_Test", tables.Linetypes.Find(gas)!.Name);
             Assert.Equal(5, tables.Linetypes.Records.Count);
+            Assert.Equal(document.SymbolTables.Linetypes.All.Select(l => l.Handle), tables.Linetypes.All.Select(l => l.Handle));
         }
 
         // Without a map the last copy is the newest.
         var unmapped = Read(source with { Objects = [superseded, .. source.Objects], HandleMap = null }, document.Layers, null);
         Assert.Equal("Gas_Test", unmapped.Linetypes.Find(gas)!.Name);
+    }
+
+    [Theory]
+    [MemberData(nameof(Drawings))]
+    public void AReplacedCopyOfALayerIsLeftOut(string fileName)
+    {
+        var (document, source) = Open(fileName);
+        var pipes = source.Objects.Single(o => o.Handle == document.Layers.Single(l => l.Name == "Pipes").Handle);
+        var oldInfo = pipes with { StreamOffset = -1 };
+        var oldLayer = new DwgLayerInfo { Handle = pipes.Handle, Name = "Old name", StreamOffset = -1 };
+
+        var tables = Read(
+            source with { Objects = [oldInfo, .. source.Objects] }, [oldLayer, .. document.Layers], document.HeaderVariables!.Handles);
+
+        Assert.Equal(document.Layers, tables.Layers.All);
+        Assert.Equal("Pipes", tables.Layers.Find(pipes.Handle)!.Name);
     }
 
     [Theory]

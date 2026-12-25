@@ -2,17 +2,6 @@ using DwgIO.Model;
 
 namespace DwgIO.Internal.Parsing;
 
-/// <summary>What the entities of a block record are part of.</summary>
-internal enum BlockSpace
-{
-    /// <summary>A block definition: its entities show only through an INSERT. Also an unknown record.</summary>
-    None,
-    Model,
-
-    /// <summary>The sheet of any layout, active or not.</summary>
-    Paper,
-}
-
 /// <summary>
 /// A decoded <c>BLOCK_RECORD</c> with its references as stored. A null reference property was not reached;
 /// a stored null reference has <see cref="HandleReference.IsNull"/> set. Targets are not checked for existence.
@@ -108,6 +97,10 @@ internal sealed class BlockTable
         // Names are only a fallback: AutoCAD stores "*Paper_Space" for every sheet, so a name cannot tell them apart.
         ModelSpaceHandle = Existing(control?.ModelSpace) ?? FindByName(ModelSpaceName);
         PaperSpaceHandle = Existing(control?.PaperSpace) ?? FindByName(PaperSpaceName);
+        foreach (var record in records)
+        {
+            record.Info.Space = SpaceOf(record.Info.Handle);
+        }
     }
 
     public static BlockTable Empty { get; } = new(null, []);
@@ -124,22 +117,23 @@ internal sealed class BlockTable
 
     public BlockRecord? Find(ulong handle) => _byHandle.GetValueOrDefault(handle);
 
-    public BlockSpace SpaceOf(ulong handle)
+    /// <summary><see cref="DwgSpace.Unknown"/> when there is no such record.</summary>
+    public DwgSpace SpaceOf(ulong handle)
     {
         if (Find(handle) is not { } record)
         {
-            return BlockSpace.None;
+            return DwgSpace.Unknown;
         }
 
         if (handle == ModelSpaceHandle)
         {
-            return BlockSpace.Model;
+            return DwgSpace.Model;
         }
 
         return handle == PaperSpaceHandle || record.Info.LayoutHandle is not null
             || record.Info.Name.StartsWith(PaperSpaceName, StringComparison.OrdinalIgnoreCase)
-                ? BlockSpace.Paper
-                : BlockSpace.None;
+                ? DwgSpace.Paper
+                : DwgSpace.BlockDefinition;
     }
 
     private ulong? Existing(HandleReference? reference) =>

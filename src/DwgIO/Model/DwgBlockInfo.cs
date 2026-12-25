@@ -32,6 +32,12 @@ public sealed class DwgBlockInfo
     /// <summary>Base point subtracted when inserting this block's entities as stored in the <c>BLOCK_RECORD</c>.</summary>
     public DwgPoint3D BasePoint { get; init; }
 
+    /// <summary>
+    /// Whether this is model space, the paper space of a layout or a block definition. Use this rather than
+    /// <see cref="Name"/>: drawings can store <c>*Paper_Space</c> as the name of every sheet.
+    /// </summary>
+    public DwgSpace Space { get; internal set; }
+
     /// <summary>Optional handle of the owning <c>LAYOUT</c> object when this block backs a space/layout.</summary>
     public ulong? LayoutHandle { get; init; }
 

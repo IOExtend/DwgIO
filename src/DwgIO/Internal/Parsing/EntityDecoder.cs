@@ -291,6 +291,7 @@ internal static class EntityDecoder
             Dimension = dimensionData,
             Hatch = hatchData,
             LayerHandle = layerHandle,
+            Layer = layer,
             LayerName = layer?.Name,
             LayerColorIndex = layer?.ColorIndex,
             LayerTrueColorRgb = layer?.TrueColorRgb,

@@ -86,8 +86,11 @@ public sealed partial class DwgDocument
                 HandleMap = ReadOptionalHandleMap(options.MaxObjectCount);
                 options.Progress?.Report(new DwgReadProgress("objects"));
                 Objects = ReadOptionalObjects(options.MaxObjectCount, classesByCode);
-                Layers = options.ReadLayers ? ReadOptionalLayers() : [];
-                SymbolTables = ReadSymbolTables();
+                var layers = options.ReadLayers ? ReadOptionalLayers() : [];
+                SymbolTables = ReadSymbolTables(layers);
+                Layers = SymbolTables.Layers.All; // without the copies of a layer that an incremental save has replaced
+                Linetypes = SymbolTables.Linetypes.All;
+                TextStyles = SymbolTables.TextStyles.All;
                 var layersByHandle = BuildLayerLookup(Layers);
                 BlockTable = ReadOptionalBlockTable();
                 Blocks = [.. BlockTable.Records.Select(r => r.Info)];
@@ -186,6 +189,18 @@ public sealed partial class DwgDocument
 
     /// <summary>Layer table records decoded from <c>LAYER</c> objects in <c>AcDb:AcDbObjects</c>.</summary>
     public IReadOnlyList<DwgLayerInfo> Layers { get; } = [];
+
+    /// <summary>
+    /// Linetypes decoded from <c>LTYPE</c> objects, including the <c>ByBlock</c> and <c>ByLayer</c> entries
+    /// (requires ReadObjects).
+    /// </summary>
+    public IReadOnlyList<DwgLinetypeInfo> Linetypes { get; } = [];
+
+    /// <summary>
+    /// Text styles decoded from <c>STYLE</c> objects (requires ReadObjects). Shape files used by linetypes are
+    /// stored in the same table; <see cref="DwgTextStyleInfo.IsShapeFile"/> tells them apart.
+    /// </summary>
+    public IReadOnlyList<DwgTextStyleInfo> TextStyles { get; } = [];
 
     /// <summary>The LAYER, LTYPE and STYLE tables linked through their control objects, and the named dictionaries.</summary>
     internal SymbolTables SymbolTables { get; } = SymbolTables.Empty;
@@ -880,11 +895,11 @@ public sealed partial class DwgDocument
         return layers;
     }
 
-    private SymbolTables ReadSymbolTables() => _objectStreamBytes is null
+    private SymbolTables ReadSymbolTables(IReadOnlyList<DwgLayerInfo> layers) => _objectStreamBytes is null
         ? SymbolTables.Empty
         : SymbolTables.Read(
             new SymbolTableSource(Objects, HandleMap, _objectStreamBytes, FileHeader.Version.Year, FileHeader.Codepage),
-            Layers,
+            layers,
             HeaderVariables?.Handles,
             (info, ex) => AddDiagnostic($"{info.TypeName} {info.Handle:X} @{info.StreamOffset}: {ex.Message}"));
 
@@ -913,6 +928,7 @@ public sealed partial class DwgDocument
 
         int year = FileHeader.Version.Year;
         ushort codepage = FileHeader.Codepage;
+        var current = new CurrentRecords(Objects, HandleMap);
         var layoutHandles = new HashSet<ulong>();
         foreach (var obj in Objects)
         {
@@ -923,7 +939,7 @@ public sealed partial class DwgDocument
         }
 
         var records = new List<BlockRecord>();
-        foreach (var info in Objects)
+        foreach (var info in current.Values)
         {
             if (info.TypeCode != BlockRecordParser.BlockRecordTypeCode)
             {
@@ -945,13 +961,13 @@ public sealed partial class DwgDocument
             }
         }
 
-        return new BlockTable(ReadOptionalBlockControl(_objectStreamBytes, year, codepage), records);
+        return new BlockTable(ReadOptionalBlockControl(current, _objectStreamBytes, year, codepage), records);
     }
 
-    private BlockControl? ReadOptionalBlockControl(byte[] stream, int year, ushort codepage)
+    private BlockControl? ReadOptionalBlockControl(CurrentRecords current, byte[] stream, int year, ushort codepage)
     {
         // The header names the control object; without a usable header the drawing's only one is taken.
-        var controls = Objects.Where(o => o.TypeCode == BlockControl.TypeCode).ToList();
+        var controls = current.Values.Where(o => o.TypeCode == BlockControl.TypeCode).ToList();
         var info = controls.Find(o => o.Handle == HeaderVariables?.Handles.BlockControl) ?? controls.FirstOrDefault();
         if (info is null)
         {
@@ -1256,6 +1272,7 @@ public sealed partial class DwgDocument
         }
 
         LinkOwnedAttributes(entities);
+        EntityLinker.Link(entities, SymbolTables, BlockTable, HeaderVariables?.Handles);
         return entities;
     }
 
@@ -1382,6 +1399,7 @@ public sealed partial class DwgDocument
         LineTypeScale = source.LineTypeScale,
         LineWeight = source.LineWeight,
         LayerHandle = source.LayerHandle,
+        Layer = source.Layer,
         LayerName = source.LayerName,
         LayerColorIndex = source.LayerColorIndex,
         LayerTrueColorRgb = source.LayerTrueColorRgb,
