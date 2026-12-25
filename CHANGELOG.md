@@ -28,6 +28,9 @@ API between minor releases.
 - List the entities of a block correctly in `DwgBlockInfo.OwnedEntityHandles` for AutoCAD 2010 and later
   drawings; the list started with the BLOCK entity and missed the last two entities. In drawings with several
   sheets, the last two entities of the active sheet could therefore be shown on another one.
+- Resolve the block of an INSERT, MINSERT or DIMENSION with its own plot style in AutoCAD 2010 and later
+  drawings; previously it pointed to another object, so scenes left the block out. The attribute and
+  vertex lists of such entities are read correctly too, so a polyline keeps its stored vertex order.
 
 - Preserve R2007 MTEXT indexed colour changes in DXF; malformed commands and true-colour
   formatting remain unsupported.

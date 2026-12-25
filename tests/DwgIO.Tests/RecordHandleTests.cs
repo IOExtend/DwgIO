@@ -447,12 +447,13 @@ public class RecordHandleTests
             w.WritePackedShortTag3(); // BYLAYER
             w.WriteTwoBits(1); // linetype scale 1
             w.WriteTwoBits(3); // explicit linetype
-            w.WriteTwoBits(0); // plot style by layer
             if (year >= 2007)
             {
                 w.WriteTwoBits(0); // material by layer
                 w.WriteRawByte(0); // shadow flags
             }
+
+            w.WriteTwoBits(0); // plot style by layer
 
             if (year >= 2010)
             {

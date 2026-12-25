@@ -84,6 +84,26 @@ public class DwgFixtureTests
     }
 
     [Fact]
+    public void PublicR2004Drawing_DecodesEntitiesWithoutDiagnostics()
+    {
+        // The pinned writer's metadata sections carry diagnostics of their own (AppInfo, FileDepList and
+        // RevHistory). Entity decoding does not use them, so they are not read.
+        var doc = DwgDocument.Open(TestFiles.PublicDrawing(R2004Primitives),
+            new DwgReaderOptions { VerifyChecksums = true, ReadMetadata = false });
+
+        Assert.Empty(doc.Diagnostics);
+        // Four primitives, the Paper Space viewport and the two block delimiter pairs.
+        Assert.Equal(9, doc.Entities.Count);
+        Assert.All(doc.Entities.Where(entity => entity.Geometry is not null), entity =>
+        {
+            Assert.Equal(256, entity.ColorIndex); // BYLAYER
+            Assert.Equal(1.0, entity.LineTypeScale);
+            Assert.Equal((short)-1, entity.LineWeight); // BYLAYER
+            Assert.False(entity.IsInvisible);
+        });
+    }
+
+    [Fact]
     public void PublicR2004Drawing_ReadsSummaryStringsAndDates()
     {
         var doc = DwgDocument.Open(TestFiles.PublicDrawing(R2004Primitives));
