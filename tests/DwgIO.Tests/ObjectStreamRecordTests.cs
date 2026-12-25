@@ -77,6 +77,23 @@ public class ObjectStreamRecordTests
     }
 
     [Fact]
+    public void SoundUnlistedRecordOverADamagedMapMatch_KeepsItsPlace()
+    {
+        byte[] inner = Damaged(Record(8));
+        byte[] sound = Enclosing(7, inner);
+        var stream = new TestStream();
+        int soundAt = stream.Add(sound);
+        int innerAt = stream.Length - 2 - inner.Length;
+        int last = stream.Add(Record(9));
+
+        var (objects, diagnostics) = Walk(stream, (8, innerAt), (9, last));
+
+        Assert.Equal([(7UL, soundAt), (9UL, last)], Places(objects));
+        Assert.Empty(diagnostics);
+        Assert.Equal(1, DwgDocument.CountUnreachedObjects(objects, Map((8, innerAt), (9, last))));
+    }
+
+    [Fact]
     public void DamagedListedRecord_GivesWayToASoundOneItRunsOver()
     {
         byte[] inner = Record(2);

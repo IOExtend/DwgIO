@@ -206,8 +206,14 @@ internal sealed class ObjectStreamWalker
         for (int i = 0; i <= listed.Count; i++)
         {
             bool tail = i == listed.Count;
+            if (!tail && !listed[i].Confirmed && listed[i].Record.Offset < pos)
+            {
+                continue; // a checksum-valid record already kept over this damaged map match
+            }
+
             int limit = tail ? _data.Length : listed[i].Record.Offset;
             int lastStart = tail ? limit - 2 : limit; // one or two bytes at the stream end hold no record
+            bool overridden = false;
             while (pos < lastStart && !full)
             {
                 while (nextOffset < offsets.Length && offsets[nextOffset] <= pos)
@@ -220,13 +226,40 @@ internal sealed class ObjectStreamWalker
                 {
                     Skip(pos, failure);
                     pos = resume;
+                    continue;
                 }
-                else if (record.End > limit)
+
+                if (record.End > limit)
                 {
-                    Skip(pos, $"record of {record.SizeBytes} bytes runs into a record of the handle map");
-                    pos = resume;
+                    // A damaged map match is provisional: a checksum-valid record at the sequential
+                    // boundary keeps its place and the damaged match gives way, unless the record runs
+                    // into a listed record the map confirms.
+                    if (listed[i].Confirmed
+                        || !IsCrcValid(record)
+                        || record.Handle.Value == 0
+                        || RunsIntoConfirmed(listed, i, record.End))
+                    {
+                        Skip(pos, $"record of {record.SizeBytes} bytes runs into a record of the handle map");
+                        pos = resume;
+                        continue;
+                    }
+
+                    CloseGap(pos);
+                    if (room == 0)
+                    {
+                        ReportMaxRecords(maxRecords);
+                        full = true;
+                        break;
+                    }
+
+                    room--;
+                    Add(record, crcValid: true);
+                    pos = record.End;
+                    overridden = true;
+                    continue;
                 }
-                else if (!IsCrcValid(record))
+
+                if (!IsCrcValid(record))
                 {
                     Skip(pos, "record with a wrong CRC");
                     pos = Math.Min(record.End, resume);
@@ -252,7 +285,7 @@ internal sealed class ObjectStreamWalker
                 }
             }
 
-            if (!tail)
+            if (!tail && !overridden)
             {
                 CloseGap(limit);
                 Add(listed[i].Record, listed[i].Confirmed);
@@ -264,6 +297,20 @@ internal sealed class ObjectStreamWalker
         {
             Report($"object stream: stopped at {_brokenAt}: {_brokenReason}");
         }
+    }
+
+    /// <summary>Whether a kept record reaching <paramref name="end"/> covers a listed record with a valid CRC.</summary>
+    private static bool RunsIntoConfirmed(List<(Record Record, bool Confirmed)> listed, int index, int end)
+    {
+        for (int j = index + 1; j < listed.Count && listed[j].Record.Offset < end; j++)
+        {
+            if (listed[j].Confirmed)
+            {
+                return true;
+            }
+        }
+
+        return false;
     }
 
     /// <summary>Without a map nothing tells a damaged record from leftover bytes, so every readable one is kept.</summary>
