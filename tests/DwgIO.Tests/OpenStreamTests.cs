@@ -174,17 +174,40 @@ public class OpenStreamTests
     [SkippableFact]
     public void Open_Stream_MatchesPath_OnEveryAvailableDrawing() => DwgFixtureTests.CheckAll(path =>
     {
-        var fromPath = DwgDocument.Open(path);
         using var stream = File.OpenRead(path);
-        var fromStream = DwgDocument.Open(stream, path);
-        using var fileJson = new MemoryStream();
-        using var streamJson = new MemoryStream();
-        Json.DwgJsonExporter.Write(fromPath, fileJson, Json.DwgJsonExportOptions.Default);
-        Json.DwgJsonExporter.Write(fromStream, streamJson, Json.DwgJsonExportOptions.Default);
+        CheckSame(DwgDocument.Open(path), DwgDocument.Open(stream, path));
 
-        Assert.Equal(fromPath.Diagnostics, fromStream.Diagnostics);
-        Assert.True(fileJson.GetBuffer().AsSpan(0, (int)fileJson.Length)
-            .SequenceEqual(streamJson.GetBuffer().AsSpan(0, (int)streamJson.Length)));
+        // A stream that cannot seek is buffered as a whole, so it checks the on-demand reads independently.
+        using var sequential = new OnDemandReadingTests.SequentialStream(path);
+        CheckSame(DwgDocument.Open(path), DwgDocument.Open(sequential, path));
         return true;
     }, "a readable container");
+
+    private static void CheckSame(DwgDocument expected, DwgDocument actual)
+    {
+        using var expectedJson = new MemoryStream();
+        using var actualJson = new MemoryStream();
+        Json.DwgJsonExporter.Write(expected, expectedJson, Json.DwgJsonExportOptions.Default);
+        Json.DwgJsonExporter.Write(actual, actualJson, Json.DwgJsonExportOptions.Default);
+
+        Assert.Equal(expected.Diagnostics, actual.Diagnostics);
+        Assert.True(expectedJson.GetBuffer().AsSpan(0, (int)expectedJson.Length)
+            .SequenceEqual(actualJson.GetBuffer().AsSpan(0, (int)actualJson.Length)));
+        foreach (var section in expected.Sections)
+        {
+            Assert.Equal(Read(expected, section.Name), Read(actual, section.Name));
+        }
+
+        static string Read(DwgDocument document, string section)
+        {
+            try
+            {
+                return Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(document.ReadSection(section)));
+            }
+            catch (DwgException ex)
+            {
+                return ex.Message;
+            }
+        }
+    }
 }

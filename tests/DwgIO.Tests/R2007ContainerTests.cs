@@ -29,7 +29,7 @@ public sealed class R2007ContainerTests
     private static byte[] StandardPages => [.. Pairs, .. new byte[100], .. Sample(700)];
 
     private static R2007Container Parse(byte[] file, bool verify = false, List<string>? diagnostics = null) =>
-        R2007Container.Parse(file, MaxSection, MaxTotal, verify, diagnostics is null ? null : diagnostics.Add);
+        R2007Container.Parse(new MemoryByteSource(file), MaxSection, MaxTotal, verify, diagnostics is null ? null : diagnostics.Add);
 
     [Fact]
     public void ReturnsNamedSectionsThroughTheSharedCatalog()
@@ -53,14 +53,14 @@ public sealed class R2007ContainerTests
 
         // The writer leaves out pages of zeroes; the gap between the two stored pages is one.
         var layout = new List<SectionPageLayout>();
-        Assert.Equal(StandardPages, container.ReadSection(file, pages, verifyChecksums: true, diagnostics.Add, layout));
+        Assert.Equal(StandardPages, container.ReadSection(new MemoryByteSource(file), pages, verifyChecksums: true, diagnostics.Add, layout));
         Assert.Equal(
             [new(0, 250, builder.Placement[3].Offset, false), new(350, 700, builder.Placement[2].Offset, false)], layout);
 
         layout.Clear();
-        Assert.Equal(Sample(600), container.ReadSection(file, plain, verifyChecksums: true, diagnostics.Add, layout));
+        Assert.Equal(Sample(600), container.ReadSection(new MemoryByteSource(file), plain, verifyChecksums: true, diagnostics.Add, layout));
         Assert.Equal([new(0, 600, builder.Placement[4].Offset, true)], layout);
-        Assert.Empty(container.ReadSection(file, container.SectionMap.Sections[2]));
+        Assert.Empty(container.ReadSection(new MemoryByteSource(file), container.SectionMap.Sections[2]));
         Assert.Empty(diagnostics);
     }
 
@@ -79,7 +79,7 @@ public sealed class R2007ContainerTests
         foreach (var (name, expected) in new[] { ("AcDb:Pages", StandardPages), ("AcDb:Plain", Sample(600)) })
         {
             var entry = container.SectionMap.FindByName(name)!;
-            Assert.Equal(expected, container.ReadSection(file, entry, verifyChecksums: true, diagnostics.Add));
+            Assert.Equal(expected, container.ReadSection(new MemoryByteSource(file), entry, verifyChecksums: true, diagnostics.Add));
         }
 
         Assert.Empty(diagnostics);
@@ -104,8 +104,8 @@ public sealed class R2007ContainerTests
 
         var diagnostics = new List<string>();
         var container = Parse(file, diagnostics: diagnostics);
-        Assert.Equal(StandardPages, container.ReadSection(file, container.SectionMap.FindByName("AcDb:Pages")!, reportDiagnostic: diagnostics.Add));
-        Assert.Equal(Sample(600), container.ReadSection(file, container.SectionMap.FindByName("AcDb:Plain")!, reportDiagnostic: diagnostics.Add));
+        Assert.Equal(StandardPages, container.ReadSection(new MemoryByteSource(file), container.SectionMap.FindByName("AcDb:Pages")!, reportDiagnostic: diagnostics.Add));
+        Assert.Equal(Sample(600), container.ReadSection(new MemoryByteSource(file), container.SectionMap.FindByName("AcDb:Plain")!, reportDiagnostic: diagnostics.Add));
 
         string message = Assert.Single(diagnostics);
         Assert.Contains(place, message, StringComparison.Ordinal);
@@ -129,8 +129,8 @@ public sealed class R2007ContainerTests
         Assert.Throws<DwgException>(() =>
         {
             var container = Parse(file);
-            container.ReadSection(file, "AcDb:Pages");
-            container.ReadSection(file, "AcDb:Plain");
+            container.ReadSection(new MemoryByteSource(file), "AcDb:Pages");
+            container.ReadSection(new MemoryByteSource(file), "AcDb:Plain");
         });
     }
 
@@ -147,11 +147,11 @@ public sealed class R2007ContainerTests
         var container = Parse(file);
         var entry = container.SectionMap.FindByName("AcDb:Test")!;
 
-        Assert.Equal(Sample(300), container.ReadSection(file, entry));
-        Assert.Throws<DwgException>(() => container.ReadSection(file, entry, verifyChecksums: true));
+        Assert.Equal(Sample(300), container.ReadSection(new MemoryByteSource(file), entry));
+        Assert.Throws<DwgException>(() => container.ReadSection(new MemoryByteSource(file), entry, verifyChecksums: true));
 
         file[builder.Placement[2].Offset] ^= 1;
-        Assert.Throws<DwgException>(() => container.ReadSection(file, entry));
+        Assert.Throws<DwgException>(() => container.ReadSection(new MemoryByteSource(file), entry));
     }
 
     [Theory]
@@ -164,7 +164,7 @@ public sealed class R2007ContainerTests
         byte[] file = Edited(field, 1).Build();
         var diagnostics = new List<string>();
 
-        Assert.Equal(StandardPages, Parse(file, diagnostics: diagnostics).ReadSection(file, "AcDb:Pages"));
+        Assert.Equal(StandardPages, Parse(file, diagnostics: diagnostics).ReadSection(new MemoryByteSource(file), "AcDb:Pages"));
         Assert.Contains(place, Assert.Single(diagnostics), StringComparison.Ordinal);
         Assert.Throws<DwgException>(() => Parse(file, verify: true));
     }
@@ -235,7 +235,7 @@ public sealed class R2007ContainerTests
                     new Page(offset, Sample(300)) { DeclaredSize = pageSize, DeclaredStoredSize = storedSize }))
                 .Build();
 
-            Assert.Throws<DwgException>(() => Parse(file).ReadSection(file, "AcDb:Test"));
+            Assert.Throws<DwgException>(() => Parse(file).ReadSection(new MemoryByteSource(file), "AcDb:Test"));
         }
     }
 
@@ -336,7 +336,7 @@ public sealed class R2007ContainerTests
         Assert.Equal(1u, container.SectionMap.FindByName("AcDb:Encrypted")!.Encryption);
         foreach (var entry in container.SectionMap.Sections)
         {
-            Assert.Throws<DwgException>(() => container.ReadSection(file, entry));
+            Assert.Throws<DwgException>(() => container.ReadSection(new MemoryByteSource(file), entry));
         }
     }
 
@@ -344,10 +344,10 @@ public sealed class R2007ContainerTests
     public void LimitsTheTotalDecompressedSize()
     {
         byte[] file = StandardFile().Build();
-        var container = R2007Container.Parse(file, MaxSection, 2500);
+        var container = R2007Container.Parse(new MemoryByteSource(file), MaxSection, 2500);
 
-        container.ReadSection(file, "AcDb:Pages");
-        Assert.Throws<DwgException>(() => container.ReadSection(file, "AcDb:Pages"));
+        container.ReadSection(new MemoryByteSource(file), "AcDb:Pages");
+        Assert.Throws<DwgException>(() => container.ReadSection(new MemoryByteSource(file), "AcDb:Pages"));
     }
 
     [Fact]
@@ -376,8 +376,8 @@ public sealed class R2007ContainerTests
             try
             {
                 var container = Parse(file);
-                Assert.Equal(StandardPages, container.ReadSection(file, "AcDb:Pages"));
-                Assert.Equal(Sample(600), container.ReadSection(file, "AcDb:Plain"));
+                Assert.Equal(StandardPages, container.ReadSection(new MemoryByteSource(file), "AcDb:Pages"));
+                Assert.Equal(Sample(600), container.ReadSection(new MemoryByteSource(file), "AcDb:Plain"));
             }
             catch (DwgException)
             {

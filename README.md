@@ -233,7 +233,7 @@ flags other than closure are set, nonzero stored curve type (`polyline2dCurveTyp
 vertex-role arrays (`polyline2dVertexFlags`) when any role is nonzero, in assembled vertex order.
 These are stored flags, not a reconstruction
 of curve-fit or spline-fit geometry. DXF exports plain legacy 2D polylines with complete stored sequences; fitted or unverified sequences remain unsupported.
-The drawing itself is still read into memory before export.
+The decoded drawing is still held in memory during export.
 
 `dwgio --version` prints the package version, `dwgio --help` the usage. Errors go to standard error.
 
@@ -250,7 +250,7 @@ The drawing itself is still read into memory before export.
 
 ## Library
 
-Open a drawing (from a path or from a stream — a network handle, an archive entry, an already-open file; the stream is read to the end once and `Open(Stream)` gives the same results as `Open(path)`; set `ReadSectionMap = false` to inspect only the shared file header without buffering the full input), list its sections and read one of them:
+Open a drawing (from a path or from a stream — a network handle, an archive entry, an already-open file; `Open(Stream)` gives the same results as `Open(path)`; set `ReadSectionMap = false` to inspect only the shared file header), list its sections and read one of them:
 
 ```csharp
 using System;
@@ -275,6 +275,11 @@ foreach (var entity in doc.Entities)
     Console.WriteLine(entity);
 }
 ```
+
+`Open` reads only the pages it needs. `ReadSection` reads further pages from the same file or stream later, so keep a
+seekable stream open, and the file in place and unchanged, until the last call. The caller always owns the stream.
+A stream that cannot seek, such as a network response, is buffered in memory, and so is the input of `OpenAsync`. For
+metadata only, set `ReadObjects = false`: the object data is then not read at all.
 
 `DwgDocument.Open` throws `FileNotFoundException` for a missing file, `DwgUnsupportedVersionException` for a version whose container is not implemented yet, and `DwgException` for a damaged or truncated file. The library writes nothing to the console: parts of a drawing that could not be decoded are listed in `DwgDocument.Diagnostics`. `DwgReaderOptions` selects what is read and turns on checksum verification (`VerifyChecksums`).
 
@@ -346,7 +351,7 @@ dotnet build DwgIO.slnx -c Release
 dotnet test
 ```
 
-CI uses committed public drawings for R2004, R2010, R2013 and R2018. Set `DWGIO_TEST_FILES` or use a
+CI uses committed public drawings for R2004, R2007, R2010, R2013 and R2018. Set `DWGIO_TEST_FILES` or use a
 `test_files` folder to include private drawings in local tests. See [test fixtures](docs/test-fixtures.md).
 
 ## Contributing

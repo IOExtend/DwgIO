@@ -81,13 +81,19 @@ internal sealed class R2007Container : ISectionContainer
     /// A CRC mismatch without damage is reported too, or thrown when <paramref name="verifyChecksums"/> is set.
     /// </summary>
     public static R2007Container Parse(
-        byte[] file,
+        ByteSource file,
         long maxSectionBytes,
         long maxDecompressedBytes,
         bool verifyChecksums = false,
         Action<string>? reportDiagnostic = null)
     {
-        if (file.Length < FirstPageOffset || !file.AsSpan(0, 6).SequenceEqual("AC1021"u8))
+        Span<byte> magic = stackalloc byte[6];
+        if (file.Length >= FirstPageOffset)
+        {
+            file.Read(0, magic);
+        }
+
+        if (!magic.SequenceEqual("AC1021"u8))
         {
             throw new DwgException("R2007 container header is missing or truncated.");
         }
@@ -104,7 +110,7 @@ internal sealed class R2007Container : ISectionContainer
             throw new DwgException("R2007 page map offset is outside the input.");
         }
 
-        int mapOffset = FirstPageOffset + (int)relativeOffset;
+        long mapOffset = FirstPageOffset + (long)relativeOffset;
         ulong pageMapSize = U64(header, 0x58);
         ulong sectionMapSize = U64(header, 0xc8);
         if (maxSectionBytes <= 0 || maxDecompressedBytes <= 0
@@ -116,7 +122,9 @@ internal sealed class R2007Container : ISectionContainer
 
         var pageBytes = ReadSystemPage(
             "page map",
-            file.AsSpan(mapOffset),
+            file,
+            mapOffset,
+            file.Length - mapOffset,
             new SystemPage(U64(header, 0x50), pageMapSize, U64(header, 0x18), U64(header, 0x10), U64(header, 0x80), U64(header, 0x20)),
             maxSectionBytes,
             verifyChecksums,
@@ -136,7 +144,9 @@ internal sealed class R2007Container : ISectionContainer
             ?? throw new DwgException("R2007 section map page is missing.");
         var sectionBytes = ReadSystemPage(
             "section map",
-            Storage(file, sectionMapPage),
+            file,
+            (long)sectionMapPage.FileOffset,
+            sectionMapPage.Size,
             new SystemPage(U64(header, 0xb0), sectionMapSize, U64(header, 0xd8), U64(header, 0xd0), U64(header, 0xa8), U64(header, 0xe0)),
             maxSectionBytes,
             verifyChecksums,
@@ -153,8 +163,8 @@ internal sealed class R2007Container : ISectionContainer
         bool Covers(PageMapEntry page) => page.FileOffset == (ulong)mapOffset && page.Size >= pageMapEncoded;
     }
 
-    /// <summary>Reads a section by name; see <see cref="ReadSection(byte[], SectionEntry, bool, Action{string}?, List{SectionPageLayout}?)"/>.</summary>
-    public byte[] ReadSection(byte[] file, string name, List<SectionPageLayout>? pageLayout = null)
+    /// <summary>Reads a section by name; see <see cref="ReadSection(ByteSource, SectionEntry, bool, Action{string}?, List{SectionPageLayout}?)"/>.</summary>
+    public byte[] ReadSection(ByteSource file, string name, List<SectionPageLayout>? pageLayout = null)
     {
         var entry = SectionMap.FindByName(name)
             ?? throw new DwgException($"R2007 section '{name}' was not found.");
@@ -170,7 +180,7 @@ internal sealed class R2007Container : ISectionContainer
     /// codeword the data code sits at its limit, and worse damage can look repairable.
     /// </remarks>
     public byte[] ReadSection(
-        byte[] fileBytes,
+        ByteSource source,
         SectionEntry entry,
         bool verifyChecksums = false,
         Action<string>? reportDiagnostic = null,
@@ -214,7 +224,7 @@ internal sealed class R2007Container : ISectionContainer
         foreach (var page in section.Pages)
         {
             var destination = result.AsSpan((int)page.Offset, (int)page.Size);
-            ReadPage(fileBytes, name, section.Encoding, page, destination, verifyChecksums, reportDiagnostic);
+            ReadPage(source, name, section.Encoding, page, destination, verifyChecksums, reportDiagnostic);
             pageLayout?.Add(new SectionPageLayout(
                 (int)page.Offset,
                 (int)page.Size,
@@ -226,7 +236,7 @@ internal sealed class R2007Container : ISectionContainer
     }
 
     private void ReadPage(
-        byte[] file,
+        ByteSource file,
         string name,
         ulong encoding,
         in SectionPage page,
@@ -236,13 +246,15 @@ internal sealed class R2007Container : ISectionContainer
     {
         int size = (int)page.CompressedSize;
         long aligned = (long)Align8(page.CompressedSize);
-        var storage = Storage(file, page.Storage);
+        int dataBytes = R2007ReedSolomon.Data.DataBytes;
+        int blocks = (int)((aligned + dataBytes - 1) / dataBytes);
+        int parityBytes = R2007ReedSolomon.CodewordBytes - dataBytes;
+        ReadOnlySpan<byte> storage = ReadStored(file, (long)page.Storage.FileOffset, page.Storage.Size,
+            encoding == InterleavedEncoding ? (long)blocks * R2007ReedSolomon.CodewordBytes : aligned + ((long)blocks * parityBytes));
         int repaired = 0;
         ReadOnlySpan<byte> payload;
         if (encoding == InterleavedEncoding)
         {
-            int dataBytes = R2007ReedSolomon.Data.DataBytes;
-            int blocks = (int)((aligned + dataBytes - 1) / dataBytes);
             payload = R2007ReedSolomon.Data.DecodeInterleaved(storage, blocks, out repaired);
         }
         else if (aligned > storage.Length)
@@ -278,11 +290,11 @@ internal sealed class R2007Container : ISectionContainer
         }
     }
 
-    private static byte[] ReadHeader(byte[] file, bool verifyChecksums, Action<string>? reportDiagnostic)
+    private static byte[] ReadHeader(ByteSource file, bool verifyChecksums, Action<string>? reportDiagnostic)
     {
         const int prefixSize = 32;
         var envelope = R2007ReedSolomon.System.DecodeInterleaved(
-            file.AsSpan(HeaderOffset, HeaderBlocks * R2007ReedSolomon.CodewordBytes), HeaderBlocks, out int repaired);
+            file.ReadBytes(HeaderOffset, HeaderBlocks * R2007ReedSolomon.CodewordBytes), HeaderBlocks, out int repaired);
         int stored = BinaryPrimitives.ReadInt32LittleEndian(envelope.AsSpan(24));
         int size = stored == -DecodedHeaderSize ? DecodedHeaderSize : stored;
         if (size <= 0 || size > envelope.Length - prefixSize)
@@ -314,7 +326,9 @@ internal sealed class R2007Container : ISectionContainer
 
     private static byte[] ReadSystemPage(
         string name,
-        ReadOnlySpan<byte> storage,
+        ByteSource file,
+        long offset,
+        long storedSize,
         SystemPage page,
         long maxBytes,
         bool verifyChecksums,
@@ -323,7 +337,7 @@ internal sealed class R2007Container : ISectionContainer
     {
         // The upper bound on the compressed size also keeps the alignment below from overflowing.
         if (page.CompressedSize == 0 || page.CompressedSize > page.Size || page.Size > (ulong)Math.Min(maxBytes, Array.MaxLength)
-            || page.Repeat == 0 || page.Repeat > (ulong)storage.Length / Align8(page.CompressedSize))
+            || page.Repeat == 0 || page.Repeat > (ulong)storedSize / Align8(page.CompressedSize))
         {
             throw new DwgException("R2007 system page size is invalid or exceeds its limit.");
         }
@@ -331,7 +345,8 @@ internal sealed class R2007Container : ISectionContainer
         ulong dataBytes = (ulong)R2007ReedSolomon.System.DataBytes;
         int blocks = (int)(((Align8(page.CompressedSize) * page.Repeat) + dataBytes - 1) / dataBytes);
         encodedBytes = (long)blocks * R2007ReedSolomon.CodewordBytes;
-        var decoded = R2007ReedSolomon.System.DecodeInterleaved(storage, blocks, out int repaired);
+        var decoded = R2007ReedSolomon.System.DecodeInterleaved(
+            ReadStored(file, offset, storedSize, encodedBytes), blocks, out int repaired);
         var payload = decoded.AsSpan(0, (int)page.CompressedSize);
         var output = new byte[(int)page.Size];
         Expand(payload, output);
@@ -375,7 +390,7 @@ internal sealed class R2007Container : ISectionContainer
         }
     }
 
-    internal static PageMap ReadPageMap(ReadOnlySpan<byte> bytes, int fileSize, ulong count)
+    internal static PageMap ReadPageMap(ReadOnlySpan<byte> bytes, long fileSize, ulong count)
     {
         const int entrySize = 16;
         if (bytes.Length % entrySize != 0 || (ulong)(bytes.Length / entrySize) != count)
@@ -390,7 +405,7 @@ internal sealed class R2007Container : ISectionContainer
         {
             ulong length = U64(bytes, at);
             long id = I64(bytes, at + 8);
-            if (length == 0 || length > (ulong)fileSize - fileOffset
+            if (length == 0 || length > (ulong)fileSize - fileOffset || length > uint.MaxValue
                 || id is < -int.MaxValue or > int.MaxValue || !numbers.Add(id))
             {
                 throw new DwgException("R2007 page map has an invalid or duplicate entry.");
@@ -410,7 +425,7 @@ internal sealed class R2007Container : ISectionContainer
     }
 
     private static List<KeyValuePair<SectionEntry, Section>> ReadSectionMap(
-        ReadOnlySpan<byte> bytes, PageMap pages, int fileLength)
+        ReadOnlySpan<byte> bytes, PageMap pages, long fileLength)
     {
         const int descriptorSize = 64;
         var sections = new List<KeyValuePair<SectionEntry, Section>>();
@@ -588,11 +603,14 @@ internal sealed class R2007Container : ISectionContainer
 
     private static PageMapEntry? FindPage(PageMap pages, ulong id) => id <= int.MaxValue ? pages.Find((int)id) : null;
 
-    // The page map only holds pages that lie within the file it was parsed from.
-    private static ReadOnlySpan<byte> Storage(byte[] file, PageMapEntry page) =>
-        page.FileOffset + page.Size <= (ulong)file.Length
-            ? file.AsSpan((int)page.FileOffset, (int)page.Size)
-            : throw new DwgException($"R2007 page {page.Number} is outside the input.");
+    // Reads the coded bytes at the start of a stored page; the rest of the page is padding.
+    private static byte[] ReadStored(ByteSource file, long offset, long storedSize, long codedSize)
+    {
+        long size = Math.Min(storedSize, codedSize);
+        return size <= Array.MaxLength && offset <= file.Length - size
+            ? file.ReadBytes(offset, (int)size)
+            : throw new DwgException("R2007 page is outside the input.");
+    }
 
     private static uint Clamp(ulong value) => (uint)Math.Min(value, uint.MaxValue);
     private static ulong Align8(ulong value) => (value + 7) & ~7UL;

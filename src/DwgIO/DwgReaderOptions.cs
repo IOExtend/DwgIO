@@ -21,7 +21,8 @@ public sealed class DwgReaderOptions
 
     /// <summary>
     /// Verify data-page checksums while reading sections and throw
-    /// <see cref="DwgException"/> on a mismatch (default: false).
+    /// <see cref="DwgException"/> on a mismatch (default: false). For AC1021 (R2007), opening the drawing also
+    /// throws on a CRC mismatch in the file header, page map or section map; otherwise it is a diagnostic.
     /// </summary>
     public bool VerifyChecksums { get; set; }
 
@@ -58,9 +59,10 @@ public sealed class DwgReaderOptions
     public bool Strict { get; set; }
 
     /// <summary>
-    /// Drop raw file and decompressed object-stream buffers once <see cref="DwgDocument.Open(string, DwgReaderOptions?)"/>
-    /// finishes parsing (default: false). Enable for consumers such as scene adapters that do not call
-    /// <see cref="DwgDocument.ReadSection(string)"/> after opening.
+    /// Drop the raw input (a buffer, or the reference to the caller's stream or file) once
+    /// <see cref="DwgDocument.Open(string, DwgReaderOptions?)"/> finishes parsing (default: false).
+    /// Enable for consumers such as scene adapters that do not call <see cref="DwgDocument.ReadSection(string)"/>
+    /// after opening.
     /// </summary>
     public bool ReleaseSectionBuffers { get; set; }
 

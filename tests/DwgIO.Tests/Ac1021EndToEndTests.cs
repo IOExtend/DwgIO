@@ -196,6 +196,18 @@ public class Ac1021EndToEndTests
         }
     }
 
+    [Fact]
+    public void HeaderCrcMismatchIsReportedAndRejectedWhenVerifying()
+    {
+        byte[] file = new R2007FileBuilder { HeaderCrc = 1 }
+            .Add(new("AcDb:Test", 16, R2007FileBuilder.InterleavedEncoding, new R2007FileBuilder.Page(0, new byte[16])))
+            .Build();
+
+        Assert.Contains(Open(file).Diagnostics, message => message.StartsWith("R2007 file header:", StringComparison.Ordinal));
+        var error = Assert.Throws<DwgException>(() => Open(file, new DwgReaderOptions { VerifyChecksums = true }));
+        Assert.Contains("file header failed CRC verification", error.Message, StringComparison.Ordinal);
+    }
+
     [Theory]
     [InlineData(6)]
     [InlineData(0x80)]
@@ -330,7 +342,7 @@ public class Ac1021EndToEndTests
     /// <summary>File offsets of the pages of a section, in section order.</summary>
     private static List<int> Pages(byte[] file, string section)
     {
-        var container = R2007Container.Parse(file, int.MaxValue, int.MaxValue);
+        var container = R2007Container.Parse(new MemoryByteSource(file), int.MaxValue, int.MaxValue);
         var entry = container.SectionMap.FindByName(section)!;
         return entry.Pages.OrderBy(page => page.StartOffset)
             .Select(page => (int)container.PageMap.Find((int)page.PageNumber)!.FileOffset).ToList();

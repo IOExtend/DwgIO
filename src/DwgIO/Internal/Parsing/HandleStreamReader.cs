@@ -23,12 +23,12 @@ internal sealed class HandleStreamReader(BitReaderMsb? reader, ulong recordHandl
     public int MaxRemaining => reader is null || _failed ? 0 : reader.RemainingBits / 8;
 
     /// <summary>
-    /// Locates the handle stream of a framed record (R2000 and later). The result is not
+    /// Locates the handle stream of a record. The result is not
     /// <see cref="IsAvailable">available</see> when the size does not fit the record.
     /// </summary>
     /// <param name="record">The record payload.</param>
     /// <param name="recordHandle">Handle of the record.</param>
-    /// <param name="handleStreamBits">Size from <see cref="ObjectRecordPreamble.ReadUpToHandle"/>.</param>
+    /// <param name="handleStreamBits">Size from <see cref="ObjectRecordPreamble"/>.</param>
     /// <param name="minStartBit">First bit the handle stream may start at, normally the end of the data read so far.</param>
     public static HandleStreamReader Open(byte[] record, ulong recordHandle, ulong handleStreamBits, int minStartBit = 0)
     {
