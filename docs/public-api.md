@@ -26,7 +26,7 @@ change in any release and is visible only to the test project through `Internals
 | Type | Use |
 |---|---|
 | `DwgVersionInfo`, `DwgContainerFamily` | The release identified from the version magic (`Magic`, `Release`, `Year`, `Family`). |
-| `DwgObjectTypes` | The fixed object type codes: `Name(code)` (the AutoCAD or table name, `Class_502` for class-defined codes, `Object_XX` otherwise) and `IsEntity(code)`, per libredwg's dwg.h. |
+| `DwgObjectTypes` | The fixed object type codes, per the Open Design Specification: `Name(code)` (the AutoCAD or table name, `RESERVED_XX` for a blank code, `Class_502` for class-defined codes, `Object_XX` otherwise) and `IsEntity(code)`. Class names and flags come from `DwgDocument.Classes`. |
 | `DwgFileHeader` | The 128-byte prefix shared by every version: `Version`, `MaintenanceVersion`, `PreviewOffset`, `Codepage`, `CodepageName`. |
 | `DwgContainerHeader` | The decrypted header of AutoCAD 2004 and later files: page and section map locations, `PageCount`, `GapCount`, `StoredCrc32` and `HeaderCrcValid`. |
 | `DwgSectionInfo` | One named section: `Name`, `Size`, `PageCount`, `MaxPageSize`, `Compression`, `Encryption`, `SectionId`. |
@@ -43,7 +43,7 @@ change in any release and is visible only to the test project through `Internals
 | `DwgDocument.AppInfoHistoryInfo` | Entry count and recorded application version for the recognized UTF-16 AppInfoDataList variant. It is null, with a diagnostic, when the stored pages do not cover the declared section size. Embedded history properties are not included in JSON or CLI summaries. |
 | `DwgRevHistory` | The save references of `AcDb:RevHistory`: layout version pair and one value per recorded save. |
 | `DwgAuxHeader` | The auxiliary header of `AcDb:AuxHeader`: version pair, save counter, creation and last-update times, next handle. |
-| `DwgHeaderVariables`, `DwgHeaderHandles`, `DwgInsUnits`, `DwgPoint2D`, `DwgPoint3D` | Drawing system variables from `AcDb:Header`: `$INSUNITS` (`TryGetSceneUnit`), `$MEASUREMENT`, model-space `$INSBASE`/`$EXTMIN`/`$EXTMAX`/`$LIMMIN`/`$LIMMAX`, paper-space `$PINSBASE`/`$PEXTMIN`/`$PEXTMAX`/`$PLIMMIN`/`$PLIMMAX`, `$LUNITS`/`$LUPREC`, `$AUNITS`/`$AUPREC`, `$PDMODE`/`$PDSIZE`, `$LTSCALE`/`$CELTSCALE`/`$DIMSCALE`, `$CELWEIGHT`, `$TDCREATE`/`$TDUPDATE`, `$HANDSEED`, `$HYPERLINKBASE`, `$FINGERPRINTGUID` and `$VERSIONGUID`. `Handles` holds the header's object references: current layer, text style, linetype, material, dimension and multiline styles, the table control objects, the named object dictionary and the group, multiline style, layout, plot settings, plot style, material, colour and visual style dictionaries, the `*Model_Space` and `*Paper_Space` block records and the `ByLayer`, `ByBlock` and `Continuous` linetypes (0 when absent). |
+| `DwgHeaderVariables`, `DwgHeaderHandles`, `DwgInsUnits`, `DwgPoint2D`, `DwgPoint3D` | Drawing system variables from `AcDb:Header`: `$INSUNITS` (`TryGetSceneUnit`), `$MEASUREMENT`, model-space `$INSBASE`/`$EXTMIN`/`$EXTMAX`/`$LIMMIN`/`$LIMMAX`, paper-space `$PINSBASE`/`$PEXTMIN`/`$PEXTMAX`/`$PLIMMIN`/`$PLIMMAX`, `$LUNITS`/`$LUPREC`, `$AUNITS`/`$AUPREC`, `$PDMODE`/`$PDSIZE`, `$LTSCALE`/`$CELTSCALE`/`$DIMSCALE`, `$CELWEIGHT`, `$TDCREATE`/`$TDUPDATE`, `$HANDSEED`, `$HYPERLINKBASE`, `$FINGERPRINTGUID` and `$VERSIONGUID`. `Variables` maps every decoded variable by name, including those without a property (dimension, user, UCS, camera, loft, location and visual style variables); its remarks list the value types. `Handles` holds the header's object references: current layer, text style, linetype, material, dimension and multiline styles, the table control objects, the named object dictionary and the group, multiline style, layout, plot settings, plot style, material, colour and visual style dictionaries, the `*Model_Space` and `*Paper_Space` block records and the `ByLayer`, `ByBlock` and `Continuous` linetypes (0 when absent). |
 | `DwgTemplate` | The template description of `AcDb:Template`: description and unit system (English/metric). |
 
 For MTEXT, the anchor is in drawing coordinates. `MTextExtrusion` / `mtextExtrusion` exposes a non-default
@@ -67,8 +67,18 @@ array offsets. For example:
 
 - Use `Text` for the stored string and `PlainText` for its display form. `Attrib` and
   `Dimension` hold their own metadata rather than encoding it in numeric slots.
-- Use `BlockHeaderHandle` to resolve an INSERT or MINSERT against `DwgDocument.Blocks`;
-  the block name belongs to the referenced record, not in the INSERT geometry array.
+- On an INSERT or MINSERT, `BlockName` is the name of the record in `DwgDocument.Blocks` that
+  `BlockHeaderHandle` references; on a `BLOCK` record it is the stored name. An anonymous block
+  record (`*U`, `*D` and so on, other than model and paper space) is named there without its
+  number, so for it `BlockName` is the name of the `BLOCK` record that it owns (`*U25`), or the
+  name in `Blocks` if there is no such record. The name is not part of the INSERT geometry array.
+  `Insert` (`DwgInsertData`) holds the stored insertion point, three scale factors, rotation in
+  radians, extrusion, attribute flag and MINSERT column/row layout. The insertion point is in the
+  object coordinate system of the extrusion.
+- `Attributes` lists the `ATTRIB` entities an INSERT or MINSERT references, in reference order; read
+  each tag from `Attrib.Tag` and the value from `Text` or `PlainText`. The same entities stay in
+  `DwgDocument.Entities`. A missing block record, `ATTRIB` or `SEQEND` is reported in
+  `Diagnostics`; `BlockName` is then null or the affected attribute is left out.
 - Use `Hatch.Loops` for hatch boundaries and `Viewport` for decoded paper-space viewport data.
   The existing polyline arrays are still used where documented on `DwgEntity.Geometry`; do not
   append unrelated fields or use spare numeric slots for future structured data. A sampled SPLINE
@@ -96,6 +106,15 @@ the common entity visibility flag is set; otherwise this field is omitted. This 
 stored flag, not effective visibility inherited from a layer, insert, or viewport.
 Hidden entities remain in the JSON inventory. This JSON is a projection, not a complete serialization of the public model: for example,
 `hatch.loopCount` is present, but boundary loops are currently available only through the API.
+
+Native JSON adds three members to each `INSERT` and `MINSERT` entry (`dwgio entities --json` does not):
+
+- `block`: the block name, omitted when the block record does not resolve.
+- `insert`: `insertionPoint` (object coordinates of the extrusion), `scale` and `extrusion` as
+  `{x, y, z}`, and `rotation` in radians; `MINSERT` adds `columnCount`, `rowCount`, `columnSpacing`
+  and `rowSpacing`. These are not rounded, unlike `geometry`; a non-finite number is `null`.
+- `attributes`: `{handle, tag, value}` in reference order, empty when there are none. `value` is the
+  stored text. The `ATTRIB` entry with the same handle holds the rest of the record.
 
 ## JSON export (`DwgIO.Json`)
 

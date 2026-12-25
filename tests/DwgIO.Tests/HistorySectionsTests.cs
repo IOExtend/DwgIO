@@ -1,5 +1,8 @@
 using System.Buffers.Binary;
+using DwgIO.Internal.Cipher;
+using DwgIO.Internal.Container;
 using DwgIO.Internal.Parsing;
+using DwgIO.Model;
 using Xunit;
 
 namespace DwgIO.Tests;
@@ -39,15 +42,50 @@ public class HistorySectionsTests
     // ------------------------------------------------------------------ Template
 
     [Fact]
-    public void Template_ParsesDescriptionAndMeasurement()
+    public void Template_BeforeR2007_ParsesAnsiDescriptionAndMeasurement()
     {
         var data = new List<byte>();
-        WriteAnsiString16(data, "standard.dwt");
+        WriteAnsiString16(data, "Шаблон.dwt", 29);
+        data.AddRange([0x00, 0x00]); // English
+
+        var template = TemplateParser.Parse([.. data], 2004, 29);
+
+        Assert.Equal("Шаблон.dwt", template.Description);
+        Assert.Equal(0, template.Measurement);
+        Assert.False(template.IsMetric);
+    }
+
+    [Theory]
+    [InlineData(2007)]
+    [InlineData(2010)]
+    [InlineData(2013)]
+    [InlineData(2018)]
+    public void Template_R2007AndLater_ParsesUnicodeDescriptionAndMeasurement(int year)
+    {
+        var data = new List<byte>();
+        WriteUnicodeStringWithNul(data, "Шаблон–标准.dwt");
         data.AddRange([0x01, 0x00]); // metric
 
-        var template = TemplateParser.Parse([.. data], 1251);
+        var template = TemplateParser.Parse([.. data], year, 29);
 
-        Assert.Equal("standard.dwt", template.Description);
+        Assert.Equal("Шаблон–标准.dwt", template.Description);
+        Assert.Equal(1, template.Measurement);
+        Assert.True(template.IsMetric);
+    }
+
+    [Theory]
+    [InlineData(2007)]
+    [InlineData(2010)]
+    [InlineData(2013)]
+    [InlineData(2018)]
+    public void Template_R2007AndLater_EmptyDescriptionKeepsMeasurement(int year)
+    {
+        // A counted empty UTF-16 description (one NUL code unit) followed by metric.
+        byte[] data = [0x01, 0x00, 0x00, 0x00, 0x01, 0x00];
+
+        var template = TemplateParser.Parse(data, year, 29);
+
+        Assert.Equal(string.Empty, template.Description);
         Assert.Equal(1, template.Measurement);
         Assert.True(template.IsMetric);
     }
@@ -59,7 +97,48 @@ public class HistorySectionsTests
         data.AddRange([0x20, 0x00]); // 32 bytes promised
         data.AddRange([0x61, 0x62]); // "ab"
 
-        Assert.Throws<DwgException>(() => TemplateParser.Parse([.. data], 1251));
+        Assert.Throws<DwgException>(() => TemplateParser.Parse([.. data], 2004, 29));
+    }
+
+    [Fact]
+    public void Template_TruncatedUnicodeDescription_Throws()
+    {
+        var data = new List<byte>();
+        data.AddRange([0x04, 0x00]); // 4 code units promised, including the NUL
+        data.AddRange([0x41, 0x00, 0x42, 0x00]); // "AB"
+
+        Assert.Throws<DwgException>(() => TemplateParser.Parse([.. data], 2010, 29));
+    }
+
+    [Theory]
+    [InlineData("AC1018")]
+    [InlineData("AC1024")]
+    [InlineData("AC1027")]
+    [InlineData("AC1032")]
+    public void TemplateDocument_DecodesReleaseEncoding(string magic)
+    {
+        bool unicode = magic != "AC1018";
+        const string ansiDescription = "Шаблон.dwt";
+        const string unicodeDescription = "Шаблон–标准.dwt";
+        var data = new List<byte>();
+        if (unicode)
+        {
+            WriteUnicodeStringWithNul(data, unicodeDescription);
+        }
+        else
+        {
+            WriteAnsiString16(data, ansiDescription, 29);
+        }
+
+        data.AddRange([0x01, 0x00]); // metric
+
+        var document = CreateTemplateDocument(magic, [.. data]);
+
+        var template = Assert.IsType<DwgTemplate>(document.Template);
+        Assert.Equal(unicode ? unicodeDescription : ansiDescription, template.Description);
+        Assert.Equal(1, template.Measurement);
+        Assert.True(template.IsMetric);
+        Assert.Empty(document.Diagnostics);
     }
 
     // ------------------------------------------------------------------ AuxHeader
@@ -125,11 +204,93 @@ public class HistorySectionsTests
         Assert.Throws<DwgException>(() => AuxHeaderParser.Parse(new byte[50]));
     }
 
-    private static void WriteAnsiString16(List<byte> data, string text)
+    private static void WriteAnsiString16(List<byte> data, string text, int codepage = 29)
     {
-        var bytes = System.Text.Encoding.ASCII.GetBytes(text);
-        data.AddRange([(byte)(bytes.Length + 1), 0x00]);
+        var bytes = MetadataByteCursor.GetEncoding(codepage).GetBytes(text);
+        int length = bytes.Length + 1;
+        data.Add((byte)length);
+        data.Add((byte)(length >> 8));
         data.AddRange(bytes);
         data.Add(0);
+    }
+
+    private static void WriteUnicodeStringWithNul(List<byte> data, string text)
+    {
+        int count = text.Length + 1; // includes the terminating NUL
+        data.Add((byte)count);
+        data.Add((byte)(count >> 8));
+        foreach (char c in text)
+        {
+            data.Add((byte)c);
+            data.Add((byte)(c >> 8));
+        }
+
+        data.AddRange([0x00, 0x00]);
+    }
+
+    private static DwgDocument CreateTemplateDocument(string magic, byte[] template)
+    {
+        var page = new byte[0x20 + template.Length];
+        BinaryPrimitives.WriteUInt32LittleEndian(page, DataPageHeader.ExpectedPageType);
+        BinaryPrimitives.WriteUInt32LittleEndian(page.AsSpan(8), (uint)template.Length);
+        DwgCipher.UnmaskPageHeader(page.AsSpan(0, 0x20), 0);
+        template.CopyTo(page.AsSpan(0x20));
+
+        var entry = new SectionEntry
+        {
+            Name = "AcDb:Template",
+            Size = (ulong)template.Length,
+            PageCount = 1,
+            MaxPageSize = (uint)template.Length,
+            Compression = 1,
+            SectionId = 1,
+            Encryption = 0,
+            Pages = [new PageRef { PageNumber = 1, DataSize = (uint)template.Length, StartOffset = 0 }],
+        };
+
+        var fileHeader = new DwgFileHeader
+        {
+            Version = DwgVersionInfo.FromMagic(System.Text.Encoding.ASCII.GetBytes(magic)),
+            MaintenanceVersion = 0,
+            PreviewOffset = 0,
+            Codepage = 29,
+        };
+
+        var container = new R2004Container
+        {
+            Header = new DwgContainerHeader
+            {
+                FileHeader = fileHeader,
+                SecurityFlags = 0,
+                SummaryInfoOffset = 0,
+                VbaProjectOffset = 0,
+                FileId = "AcFssFcAJMB",
+                LastPageNumber = 0,
+                LastPageEndOffset = 0,
+                BackupHeaderOffset = 0,
+                GapCount = 0,
+                PageCount = 0,
+                PageMapPageNumber = 0,
+                PageMapOffset = 0,
+                SectionMapPageNumber = 0,
+                PageTableLength = 0,
+                GapTableLength = 0,
+                StoredCrc32 = 0,
+                HeaderCrcValid = true,
+            },
+            PageMap = new PageMap
+            {
+                Entries = [new PageMapEntry { Number = 1, Size = (uint)page.Length, FileOffset = 0, IsGap = false }],
+            },
+            SectionMap = new SectionMap { Sections = [entry] },
+            MaxDecompressedBytes = 1L << 30,
+        };
+
+        return new DwgDocument(
+            "synthetic.dwg",
+            container,
+            fileHeader,
+            new DwgReaderOptions { ReadSummaryInfo = false, ReadHeader = false, ReadObjects = false },
+            page);
     }
 }

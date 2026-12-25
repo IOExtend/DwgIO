@@ -173,7 +173,11 @@ internal static class Program
         output.WriteLine(
             $"Header: insunits={hv.InsUnits}  lunits={hv.LUnits}  pdmode={hv.PdMode}  ltscale={Plain(hv.LtScale)}  handseed={hv.Handseed:X}");
         output.WriteLine($"  Stored model extents: min={Point(hv.ExtMin)}  max={Point(hv.ExtMax)}");
-        if (hv.Handles.CurrentLayer is not 0)
+        if (hv.Handles.CurrentLayer is 0)
+        {
+            output.WriteLine("  Current layer: not set");
+        }
+        else
         {
             string layer = layerName is null ? "" : $"{layerName}  ";
             output.WriteLine($"  Current layer: {layer}(handle={hv.Handles.CurrentLayer:X})");

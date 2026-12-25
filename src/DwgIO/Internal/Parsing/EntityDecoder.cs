@@ -5,8 +5,8 @@ namespace DwgIO.Internal.Parsing;
 
 /// <summary>
 /// Decodes entity records: the common entity preamble followed by the
-/// type-specific body for LINE, CIRCLE, ARC, POINT, LWPOLYLINE, ELLIPSE, SOLID, TRACE, 3DFACE, RAY and XLINE;
-/// other entity codes are reported by name only.
+/// type-specific body for LINE, CIRCLE, ARC, POINT, LWPOLYLINE, ELLIPSE, SOLID, TRACE, 3DFACE, RAY, XLINE,
+/// INSERT, MINSERT and BLOCK; other entity codes are reported by name only.
 /// </summary>
 internal static class EntityDecoder
 {
@@ -23,6 +23,27 @@ internal static class EntityDecoder
         /// <summary>Whether the stored role marks a curve-fit or spline-fit vertex, tangent or frame control point.</summary>
         public bool IsFittedRole => (RoleFlags & FitRoleMask) != 0;
     }
+
+    /// <summary>
+    /// The fields every entity record stores ahead of its own data (ODA 20.4.1).
+    /// A field that the drawing's release does not store keeps its default.
+    /// </summary>
+    internal readonly record struct CommonEntityData(
+        uint EntityMode,
+        uint ReactorCount,
+        bool NoXDictionary,
+        int ColorIndex,
+        bool HasBookColor,
+        uint? TrueColorRgb,
+        double LineTypeScale,
+        uint LineTypeFlags,
+        uint PlotStyleFlags,
+        uint MaterialFlags,
+        bool HasFullVisualStyle,
+        bool HasFaceVisualStyle,
+        bool HasEdgeVisualStyle,
+        bool IsInvisible,
+        short? LineWeight);
 
     /// <summary>Name for a fixed type code, via <see cref="DwgObjectTypes.Name"/>.</summary>
     public static string TypeName(ushort typeCode) => DwgObjectTypes.Name(typeCode);
@@ -76,74 +97,16 @@ internal static class EntityDecoder
             }
         }
 
-        SkipExtendedData(reader);
-        if (reader.ReadBit())
-        {
-            ulong graphicsSize = year >= 2010 ? reader.ReadPackedLong() : reader.ReadRawUInt32();
-            if (graphicsSize > 64 * 1024 * 1024)
-            {
-                throw new DwgException($"Entity {info.Handle:X}: graphics block of {graphicsSize} bytes exceeds the sanity cap.");
-            }
-
-            reader.SkipBytes((int)graphicsSize);
-        }
-
-        uint entityMode = reader.ReadTwoBits();
-        bool isModelSpace = entityMode == 2;
-        uint reactorCount = reader.ReadPackedInt(); // reactor count
-        bool noXdic = reader.ReadBit(); // no extension dictionary flag (R2004+)
-        if (year >= 2013)
-        {
-            reader.ReadBit(); // has AcDs binary data
-        }
-
-        uint colorValue = reader.ReadPackedShort();
-        int colorIndex = (int)(colorValue & 0x1FF);
-        // ODA 2.11: ENC flags are independent of the nine-bit ACI. A book colour uses
-        // a handle instead of inline RGB, even though the complex-colour bit is also set.
-        bool hasBookColor = (colorValue & 0x4000) != 0;
-        uint? trueColorRgb = null;
-        if (!hasBookColor && (colorValue & 0x8000) != 0)
-        {
-            trueColorRgb = reader.ReadPackedInt() & 0x00FFFFFF;
-        }
-
-        if ((colorValue & 0x2000) != 0)
-        {
-            reader.ReadPackedInt(); // transparency
-        }
-
+        CommonEntityData common = ReadCommonEntityData(reader, year, info.Handle);
         RecordStringStream? strings = null;
         RecordStringStream GetStrings() =>
             strings ??= RecordStringStream.Open(info, stream, year, codepage, handleStreamBits, reader.PositionBit, info.TypeName);
 
-        // ENC has no inline colour-name strings; those belong to CMC.
-        double lineTypeScale = reader.ReadPackedDouble();
-        uint ltypeFlags = reader.ReadTwoBits(); // linetype flags
-        uint plotFlags = reader.ReadTwoBits(); // plot-style flags (R2000+)
-        uint materialFlags = 0;
-        if (year >= 2007)
-        {
-            materialFlags = reader.ReadTwoBits(); // material flags (R2007+)
-            reader.ReadRawByte(); // shadow flags (R2007+)
-        }
-
-        bool hasFullVisualStyle = false;
-        bool hasFaceVisualStyle = false;
-        bool hasEdgeVisualStyle = false;
-        if (year >= 2010)
-        {
-            hasFullVisualStyle = reader.ReadBit();
-            hasFaceVisualStyle = reader.ReadBit();
-            hasEdgeVisualStyle = reader.ReadBit();
-        }
-
-        bool isInvisible = (reader.ReadPackedShort() & 1) != 0;
-        short? lineWeight = LayerParser.DecodeEntityLineWeight(reader.ReadRawByte()); // R2000+
-
         DwgViewportData? viewportData = null;
         uint frozenViewportLayerCount = 0;
         DwgAttribData? attribData = null;
+        DwgInsertData? insertData = null;
+        string? blockName = null;
         uint ownedAttributeCount = 0;
         uint ownedVertexCount = 0;
         bool ownedVertexCountComplete = true;
@@ -178,11 +141,11 @@ internal static class EntityDecoder
             0x01 => DecodeText(reader, GetStrings(), year, out textExtrusion, out textPlacement),
             0x02 => DecodeAttribOrAttDef(reader, GetStrings(), year, isAttDef: false, out attribData, out textExtrusion),
             0x03 => DecodeAttribOrAttDef(reader, GetStrings(), year, isAttDef: true, out attribData, out textExtrusion),
-            0x04 => (DwgEntityKind.Block, null, null),
+            0x04 => DecodeBlock(reader, GetStrings(), year, out blockName),
             0x05 => (DwgEntityKind.EndBlk, null, null),
             0x06 => (DwgEntityKind.SeqEnd, null, null),
-            0x07 => WithNoText(DecodeInsert(reader, year, isMInsert: false, out ownedAttributeCount)),
-            0x08 => WithNoText(DecodeInsert(reader, year, isMInsert: true, out ownedAttributeCount)),
+            0x07 => WithNoText(DecodeInsert(reader, year, isMInsert: false, out insertData, out ownedAttributeCount)),
+            0x08 => WithNoText(DecodeInsert(reader, year, isMInsert: true, out insertData, out ownedAttributeCount)),
             0x0A => WithNoText(DecodeVertex2d(reader, year, objectDataEndBit, out legacyVertex2dWidths, out legacyVertex2dFlags)),
             0x0B => WithNoText(DecodeVertex3d(reader, objectDataEndBit, handleStreamUnreadable, out vertex3dFlags)),
             0x0F => WithNoText(DecodePolyline2d(reader, year, objectDataEndBit, out polylineExtrusion, out legacyPolylineThickness, out polylineDefaultWidths,
@@ -211,18 +174,20 @@ internal static class EntityDecoder
             info,
             year,
             handleStreamBits,
-            entityMode,
-            reactorCount,
-            noXdic,
-            hasBookColor,
-            ltypeFlags,
-            plotFlags,
-            materialFlags,
-            hasFullVisualStyle,
-            hasFaceVisualStyle,
-            hasEdgeVisualStyle,
-            bodyDecoded: body is not null, viewportData, frozenViewportLayerCount, ownedAttributeCount,
-            ownedVertexCount, ownedVertexCountComplete, out var ownedAttributeHandles, out ownedVertexList, out ownerReadFailed);
+            common.EntityMode,
+            common.ReactorCount,
+            common.NoXDictionary,
+            common.HasBookColor,
+            common.LineTypeFlags,
+            common.PlotStyleFlags,
+            common.MaterialFlags,
+            common.HasFullVisualStyle,
+            common.HasFaceVisualStyle,
+            common.HasEdgeVisualStyle,
+            bodyDecoded: body is not null, viewportData, frozenViewportLayerCount,
+            hasAttributes: insertData?.HasAttributes ?? false, ownedAttributeCount,
+            ownedVertexCount, ownedVertexCountComplete, out var ownedAttributeHandles, out var seqEndHandle,
+            out ownedVertexList, out ownerReadFailed);
         DwgLayerInfo? layer = layerHandle is ulong lh && layersByHandle is not null && layersByHandle.TryGetValue(lh, out var resolved)
             ? resolved
             : null;
@@ -259,16 +224,19 @@ internal static class EntityDecoder
             FaceInvisibleEdges = faceInvisibleEdges,
             Vertex3dFlags = vertex3dFlags,
             Text = body?.text,
-            ColorIndex = colorIndex,
-            TrueColorRgb = trueColorRgb,
+            ColorIndex = common.ColorIndex,
+            TrueColorRgb = common.TrueColorRgb,
             ColorBookHandle = bookColorHandle,
-            LineTypeScale = lineTypeScale,
-            LineWeight = lineWeight,
-            IsInvisible = isInvisible,
-            IsModelSpace = isModelSpace,
+            LineTypeScale = common.LineTypeScale,
+            LineWeight = common.LineWeight,
+            IsInvisible = common.IsInvisible,
+            IsModelSpace = common.EntityMode == 2,
             OwnerHandle = ownerHandle,
             BlockHeaderHandle = blockHeaderHandle,
             OwnedAttributeHandles = ownedAttributeHandles,
+            SeqEndHandle = seqEndHandle,
+            Insert = insertData,
+            BlockName = blockName,
             Viewport = viewportData,
             Attrib = attribData,
             Dimension = dimensionData,
@@ -301,14 +269,17 @@ internal static class EntityDecoder
         bool bodyDecoded,
         DwgViewportData? viewport,
         uint frozenViewportLayerCount,
+        bool hasAttributes,
         uint ownedAttributeCount,
         uint ownedVertexCount,
         bool ownedVertexCountComplete,
         out ulong[]? ownedAttributeHandles,
+        out ulong? seqEndHandle,
         out OwnedVertexList ownedVertexList,
         out bool ownerReadFailed)
     {
         ownedAttributeHandles = null;
+        seqEndHandle = null;
         ownedVertexList = info.TypeCode == 0x10 && year >= 2004
             ? new(null, 0, Failed: true)
             : default;
@@ -399,12 +370,13 @@ internal static class EntityDecoder
                 _ = reader.ReadHandle();
             }
 
-            if (year >= 2000 && plotFlags == 3 && reader.RemainingBits >= 8)
+            // ODA 20.4.2: the material handle precedes the plot-style handle.
+            if (year >= 2007 && materialFlags == 3 && reader.RemainingBits >= 8)
             {
                 _ = reader.ReadHandle();
             }
 
-            if (year >= 2007 && materialFlags == 3 && reader.RemainingBits >= 8)
+            if (year >= 2000 && plotFlags == 3 && reader.RemainingBits >= 8)
             {
                 _ = reader.ReadHandle();
             }
@@ -434,7 +406,7 @@ internal static class EntityDecoder
 
                 // ODA INSERT/MINSERT (R2004+): the BLOCK_RECORD reference is
                 // followed by one handle per owned ATTRIB, then SEQEND.
-                if (ownedAttributeCount > 0 && ownedAttributeCount < reader.RemainingBits / 8)
+                if (hasAttributes && year >= 2004 && ownedAttributeCount < reader.RemainingBits / 8)
                 {
                     var handles = new ulong[ownedAttributeCount];
                     for (int i = 0; i < handles.Length; i++)
@@ -442,8 +414,9 @@ internal static class EntityDecoder
                         handles[i] = reader.ReadHandle().ResolveTarget(info.Handle);
                     }
 
-                    _ = reader.ReadHandle(); // SEQEND; don't publish a truncated list.
-                    ownedAttributeHandles = handles;
+                    ulong seqEnd = reader.ReadHandle().ResolveTarget(info.Handle);
+                    seqEndHandle = seqEnd == 0 ? null : seqEnd;
+                    ownedAttributeHandles = handles; // only after SEQEND: don't publish a truncated list.
                 }
             }
             else if (info.TypeCode is 0x0F or 0x10 && year >= 2004)
@@ -499,6 +472,81 @@ internal static class EntityDecoder
         {
             return (ownerHandle, layerHandle, blockHeaderHandle, bookColorHandle);
         }
+    }
+
+    /// <summary>
+    /// Reads from the extended data through the lineweight, leaving the reader at the first entity-specific
+    /// field. The releases that added each field are those of ODA 20.2 and 20.4.1. Releases older than R2004
+    /// are not opened, so the fields that R2000 and R2004 introduced are read unconditionally.
+    /// </summary>
+    internal static CommonEntityData ReadCommonEntityData(BitReaderMsb reader, int year, ulong handle)
+    {
+        SkipExtendedData(reader);
+        if (reader.ReadBit())
+        {
+            ulong graphicsSize = year >= 2010 ? reader.ReadPackedLong() : reader.ReadRawUInt32();
+            if (graphicsSize > 64 * 1024 * 1024)
+            {
+                throw new DwgException($"Entity {handle:X}: graphics block of {graphicsSize} bytes exceeds the sanity cap.");
+            }
+
+            reader.SkipBytes((int)graphicsSize);
+        }
+
+        uint entityMode = reader.ReadTwoBits();
+        uint reactorCount = reader.ReadPackedInt();
+        bool noXdic = reader.ReadBit(); // no extension dictionary flag (R2004+)
+        if (year >= 2013)
+        {
+            reader.ReadBit(); // has AcDs binary data
+        }
+
+        uint colorValue = reader.ReadPackedShort();
+        int colorIndex = (int)(colorValue & 0x1FF);
+        // ODA 2.11: ENC flags are independent of the nine-bit ACI. A book colour uses
+        // a handle instead of inline RGB, even though the complex-colour bit is also set.
+        bool hasBookColor = (colorValue & 0x4000) != 0;
+        uint? trueColorRgb = null;
+        if (!hasBookColor && (colorValue & 0x8000) != 0)
+        {
+            trueColorRgb = reader.ReadPackedInt() & 0x00FFFFFF;
+        }
+
+        if ((colorValue & 0x2000) != 0)
+        {
+            reader.ReadPackedInt(); // transparency
+        }
+
+        // ENC has no inline colour-name strings; those belong to CMC.
+        double lineTypeScale = reader.ReadPackedDouble();
+        uint ltypeFlags = reader.ReadTwoBits(); // linetype flags
+        uint materialFlags = 0;
+        if (year >= 2007)
+        {
+            materialFlags = reader.ReadTwoBits(); // material flags (R2007+)
+            reader.ReadRawByte(); // shadow flags (R2007+)
+        }
+
+        // ODA 20.4.1 lists the plot-style flags right after the linetype flags. Observed R2010, R2013 and
+        // R2018 records store them after the shadow flags; both orders take the same number of bits.
+        uint plotFlags = reader.ReadTwoBits(); // plot-style flags (R2000+)
+
+        bool hasFullVisualStyle = false;
+        bool hasFaceVisualStyle = false;
+        bool hasEdgeVisualStyle = false;
+        if (year >= 2010)
+        {
+            hasFullVisualStyle = reader.ReadBit();
+            hasFaceVisualStyle = reader.ReadBit();
+            hasEdgeVisualStyle = reader.ReadBit();
+        }
+
+        bool isInvisible = (reader.ReadPackedShort() & 1) != 0;
+        short? lineWeight = LayerParser.DecodeEntityLineWeight(reader.ReadRawByte()); // R2000+
+
+        return new CommonEntityData(entityMode, reactorCount, noXdic, colorIndex, hasBookColor, trueColorRgb,
+            lineTypeScale, ltypeFlags, plotFlags, materialFlags, hasFullVisualStyle, hasFaceVisualStyle,
+            hasEdgeVisualStyle, isInvisible, lineWeight);
     }
 
     internal static void SkipExtendedData(BitReaderMsb reader)
@@ -959,7 +1007,15 @@ internal static class EntityDecoder
         }
     }
 
-    private static (DwgEntityKind, double[]) DecodeInsert(BitReaderMsb reader, int year, bool isMInsert, out uint ownedAttributeCount)
+    private static (DwgEntityKind kind, double[]? geometry, string? text) DecodeBlock(BitReaderMsb reader,
+        RecordStringStream strings, int year, out string blockName)
+    {
+        blockName = strings.Read(reader, "BLOCK", year);
+        return (DwgEntityKind.Block, null, null);
+    }
+
+    private static (DwgEntityKind, double[]) DecodeInsert(BitReaderMsb reader, int year, bool isMInsert,
+        out DwgInsertData data, out uint ownedAttributeCount)
     {
         double x = reader.ReadPackedDouble();
         double y = reader.ReadPackedDouble();
@@ -994,14 +1050,28 @@ internal static class EntityDecoder
         bool hasAttribs = reader.ReadBit();
         ownedAttributeCount = hasAttribs && year >= 2004 ? reader.ReadPackedInt() : 0;
 
-        double colCount = 1, rowCount = 1, colSpacing = 0, rowSpacing = 0;
+        int colCount = 1, rowCount = 1;
+        double colSpacing = 0, rowSpacing = 0;
         if (isMInsert)
         {
-            colCount = reader.ReadPackedShort();
-            rowCount = reader.ReadPackedShort();
+            colCount = (int)reader.ReadPackedShort();
+            rowCount = (int)reader.ReadPackedShort();
             colSpacing = reader.ReadPackedDouble();
             rowSpacing = reader.ReadPackedDouble();
         }
+
+        data = new DwgInsertData
+        {
+            InsertionPoint = new DwgPoint3D(x, y, z),
+            Scale = new DwgPoint3D(sx, sy, sz),
+            Rotation = rotation,
+            Extrusion = new DwgPoint3D(nx, ny, nz),
+            HasAttributes = hasAttribs,
+            ColumnCount = colCount,
+            RowCount = rowCount,
+            ColumnSpacing = colSpacing,
+            RowSpacing = rowSpacing,
+        };
 
         return (DwgEntityKind.Insert, [x, y, z, sx, sy, sz, rotation, nx, ny, nz, colCount, rowCount, colSpacing, rowSpacing]);
     }
