@@ -16,14 +16,25 @@ API between minor releases.
 - `DwgDimensionData` gives every stored field of ordinate, linear, aligned, angular, radius and diameter dimensions:
   the points and angles of each variant, the text and block placement, the arrow flips and the dimension style handle.
   The `dimension` object of the JSON export contains them too.
+- `DwgHatchLoop` gives the stored boundary of a HATCH: lines, arcs, elliptical arcs, splines or polyline vertices with
+  bulges, and the handles of the boundary entities. `DwgHatchData` adds the pattern type, pattern lines, double flag,
+  pixel size and seed points. The `hatch` object of the JSON export contains them too, together with the pattern angle
+  and scale (#28).
 - Arc length dimensions (`ARC_DIMENSION`) are decoded, and scenes draw them from their block.
 
 ### Changed
 
 - `DwgEntity.OwnerHandle` is no longer null for entities directly in model or paper space; it gives the handle of
   the block record of that space.
+- `DwgHatchData.Loops`, and `hatch.loopCount` in JSON, include degenerate boundary paths, which were left out before.
+  Exports still do not draw them.
 
 ### Fixed
+
+- Draw clockwise elliptical edges of hatch boundaries on the correct side; the boundary jumped to the mirrored arc.
+- Leave out a HATCH with an unknown boundary edge type or an implausible count, with a diagnostic, instead of decoding
+  unrelated bytes. Damaged fields after the boundary, and boundary references that cannot be read, are now reported; the
+  boundary is kept, but opening such a drawing with `DwgReaderOptions.Strict` fails.
 
 - Decode the `AcDb:Template` description as UTF-16 in R2007 and later drawings so `$MEASUREMENT`
   reads the stored unit system instead of bytes from the description.

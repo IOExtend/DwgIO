@@ -1351,7 +1351,7 @@ public class PolylineVertexOrderTests
     private static void WriteSeqEnd(RecordBitWriter stream, ulong handle, ulong owner) =>
         WriteEntityRecord(stream, 0x06, handle, owner, 0x22, _ => { }, []);
 
-    private static DwgDocument OpenSyntheticObjectStream(RecordBitWriter stream, bool strict = false)
+    internal static DwgDocument OpenSyntheticObjectStream(RecordBitWriter stream, bool strict = false)
     {
         byte[] objectBytes = stream.ToArray();
         var page = new byte[0x20 + objectBytes.Length];

@@ -1287,6 +1287,94 @@ foreach (var version in new[] { ACadVersion.AC1018, ACadVersion.AC1024, ACadVers
 
 Like the other R2004 drawings of this writer, the AC1018 file has a malformed `AcDb:AppInfo` string.
 
+### Hatch boundaries
+
+| Drawing | SHA-256 |
+| --- | --- |
+| `hatches-ac1018.dwg` | `171ee3025d647d00256cd61640956f762be7adb6c5033ae630d566fe40d7d7f8` |
+| `hatches-ac1024.dwg` | `5107814e7b69110b15e4f2e6b2cf2b3e41952ba0cd31bfe73b5d7e77a27fb7fb` |
+| `hatches-ac1027.dwg` | `84e612de1ab974a2a912f896942f51d628c7e3187772dcbc1b03d3dd8e1dfe19` |
+| `hatches-ac1032.dwg` | `a31e8800785ba519529e7dc180978891ef7656d6b2cc86ad2d9d12c25cd22c51` |
+
+These original MIT-licensed drawings were created from scratch with ACadSharp 3.8.35. The first hatch is associative
+and has two pattern lines with different values in every field, and three paths made of lines, arcs, an elliptical arc and
+splines; the elliptical arc and one arc run clockwise. The second is a solid fill in a tilted plane with three nested
+polyline paths, the outer one with bulges. A LINE, an ARC and a CIRCLE are the boundary entities of the first hatch. The
+project setup is the one described for the primitives; the recipe is:
+
+```csharp
+using ACadSharp;
+using ACadSharp.Entities;
+using ACadSharp.IO;
+using CSMath;
+using Path = ACadSharp.Entities.Hatch.BoundaryPath;
+
+foreach (var version in new[] { ACadVersion.AC1018, ACadVersion.AC1024, ACadVersion.AC1027, ACadVersion.AC1032 })
+{
+    var drawing = new CadDocument(version);
+    var line = new Line(new XYZ(0, 0, 0), new XYZ(10, 0, 0));
+    var arc = new Arc(new XYZ(10, 5, 0), 5, -Math.PI / 2, Math.PI / 2);
+    var circle = new Circle(new XYZ(20, 20, 0), 3);
+    drawing.Entities.Add(line);
+    drawing.Entities.Add(arc);
+    drawing.Entities.Add(circle);
+
+    var edges = new Hatch
+    {
+        IsSolid = false, IsAssociative = true, IsDouble = true, Elevation = 1.5, PixelSize = 0.0625,
+        Style = HatchStyleType.Outer, PatternType = HatchPatternType.Custom, PatternAngle = 0.375, PatternScale = 2.5,
+        SeedPoints = [new XY(1, 5), new XY(3, 4)],
+    };
+    edges.Pattern = new HatchPattern("Lines_Test");
+    edges.Pattern.Lines.Add(new HatchPattern.Line { Angle = 0.5, BasePoint = new XY(1.25, 2.25), Offset = new XY(-3.25, 4.25), DashLengths = [1.5, -0.5, 0, -0.75] });
+    edges.Pattern.Lines.Add(new HatchPattern.Line { Angle = 0.625, BasePoint = new XY(5.25, 6.25), Offset = new XY(7.25, -8.25) });
+
+    var outline = new Path { Flags = BoundaryPathFlags.External | BoundaryPathFlags.Derived };
+    outline.Edges.Add(new Path.Line { Start = new XY(0, 0), End = new XY(10, 0) });
+    outline.Edges.Add(new Path.Arc { Center = new XY(10, 5), Radius = 5, StartAngle = -Math.PI / 2, EndAngle = Math.PI / 2, CounterClockWise = true });
+    outline.Edges.Add(new Path.Line { Start = new XY(10, 10), End = new XY(0, 10) });
+    outline.Edges.Add(new Path.Ellipse { Center = new XY(0, 5), MajorAxisEndPoint = new XY(0, 5), RadiusRatio = 0.25, StartAngle = 0, EndAngle = Math.PI, CounterClockWise = false });
+    outline.Entities.Add(line);
+    outline.Entities.Add(arc);
+    edges.Paths.Add(outline);
+
+    var island = new Path { Flags = BoundaryPathFlags.Outermost };
+    var spline = new Path.Spline { Degree = 2, StartTangent = new XY(0.25, 0.5), EndTangent = new XY(0.75, -0.5) };
+    spline.Knots.AddRange([0, 0, 0, 1, 1, 1]);
+    spline.ControlPoints.AddRange([new XYZ(4, 4, 1), new XYZ(6, 8, 1), new XYZ(8, 4, 1)]);
+    spline.FitPoints.AddRange([new XY(4, 4), new XY(6, 6), new XY(8, 4)]);
+    island.Edges.Add(spline);
+    island.Edges.Add(new Path.Line { Start = new XY(8, 4), End = new XY(4, 4) });
+    edges.Paths.Add(island);
+
+    var rational = new Path();
+    var weighted = new Path.Spline { Degree = 2, IsRational = true, IsPeriodic = true };
+    weighted.Knots.AddRange([0, 0, 0, 2, 2, 2]);
+    weighted.ControlPoints.AddRange([new XYZ(5, 2, 1), new XYZ(6, 3, 0.5), new XYZ(7, 2, 2)]);
+    rational.Edges.Add(weighted);
+    rational.Edges.Add(new Path.Arc { Center = new XY(6, 2), Radius = 1, StartAngle = 0, EndAngle = Math.PI, CounterClockWise = false });
+    rational.Entities.Add(circle);
+    edges.Paths.Add(rational);
+    drawing.Entities.Add(edges);
+
+    var nested = new Hatch { IsSolid = true, Pattern = HatchPattern.Solid, Normal = new XYZ(0, 0.6, 0.8), Elevation = 2.5, SeedPoints = [new XY(21, 1)] };
+    foreach (var (min, max, bulge, flags) in new[] { (20d, 40d, 0.5, BoundaryPathFlags.External), (24d, 36d, 0d, BoundaryPathFlags.Outermost), (28d, 32d, 0d, BoundaryPathFlags.Default) })
+    {
+        var polyline = new Path.Polyline { IsClosed = true };
+        polyline.Vertices.AddRange([new XYZ(min, min, bulge), new XYZ(max, min, 0), new XYZ(max, max, -bulge / 2), new XYZ(min, max, 0)]);
+        var path = new Path { Flags = flags | BoundaryPathFlags.Polyline };
+        path.Edges.Add(polyline);
+        nested.Paths.Add(path);
+    }
+
+    drawing.Entities.Add(nested);
+    DwgWriter.Write($"hatches-{version.ToString().ToLowerInvariant()}.dwg", drawing);
+}
+```
+
+The AC1018 drawing does not store the fit points. Like the other R2004 drawings of this writer, it has a malformed
+`AcDb:AppInfo` string.
+
 ### Indexed colour MTEXT DXF
 
 `mtext-indexed-colours-ac1032.dwg` (SHA-256 `4ae217f824cbb57f2f0e61eacfc6b823dfda3556b71503f8a08c64c787566481`) is an original MIT-licensed drawing
