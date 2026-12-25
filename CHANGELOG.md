@@ -22,9 +22,6 @@ API between minor releases.
 
 - `DwgEntity.OwnerHandle` is no longer null for entities directly in model or paper space; it gives the handle of
   the block record of that space.
-
-### Changed
-
 - `DwgDocument.Open` reads the pages of a file or a seekable stream on demand instead of loading the whole
   input into memory. `ReadSection` now goes back to that file or stream: keep the stream open, and the file
   in place and unchanged, until the last call; otherwise it throws `DwgException`. Before, the stream could
