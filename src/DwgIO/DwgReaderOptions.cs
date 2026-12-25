@@ -48,7 +48,7 @@ public sealed class DwgReaderOptions
     public bool ReadEntities { get; set; } = true;
 
     /// <summary>Decode <c>LAYER</c> table records from <c>AcDb:AcDbObjects</c> into
-    /// <see cref="DwgDocument.Layers"/> and resolve entity layer names/BYLAYER colours (default: true; requires ReadObjects).</summary>
+    /// <see cref="DwgDocument.Layers"/> and resolve entity layers, BYLAYER colours and BYLAYER linetypes (default: true; requires ReadObjects).</summary>
     public bool ReadLayers { get; set; } = true;
 
     /// <summary>

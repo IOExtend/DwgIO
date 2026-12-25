@@ -12,12 +12,33 @@ API between minor releases.
   JSON export writes it as `headerVariables.variables`. The reader now also decodes the camera, loft,
   geographic location, frame, interference and shadow variables that R2007 and later store after the
   standard linetypes. `CeTrueColorRgb` / `ceTrueColorRgb` holds a true current colour (#27).
+- `DwgDocument.Linetypes` and `DwgDocument.TextStyles` list the linetypes with their patterns and the text styles.
+- `DwgEntity.Layer`, `Linetype`, `EffectiveLinetype` and `LinetypeSource` give the layer and linetype of an entity,
+  including ByLayer and ByBlock assignments.
+- `DwgBlockInfo.Space` and `DwgEntity.Space` tell model space, paper space and block definitions apart.
+- The JSON export lists the block records in `blocks`.
+
+### Changed
+
+- `DwgEntity.OwnerHandle` is no longer null for entities directly in model or paper space; it gives the handle of
+  the block record of that space.
 
 ### Fixed
+
+- **Behavior change:** `DwgBlockInfo.IsLoaded` was inverted for external references, because the drawing stores
+  whether a reference is unloaded. It is now true for a reference that is not marked unloaded and false for an
+  unloaded one, so code that negated the old value must stop doing so. Other blocks still report false.
 
 - Decode the `AcDb:Template` description as UTF-16 in R2007 and later drawings so `$MEASUREMENT`
   reads the stored unit system instead of bytes from the description.
 
+- Leave out the replaced copies of layers in drawings that were saved incrementally, and take the layer name and
+  colour of an entity from the current copy.
+- Read external references completely; in AutoCAD 2004 drawings such a block could be missing from
+  `DwgDocument.Blocks`.
+- List the entities of a block correctly in `DwgBlockInfo.OwnedEntityHandles` for AutoCAD 2010 and later
+  drawings; the list started with the BLOCK entity and missed the last two entities. In drawings with several
+  sheets, the last two entities of the active sheet could therefore be shown on another one.
 - Resolve the block of an INSERT, MINSERT or DIMENSION with its own plot style in AutoCAD 2010 and later
   drawings; previously it pointed to another object, so scenes left the block out. The attribute and
   vertex lists of such entities are read correctly too, so a polyline keeps its stored vertex order.
