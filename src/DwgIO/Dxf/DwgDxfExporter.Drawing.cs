@@ -84,6 +84,7 @@ public static partial class DwgDxfExporter
         // Deleted entities whose records the stream still holds, and the handles of the current records.
         private readonly HashSet<DwgEntity> _erased = new(ReferenceEqualityComparer.Instance);
         private HashSet<ulong> _mapped = [];
+        private bool _hasCompleteMap;
         private readonly Dictionary<ulong, DwgEntity> _parents = [];
         private readonly Dictionary<ulong, List<DwgEntity>> _attributes = [];
 
@@ -170,7 +171,11 @@ public static partial class DwgDxfExporter
         private void FindCurrentEntities()
         {
             // Of the copies an incremental save leaves, the last one is current.
-            _mapped = [.. _document.HandleMap?.Entries.Select(e => e.Handle) ?? []];
+            if (_document.HandleMap is { IsComplete: true, Count: > 0 } map)
+            {
+                _mapped = [.. map.Entries.Select(e => e.Handle)];
+                _hasCompleteMap = _mapped.Count == map.Count;
+            }
             for (int i = _document.Entities.Count - 1; i >= 0; i--)
             {
                 var entity = _document.Entities[i];
@@ -207,7 +212,10 @@ public static partial class DwgDxfExporter
                 if (entity.Kind == DwgEntityKind.Attrib && ParentOf(entity) is { Kind: DwgEntityKind.Insert, Handle: not 0 } insert
                     && !_attributes[insert.Handle].Contains(entity))
                 {
-                    if (IsUnmapped(entity))
+                    bool omittedByOwner = insert.OwnedAttributeHandles is { } handles
+                        ? !handles.Contains(entity.Handle)
+                        : insert.Insert is { HasAttributes: false };
+                    if (omittedByOwner && _mapped.Contains(insert.Handle) && IsUnmapped(entity))
                     {
                         _erased.Add(entity); // neither the block reference nor the handle map lists it
                     }
@@ -219,7 +227,7 @@ public static partial class DwgDxfExporter
             }
         }
 
-        private bool IsUnmapped(DwgEntity entity) => _mapped.Count > 0 && entity.Handle != 0 && !_mapped.Contains(entity.Handle);
+        private bool IsUnmapped(DwgEntity entity) => _hasCompleteMap && entity.Handle != 0 && !_mapped.Contains(entity.Handle);
 
         /// <summary>The polyline or block reference that a vertex, attribute or SEQEND belongs to.</summary>
         private DwgEntity? ParentOf(DwgEntity entity) =>

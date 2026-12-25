@@ -41,11 +41,13 @@ internal static class BlockRecordParser
         HandleReference? endBlock = null;
         HandleReference[] inserts = [];
         HandleReference? layout = null;
+        bool hasOwnedEntityList = false;
         try
         {
             _ = handles.Read(HandleReferenceKind.HardPointer); // null in every drawing seen
             beginBlock = handles.Read(HandleReferenceKind.HardOwner);
             owned = handles.ReadMany(ownedCount, HandleReferenceKind.HardOwner);
+            hasOwnedEntityList = !isXref && !isXrefOverlay;
             endBlock = handles.Read(HandleReferenceKind.HardOwner);
 
             if (!isXref)
@@ -76,6 +78,7 @@ internal static class BlockRecordParser
                 BasePoint = basePoint,
                 LayoutHandle = layout is { } l && knownLayoutHandles.Contains(l.Target) ? l.Target : null,
                 OwnedEntityHandles = [.. owned.Where(r => !r.IsNull).Select(r => r.Target)],
+                HasOwnedEntityList = hasOwnedEntityList,
             },
             CommonHandles = record.CommonHandles,
             IsXrefDependent = isXrefDependent,

@@ -247,9 +247,12 @@ public static partial class DwgDxfExporter
                     order.TryAdd(handle, order.Count);
                 }
 
-                // A record that neither its block nor the handle map lists is a deleted entity. The block lists nothing
-                // when all its entities are deleted.
-                _erased.UnionWith(space.Entities.Where(e => !order.ContainsKey(e.Handle) && IsUnmapped(e)));
+                // Absence from an unavailable list is not evidence of erasure. A readable, empty list is.
+                if (space.Info is { HasOwnedEntityList: true } info && _mapped.Contains(info.Handle))
+                {
+                    _erased.UnionWith(space.Entities.Where(e => (e.OwnerHandle is null || e.OwnerHandle == info.Handle)
+                        && !order.ContainsKey(e.Handle) && IsUnmapped(e)));
+                }
                 space.Entities = [.. space.Entities.Where(e => !_erased.Contains(e))
                     .OrderBy(e => order.GetValueOrDefault(e.Handle, int.MaxValue))];
             }

@@ -879,7 +879,7 @@ public class DxfDrawingExportTests
     {
         // 0x100 is listed by its block, 0x102 by the handle map; nothing lists 0x101.
         var (dxf, result) = Export(Drawing([Line(0x100, 0, 0), Line(0x101, 1, 0), Line(0x102, 2, 0)],
-            blocks: [Block(Model, "*Model_Space", DwgSpace.Model, 0x100)], mapped: [0x102]));
+            blocks: [Block(Model, "*Model_Space", DwgSpace.Model, 0x100)], mapped: [Model, 0x102]));
 
         AssertStructure(dxf);
         Assert.Equal(2, dxf.Records.Count(r => r.Type == "LINE"));
@@ -909,6 +909,38 @@ public class DxfDrawingExportTests
 
         // Without a handle map nothing tells that they are deleted.
         Assert.Equal(4, Export(Drawing(lines, blocks: blocks)).Result.Written);
+    }
+
+    [Fact]
+    public void WriteDrawing_KeepsRecoveredEntitiesWithAnIncompleteHandleMap()
+    {
+        var block = Block(Model, "*Model_Space", DwgSpace.Model);
+        DwgEntity[] lines = [Line(0x100, 0, 0, owner: Model), Line(0x101, 2, 0, owner: Model)];
+        byte[] first = HandleMapTests.CheckedBlock((Model, 0), (0x100 - Model, 30));
+        byte[] second = HandleMapTests.CheckedBlock((0x101, 70));
+        byte[] end = HandleMapTests.CheckedBlock();
+        var complete = DwgHandleMap.Parse([.. first, .. second, .. end]);
+        var (control, _) = Export(Drawing(lines, blocks: [block], handleMap: complete));
+        foreach (byte[] data in new byte[][] { [.. first, .. second[..^1]], first, [.. first, .. end[..^1], (byte)(end[^1] ^ 1)] })
+        {
+            var partial = DwgHandleMap.Parse(data);
+            Assert.Contains(partial.Entries, e => e.Handle == 0x100);
+            Assert.DoesNotContain(partial.Entries, e => e.Handle == 0x101);
+            var (dxf, result) = Export(Drawing(lines, blocks: [block], handleMap: partial));
+            Assert.Empty(result.Skipped);
+            Assert.Equal(2, result.Written);
+            Assert.Equal(control.Records.Where(r => r.Type == "LINE").Select(r => (r.Handle, r.Number(10))),
+                dxf.Records.Where(r => r.Type == "LINE").Select(r => (r.Handle, r.Number(10))));
+        }
+    }
+
+    [Fact]
+    public void WriteDrawing_KeepsModelGeometryWhenNoOwnerListWasRead()
+    {
+        var (dxf, result) = Export(Drawing([Line(0x100, 0, 0), Line(0x101, 2, 0)], mapped: [0x100]));
+        Assert.Empty(result.Skipped);
+        Assert.Equal(2, result.Written);
+        Assert.Equal(2, dxf.Records.Single(r => r.Type == "LINE" && r.Handle == 0x101).Number(10));
     }
 
     [Fact]
@@ -970,7 +1002,7 @@ public class DxfDrawingExportTests
 
     internal static DwgDocument Drawing(DwgEntity[] entities, DwgBlockInfo[]? blocks = null, DwgLayoutInfo[]? layouts = null,
         DwgLayerInfo[]? layers = null, DwgLinetypeInfo[]? linetypes = null, DwgTextStyleInfo[]? styles = null,
-        DwgHeaderVariables? header = null, DwgObjectInfo[]? objects = null, ulong[]? mapped = null) =>
+        DwgHeaderVariables? header = null, DwgObjectInfo[]? objects = null, ulong[]? mapped = null, DwgHandleMap? handleMap = null) =>
         new("synthetic.dwg", new DwgFileHeader
         {
             Version = new DwgVersionInfo { Magic = "AC1032", Release = "R2018", Year = 2018, Family = DwgContainerFamily.R2004Family },
@@ -979,10 +1011,13 @@ public class DxfDrawingExportTests
             Codepage = 30,
         }, entities, headerVariables: header, layers: layers, blocks: blocks, layouts: layouts, linetypes: linetypes,
             textStyles: styles, objects: objects,
-            handleMap: mapped is null ? null : new DwgHandleMap { Entries = [.. mapped.Select(h => new DwgHandleMapEntry(h, 0))] });
+            handleMap: handleMap ?? (mapped is null ? null : new DwgHandleMap
+            {
+                Entries = [.. mapped.Select(h => new DwgHandleMapEntry(h, 0))], IsComplete = true,
+            }));
 
     internal static DwgBlockInfo Block(ulong handle, string name, DwgSpace space, params ulong[] entities) =>
-        new() { Handle = handle, Name = name, Space = space, OwnedEntityHandles = entities };
+        new() { Handle = handle, Name = name, Space = space, OwnedEntityHandles = entities, HasOwnedEntityList = true };
 
     private static DwgEntity Entity(ulong handle, ushort typeCode, string type, DwgEntityKind kind, double[]? geometry = null,
         ulong? owner = null, bool fitted = false, DwgDimensionData? dimension = null) => new()

@@ -1,3 +1,4 @@
+using System.Buffers.Binary;
 using DwgIO.Internal.Container;
 
 namespace DwgIO.Model;
@@ -25,6 +26,9 @@ public sealed class DwgHandleMap
     /// <summary>Number of rows in the map.</summary>
     public int Count => Entries.Count;
 
+    /// <summary>All blocks and the terminating empty block were read and passed their checksums.</summary>
+    internal bool IsComplete { get; init; }
+
     /// <summary>Looks up the AcDbObjects offset of an object handle.</summary>
     public DwgHandleMapEntry? Find(ulong handle)
     {
@@ -39,13 +43,14 @@ public sealed class DwgHandleMap
         var entries = new List<DwgHandleMapEntry>();
         int pos = 0;
         int dropped = 0;
+        bool intact = true, terminated = false;
         while (pos + 2 <= data.Length)
         {
             int blockSize = (data[pos] << 8) | data[pos + 1];
             pos += 2;
             if (blockSize == 0)
             {
-                break; // empty block terminates the list
+                break; // keep the rows, but this is not a checksummed terminator
             }
 
             if (blockSize < 2 || pos + blockSize > data.Length)
@@ -56,8 +61,17 @@ public sealed class DwgHandleMap
                 break;
             }
 
-            // Payload without the trailing 2-byte CRC; deltas accumulate from zero per block.
+            // A bad checksum does not discard recovered rows, but absence from this map cannot prove erasure.
             int payloadEnd = pos + blockSize - 2;
+            intact &= DwgCrc.Crc16(0xC0C1, data.AsSpan(pos - 2, blockSize))
+                == BinaryPrimitives.ReadUInt16BigEndian(data.AsSpan(payloadEnd));
+            if (blockSize == 2)
+            {
+                terminated = true;
+                break; // bytes past the end can be leftovers from a longer map
+            }
+
+            // Deltas accumulate from zero per block.
             ulong lastHandle = 0;
             long lastOffset = 0;
             var reader = new BitReaderMsb(data[pos..payloadEnd]);
@@ -72,10 +86,12 @@ public sealed class DwgHandleMap
                 }
                 catch (DwgException ex)
                 {
+                    intact = false;
                     Report(diagnostic, $"handle map: block at {pos - 2}: unreadable delta pair after {entries.Count} entries ({ex.Message}); the rest of the block is skipped");
                     break;
                 }
 
+                intact &= handleDelta != 0 && handleDelta <= ulong.MaxValue - lastHandle;
                 lastHandle += handleDelta;
                 lastOffset += offsetDelta;
                 if (lastOffset < 0)
@@ -101,7 +117,7 @@ public sealed class DwgHandleMap
             Report(diagnostic, $"handle map: {dropped} of {dropped + entries.Count} entries were dropped");
         }
 
-        return new DwgHandleMap { Entries = entries };
+        return new DwgHandleMap { Entries = entries, IsComplete = terminated && intact && dropped == 0 };
     }
 
     private static void Report(Action<string>? diagnostic, string message) => diagnostic?.Invoke(message);

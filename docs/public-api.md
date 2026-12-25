@@ -294,7 +294,8 @@ unique, and all references follow. An entity without a known layer is written to
 the handle, the type name, a `DwgDxfSkipReason` and a sentence; `SkippedByType` counts them by type and reason. A skipped
 entity never stops the export. Skipped are types without a decoder, damaged or inconsistent records, curve-fit and
 spline-fit 3D polylines, references to missing blocks, references that make a block contain itself, older copies left
-by incremental saves, and deleted entities whose records the file still holds.
+by incremental saves, and deleted entities whose records the file still holds. A recovered entity is classified as
+deleted only when a complete handle map and a readable owner list both omit it.
 
 Not kept, because the reader does not decode it: dimension styles and multileader styles (dimensions and leaders refer to
 a style `Standard`, which has the current dimension variables of the drawing, the current arrowhead blocks and the

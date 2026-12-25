@@ -1,3 +1,4 @@
+using DwgIO.Internal.Container;
 using DwgIO.Model;
 using Xunit;
 
@@ -23,6 +24,15 @@ public class HandleMapTests
         result.AddRange([0xAA, 0xBB]); // CRC placeholder — not validated by the reader
         result.AddRange([0x00, 0x00]); // empty block terminates the map
         return [.. result];
+    }
+
+    internal static byte[] CheckedBlock(params (ulong HandleDelta, long OffsetDelta)[] pairs)
+    {
+        byte[] section = BuildSection(pairs);
+        ushort crc = DwgCrc.Crc16(0xC0C1, section.AsSpan(0, section.Length - 4));
+        section[^4] = (byte)(crc >> 8);
+        section[^3] = (byte)crc;
+        return section[..^2];
     }
 
     private static List<byte> EncodeVarUInt(ulong value)
@@ -89,9 +99,9 @@ public class HandleMapTests
     [Fact]
     public void Parse_EmptyTerminator_Stops()
     {
-        // [size=2 (CRC only)][CRC][terminator 00 00][garbage after — must be ignored]
-        byte[] data = [0x00, 0x02, 0xAA, 0xBB, 0x00, 0x00, 0xFF, 0xFF, 0xFF];
-
-        Assert.Empty(DwgHandleMap.Parse(data).Entries);
+        byte[] data = [.. CheckedBlock((5, 32)), .. CheckedBlock(), .. CheckedBlock((6, 40))];
+        var map = DwgHandleMap.Parse(data);
+        Assert.True(map.IsComplete);
+        Assert.Equal(new DwgHandleMapEntry(5, 32), Assert.Single(map.Entries));
     }
 }

@@ -148,6 +148,7 @@ public class BlockTableTests
             Assert.Equal("*U", record.Info.Name);
             Assert.Equal(count > 1, record.BeginBlock is not null);
             Assert.Equal(count > 3 ? 2 : 0, record.OwnedEntities.Count);
+            Assert.Equal(count > 3, record.Info.HasOwnedEntityList);
             Assert.Equal(count > 4, record.EndBlock is not null);
             Assert.Equal(count > 6 ? 2 : 0, record.Inserts.Count);
             Assert.Null(record.Layout);
@@ -164,6 +165,7 @@ public class BlockTableTests
         Assert.False(record.IsComplete);
         Assert.Equal(0x43UL, record.BeginBlock!.Value.Target);
         Assert.Empty(record.Info.OwnedEntityHandles);
+        Assert.False(record.Info.HasOwnedEntityList);
         Assert.Null(record.EndBlock);
     }
 
