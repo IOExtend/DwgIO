@@ -6,7 +6,26 @@ API between minor releases.
 
 ## [Unreleased]
 
+### Added
+
+- `DwgHeaderVariables.Variables` maps every header variable of R2004 and later drawings by name, and the
+  JSON export writes it as `headerVariables.variables`. The reader now also decodes the camera, loft,
+  geographic location, frame, interference and shadow variables that R2007 and later store after the
+  standard linetypes. `CeTrueColorRgb` / `ceTrueColorRgb` holds a true current colour (#27).
+
 ### Fixed
+
+- `$CECOLOR` of R2004 and later drawings is the colour the header stores (256 = BYLAYER for a default
+  drawing), not the unused index 0.
+
+- `$CELWEIGHT` uses the codes AutoCAD writes (29 = BYLAYER, 30 = BYBLOCK, 31 = DEFAULT) and gives an
+  explicit lineweight in hundredths of a millimetre instead of its table index. Before, AutoCAD drawings
+  with BYLAYER read as DEFAULT.
+
+- A header whose string stream ends early, or that ends before the R2007 and later tail is complete, now
+  produces a diagnostic instead of empty strings or partial values.
+
+- `inspect` prints `Current layer: not set` when the header stores no layer reference.
 
 - Preserve MTEXT underline and overline commands in DXF without changing paragraph layout;
   strike-through and other rich formatting remain unsupported.
