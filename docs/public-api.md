@@ -172,6 +172,10 @@ The API exposes `AngDir`, `MirrText` and `PlineGen`; native JSON emits `angDir`,
 `plineGen` when true. DXF writes explicit on/off values for `$ANGDIR`, `$MIRRTEXT` and `$PLINEGEN`
 when a header is available. Existing entity angles, text orientation and linetype generation flags
 remain independent of these drawing settings. The UCS-relative angular base is not exported.
+The API exposes `OrthoMode`, `FillMode`, `QTextMode` and `PsLtScale`; native JSON emits
+`orthoMode`, `fillMode`, `qTextMode` and `psLtScale` only when true. DXF preserves the stored
+`$ORTHOMODE`, `$FILLMODE`, `$QTEXTMODE` and `$PSLTSCALE` header flags as zero or one.
+These values do not change existing entity geometry, preview rendering or per-layout scaling.
 `$CELTYPE` is kept only when its nonzero handle uniquely identifies an exported built-in linetype
 (BYLAYER, BYBLOCK or CONTINUOUS). Unresolved or custom current linetypes are omitted.
 SOLID and TRACE keep their original object-coordinate corners, elevation, extrusion direction,
