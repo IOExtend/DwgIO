@@ -60,7 +60,8 @@ internal static class EntityDecoder
             return null;
         }
 
-        var reader = new BitReaderMsb(stream[info.BitsStart..(info.BitsStart + info.BitsLength)]);
+        byte[] record = stream[info.BitsStart..(info.BitsStart + info.BitsLength)];
+        var reader = new BitReaderMsb(record);
         ulong handleStreamBits = ObjectRecordPreamble.ReadUpToHandle(reader, year, info.BitsLength * 8);
         int objectDataEndBit = info.BitsLength * 8;
         bool handleStreamUnreadable = false;
@@ -206,23 +207,38 @@ internal static class EntityDecoder
             _ => null,
         };
 
-        (ulong? ownerHandle, ulong? layerHandle, ulong? blockHeaderHandle, ulong? bookColorHandle) = TryReadEntityHandles(
-            reader,
-            info,
-            year,
-            handleStreamBits,
-            entityMode,
-            reactorCount,
-            noXdic,
-            hasBookColor,
-            ltypeFlags,
-            plotFlags,
-            materialFlags,
-            hasFullVisualStyle,
-            hasFaceVisualStyle,
-            hasEdgeVisualStyle,
-            bodyDecoded: body is not null, viewportData, frozenViewportLayerCount, ownedAttributeCount,
-            ownedVertexCount, ownedVertexCountComplete, out var ownedAttributeHandles, out ownedVertexList, out ownerReadFailed);
+        HandleStreamReader handles;
+        if (ObjectRecordPreamble.HasHandleStreamPosition(year))
+        {
+            // SEQEND and VERTEX_3D bodies are always read to their end, so their references cannot start earlier.
+            handles = HandleStreamReader.Open(
+                record, info.Handle, handleStreamBits, info.TypeCode is 0x06 or 0x0B ? reader.PositionBit : 0);
+        }
+        else
+        {
+            // Without a stored position the references can only be found right after a decoded body.
+            handles = new HandleStreamReader(body is null ? null : reader, info.Handle);
+        }
+
+        var commonHandles = EntityHandles.Read(handles, new EntityHandleFlags
+        {
+            EntityMode = (byte)entityMode,
+            ReactorCount = reactorCount,
+            HasExtensionDictionary = !noXdic,
+            HasBookColor = year >= 2004 && hasBookColor,
+            Linetype = (EntityPropertySource)ltypeFlags,
+            PlotStyle = year >= 2000 ? (EntityPropertySource)plotFlags : EntityPropertySource.ByLayer,
+            Material = (EntityPropertySource)materialFlags,
+            HasFullVisualStyle = hasFullVisualStyle,
+            HasFaceVisualStyle = hasFaceVisualStyle,
+            HasEdgeVisualStyle = hasEdgeVisualStyle,
+        });
+        // Until the owner can be read or is known to be absent, null is not a recoverable owner.
+        ownerReadFailed = !commonHandles.IsOwnerKnown;
+        ulong? layerHandle = commonHandles.Layer?.TargetOrNull;
+        ulong? blockHeaderHandle = ReadTypeSpecificHandles(
+            handles, commonHandles.IsComplete, info.TypeCode, year, viewportData, frozenViewportLayerCount, ownedAttributeCount,
+            ownedVertexCount, ownedVertexCountComplete, out var ownedAttributeHandles, out ownedVertexList);
         DwgLayerInfo? layer = layerHandle is ulong lh && layersByHandle is not null && layersByHandle.TryGetValue(lh, out var resolved)
             ? resolved
             : null;
@@ -261,12 +277,13 @@ internal static class EntityDecoder
             Text = body?.text,
             ColorIndex = colorIndex,
             TrueColorRgb = trueColorRgb,
-            ColorBookHandle = bookColorHandle,
+            ColorBookHandle = commonHandles.BookColor?.TargetOrNull,
             LineTypeScale = lineTypeScale,
             LineWeight = lineWeight,
             IsInvisible = isInvisible,
             IsModelSpace = isModelSpace,
-            OwnerHandle = ownerHandle,
+            CommonHandles = commonHandles,
+            OwnerHandle = commonHandles.Owner?.TargetOrNull,
             BlockHeaderHandle = blockHeaderHandle,
             OwnedAttributeHandles = ownedAttributeHandles,
             Viewport = viewportData,
@@ -283,222 +300,87 @@ internal static class EntityDecoder
     private static (DwgEntityKind kind, double[]? geometry, string? text) WithNoText((DwgEntityKind kind, double[] geometry) item) =>
         (item.kind, item.geometry, null);
 
-    private static (ulong? OwnerHandle, ulong? LayerHandle, ulong? BlockHeaderHandle, ulong? ColorBookHandle) TryReadEntityHandles(
-        BitReaderMsb reader,
-        DwgObjectInfo info,
+    /// <summary>
+    /// Reads the references that follow the common ones and returns the BLOCK_RECORD of an INSERT, MINSERT or dimension.
+    /// </summary>
+    private static ulong? ReadTypeSpecificHandles(
+        HandleStreamReader handles,
+        bool commonHandlesComplete,
+        ushort typeCode,
         int year,
-        ulong handleStreamBits,
-        uint entityMode,
-        uint reactorCount,
-        bool noXdic,
-        bool hasBookColor,
-        uint ltypeFlags,
-        uint plotFlags,
-        uint materialFlags,
-        bool hasFullVisualStyle,
-        bool hasFaceVisualStyle,
-        bool hasEdgeVisualStyle,
-        bool bodyDecoded,
         DwgViewportData? viewport,
         uint frozenViewportLayerCount,
         uint ownedAttributeCount,
         uint ownedVertexCount,
         bool ownedVertexCountComplete,
         out ulong[]? ownedAttributeHandles,
-        out OwnedVertexList ownedVertexList,
-        out bool ownerReadFailed)
+        out OwnedVertexList ownedVertexList)
     {
         ownedAttributeHandles = null;
-        ownedVertexList = info.TypeCode == 0x10 && year >= 2004
+        ownedVertexList = typeCode == 0x10 && year >= 2004
             ? new(null, 0, Failed: true)
             : default;
-        // Until the owner can be read or is known to be absent, null is not a recoverable owner.
-        ownerReadFailed = true;
-        if (ObjectRecordPreamble.HasHandleStreamPosition(year))
-        {
-            if (handleStreamBits == 0 || handleStreamBits > (ulong)info.BitsLength * 8)
-            {
-                return (null, null, null, null);
-            }
-
-            int handleStartBit = info.BitsLength * 8 - (int)handleStreamBits;
-            if (handleStartBit < 0 || handleStartBit >= info.BitsLength * 8
-                || (info.TypeCode is 0x06 or 0x0B && handleStartBit < reader.PositionBit))
-            {
-                return (null, null, null, null);
-            }
-
-            reader.SeekBit(handleStartBit);
-        }
-        else if (!bodyDecoded)
-        {
-            return (null, null, null, null);
-        }
-
-        ulong? ownerHandle = null;
-        ulong? layerHandle = null;
         ulong? blockHeaderHandle = null;
-        ulong? bookColorHandle = null;
+        if (!commonHandlesComplete)
+        {
+            return null;
+        }
+
         try
         {
-            if (entityMode == 0)
+            if (typeCode is 0x07 or 0x08)
             {
-                if (reader.RemainingBits < 8)
-                {
-                    return (ownerHandle, layerHandle, blockHeaderHandle, bookColorHandle);
-                }
-
-                ulong resolvedOwner = reader.ReadHandle().ResolveTarget(info.Handle);
-                ownerHandle = resolvedOwner == 0 ? null : resolvedOwner;
-            }
-            ownerReadFailed = false;
-
-            for (uint i = 0; i < reactorCount && i < 65535; i++)
-            {
-                if (reader.RemainingBits < 8)
-                {
-                    return (ownerHandle, layerHandle, blockHeaderHandle, bookColorHandle);
-                }
-
-                _ = reader.ReadHandle();
-            }
-
-            if (!noXdic)
-            {
-                if (reader.RemainingBits < 8)
-                {
-                    return (ownerHandle, layerHandle, blockHeaderHandle, bookColorHandle);
-                }
-
-                _ = reader.ReadHandle(); // XdicObj
-            }
-
-            // ODA 20.4.2: the optional colour-book pointer precedes LAYER.
-            if (year >= 2004 && hasBookColor)
-            {
-                if (reader.RemainingBits < 8)
-                {
-                    return (ownerHandle, layerHandle, blockHeaderHandle, bookColorHandle);
-                }
-
-                ulong resolvedBookColor = reader.ReadHandle().ResolveTarget(info.Handle);
-                bookColorHandle = resolvedBookColor == 0 ? null : resolvedBookColor;
-            }
-
-            if (reader.RemainingBits < 8)
-            {
-                return (ownerHandle, layerHandle, blockHeaderHandle, bookColorHandle);
-            }
-
-            ulong resolvedLayer = reader.ReadHandle().ResolveTarget(info.Handle);
-            layerHandle = resolvedLayer == 0 ? null : resolvedLayer;
-
-            // Optional common entity handles preceding entity-specific handles (BLOCK_RECORD for INSERT/MINSERT).
-            if (ltypeFlags == 3 && reader.RemainingBits >= 8)
-            {
-                _ = reader.ReadHandle();
-            }
-
-            if (year >= 2000 && plotFlags == 3 && reader.RemainingBits >= 8)
-            {
-                _ = reader.ReadHandle();
-            }
-
-            if (year >= 2007 && materialFlags == 3 && reader.RemainingBits >= 8)
-            {
-                _ = reader.ReadHandle();
-            }
-
-            if (year >= 2010)
-            {
-                if (hasFullVisualStyle && reader.RemainingBits >= 8)
-                {
-                    _ = reader.ReadHandle();
-                }
-
-                if (hasFaceVisualStyle && reader.RemainingBits >= 8)
-                {
-                    _ = reader.ReadHandle();
-                }
-
-                if (hasEdgeVisualStyle && reader.RemainingBits >= 8)
-                {
-                    _ = reader.ReadHandle();
-                }
-            }
-
-            if (info.TypeCode is 0x07 or 0x08 && reader.RemainingBits >= 8)
-            {
-                ulong resolvedBlock = reader.ReadHandle().ResolveTarget(info.Handle);
-                blockHeaderHandle = resolvedBlock == 0 ? null : resolvedBlock;
+                blockHeaderHandle = handles.Read(HandleReferenceKind.HardPointer).TargetOrNull;
 
                 // ODA INSERT/MINSERT (R2004+): the BLOCK_RECORD reference is
                 // followed by one handle per owned ATTRIB, then SEQEND.
-                if (ownedAttributeCount > 0 && ownedAttributeCount < reader.RemainingBits / 8)
+                if (ownedAttributeCount > 0 && ownedAttributeCount < handles.MaxRemaining)
                 {
-                    var handles = new ulong[ownedAttributeCount];
-                    for (int i = 0; i < handles.Length; i++)
-                    {
-                        handles[i] = reader.ReadHandle().ResolveTarget(info.Handle);
-                    }
-
-                    _ = reader.ReadHandle(); // SEQEND; don't publish a truncated list.
-                    ownedAttributeHandles = handles;
+                    ulong[] attributes = ReadTargets(ownedAttributeCount);
+                    _ = handles.Read(); // SEQEND; don't publish a truncated list.
+                    ownedAttributeHandles = attributes;
                 }
             }
-            else if (info.TypeCode is 0x0F or 0x10 && year >= 2004)
+            else if (typeCode is 0x0F or 0x10 && year >= 2004)
             {
                 // DWG R2004+: vertex ownership references are in drawing order, then SEQEND.
                 // Read and validate them even below the two-vertex rendering minimum.
-                if (ownedVertexCountComplete && ownedVertexCount <= MaxPolylineVertices && ownedVertexCount < reader.RemainingBits / 8)
+                if (ownedVertexCountComplete && ownedVertexCount <= MaxPolylineVertices && ownedVertexCount < handles.MaxRemaining)
                 {
-                    var handles = new ulong[ownedVertexCount];
-                    for (int i = 0; i < handles.Length; i++)
-                    {
-                        handles[i] = reader.ReadHandle().ResolveTarget(info.Handle);
-                    }
-
-                    ulong terminator = reader.ReadHandle().ResolveTarget(info.Handle);
+                    ulong[] vertices = ReadTargets(ownedVertexCount);
+                    ulong terminator = handles.Read().Target;
                     if (terminator != 0)
                     {
-                        ownedVertexList = new(handles, terminator, Failed: false);
+                        ownedVertexList = new(vertices, terminator, Failed: false);
                     }
                 }
             }
-            else if (info.TypeCode is >= 0x14 and <= 0x1A && reader.RemainingBits >= 8)
+            else if (typeCode is >= 0x14 and <= 0x1A)
             {
-                _ = reader.ReadHandle(); // dimstyle handle
-                if (reader.RemainingBits >= 8)
-                {
-                    ulong resolvedBlock = reader.ReadHandle().ResolveTarget(info.Handle);
-                    blockHeaderHandle = resolvedBlock == 0 ? null : resolvedBlock;
-                }
+                _ = handles.Read(HandleReferenceKind.HardPointer); // dimstyle handle
+                blockHeaderHandle = handles.Read(HandleReferenceKind.HardPointer).TargetOrNull;
             }
 
             if (viewport is not null && ObjectRecordPreamble.HasHandleStreamPosition(year)
-                && frozenViewportLayerCount <= reader.RemainingBits / 8)
+                && frozenViewportLayerCount <= handles.MaxRemaining)
             {
                 // ODA VIEWPORT: the frozen-layer references immediately follow the common entity handles.
-                var layers = new List<ulong>((int)Math.Min(frozenViewportLayerCount, 64));
-                for (uint i = 0; i < frozenViewportLayerCount; i++)
+                ulong[] layers = Array.FindAll(ReadTargets(frozenViewportLayerCount), h => h != 0);
+                if (layers.Length > 0) viewport.FrozenLayerHandles = Array.AsReadOnly(layers);
+                if (viewport.HasNonRectangularClip && handles.MaxRemaining > 0)
                 {
-                    ulong handle = reader.ReadHandle().ResolveTarget(info.Handle);
-                    if (handle != 0) layers.Add(handle);
-                }
-                if (layers.Count > 0) viewport.FrozenLayerHandles = layers.AsReadOnly();
-                if (viewport.HasNonRectangularClip && reader.RemainingBits >= 8)
-                {
-                    ulong handle = reader.ReadHandle().ResolveTarget(info.Handle);
-                    if (handle != 0) viewport.ClipBoundaryHandle = handle;
+                    viewport.ClipBoundaryHandle = handles.Read().TargetOrNull;
                 }
             }
-
-            return (ownerHandle, layerHandle, blockHeaderHandle, bookColorHandle);
         }
         catch (DwgException)
         {
-            return (ownerHandle, layerHandle, blockHeaderHandle, bookColorHandle);
+            // Return whatever was read cleanly.
         }
+
+        return blockHeaderHandle;
+
+        ulong[] ReadTargets(uint count) => Array.ConvertAll(handles.ReadMany(count), r => r.Target);
     }
 
     internal static void SkipExtendedData(BitReaderMsb reader)

@@ -1324,6 +1324,7 @@ public sealed partial class DwgDocument
         Text = source.Text,
         IsInvisible = source.IsInvisible,
         IsModelSpace = source.IsModelSpace,
+        CommonHandles = source.CommonHandles,
         OwnerHandle = source.OwnerHandle,
         BlockHeaderHandle = source.BlockHeaderHandle,
         Viewport = source.Viewport,

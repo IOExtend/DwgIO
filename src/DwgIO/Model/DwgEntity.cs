@@ -225,6 +225,9 @@ public sealed class DwgEntity
 
     internal ulong? AttributeOwnerHandle { get; set; }
 
+    /// <summary>The common references of the record with their kinds. Null when the entity was not decoded from a record.</summary>
+    internal Internal.Parsing.EntityHandles? CommonHandles { get; init; }
+
     internal ulong[]? OwnedAttributeHandles { get; init; }
 
     /// <summary>For a <c>POLYLINE_3D</c> assembled from its owned records: the validated <c>VERTEX_3D</c> handles in
