@@ -137,6 +137,12 @@ public static class DwgDxfExporter
             dxf.Pair(9, "$MIRRTEXT"); dxf.Pair(70, header.MirrText ? 1 : 0);
             dxf.Pair(9, "$PLINEGEN"); dxf.Pair(70, header.PlineGen ? 1 : 0);
 
+            // Header flags only: neither existing geometry nor the preview renderer is changed.
+            dxf.Pair(9, "$ORTHOMODE"); dxf.Pair(70, header.OrthoMode ? 1 : 0);
+            dxf.Pair(9, "$FILLMODE"); dxf.Pair(70, header.FillMode ? 1 : 0);
+            dxf.Pair(9, "$QTEXTMODE"); dxf.Pair(70, header.QTextMode ? 1 : 0);
+            dxf.Pair(9, "$PSLTSCALE"); dxf.Pair(70, header.PsLtScale ? 1 : 0);
+
             // CLAYER references the exported table name, not the source handle. A frozen
             // layer cannot be current, and a discarded duplicate must not select another layer.
             ulong currentHandle = header.Handles.CurrentLayer;
