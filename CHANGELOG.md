@@ -8,6 +8,9 @@ API between minor releases.
 
 ### Fixed
 
+- Preserve R2007 MTEXT indexed colour changes in DXF; malformed commands and true-colour
+  formatting remain unsupported.
+
 - Take the entity flag of every fixed object type from one table instead of a code range.
   Reserved codes are now named `RESERVED_XX` (code 0 is `UNUSED`), a class entry numbered
   below 500 no longer changes a fixed type, `objects.byTypeName` in JSON adds up types that
