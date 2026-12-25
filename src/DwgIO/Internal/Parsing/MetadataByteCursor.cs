@@ -89,7 +89,7 @@ internal sealed class MetadataByteCursor(byte[] bytes, int codepage)
         return GetEncoding(codepage).GetString(raw, 0, textLength);
     }
 
-    /// <summary>Unicode string where the counted content includes the NUL (AC1021+ AppInfo layout).</summary>
+    /// <summary>Unicode string where the counted content includes the NUL (R2007+ metadata strings).</summary>
     public string ReadUnicodeStringWithNul()
     {
         int charCount = ReadU16();

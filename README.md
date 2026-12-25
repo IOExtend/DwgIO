@@ -120,7 +120,8 @@ ALIGNED and FIT text needs a measurable span between its anchors in both object 
 The exporter also checks the fitted scale and outline reach, including slant, for overflow.
 MTEXT exports plain paragraph strings, including `\P` line breaks, escaped literal backslashes
 (`\\`), escaped braces (`\{` and `\}`), nonbreaking spaces (`\~`), and underline or overline
-commands (`\L`/`\l` and `\O`/`\o`), splitting long text into
+commands (`\L`/`\l` and `\O`/`\o`), and indexed colour commands
+(`\Cvalue;`, one to three ASCII digits, 0–256), splitting long text into
 250-character DXF chunks without splitting supplementary Unicode characters. It keeps
 its world-coordinate insertion, baseline, normal, character height, reference width, attachment and
 valid stored direction (1, 3 or 5) and line-spacing style (1 or 2) settings.
