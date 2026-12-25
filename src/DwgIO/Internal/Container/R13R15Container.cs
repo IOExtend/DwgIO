@@ -75,15 +75,32 @@ internal sealed class R13R15Container : ISectionContainer
         bool verifyChecksums = false,
         long maxDecompressedBytes = DwgReaderOptions.DefaultMaxDecompressedBytes,
         long maxSectionBytes = DwgReaderOptions.DefaultMaxSectionBytes,
+        int maxObjectCount = DwgHandleMap.DefaultMaxEntries) =>
+        Parse(new MemoryByteSource(file), verifyChecksums, maxDecompressedBytes, maxSectionBytes, maxObjectCount);
+
+    /// <summary>Parses the locator table and locates the preview and the object area from a random-access source.</summary>
+    /// <exception cref="DwgException">The table is truncated, has no end sentinel, repeats a record number or
+    /// points outside the file, or its CRC is wrong while <paramref name="verifyChecksums"/> is set.</exception>
+    public static R13R15Container Parse(
+        ByteSource source,
+        bool verifyChecksums = false,
+        long maxDecompressedBytes = DwgReaderOptions.DefaultMaxDecompressedBytes,
+        long maxSectionBytes = DwgReaderOptions.DefaultMaxSectionBytes,
         int maxObjectCount = DwgHandleMap.DefaultMaxEntries)
     {
-        if (file.Length < LocatorTableOffset + CrcSize + SentinelSize)
+        long fileLength = source.Length;
+        if (fileLength > Array.MaxLength)
         {
-            throw new DwgException($"File too short for a section-locator table: {file.Length} bytes.");
+            throw new DwgException($"An R13-R2000 drawing of {fileLength} bytes is too large to read.");
         }
 
-        uint count = BinaryPrimitives.ReadUInt32LittleEndian(file.AsSpan(LocatorCountOffset));
-        if (count > (uint)(file.Length - LocatorTableOffset - CrcSize - SentinelSize) / LocatorSize)
+        if (fileLength < LocatorTableOffset + CrcSize + SentinelSize)
+        {
+            throw new DwgException($"File too short for a section-locator table: {fileLength} bytes.");
+        }
+
+        uint count = ReadUInt32(source, LocatorCountOffset);
+        if (count > (ulong)(fileLength - LocatorTableOffset - CrcSize - SentinelSize) / LocatorSize)
         {
             throw new DwgException($"Section-locator table declares {count} records, more than the file can hold.");
         }
@@ -91,19 +108,20 @@ internal sealed class R13R15Container : ISectionContainer
         var diagnostics = new List<string>();
         int crcOffset = LocatorTableOffset + (int)count * LocatorSize;
         int tableEnd = crcOffset + CrcSize + SentinelSize;
-        if (!file.AsSpan(crcOffset + CrcSize, SentinelSize).SequenceEqual(LocatorSentinel))
+        byte[] head = source.ReadBytes(0, tableEnd);
+        if (!head.AsSpan(crcOffset + CrcSize, SentinelSize).SequenceEqual(LocatorSentinel))
         {
             throw new DwgException("Section-locator table is missing its end sentinel.");
         }
 
-        CheckLocatorCrc(file, count, crcOffset, verifyChecksums, diagnostics);
+        CheckLocatorCrc(head, count, crcOffset, verifyChecksums, diagnostics);
 
         var sections = new List<SectionEntry>();
         var offsets = new Dictionary<SectionEntry, int>(ReferenceEqualityComparer.Instance);
         var seen = new HashSet<byte>();
         for (int i = 0; i < (int)count; i++)
         {
-            var record = file.AsSpan(LocatorTableOffset + i * LocatorSize, LocatorSize);
+            var record = head.AsSpan(LocatorTableOffset + i * LocatorSize, LocatorSize);
             byte number = record[0];
             uint offset = BinaryPrimitives.ReadUInt32LittleEndian(record[1..]);
             uint size = BinaryPrimitives.ReadUInt32LittleEndian(record[5..]);
@@ -117,11 +135,11 @@ internal sealed class R13R15Container : ISectionContainer
                 continue; // a section the file does not have
             }
 
-            if (offset < (uint)tableEnd || (ulong)offset + size > (ulong)file.Length)
+            if (offset < (uint)tableEnd || (ulong)offset + size > (ulong)fileLength)
             {
                 throw new DwgException(
                     $"Section locator {number} ({SectionName(number)}) points outside the file data: " +
-                    $"offset {offset}, size {size}, file length {file.Length}.");
+                    $"offset {offset}, size {size}, file length {fileLength}.");
             }
 
             AddSection(sections, offsets, SectionName(number), number, (int)offset, (int)size);
@@ -135,11 +153,11 @@ internal sealed class R13R15Container : ISectionContainer
             }
         }
 
-        LocatePreview(file, tableEnd, sections, offsets, diagnostics);
+        LocatePreview(source, head, fileLength, tableEnd, sections, offsets, diagnostics);
 
         var container = new R13R15Container(new SectionMap { Sections = sections }, offsets, diagnostics,
             tableEnd, maxDecompressedBytes, maxSectionBytes);
-        container.LocateObjects(file, sections, maxObjectCount);
+        container.LocateObjects(source, sections, maxObjectCount);
         return container;
     }
 
@@ -247,27 +265,36 @@ internal sealed class R13R15Container : ISectionContainer
         diagnostics.Add(problem);
     }
 
-    private static void LocatePreview(byte[] file, int tableEnd, List<SectionEntry> sections,
-        Dictionary<SectionEntry, int> offsets, List<string> diagnostics)
+    private static uint ReadUInt32(ByteSource source, int offset) =>
+        BinaryPrimitives.ReadUInt32LittleEndian(source.ReadBytes(offset, 4));
+
+    private static void LocatePreview(ByteSource source, byte[] head, long fileLength, int tableEnd,
+        List<SectionEntry> sections, Dictionary<SectionEntry, int> offsets, List<string> diagnostics)
     {
-        uint offset = BinaryPrimitives.ReadUInt32LittleEndian(file.AsSpan(0x0D));
+        uint offset = BinaryPrimitives.ReadUInt32LittleEndian(head.AsSpan(0x0D));
         if (offset == 0)
         {
             return;
         }
 
         const int headerSize = SentinelSize + 4;
-        if (offset < (uint)tableEnd || (long)offset + headerSize > file.Length
-            || !file.AsSpan((int)offset, SentinelSize).SequenceEqual(PreviewSentinel))
+        if (offset < (uint)tableEnd || (long)offset + headerSize > fileLength)
+        {
+            diagnostics.Add($"{PreviewName}: no thumbnail section at the stored offset {offset}.");
+            return;
+        }
+
+        byte[] header = source.ReadBytes(offset, headerSize);
+        if (!header.AsSpan(0, SentinelSize).SequenceEqual(PreviewSentinel))
         {
             diagnostics.Add($"{PreviewName}: no thumbnail section at the stored offset {offset}.");
             return;
         }
 
         // The size counts the image directory and the images; the end sentinel follows.
-        uint imageSize = BinaryPrimitives.ReadUInt32LittleEndian(file.AsSpan((int)offset + SentinelSize));
+        uint imageSize = BinaryPrimitives.ReadUInt32LittleEndian(header.AsSpan(SentinelSize));
         long size = headerSize + (long)imageSize + SentinelSize;
-        if (offset + size > file.Length)
+        if ((long)offset + size > fileLength)
         {
             diagnostics.Add($"{PreviewName}: the thumbnail section at {offset} declares {imageSize} bytes and runs past the end of the file.");
             return;
@@ -277,7 +304,7 @@ internal sealed class R13R15Container : ISectionContainer
     }
 
     /// <summary>Adds <c>AcDb:AcDbObjects</c>: the range from the first to the end of the last mapped record.</summary>
-    private void LocateObjects(byte[] file, List<SectionEntry> sections, int maxObjectCount)
+    private void LocateObjects(ByteSource source, List<SectionEntry> sections, int maxObjectCount)
     {
         if (SectionMap.FindByName(HandlesName) is not { } handles || handles.Size > (ulong)_maxSectionBytes)
         {
@@ -287,18 +314,19 @@ internal sealed class R13R15Container : ISectionContainer
         DwgHandleMap map;
         try
         {
-            map = DwgHandleMap.Parse(file.AsSpan(_offsets[handles], (int)handles.Size).ToArray(), maxEntries: maxObjectCount);
+            map = DwgHandleMap.Parse(source.ReadBytes(_offsets[handles], (int)handles.Size), maxEntries: maxObjectCount);
         }
         catch (DwgException)
         {
             return; // reported when the document reads the map itself
         }
 
+        long fileLength = source.Length;
         long start = long.MaxValue;
         long end = 0;
         foreach (var entry in map.Entries)
         {
-            if (!IsInsideData(entry.Offset, file.Length))
+            if (!IsInsideData(entry.Offset, fileLength))
             {
                 continue;
             }
@@ -306,7 +334,7 @@ internal sealed class R13R15Container : ISectionContainer
             int offset = (int)entry.Offset;
             start = Math.Min(start, offset);
             // A record that does not fit is reported by the walk; it must not hide the bytes that are there.
-            end = Math.Max(end, Math.Min(ObjectStreamWalker.RecordEnd(file, offset), file.Length));
+            end = Math.Max(end, Math.Min(ObjectStreamWalker.RecordEnd(source, offset), fileLength));
         }
 
         if (end == 0)
@@ -315,7 +343,7 @@ internal sealed class R13R15Container : ISectionContainer
         }
 
         // Keep the marker in front of the first record, so the section starts as it does in later releases.
-        if (start - 4 >= _firstDataOffset && ObjectStreamWalker.HasStreamPrefix(file.AsSpan((int)start - 4)))
+        if (start - 4 >= _firstDataOffset && ObjectStreamWalker.HasStreamPrefix(source.ReadBytes((int)start - 4, 4)))
         {
             start -= 4;
         }

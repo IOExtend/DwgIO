@@ -662,11 +662,6 @@ public sealed partial class DwgDocument
     private static byte[] ReadPrefix(ByteSource source) =>
         source.ReadBytes(0, (int)Math.Min(source.Length, SharedHeaderBytes));
 
-    // shortcut: the R13-R2000 parse needs the whole file in memory for its duration; read ranges if large ones matter.
-    private static byte[] ReadAll(ByteSource source) => source.Length <= Array.MaxLength
-        ? source.ReadBytes(0, (int)source.Length)
-        : throw new DwgException($"An R13-R2000 drawing of {source.Length} bytes is too large to read.");
-
     // Pages are read on demand when the input allows random access. Otherwise it has to be buffered: the page
     // map that locates everything else may be at the end.
     private static DrawingInput ReadInput(Stream stream, long? expectedLength, DwgReaderOptions options)
@@ -767,7 +762,7 @@ public sealed partial class DwgDocument
         if (input.ReadSectionMap)
         {
             container = fileHeader.Version.Family == DwgContainerFamily.R13R15
-                ? R13R15Container.Parse(ReadAll(input.Source), options.VerifyChecksums, options.MaxDecompressedBytes,
+                ? R13R15Container.Parse(input.Source, options.VerifyChecksums, options.MaxDecompressedBytes,
                     options.MaxSectionBytes, options.MaxObjectCount)
                 : R2004Container.Parse(input.Source, options.MaxDecompressedBytes, options.MaxSectionBytes);
         }

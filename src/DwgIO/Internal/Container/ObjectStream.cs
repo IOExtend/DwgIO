@@ -187,6 +187,14 @@ internal static class ObjectStreamWalker
         return (long)pos + prefixLength + size + 2;
     }
 
+    /// <summary>Offset after the CRC of the pre-R2010 record at <paramref name="pos"/>, reading only its size
+    /// prefix from <paramref name="data"/>; it can lie past the end of the source.</summary>
+    internal static long RecordEnd(ByteSource data, int pos)
+    {
+        var (size, prefixLength) = ReadSizePrefix(data, pos);
+        return (long)pos + prefixLength + size + 2;
+    }
+
     /// <summary>Whether <paramref name="data"/> starts with the 4-byte 0x0DCA marker of the object stream.</summary>
     internal static bool HasStreamPrefix(ReadOnlySpan<byte> data) => data.StartsWith((ReadOnlySpan<byte>)[0xCA, 0x0D, 0, 0]);
 
@@ -322,6 +330,36 @@ internal static class ObjectStreamWalker
 
             int lo = data[pos + i];
             int hi = data[pos + i + 1];
+            i += 2;
+            int word = (hi << 8) | lo;
+            bool more = (word & 0x8000) != 0;
+            value |= (uint)(word & 0x7FFF) << (int)shift;
+            shift += 15;
+            if (!more || shift >= 32)
+            {
+                return (value, i);
+            }
+        }
+    }
+
+    private static (uint Value, int Consumed) ReadSizePrefix(ByteSource data, int pos)
+    {
+        // A size prefix is at most three 15-bit words; read only those bytes, never the record itself.
+        long remaining = data.Length - pos;
+        int available = remaining <= 0 ? 0 : (int)Math.Min(6, remaining);
+        byte[] bytes = available > 0 ? data.ReadBytes(pos, available) : [];
+        uint value = 0;
+        uint shift = 0;
+        int i = 0;
+        while (true)
+        {
+            if (i + 1 >= available)
+            {
+                return (0, i + 2); // truncated tail: treat as end of stream
+            }
+
+            int lo = bytes[i];
+            int hi = bytes[i + 1];
             i += 2;
             int word = (hi << 8) | lo;
             bool more = (word & 0x8000) != 0;
