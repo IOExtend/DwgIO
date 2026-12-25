@@ -564,7 +564,7 @@ public static class DwgDxfExporter
             return false;
         }
 
-        // Plain text and paragraph breaks only. Text is validated before writing any chunks.
+        // Plain text, paragraph breaks and literal escapes only. Validate before writing any chunks.
         // Do not reinterpret fields, font/style commands, Unicode escapes or DXF control tokens.
         if (text.Contains("%%", StringComparison.Ordinal) || text.Contains("%<", StringComparison.Ordinal))
             return false;
@@ -573,7 +573,7 @@ public static class DwgDxfExporter
         {
             if (remaining[0] == '\\')
             {
-                if (remaining.Length < 2 || remaining[1] != 'P') return false;
+                if (remaining.Length < 2 || remaining[1] is not ('P' or '\\' or '{' or '}' or '~')) return false;
                 remaining = remaining[2..];
                 continue;
             }
