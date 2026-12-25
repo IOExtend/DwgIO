@@ -15,7 +15,7 @@ internal static partial class EntityDecoder
 
     // Smallest encodings of a BD and a 3BD.
     private const int MinDoubleBits = 2;
-    private const int MinPointBits = 3 * MinDoubleBits;
+    private const int MinSplinePointBits = 3 * MinDoubleBits;
 
     internal static (DwgEntityKind, double[]) DecodeEllipse(BitReaderMsb reader, int bodyEndBit)
     {
@@ -77,7 +77,7 @@ internal static partial class EntityDecoder
         double knotTolerance = reader.ReadPackedDouble();
         double controlTolerance = reader.ReadPackedDouble();
         int knotCount = ReadCount(reader, "SPLINE knot", MinDoubleBits, MaxPolylineVertices, bodyEndBit);
-        int controlCount = ReadCount(reader, "SPLINE control point", MinPointBits, MaxPolylineVertices, bodyEndBit);
+        int controlCount = ReadCount(reader, "SPLINE control point", MinSplinePointBits, MaxPolylineVertices, bodyEndBit);
         bool weighted = reader.ReadBit();
 
         var knots = new double[knotCount];
@@ -135,7 +135,7 @@ internal static partial class EntityDecoder
         double fitTolerance = reader.ReadPackedDouble();
         var startTangent = ReadPackedPoint3d(reader);
         var endTangent = ReadPackedPoint3d(reader);
-        int fitCount = ReadCount(reader, "SPLINE fit point", MinPointBits, MaxPolylineVertices, bodyEndBit);
+        int fitCount = ReadCount(reader, "SPLINE fit point", MinSplinePointBits, MaxPolylineVertices, bodyEndBit);
 
         // The curve is not rebuilt from fit points; the display geometry connects them.
         bool closed = (splineFlags & SplineFlagClosed) is > 0;

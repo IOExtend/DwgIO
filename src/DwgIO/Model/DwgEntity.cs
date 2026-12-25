@@ -80,6 +80,9 @@ public enum DwgEntityKind
 
     /// <summary>SEQEND: end-of-subentities sequence marker.</summary>
     SeqEnd,
+
+    /// <summary>MULTILEADER: leader lines with text or block content, see <see cref="DwgEntity.MultiLeader"/>.</summary>
+    MultiLeader,
 }
 
 /// <summary>
@@ -267,6 +270,12 @@ public sealed class DwgEntity
     /// <summary>Decoded boundary paths and fill metadata when the entity is a <c>HATCH</c>.</summary>
     public DwgHatchData? Hatch { get; init; }
 
+    /// <summary>Decoded path, annotation reference and style when the entity is a <c>LEADER</c>.</summary>
+    public DwgLeaderData? Leader { get; init; }
+
+    /// <summary>Decoded leader lines, content and style values when the entity is a <c>MULTILEADER</c>.</summary>
+    public DwgMultiLeaderData? MultiLeader { get; init; }
+
     /// <summary>DXF 62 colour index from the common preamble: the low 9 bits of the stored colour value,
     /// so 0 is BYBLOCK, 1 to 255 are indexed colours and 256 is BYLAYER.</summary>
     public int ColorIndex { get; init; }
@@ -321,15 +330,16 @@ public sealed class DwgEntity
     /// <summary>Effective 24-bit true colour: uses entity true colour, else resolves BYLAYER (256) to <see cref="LayerTrueColorRgb"/>.</summary>
     public uint? EffectiveTrueColorRgb => TrueColorRgb ?? (ColorIndex == 256 ? LayerTrueColorRgb : null);
 
-    /// <summary>Raw text payload for <see cref="DwgEntityKind.Text"/> and <see cref="DwgEntityKind.MText"/> entities.</summary>
+    /// <summary>Raw text payload for <see cref="DwgEntityKind.Text"/> and <see cref="DwgEntityKind.MText"/> entities,
+    /// and the text content of a <see cref="DwgEntityKind.MultiLeader"/>.</summary>
     public string? Text { get; init; }
 
     /// <summary>Human-readable text for <see cref="DwgEntityKind.Text"/>, <see cref="DwgEntityKind.MText"/>,
-    /// <see cref="DwgEntityKind.Attrib"/>, <see cref="DwgEntityKind.AttDef"/> and <see cref="DwgEntityKind.Dimension"/>
-    /// with MTEXT formatting and CAD Unicode/special escapes decoded.</summary>
+    /// <see cref="DwgEntityKind.Attrib"/>, <see cref="DwgEntityKind.AttDef"/>, <see cref="DwgEntityKind.Dimension"/>
+    /// and <see cref="DwgEntityKind.MultiLeader"/> with MTEXT formatting and CAD Unicode/special escapes decoded.</summary>
     public string? PlainText => Text is null ? null : Kind switch
     {
-        DwgEntityKind.MText or DwgEntityKind.Dimension => StripMTextFormatting(Text),
+        DwgEntityKind.MText or DwgEntityKind.Dimension or DwgEntityKind.MultiLeader => StripMTextFormatting(Text),
         _ => DecodeCadEscapes(Text),
     };
 
@@ -361,6 +371,8 @@ public sealed class DwgEntity
                 string.Create(CultureInfo.InvariantCulture, $"{TypeName} {Handle:X}: m={dim.ActualMeasurement:F3} \"{PlainText}\""),
             DwgEntityKind.Leader when Geometry is { Length: >= 4 } g =>
                 string.Create(CultureInfo.InvariantCulture, $"LEADER {Handle:X}: {(g.Length - 1) / 3} vertices"),
+            DwgEntityKind.MultiLeader when MultiLeader is { } leader =>
+                string.Create(CultureInfo.InvariantCulture, $"{TypeName} {Handle:X}: {leader.Roots.Sum(root => root.Lines.Count)} leader lines{(Text is null ? "" : $" \"{PlainText}\"")}"),
             DwgEntityKind.Hatch when Hatch is { } hatch =>
                 string.Create(CultureInfo.InvariantCulture, $"HATCH {Handle:X}: {(hatch.IsGradient ? "GRADIENT" : hatch.IsSolidFill ? "SOLID" : hatch.PatternName)} ({hatch.Loops.Count} loops)"),
             _ => $"{TypeName} {Handle:X}",

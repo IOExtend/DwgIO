@@ -106,6 +106,7 @@ public static class DwgObjectTypes
     // class ID of an object, so the name decides for them.
     private static readonly HashSet<string> DecodedEntityClasses = new(StringComparer.Ordinal)
     {
+        "MULTILEADER",
         Internal.Parsing.EntityDecoder.ArcDimensionClass,
     };
 

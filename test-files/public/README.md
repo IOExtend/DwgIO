@@ -1273,6 +1273,126 @@ The writer stores the STYLE control object where other writers store the null ex
 record, does not set the shape-file flag, and like the R2004 primitives gives a malformed `AcDb:AppInfo`
 string in the AC1018 file.
 
+### Leaders and multileaders
+
+| Drawing | SHA-256 |
+| --- | --- |
+| `leaders-ac1018.dwg` | `1743244ec78388f5b74c90e795149069bc7035522c2f8d39761502fe470f8ade` |
+| `leaders-ac1024.dwg` | `f296e12b1dcb8ea2724e83b25d2575a14fdf1626c82ac1fa374df88fce47fee0` |
+| `leaders-ac1027.dwg` | `9172a5f0c9bf903de522fe44466ec90ba35a4a8945f87299d952334a3321ff07` |
+| `leaders-ac1032.dwg` | `484a2b295d75640fe85aca3137e1d38c5670f3405d4c0b82ec9205c3202a6c26` |
+
+These original MIT-licensed drawings were created from scratch with ACadSharp 3.8.35. Each has a LEADER without
+annotation, a MULTILEADER with text and leaders on two sides, and a MULTILEADER with a block and one attribute value.
+The writer stores the MULTILEADER class with the item class ID of an object (499), and the AC1018 file has the
+malformed `AcDb:AppInfo` string described for the primitives. The project setup is the one described there; the
+recipe is:
+
+```csharp
+using ACadSharp;
+using ACadSharp.Entities;
+using ACadSharp.IO;
+using ACadSharp.Objects;
+using ACadSharp.Tables;
+using CSMath;
+using Context = ACadSharp.Objects.MultiLeaderObjectContextData;
+
+foreach (var version in new[] { ACadVersion.AC1018, ACadVersion.AC1024, ACadVersion.AC1027, ACadVersion.AC1032 })
+{
+    var drawing = new CadDocument(version);
+    var leader = new Leader
+    {
+        CreationType = LeaderCreationType.CreatedWithoutAnnotation,
+        PathType = LeaderPathType.Spline, ArrowHeadEnabled = true, HookLineDirection = HookLineDirection.Same,
+        HorizontalDirection = new XYZ(0, 1, 0), BlockOffset = new XYZ(0.5, 0.25, 0),
+        AnnotationOffset = new XYZ(1.5, -0.5, 0), TextHeight = 2.75, TextWidth = 18.5,
+    };
+    leader.Vertices.Add(new XYZ(10, 20, 0));
+    leader.Vertices.Add(new XYZ(20, 40, 0));
+    leader.Vertices.Add(new XYZ(29, 40, 0));
+    drawing.Entities.Add(leader);
+
+    var marker = new BlockRecord("Marker");
+    marker.Entities.Add(new Circle(new XYZ(0, 0, 0), 2));
+    var number = new AttributeDefinition { Tag = "NUMBER", Prompt = "Number", Value = "0", Height = 1.5 };
+    marker.Entities.Add(number);
+    drawing.BlockRecords.Add(marker);
+
+    var text = new MultiLeader
+    {
+        ContentType = LeaderContentType.MText, PathType = MultiLeaderPathType.StraightLineSegments,
+        PropertyOverrideFlags = MultiLeaderPropertyOverrideFlags.LineColor | MultiLeaderPropertyOverrideFlags.TextHeight,
+        LineColor = new Color(3), LeaderLineWeight = LineWeightType.W35, EnableLanding = true, EnableDogleg = true,
+        LandingDistance = 4.5, ArrowheadSize = 1.25, ScaleFactor = 2, TextFrame = true,
+    };
+    var content = text.ContextData;
+    content.ScaleFactor = 2;
+    content.ContentBasePoint = new XYZ(60, 50, 0);
+    content.TextHeight = 3.5;
+    content.ArrowheadSize = 2.5;
+    content.LandingGap = 0.75;
+    content.BaseDirection = new XYZ(1, 0, 0);
+    content.BaseVertical = new XYZ(0, 1, 0);
+    content.HasTextContents = true;
+    content.TextLabel = "Pump {\\C1;P-1}\\PDN 50";
+    content.TextNormal = new XYZ(0, 0, 1);
+    content.TextLocation = new XYZ(61, 52, 0);
+    content.Direction = new XYZ(1, 0, 0);
+    content.TextRotation = 0.125;
+    content.BoundaryWidth = 24;
+    content.BoundaryHeight = 8;
+    content.LineSpacingFactor = 1.1;
+    content.LineSpacing = LineSpacingStyle.Exactly;
+    var left = new Context.LeaderRoot
+    {
+        ContentValid = true, ConnectionPoint = new XYZ(55, 50, 0), Direction = new XYZ(1, 0, 0), LandingDistance = 9,
+    };
+    left.Lines.Add(Line(0, new XYZ(40, 10, 0), new XYZ(45, 30, 0)));
+    left.Lines.Add(Line(1, new XYZ(35, 60, 0)));
+    var right = new Context.LeaderRoot
+    {
+        ContentValid = true, ConnectionPoint = new XYZ(90, 50, 0), Direction = new XYZ(-1, 0, 0), LeaderIndex = 1, LandingDistance = 7,
+    };
+    right.Lines.Add(Line(2, new XYZ(110, 20, 0)));
+    content.LeaderRoots.Add(left);
+    content.LeaderRoots.Add(right);
+    drawing.Entities.Add(text);
+
+    var block = new MultiLeader
+    {
+        ContentType = LeaderContentType.Block, PathType = MultiLeaderPathType.Spline, BlockContent = marker,
+        BlockContentScale = new XYZ(2, 3, 4), BlockContentRotation = 0.5, ArrowheadSize = 1.75,
+    };
+    block.BlockAttributes.Add(new MultiLeader.BlockAttribute { AttributeDefinition = number, Text = "17", Index = 1, Width = 6.5 });
+    content = block.ContextData;
+    content.HasContentsBlock = true;
+    content.BlockContent = marker;
+    content.BlockContentNormal = new XYZ(0, 0, 1);
+    content.BlockContentLocation = new XYZ(150, 50, 0);
+    content.BlockContentScale = new XYZ(2, 3, 4);
+    content.BlockContentRotation = 0.5;
+    var root = new Context.LeaderRoot
+    {
+        ContentValid = true, ConnectionPoint = new XYZ(140, 50, 0), Direction = new XYZ(1, 0, 0), LandingDistance = 5,
+    };
+    root.Lines.Add(Line(0, new XYZ(120, 10, 0), new XYZ(130, 30, 0)));
+    content.LeaderRoots.Add(root);
+    drawing.Entities.Add(block);
+    DwgWriter.Write($"leaders-{version.ToString().ToLowerInvariant()}.dwg", drawing);
+}
+
+static Context.LeaderLine Line(int index, params XYZ[] points)
+{
+    var line = new Context.LeaderLine { Index = index };
+    foreach (var point in points)
+    {
+        line.Points.Add(point);
+    }
+
+    return line;
+}
+```
+
 ### Dimension variants
 
 | Drawing | SHA-256 |
