@@ -213,6 +213,64 @@ public class BlockTableTests
     }
 
     [Fact]
+    public void ANameSharedBySeveralSheetsDoesNotDecideTheActiveOne()
+    {
+        var table = new BlockTable(null,
+            [Record(0x1F, "*Model_Space"), Record(0x20, "*Paper_Space"), Record(0x21, "*Paper_Space")]);
+
+        Assert.Equal(0x1FUL, table.ModelSpaceHandle);
+        Assert.Null(table.PaperSpaceHandle);
+        Assert.Equal(DwgSpace.Paper, table.SpaceOf(0x20));
+        Assert.Equal(DwgSpace.Paper, table.SpaceOf(0x21));
+    }
+
+    [Fact]
+    public void ABlockWithUnreadableReferencesIsKeptAndReported()
+    {
+        const string message = "block 40 @4: not all handle references could be read.";
+        byte[] damaged = BuildBlock(2018, BlockReferences[..^1]);
+
+        var doc = OpenDrawing(damaged);
+
+        Assert.Equal(Block, Assert.Single(doc.Blocks).Handle);
+        Assert.Equal(message, Assert.Single(doc.Diagnostics));
+        var error = Assert.Throws<DwgException>(() => OpenDrawing(strict: true, damaged));
+        Assert.Contains(message, error.Message, StringComparison.Ordinal);
+        Assert.Empty(OpenDrawing(strict: true, BuildBlock(2018, BlockReferences)).Diagnostics);
+    }
+
+    [Fact]
+    public void AControlWithUnreadableReferencesIsKeptAndReported()
+    {
+        const string message = "block control 1 @4: not all handle references could be read.";
+        byte[] damaged = BuildControl(2018, count: 1, (2, Block), (3, 0x1F));
+
+        var doc = OpenDrawing(damaged);
+
+        Assert.Equal(0x1FUL, doc.BlockTable.Control!.ModelSpace!.Value.Target);
+        Assert.Equal(message, Assert.Single(doc.Diagnostics));
+        var error = Assert.Throws<DwgException>(() => OpenDrawing(strict: true, damaged));
+        Assert.Contains(message, error.Message, StringComparison.Ordinal);
+        Assert.Empty(OpenDrawing(strict: true, BuildControl(2018, count: 1, (2, Block), (3, 0x1F), (3, 0x20))).Diagnostics);
+    }
+
+    /// <summary>An incremental save appends the new copy of a record and leaves the replaced one in the stream.</summary>
+    [Fact]
+    public void ReplacedCopiesOfBlocksAndTheControlAreLeftOut()
+    {
+        var doc = OpenDrawing(
+            strict: true,
+            BuildControl(2018, count: 0, (3, 0x1F), (3, 0x41)),
+            BuildBlock(2018, BlockReferences[..^1], name: "Old"), // damaged, but no longer part of the drawing
+            BuildBlock(2018, BlockReferences, name: "Other", handle: 0x41),
+            BuildBlock(2018, BlockReferences, name: "New"),
+            BuildControl(2018, count: 0, (3, 0x1F), (3, Block)));
+
+        Assert.Equal([(0x41UL, "Other"), (Block, "New")], doc.Blocks.Select(b => (b.Handle, b.Name)));
+        Assert.Equal(Block, doc.BlockTable.PaperSpaceHandle);
+    }
+
+    [Fact]
     public void SpacesStayUnknownWithoutControlAndNames()
     {
         var table = new BlockTable(null, [Record(0x30, "Door")]);
@@ -348,16 +406,47 @@ public class BlockTableTests
         CommonHandles = new ObjectHandles(),
     };
 
+    /// <summary>Opens an R2018 drawing that holds only the given records.</summary>
+    private static DwgDocument OpenDrawing(params byte[][] records) => OpenDrawing(strict: false, records);
+
+    private static DwgDocument OpenDrawing(bool strict, params byte[][] records)
+    {
+        var stream = PolylineVertexOrderTests.NewObjectStream();
+        foreach (byte[] record in records)
+        {
+            stream.WriteRecord(
+                w =>
+                {
+                    foreach (byte b in record)
+                    {
+                        w.WriteRawByte(b);
+                    }
+                },
+                handleSizeBytes: 2);
+        }
+
+        return PolylineVertexOrderTests.OpenSyntheticObjectStream(stream, strict);
+    }
+
     private static BlockRecord ParseBlock(
         int year, (byte, ulong)[] references, bool hasExtensionDictionary = false, bool flag64 = false,
         string? xrefPath = null, byte ownedCount = 2, byte insertCount = 2)
     {
+        byte[] payload = BuildBlock(year, references, hasExtensionDictionary, flag64, xrefPath, ownedCount, insertCount);
+        return BlockRecordParser.Parse(
+            Info(payload, BlockRecordParser.BlockRecordTypeCode, Block), payload, year, codepage: 30, KnownLayouts);
+    }
+
+    private static byte[] BuildBlock(
+        int year, (byte, ulong)[] references, bool hasExtensionDictionary = false, bool flag64 = false,
+        string? xrefPath = null, byte ownedCount = 2, byte insertCount = 2, string name = "*U", ulong handle = Block)
+    {
         (byte, ulong)[] all = hasExtensionDictionary
             ? [(4, Control), (3, 0x42), .. references]
             : [(4, Control), .. references];
-        byte[] payload = BuildObject(year, BlockRecordParser.BlockRecordTypeCode, Block, hasExtensionDictionary, w =>
+        return BuildObject(year, BlockRecordParser.BlockRecordTypeCode, handle, hasExtensionDictionary, w =>
         {
-            WriteInlineString(w, year, "*U");
+            WriteInlineString(w, year, name);
             w.WriteBit(flag64);
             if (year < 2007 || !flag64)
             {
@@ -389,20 +478,21 @@ public class BlockTableTests
             w.WriteRawByte(0);
             WriteInlineString(w, year, string.Empty); // description
             w.WriteTwoBits(2); // no preview
-        }, ["*U", xrefPath ?? string.Empty, string.Empty], all);
-        return BlockRecordParser.Parse(
-            Info(payload, BlockRecordParser.BlockRecordTypeCode, Block), payload, year, codepage: 30, KnownLayouts);
+        }, [name, xrefPath ?? string.Empty, string.Empty], all);
     }
 
     private static BlockControl ParseControl(int year, byte count, params (byte, ulong)[] references)
     {
-        byte[] payload = BuildObject(year, BlockControl.TypeCode, Control, hasExtensionDictionary: false, w =>
+        byte[] payload = BuildControl(year, count, references);
+        return BlockControl.Parse(Info(payload, BlockControl.TypeCode, Control), payload, year, codepage: 30);
+    }
+
+    private static byte[] BuildControl(int year, byte count, params (byte, ulong)[] references) =>
+        BuildObject(year, BlockControl.TypeCode, Control, hasExtensionDictionary: false, w =>
         {
             w.WriteTwoBits(1);
             w.WriteRawByte(count);
         }, [], [(4, 0), .. references]);
-        return BlockControl.Parse(Info(payload, BlockControl.TypeCode, Control), payload, year, codepage: 30);
-    }
 
     private static DwgObjectInfo Info(byte[] payload, ushort typeCode, ulong handle) => new()
     {
