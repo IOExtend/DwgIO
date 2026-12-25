@@ -402,6 +402,41 @@ public class R13R15ContainerTests
         Assert.Equal((0x49ul, 0x4Aul), (external.BeginBlock!.Value.Target, external.EndBlock!.Value.Target));
     }
 
+    [Theory]
+    [InlineData("AC1012")]
+    [InlineData("AC1014")]
+    public void Open_R13R14_ReportsUnreadTableRecordsOnce(string magic)
+    {
+        var builder = new FlatDrawingBuilder(magic, 3);
+        builder.AddSection(0, new byte[4]);
+        builder.AddSection(1, new byte[4]);
+        builder.AddObjectRecord(0x02, SymbolTableParser.LayerControlTypeCode, data => data.WriteBits(0x101, 10), 0, 0, 0x10); // one entry
+        foreach (var (handle, name) in new[] { (0x10ul, "W"), (0x11ul, "Walls") })
+        {
+            builder.AddObjectRecord(handle, LayerParser.LayerTypeCode, data =>
+            {
+                WriteEntryName(data, name);
+                data.WriteBits(0b0100, 4);      // not frozen, on, not frozen in new viewports, not locked
+                data.WritePackedShortRaw(80);   // colour
+            }, 0x02, 0, 0, 0x15);               // owner, extension dictionary, xref block, linetype
+        }
+
+        builder.AddObjectRecord(0x15, SymbolTableParser.LinetypeTypeCode, data => WriteEntryName(data, "Dashed"), 0, 0, 0);
+        builder.AddObjectRecord(0x16, SymbolTableParser.StyleTypeCode, data => WriteEntryName(data, "Notes"), 0, 0, 0);
+        builder.AddObjectRecord(0x41, BlockRecordParser.BlockRecordTypeCode, data => WriteEntryName(data, "*Model_Space"), 0, 0, 0);
+        builder.AddMap();
+        byte[] file = builder.Build();
+
+        var doc = Open(file, new DwgReaderOptions { ReadHeader = false, ReadMetadata = false, ReadClasses = false, VerifyChecksums = true });
+
+        Assert.Equal([0x02ul, 0x10ul, 0x11ul, 0x15ul, 0x16ul, 0x41ul], doc.Objects.Select(o => o.Handle));
+        Assert.Empty(doc.Layers);
+        Assert.Empty(doc.Linetypes);
+        Assert.Empty(doc.TextStyles);
+        Assert.Empty(doc.Blocks);
+        Assert.Contains("table records are not read", Assert.Single(doc.Diagnostics), StringComparison.Ordinal);
+    }
+
     /// <summary>Writes the name and the cross-reference fields a table record starts with.</summary>
     private static void WriteEntryName(RecordBitWriter record, string name)
     {

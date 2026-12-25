@@ -11,7 +11,8 @@ API between minor releases.
 - R13, R14 and R2000 drawings (AC1012, AC1014, AC1015) open instead of failing with
   `DwgUnsupportedVersionException`: the section locators are checked and listed under the section names of
   later releases, and the object map gives the object inventory. R2000 header variables, layers, linetypes, text
-  styles and block records are read too. Entity data of these releases is not decoded reliably yet, and opening one with
+  styles and block records are read too; for R13 and R14 a diagnostic reports that the table records are not read.
+  Entity data of these releases is not decoded reliably yet, and opening one with
   entity decoding reports a diagnostic in `DwgDocument.Diagnostics` (#30).
 
 - `DwgHeaderVariables.Variables` maps every header variable of R2004 and later drawings by name, and the

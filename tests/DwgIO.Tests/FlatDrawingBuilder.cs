@@ -134,19 +134,30 @@ internal sealed class FlatDrawingBuilder
     }
 
     /// <summary>
-    /// Appends an R2000 non-entity record without reactors: <paramref name="writeData"/> writes the type's own
+    /// Appends a non-entity record without reactors: <paramref name="writeData"/> writes the type's own
     /// fields, then come the references. The record has no extension dictionary flag, so the first reference is
-    /// the owner and the second the dictionary.
+    /// the owner and the second the dictionary. R13 and R14 store the object size after the extended data.
     /// </summary>
     public void AddObjectRecord(ulong handle, ushort typeCode, Action<RecordBitWriter> writeData, params ulong[] references)
     {
         Map.Add((handle, Position));
         var body = new RecordBitWriter();
         body.WritePackedShortRaw(typeCode);
+        bool sizeAfterType = string.CompareOrdinal(_magic, "AC1015") >= 0;
         int sizeBit = body.BitsUsed;
-        body.WriteRawUInt32(0); // object size in bits
+        if (sizeAfterType)
+        {
+            body.WriteRawUInt32(0); // object size in bits
+        }
+
         body.WriteHandle(0, 1, handle);
         body.WriteTwoBits(2);   // no extended data
+        if (!sizeAfterType)
+        {
+            sizeBit = body.BitsUsed;
+            body.WriteRawUInt32(0);
+        }
+
         body.WriteTwoBits(2);   // no reactors
         writeData(body);
         body.PatchRawUInt32(sizeBit, (uint)body.BitsUsed);

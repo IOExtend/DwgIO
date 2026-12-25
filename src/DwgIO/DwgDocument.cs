@@ -94,15 +94,25 @@ public sealed partial class DwgDocument
                 HandleMap = ReadOptionalHandleMap(options.MaxObjectCount);
                 options.Progress?.Report(new DwgReadProgress("objects"));
                 Objects = ReadOptionalObjects(options.MaxObjectCount, classesByCode);
-                var layers = options.ReadLayers ? ReadOptionalLayers() : [];
-                SymbolTables = ReadSymbolTables(layers);
-                Layers = SymbolTables.Layers.All; // without the copies of a layer that an incremental save has replaced
-                Linetypes = SymbolTables.Linetypes.All;
-                TextStyles = SymbolTables.TextStyles.All;
+                if (fileHeader.Version.Year >= 2000)
+                {
+                    var layers = options.ReadLayers ? ReadOptionalLayers() : [];
+                    SymbolTables = ReadSymbolTables(layers);
+                    Layers = SymbolTables.Layers.All; // without the copies of a layer that an incremental save has replaced
+                    Linetypes = SymbolTables.Linetypes.All;
+                    TextStyles = SymbolTables.TextStyles.All;
+                    BlockTable = ReadOptionalBlockTable();
+                    Blocks = [.. BlockTable.Records.Select(r => r.Info)];
+                    Layouts = ReadOptionalLayouts(Blocks, Objects);
+                }
+                else if (Objects.Any(o => o.TypeCode is LayerParser.LayerTypeCode or SymbolTableParser.LinetypeTypeCode
+                    or SymbolTableParser.StyleTypeCode or BlockRecordParser.BlockRecordTypeCode))
+                {
+                    // R13 and R14 store the object size and the fields of these records in other places than R2000.
+                    AddDiagnostic("R13-R14 table records are not read: layers, linetypes, text styles and blocks are missing.");
+                }
+
                 var layersByHandle = BuildLayerLookup(Layers);
-                BlockTable = ReadOptionalBlockTable();
-                Blocks = [.. BlockTable.Records.Select(r => r.Info)];
-                Layouts = ReadOptionalLayouts(Blocks, Objects);
                 if (options.ReadEntities)
                 {
                     options.Progress?.Report(new DwgReadProgress("entities", 0, Objects.Count));
