@@ -985,3 +985,34 @@ for version, ortho, fill, qtext, pslt in [("R2010", 1, 0, 1, 0), ("R2018", 0, 1,
 Then use `DwgWriter.Write(path, DxfReader.Read(source))` for each source.
 Independent DWG readback verifies the stored header values; entity vertices, widths, and text
 placement remain independent of these settings.
+
+### Trace, sketch, fillet and chamfer length defaults
+
+`length-defaults-ac1024.dwg` (SHA-256
+`359bcfd9c5869599decb4c5e427f7383837a0bd65f28b177f51297589a65d2f9`) and
+`length-defaults-ac1032.dwg` (SHA-256
+`051a66487e23e8146797dea573d641c60b9bb0679861593513502aec7f3a9234`) are original
+MIT-licensed fixtures authored with ezdxf 1.4.5 and saved/read using ACadSharp 3.8.35.
+They contain different positive and zero editing lengths with identical geometry. Regenerate the source DXF:
+
+```python
+import ezdxf
+
+keys = ["$TRACEWID", "$SKETCHINC", "$FILLETRAD", "$CHAMFERA", "$CHAMFERB", "$CHAMFERC"]
+for version, values in [("R2010", (1.25, .125, 2.5, 3.75, 4.125, 5.5)),
+                        ("R2018", (2.25, .75, 0., 0., 1.5, 0.))]:
+    d = ezdxf.new(version)
+    for key, value in {"$DIMSTYLE": "Standard", "$INSUNITS": 4, "$CHAMFERD": 0.,
+                       **dict(zip(keys, values))}.items():
+        d.header[key] = value
+    m = d.modelspace()
+    m.add_line((1, 2, 3), (4, 6, 8))
+    m.add_arc((5, 8, 0), 1.5, 15, 100)
+    m.add_solid([(0, 0), (1, 0), (0, 2), (1, 2)])
+    m.add_lwpolyline([(0, 0, 0), (1, 2, .25), (3, 4, 0)], format="xyb")
+    d.saveas(f"{version}-defaults.dxf")
+```
+
+Then use `DwgWriter.Write(path, DxfReader.Read(source))` for each source.
+The independent DWG readback verifies all six lengths through the public header API.
+The regression also checks that the existing line, arc, solid and bulged polyline remain unchanged.
