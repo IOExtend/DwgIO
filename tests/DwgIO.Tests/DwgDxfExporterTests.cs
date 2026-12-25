@@ -3580,6 +3580,10 @@ public class DwgDxfExporterTests
     [InlineData("bad\nline")]
     [InlineData("bad\u2028line")]
     [InlineData("bad^I")]
+    [InlineData(@"\Kstrike\k")]
+    [InlineData(@"\Lunder\l\H2x;size")]
+    [InlineData(@"{\Lgroup\l}")]
+    [InlineData(@"\O%<field>%\o")]
     [InlineData("{bad}")]
     [InlineData("bad%%d")]
     [InlineData("%<field>%")]
@@ -3609,6 +3613,62 @@ public class DwgDxfExporterTests
         Assert.Equal(0, result.Invalid);
         Assert.Equal(0, result.UnsupportedByKind.GetValueOrDefault(DwgEntityKind.MText));
         Assert.Equal(text, Assert.Single(Entities(Encoding.UTF8.GetString(output.ToArray())))[1].Single());
+    }
+
+    [Theory]
+    [InlineData(@"Before \LU\l after")]
+    [InlineData(@"Before \OO\o after")]
+    [InlineData(@"\Lunder \Oboth\l over\o plain")]
+    [InlineData(@"\Lfirst\Psecond\l")]
+    [InlineData(@"Before \Lto end")]
+    [InlineData(@"\{literal \\L\} \OКириллица\o")]
+    public void Write_MTextPreservesR2007LineDecorations(string text)
+    {
+        using var output = new MemoryStream();
+        var result = DwgDxfExporter.Write(CreateDrawing([PlainMText(text)]), output);
+        Assert.Equal(1, result.Written);
+        Assert.Equal(0, result.Invalid);
+        Assert.Equal(0, result.UnsupportedByKind.GetValueOrDefault(DwgEntityKind.MText));
+        Assert.Equal(text, Assert.Single(Entities(Encoding.UTF8.GetString(output.ToArray())))[1].Single());
+    }
+
+    [Fact]
+    public void Write_PublicMTextDecorationsPreserveTextAcrossChunksAndObjectLengthBoundaries()
+    {
+        var document = DwgDocument.Open(TestFiles.PublicDrawing("mtext-decorations-ac1032.dwg"));
+        string[] expected = [
+            @"Before \LU\l after", @"Before \OO\o after", @"\Lunder \Oboth\l over\o plain",
+            @"\Lfirst\Psecond\l", @"Before \Lto end", @"\{literal \\L\} \OКириллица\o",
+            new string('A', 249) + @"\LB\l", @"\O" + new string('Б', 247) + @"\o🙂",
+            @"\L" + new string('A', 2043) + @"\l", @"\O" + new string('Б', 2042) + "🙂" + @"\o",
+            @"\L" + new string('Ж', 2046) + "🙂" + @"\l", "plain",
+        ];
+        var source = document.Entities.Where(e => e.Kind == DwgEntityKind.MText).ToArray();
+        Assert.Equal(18, source.Length);
+        Assert.Equal(expected, source.Take(expected.Length).Select(e => e.Text));
+        using var output = new MemoryStream();
+        var result = DwgDxfExporter.Write(document, output);
+        Assert.Equal(13, result.Written);
+        Assert.Equal(0, result.Invalid);
+        Assert.Equal(6, result.UnsupportedByKind[DwgEntityKind.MText]);
+        var entities = Entities(Encoding.UTF8.GetString(output.ToArray()));
+        Assert.Single(entities, e => e[0].Single() == "LINE");
+        var labels = entities.Where(e => e[0].Single() == "MTEXT").ToArray();
+        Assert.Equal(expected.Length, labels.Length);
+        for (int i = 0; i < labels.Length; i++)
+        {
+            var label = labels[i];
+            Assert.All(label[3], chunk => Assert.Equal(250, chunk.EnumerateRunes().Count()));
+            Assert.InRange(label[1].Single().EnumerateRunes().Count(), 0, 249);
+            Assert.Equal(expected[i], string.Concat(label[3]) + label[1].Single());
+            Assert.Equal(expected[i].EnumerateRunes().Count() / 250, label[3].Count());
+            Assert.Equal(i * 100, double.Parse(label[10].Single(), CultureInfo.InvariantCulture));
+            Assert.Equal(10, double.Parse(label[20].Single(), CultureInfo.InvariantCulture));
+            Assert.Equal(2, double.Parse(label[40].Single(), CultureInfo.InvariantCulture));
+            Assert.Equal(35, double.Parse(label[41].Single(), CultureInfo.InvariantCulture));
+            Assert.Equal("2", label[73].Single());
+            Assert.Equal("1", label[44].Single());
+        }
     }
 
     [Fact]
