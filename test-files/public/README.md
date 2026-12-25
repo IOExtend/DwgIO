@@ -1253,6 +1253,75 @@ Then use `DwgWriter.Write(path, DxfReader.Read(source))`. All 18 source strings 
 independently verified on readback; the twelve supported labels and one line are retained
 in the exported DXF. Strike-through is intentionally excluded because the output version is R2007.
 
+### Layer, linetype and text style tables
+
+| Drawing | SHA-256 |
+| --- | --- |
+| `symbol-tables-ac1018.dwg` | `a4ac482ec0b2de304f052956555c232b8ddda48a17dcdce030584f8cfecb064f` |
+| `symbol-tables-ac1024.dwg` | `57f98b65470c0524305f063de2422db7fb0485cb7926031262102d828b684650` |
+| `symbol-tables-ac1027.dwg` | `e18047b427e0775b176116ee525e015ef39c375e90849e120b2831283f8521bd` |
+| `symbol-tables-ac1032.dwg` | `5208caedc3108133e485906fe51cda379b8c88ebdcd57cb54c7f4331cb4fe166` |
+
+These original MIT-licensed drawings were created from scratch with ACadSharp 3.8.35. Layer `Pipes` uses a
+linetype with embedded text and a shape, each drawn with its own text style; layer `Hidden` uses a plain dashed
+linetype and is frozen, locked and not plotted. Two entities have an explicit linetype. The project setup is
+the one described for the primitives; the recipe is:
+
+```csharp
+using ACadSharp;
+using ACadSharp.Entities;
+using ACadSharp.IO;
+using ACadSharp.Tables;
+using CSMath;
+
+foreach (var version in new[] { ACadVersion.AC1018, ACadVersion.AC1024, ACadVersion.AC1027, ACadVersion.AC1032 })
+{
+    var drawing = new CadDocument(version);
+    var notes = new TextStyle("Notes")
+    {
+        Filename = "arial.ttf", Height = 2.5, Width = 0.8, ObliqueAngle = 0.25, LastHeight = 3.5,
+        MirrorFlag = TextMirrorFlag.Backward, Flags = StyleFlags.VerticalText,
+    };
+    var symbols = new TextStyle("Symbols") { Filename = "ltypeshp.shx", BigFontFilename = "bigfont.shx" };
+    drawing.TextStyles.Add(notes);
+    drawing.TextStyles.Add(symbols);
+
+    var dashed = new LineType("Dashed_Test") { Description = "Dash and gap" };
+    dashed.AddSegment(new LineType.Segment { Length = 1.5 });
+    dashed.AddSegment(new LineType.Segment { Length = -0.75 });
+    dashed.AddSegment(new LineType.Segment { Length = 0 });
+    dashed.AddSegment(new LineType.Segment { Length = -0.25 });
+    drawing.LineTypes.Add(dashed);
+
+    var gas = new LineType("Gas_Test") { Description = "Gas line" };
+    gas.AddSegment(new LineType.Segment { Length = 12 });
+    gas.AddSegment(new LineType.Segment
+    {
+        Length = -5, Text = "GAS", Style = notes, Flags = LineTypeShapeFlags.Text,
+        Offset = new XY(-2.5, -1.25), Scale = 2, Rotation = 0.5,
+    });
+    gas.AddSegment(new LineType.Segment
+    {
+        Length = -3, ShapeNumber = 132, Style = symbols, Flags = LineTypeShapeFlags.Shape | LineTypeShapeFlags.RotationIsAbsolute,
+        Offset = new XY(0.5, 0.125), Scale = 1.5, Rotation = 0.75,
+    });
+    drawing.LineTypes.Add(gas);
+
+    var pipes = new Layer("Pipes") { Color = new Color(3), LineType = gas, LineWeight = LineWeightType.W50 };
+    var hidden = new Layer("Hidden") { Color = new Color(5), LineType = dashed, Flags = LayerFlags.Frozen | LayerFlags.Locked, PlotFlag = false };
+    drawing.Layers.Add(pipes);
+    drawing.Layers.Add(hidden);
+
+    drawing.Entities.Add(new Line(new XYZ(0, 0, 0), new XYZ(50, 0, 0)) { Layer = pipes });
+    drawing.Entities.Add(new Line(new XYZ(0, 10, 0), new XYZ(50, 10, 0)) { Layer = hidden, LineType = gas });
+    drawing.Entities.Add(new Circle(new XYZ(25, 25, 0), 5) { LineType = dashed });
+    DwgWriter.Write($"symbol-tables-{version.ToString().ToLowerInvariant()}.dwg", drawing);
+}
+```
+
+The writer stores the STYLE control object where other writers store the null external reference of a STYLE
+record, does not set the shape-file flag, and like the R2004 primitives gives a malformed `AcDb:AppInfo`
+string in the AC1018 file.
 
 ### Indexed colour MTEXT DXF
 
