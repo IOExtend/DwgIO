@@ -180,6 +180,33 @@ public static class DwgDxfExporter
                 dxf.Pair(9, "$TEXTSIZE"); dxf.Pair(40, header.TextSize);
             }
 
+            // Editing lengths are independent of existing geometry. Zero fillet/chamfer
+            // distances are meaningful; do not omit them or invent values when unavailable.
+            if (header.TraceWid is double traceWid && traceWid > 0 && double.IsFinite(traceWid))
+            {
+                dxf.Pair(9, "$TRACEWID"); dxf.Pair(40, traceWid);
+            }
+            if (header.SketchInc is double sketchInc && sketchInc > 0 && double.IsFinite(sketchInc))
+            {
+                dxf.Pair(9, "$SKETCHINC"); dxf.Pair(40, sketchInc);
+            }
+            if (header.FilletRad is double filletRad && filletRad >= 0 && double.IsFinite(filletRad))
+            {
+                dxf.Pair(9, "$FILLETRAD"); dxf.Pair(40, filletRad);
+            }
+            if (header.ChamferA is double chamferA && chamferA >= 0 && double.IsFinite(chamferA))
+            {
+                dxf.Pair(9, "$CHAMFERA"); dxf.Pair(40, chamferA);
+            }
+            if (header.ChamferB is double chamferB && chamferB >= 0 && double.IsFinite(chamferB))
+            {
+                dxf.Pair(9, "$CHAMFERB"); dxf.Pair(40, chamferB);
+            }
+            if (header.ChamferC is double chamferC && chamferC >= 0 && double.IsFinite(chamferC))
+            {
+                dxf.Pair(9, "$CHAMFERC"); dxf.Pair(40, chamferC);
+            }
+
             // These are defaults for future entities, not replacements for entity widths or thickness.
             if (header.Thickness != 0 && double.IsFinite(header.Thickness))
             {
