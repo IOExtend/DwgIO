@@ -31,6 +31,7 @@ public class MultilineAttributeTests
         Assert.Equal([12.5, 25.0, 0.0, 2.5, 0.0, 1.0, 0.0, 0.0, 3.0], entity.Geometry!);
         // The embedded object's handles come after the attribute's own.
         Assert.Equal(0x3CUL, entity.LayerHandle);
+        Assert.Equal(0x11UL, entity.TextStyleHandle);
     }
 
     [Theory]

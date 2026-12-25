@@ -352,6 +352,7 @@ public class DxfDrawingExportTests
             TextPlacement = new(new DwgPoint3D(3, 4, 5), null, 0, 0),
             Text = "D-101",
             Attrib = new DwgAttribData { Tag = "MARK", Flags = 5 },
+            TextStyleHandle = NotesStyle.Handle,
             ColorIndex = 256,
             OwnerHandle = InsertHandle,
         };
@@ -389,7 +390,8 @@ public class DxfDrawingExportTests
             [
                 Block(Model, "*Model_Space", DwgSpace.Model, InsertHandle, AttribHandle, MInsertHandle),
                 Block(Door, "Door", DwgSpace.BlockDefinition),
-            ]));
+            ],
+            styles: [NotesStyle]));
 
         AssertStructure(dxf);
         Assert.Equal(3, result.Written);
@@ -408,6 +410,7 @@ public class DxfDrawingExportTests
         Assert.Equal(InsertHandle.ToString("X", CultureInfo.InvariantCulture), attribRecord[330]);
         Assert.Equal("D-101", attribRecord[1]);
         Assert.Equal("MARK", attribRecord[2]);
+        Assert.Equal("Notes", attribRecord[7]);
         Assert.Equal("5", attribRecord[70]);
         Assert.Equal((3, 4, 5), (attribRecord.Number(10), attribRecord.Number(20), attribRecord.Number(30)));
         Assert.Equal(2.5, attribRecord.Number(40));
@@ -426,6 +429,16 @@ public class DxfDrawingExportTests
     }
 
     [Fact]
+    public void WriteDrawing_WritesTheTextStyleOfTextAndMText()
+    {
+        var (dxf, _) = Export(Drawing(
+            [Text(0x100, "a", NotesStyle.Handle), MText(0x101, "b", NotesStyle.Handle)], styles: [NotesStyle]));
+
+        Assert.Equal("Notes", dxf.Single("TEXT")[7]);
+        Assert.Equal("Notes", dxf.Single("MTEXT")[7]);
+    }
+
+    [Fact]
     public void WriteDrawing_WritesAttDefWithPromptTagAndAngle()
     {
         const ulong Door = 0x60, AttDefHandle = 0x101;
@@ -439,6 +452,7 @@ public class DxfDrawingExportTests
             TextPlacement = new(new DwgPoint3D(1, 2, 3), null, 0, 0),
             Text = "default value",
             Attrib = new DwgAttribData { Tag = "TAG", Prompt = "Enter value", Flags = 4 },
+            TextStyleHandle = NotesStyle.Handle,
             ColorIndex = 256,
             OwnerHandle = Door,
             IsModelSpace = false,
@@ -449,12 +463,14 @@ public class DxfDrawingExportTests
             [
                 Block(Model, "*Model_Space", DwgSpace.Model), Block(Paper, "*Paper_Space", DwgSpace.Paper),
                 Block(Door, "Door", DwgSpace.BlockDefinition, AttDefHandle),
-            ]));
+            ],
+            styles: [NotesStyle]));
 
         AssertStructure(dxf);
         Assert.Equal(1, result.Written);
         Assert.Empty(result.Skipped);
         var record = dxf.In("BLOCKS").Single(r => r.Type == "ATTDEF");
+        Assert.Equal("Notes", record[7]);
         Assert.Equal(["AcDbEntity", "AcDbText", "AcDbAttributeDefinition"], record.Values(100));
         Assert.Equal("default value", record[1]);
         Assert.Equal("TAG", record[2]);
@@ -776,6 +792,9 @@ public class DxfDrawingExportTests
     [InlineData(1.1, 1.1 + Math.Tau, 0, Math.Tau)]
     [InlineData(5.3, 5.3 + Math.Tau, 0, Math.Tau)]
     [InlineData(1, 2, 1, 2)]
+    [InlineData(7, 0.5, 7 - Math.Tau, 0.5)] // the end is more than a turn below the start
+    [InlineData(-7, -14, Math.Tau - 7, 2 * Math.Tau - 14)]
+    [InlineData(0.3, 0.3 - 2 * Math.Tau, 0, Math.Tau)]
     public void WriteDrawing_KeepsEllipticalArcsStoredBeyondOneTurn(double start, double end, double expectedStart, double expectedEnd)
     {
         var (dxf, result) = Export(Drawing(
@@ -909,8 +928,11 @@ public class DxfDrawingExportTests
             IsModelSpace = isModelSpace,
         };
 
-    private static DwgEntity Text(ulong handle, string text) => new()
+    private static DwgTextStyleInfo NotesStyle => new() { Handle = 0x17, Name = "Notes", FontFile = "txt", WidthFactor = 1 };
+
+    private static DwgEntity Text(ulong handle, string text, ulong? style = null) => new()
     {
+        TextStyleHandle = style,
         Handle = handle,
         TypeCode = 1,
         TypeName = "TEXT",
@@ -921,8 +943,9 @@ public class DxfDrawingExportTests
         ColorIndex = 256,
     };
 
-    private static DwgEntity MText(ulong handle, string text) => new()
+    private static DwgEntity MText(ulong handle, string text, ulong? style = null) => new()
     {
+        TextStyleHandle = style,
         Handle = handle,
         TypeCode = 0x2C,
         TypeName = "MTEXT",

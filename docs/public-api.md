@@ -299,6 +299,8 @@ a style `Standard`, which has the current dimension variables of the drawing, th
 dimension text fill colour), multiline styles (so `$CMLSTYLE` is left out), plot settings and plot style objects (so
 `$CEPSNTYPE` is left out when it names a plot style by object), transparency, MTEXT backgrounds and columns, colour
 book names, groups and extended data. A multiline attribute value is written on one line.
+Also not kept, although the reader decodes them: the dimension linetypes `$DIMLTYPE`, `$DIMLTEX1` and `$DIMLTEX2` (in the
+header and in the style `Standard`), and `$DIMJOGANG` in that style.
 The output was compared with DXF files that AutoCAD saved from the same drawings, but was not opened in AutoCAD itself.
 
 ## Partial DXF export (`DwgIO.Dxf`)
