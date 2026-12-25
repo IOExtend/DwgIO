@@ -10,7 +10,8 @@ API between minor releases.
 
 - Open AutoCAD 2007 (AC1021) drawings like the other supported releases: section catalog, metadata, header
   variables, tables, blocks and entities, and every CLI command and export. Bytes damaged within the limits
-  of the Reed–Solomon code are repaired and reported in `DwgDocument.Diagnostics` (#29).
+  of the Reed–Solomon code are repaired and reported in `DwgDocument.Diagnostics`. Files with more than 1024
+  sections, or with more than 16 MiB of declared section data that no stored page covers, are rejected (#29).
 - `DwgHeaderVariables.Variables` maps every header variable of R2004 and later drawings by name, and the
   JSON export writes it as `headerVariables.variables`. The reader now also decodes the camera, loft,
   geographic location, frame, interference and shadow variables that R2007 and later store after the

@@ -39,6 +39,18 @@ internal sealed class R2007FileBuilder
     /// <summary>Changes a field of the decoded file header before its CRC is computed.</summary>
     public Action<byte[]>? EditHeader { get; init; }
 
+    /// <summary>Replaces the CRC that the decoded file header stores of itself.</summary>
+    public ulong? HeaderCrc { get; init; }
+
+    /// <summary>Seed of the CRC and checksum of the data pages.</summary>
+    public ulong DataSeed { get; init; }
+
+    /// <summary>Seeds of the map CRCs, 10 bits each.</summary>
+    public ulong PageMapSeed { get; init; }
+
+    /// <inheritdoc cref="PageMapSeed"/>
+    public ulong SectionMapSeed { get; init; }
+
     /// <summary>File offset and stored size of the pages by page number: 1 page map, 2 section map, then data.</summary>
     public List<(int Offset, int Size)> Placement { get; } = [];
 
@@ -63,8 +75,8 @@ internal sealed class R2007FileBuilder
                 Append(sectionMap, page.Offset, 0xf800, (ulong)pages.Count + 2,
                     page.DeclaredSize ?? (ulong)page.Plain.Length,
                     page.DeclaredStoredSize ?? (ulong)page.Stored.Length,
-                    page.Checksum ?? R2007Checksum.PageChecksum(page.Plain, 0),
-                    page.Crc ?? R2007Checksum.PageCrc(page.Stored, 0));
+                    page.Checksum ?? R2007Checksum.PageChecksum(page.Plain, DataSeed),
+                    page.Crc ?? R2007Checksum.PageCrc(page.Stored, DataSeed));
             }
         }
 
@@ -178,28 +190,44 @@ internal sealed class R2007FileBuilder
     {
         var header = new byte[0x110];
         Set(header, 0x08, (ulong)file.Length);
-        Set(header, 0x10, R2007Checksum.PageCrc(pageMap, 0));
+        Set(header, 0x10, R2007Checksum.PageCrc(pageMap, PageMapSeed));
         Set(header, 0x18, 1);
+        Set(header, 0x20, SpreadSeed(PageMapSeed));
         Set(header, 0x40, 1);
         Set(header, 0x50, (ulong)pageMap.Length);
         Set(header, 0x58, (ulong)pageMap.Length);
         Set(header, 0x60, (ulong)pageMap.Length / 16);
-        Set(header, 0x80, R2007Checksum.PageCrc(pageMap, 0));
-        Set(header, 0xa8, R2007Checksum.PageCrc(sectionMap, 0));
+        Set(header, 0x80, R2007Checksum.PageCrc(pageMap, PageMapSeed));
+        Set(header, 0xa8, R2007Checksum.PageCrc(sectionMap, SectionMapSeed));
         Set(header, 0xb0, (ulong)sectionMap.Length);
         Set(header, 0xc0, 2);
         Set(header, 0xc8, (ulong)sectionMap.Length);
-        Set(header, 0xd0, R2007Checksum.PageCrc(sectionMap, 0));
+        Set(header, 0xd0, R2007Checksum.PageCrc(sectionMap, SectionMapSeed));
         Set(header, 0xd8, 1);
+        Set(header, 0xe0, SpreadSeed(SectionMapSeed));
+        Set(header, 0xf0, DataSeed);
         Set(header, 0x100, RandomSeed);
         EditHeader?.Invoke(header);
-        Set(header, 0x108, R2007Checksum.HeaderCrc(header));
+        Set(header, 0x108, HeaderCrc ?? R2007Checksum.HeaderCrc(header));
 
         var envelope = new byte[32 + header.Length];
         Set(envelope, 16, R2007Checksum.HeaderCrc(header));
         BinaryPrimitives.WriteInt32LittleEndian(envelope.AsSpan(24), -header.Length);
         header.CopyTo(envelope, 32);
         EncodeInterleaved(envelope, 3, 16).CopyTo(file, HeaderOffset);
+    }
+
+    // Bit 9 of the seed goes to bit 5, bit 8 to bit 11 and so on up to bit 59; the other bits are random in real files.
+    private static ulong SpreadSeed(ulong seed)
+    {
+        ulong value = 0;
+        for (int bit = 0; bit < 64; bit++)
+        {
+            bool set = bit % 6 == 5 ? ((seed >> (9 - (bit / 6))) & 1) != 0 : bit % 2 == 0;
+            value |= set ? 1UL << bit : 0;
+        }
+
+        return value;
     }
 
     private static byte[] EncodeSystemPage(byte[] data)

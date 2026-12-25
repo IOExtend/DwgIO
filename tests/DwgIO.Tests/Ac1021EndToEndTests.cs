@@ -229,6 +229,29 @@ public class Ac1021EndToEndTests
         Assert.Contains(Open(file).Diagnostics, message => message.Contains("cover 16 of 64", StringComparison.Ordinal));
     }
 
+    [Fact]
+    public void SectionsFarLargerThanTheirPagesAreAParseError()
+    {
+        var builder = new R2007FileBuilder();
+        for (int i = 0; i < 6; i++)
+        {
+            builder.Add(new($"AcDb:Large{i}", 300 * 1024 * 1024, R2007FileBuilder.InterleavedEncoding));
+        }
+
+        Assert.Throws<DwgException>(() => Open(builder.Build()));
+    }
+
+    [Fact]
+    public void ASectionSizeBeyondTheSignedRangeIsClamped()
+    {
+        var page = new R2007FileBuilder.Page(0, new byte[16]) { DeclaredSize = ulong.MaxValue };
+        byte[] file = new R2007FileBuilder()
+            .Add(new("AcDb:Test", ulong.MaxValue, R2007FileBuilder.InterleavedEncoding, page))
+            .Build();
+
+        Assert.Equal(long.MaxValue, Assert.Single(Open(file).Sections).Size);
+    }
+
     /// <summary>The sections are damaged before they are encoded, so the parsers get wrong bytes under valid
     /// codewords and checksums.</summary>
     [Fact]

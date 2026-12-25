@@ -1615,7 +1615,7 @@ public sealed partial class DwgDocument
     private static DwgSectionInfo ToSectionInfo(SectionEntry entry) => new()
     {
         Name = entry.Name,
-        Size = (long)entry.Size,
+        Size = (long)Math.Min(entry.Size, long.MaxValue),
         PageCount = (int)entry.PageCount,
         MaxPageSize = entry.MaxPageSize,
         Compression = (int)entry.Compression,
