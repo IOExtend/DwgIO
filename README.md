@@ -54,7 +54,7 @@ Export metadata, the section catalog and the decoded entities to JSON:
 dwgio drawing.dwg drawing.json
 ```
 
-Export decoded model-space LINE, POINT, CIRCLE, ARC, LWPOLYLINE, plain 2D/3D POLYLINE, SPLINE, ELLIPSE, RAY, XLINE, 3DFACE, SOLID, TRACE, TEXT and short plain MTEXT entities to ASCII DXF
+Export decoded model-space LINE, POINT, CIRCLE, ARC, LWPOLYLINE, plain 2D/3D POLYLINE, SPLINE, ELLIPSE, RAY, XLINE, 3DFACE, SOLID, TRACE, TEXT and plain MTEXT entities to ASCII DXF
 (AutoCAD 2007 format, UTF-8):
 
 ```sh
@@ -118,10 +118,11 @@ control characters is counted as invalid, as is text in which an escape would fo
 escape that the source does not contain. Text longer than 2,049 bytes after encoding is skipped, not truncated.
 ALIGNED and FIT text needs a measurable span between its anchors in both object and world coordinates.
 The exporter also checks the fitted scale and outline reach, including slant, for overflow.
-MTEXT exports a short plain paragraph string (under 250 UTF-8 bytes, including `\P` line breaks),
+MTEXT exports plain paragraph strings (including `\P` line breaks), splitting long text into
+250-character DXF chunks without splitting supplementary Unicode characters. It keeps
 its world-coordinate insertion, baseline, normal, character height, reference width, attachment and
 valid stored direction (1, 3 or 5) and line-spacing style (1 or 2) settings.
-Rich formatting, fields, formatting or control tokens, longer strings and undocumented layout codes
+Rich formatting, fields, formatting or control tokens and undocumented layout codes
 are skipped and reported as unsupported rather than truncated; unsafe placement is counted as invalid.
 Both text types use the Standard style; original fonts, MTEXT backgrounds/columns and block attributes
 are not reconstructed.

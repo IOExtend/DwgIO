@@ -69,7 +69,7 @@ API between minor releases.
 
 ### Added
 
-- Export short plain MTEXT paragraphs with their WCS anchors, orientations and stored paragraph layout in DXF.
+- Export plain MTEXT paragraphs with their WCS anchors, orientations and stored paragraph layout in DXF, including long Unicode text using group 3/1 chunks.
 
 - Export closed nonperiodic clamped control-point SPLINE curves with the native closure flag and weights (#31).
 
