@@ -5,8 +5,8 @@ namespace DwgIO.Internal.Parsing;
 
 /// <summary>
 /// Decodes entity records: the common entity preamble followed by the
-/// type-specific body for LINE, CIRCLE, ARC, POINT, LWPOLYLINE, ELLIPSE, SOLID, TRACE, 3DFACE, RAY and XLINE;
-/// other entity codes are reported by name only.
+/// type-specific body for LINE, CIRCLE, ARC, POINT, LWPOLYLINE, ELLIPSE, SOLID, TRACE, 3DFACE, RAY, XLINE,
+/// INSERT, MINSERT and BLOCK; other entity codes are reported by name only.
 /// </summary>
 internal static partial class EntityDecoder
 {
@@ -122,6 +122,8 @@ internal static partial class EntityDecoder
         DwgViewportData? viewportData = null;
         uint frozenViewportLayerCount = 0;
         DwgAttribData? attribData = null;
+        DwgInsertData? insertData = null;
+        string? blockName = null;
         uint ownedAttributeCount = 0;
         uint ownedVertexCount = 0;
         bool ownedVertexCountComplete = true;
@@ -156,11 +158,11 @@ internal static partial class EntityDecoder
             0x01 => DecodeText(reader, GetStrings(), year, out textExtrusion, out textPlacement),
             0x02 => DecodeAttribOrAttDef(reader, GetStrings(), year, isAttDef: false, out attribData, out textExtrusion),
             0x03 => DecodeAttribOrAttDef(reader, GetStrings(), year, isAttDef: true, out attribData, out textExtrusion),
-            0x04 => (DwgEntityKind.Block, null, null),
+            0x04 => DecodeBlock(reader, GetStrings(), year, out blockName),
             0x05 => (DwgEntityKind.EndBlk, null, null),
             0x06 => (DwgEntityKind.SeqEnd, null, null),
-            0x07 => WithNoText(DecodeInsert(reader, year, isMInsert: false, out ownedAttributeCount)),
-            0x08 => WithNoText(DecodeInsert(reader, year, isMInsert: true, out ownedAttributeCount)),
+            0x07 => WithNoText(DecodeInsert(reader, year, isMInsert: false, out insertData, out ownedAttributeCount)),
+            0x08 => WithNoText(DecodeInsert(reader, year, isMInsert: true, out insertData, out ownedAttributeCount)),
             0x0A => WithNoText(DecodeVertex2d(reader, year, objectDataEndBit, out legacyVertex2dWidths, out legacyVertex2dFlags)),
             0x0B => WithNoText(DecodeVertex3d(reader, objectDataEndBit, handleStreamUnreadable, out vertex3dFlags)),
             0x0F => WithNoText(DecodePolyline2d(reader, year, objectDataEndBit, out polylineExtrusion, out legacyPolylineThickness, out polylineDefaultWidths,
@@ -215,7 +217,8 @@ internal static partial class EntityDecoder
         ulong? layerHandle = commonHandles.Layer?.TargetOrNull;
         ulong? blockHeaderHandle = ReadTypeSpecificHandles(
             handles, commonHandles.IsComplete, info.TypeCode, year, viewportData, frozenViewportLayerCount,
-            dimensionData, hatchData, ownedAttributeCount, ownedVertexCount, ownedVertexCountComplete, out var ownedAttributeHandles, out ownedVertexList);
+            dimensionData, hatchData, hasAttributes: insertData?.HasAttributes ?? false, ownedAttributeCount, ownedVertexCount, ownedVertexCountComplete,
+            out var ownedAttributeHandles, out var seqEndHandle, out ownedVertexList);
         DwgLayerInfo? layer = layerHandle is ulong lh && layersByHandle is not null && layersByHandle.TryGetValue(lh, out var resolved)
             ? resolved
             : null;
@@ -263,6 +266,9 @@ internal static partial class EntityDecoder
             OwnerHandle = commonHandles.Owner?.TargetOrNull,
             BlockHeaderHandle = blockHeaderHandle,
             OwnedAttributeHandles = ownedAttributeHandles,
+            SeqEndHandle = seqEndHandle,
+            Insert = insertData,
+            BlockName = blockName,
             Viewport = viewportData,
             Attrib = attribData,
             Dimension = dimensionData,
@@ -291,13 +297,16 @@ internal static partial class EntityDecoder
         uint frozenViewportLayerCount,
         DwgDimensionData? dimension,
         DwgHatchData? hatch,
+        bool hasAttributes,
         uint ownedAttributeCount,
         uint ownedVertexCount,
         bool ownedVertexCountComplete,
         out ulong[]? ownedAttributeHandles,
+        out ulong? seqEndHandle,
         out OwnedVertexList ownedVertexList)
     {
         ownedAttributeHandles = null;
+        seqEndHandle = null;
         ownedVertexList = typeCode == 0x10 && year >= 2004
             ? new(null, 0, Failed: true)
             : default;
@@ -311,7 +320,7 @@ internal static partial class EntityDecoder
         {
             if (typeCode is 0x07 or 0x08)
             {
-                ReadInsertHandles(handles, ownedAttributeCount, ref blockHeaderHandle, ref ownedAttributeHandles);
+                ReadInsertHandles(handles, year, hasAttributes, ownedAttributeCount, ref blockHeaderHandle, ref ownedAttributeHandles, ref seqEndHandle);
             }
             else if (typeCode is 0x0F or 0x10 && year >= 2004)
             {
@@ -342,18 +351,18 @@ internal static partial class EntityDecoder
         return blockHeaderHandle;
     }
 
-    private static void ReadInsertHandles(HandleStreamReader handles, uint ownedAttributeCount,
-        ref ulong? blockHeaderHandle, ref ulong[]? ownedAttributeHandles)
+    private static void ReadInsertHandles(HandleStreamReader handles, int year, bool hasAttributes, uint ownedAttributeCount,
+        ref ulong? blockHeaderHandle, ref ulong[]? ownedAttributeHandles, ref ulong? seqEndHandle)
     {
         blockHeaderHandle = handles.Read(HandleReferenceKind.HardPointer).TargetOrNull;
 
         // ODA INSERT/MINSERT (R2004+): the BLOCK_RECORD reference is
         // followed by one handle per owned ATTRIB, then SEQEND.
-        if (ownedAttributeCount > 0 && ownedAttributeCount < handles.MaxRemaining)
+        if (hasAttributes && year >= 2004 && ownedAttributeCount < handles.MaxRemaining)
         {
             ulong[] attributes = ReadTargets(handles, ownedAttributeCount);
-            _ = handles.Read(); // SEQEND; don't publish a truncated list.
-            ownedAttributeHandles = attributes;
+            seqEndHandle = handles.Read().TargetOrNull;
+            ownedAttributeHandles = attributes; // only after SEQEND: don't publish a truncated list.
         }
     }
 
@@ -696,7 +705,15 @@ internal static partial class EntityDecoder
         return (DwgEntityKind.Face3d, [x1, y1, z1, x2, y2, z2, x3, y3, z3, x4, y4, z4]);
     }
 
-    private static (DwgEntityKind, double[]) DecodeInsert(BitReaderMsb reader, int year, bool isMInsert, out uint ownedAttributeCount)
+    private static (DwgEntityKind kind, double[]? geometry, string? text) DecodeBlock(BitReaderMsb reader,
+        RecordStringStream strings, int year, out string blockName)
+    {
+        blockName = strings.Read(reader, "BLOCK", year);
+        return (DwgEntityKind.Block, null, null);
+    }
+
+    private static (DwgEntityKind, double[]) DecodeInsert(BitReaderMsb reader, int year, bool isMInsert,
+        out DwgInsertData data, out uint ownedAttributeCount)
     {
         double x = reader.ReadPackedDouble();
         double y = reader.ReadPackedDouble();
@@ -731,14 +748,28 @@ internal static partial class EntityDecoder
         bool hasAttribs = reader.ReadBit();
         ownedAttributeCount = hasAttribs && year >= 2004 ? reader.ReadPackedInt() : 0;
 
-        double colCount = 1, rowCount = 1, colSpacing = 0, rowSpacing = 0;
+        int colCount = 1, rowCount = 1;
+        double colSpacing = 0, rowSpacing = 0;
         if (isMInsert)
         {
-            colCount = reader.ReadPackedShort();
-            rowCount = reader.ReadPackedShort();
+            colCount = (int)reader.ReadPackedShort();
+            rowCount = (int)reader.ReadPackedShort();
             colSpacing = reader.ReadPackedDouble();
             rowSpacing = reader.ReadPackedDouble();
         }
+
+        data = new DwgInsertData
+        {
+            InsertionPoint = new DwgPoint3D(x, y, z),
+            Scale = new DwgPoint3D(sx, sy, sz),
+            Rotation = rotation,
+            Extrusion = new DwgPoint3D(nx, ny, nz),
+            HasAttributes = hasAttribs,
+            ColumnCount = colCount,
+            RowCount = rowCount,
+            ColumnSpacing = colSpacing,
+            RowSpacing = rowSpacing,
+        };
 
         return (DwgEntityKind.Insert, [x, y, z, sx, sy, sz, rotation, nx, ny, nz, colCount, rowCount, colSpacing, rowSpacing]);
     }

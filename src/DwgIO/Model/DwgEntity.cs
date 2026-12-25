@@ -243,6 +243,9 @@ public sealed class DwgEntity
 
     internal ulong[]? OwnedAttributeHandles { get; init; }
 
+    /// <summary>Referenced <c>SEQEND</c> that closes the attributes of an <c>INSERT</c> or <c>MINSERT</c>.</summary>
+    internal ulong? SeqEndHandle { get; init; }
+
     /// <summary>For a <c>POLYLINE_3D</c> assembled from its owned records: the validated <c>VERTEX_3D</c> handles in
     /// stored order, then the trailing <c>SEQEND</c> handle. Null when the polyline was not assembled.</summary>
     internal ulong[]? Polyline3dChildHandles { get; init; }
@@ -253,6 +256,29 @@ public sealed class DwgEntity
 
     /// <summary>Referenced <c>BLOCK_RECORD</c> handle when the entity is an <c>INSERT</c> or <c>MINSERT</c>.</summary>
     public ulong? BlockHeaderHandle { get; init; }
+
+    /// <summary>Decoded placement when the entity is an <c>INSERT</c> or <c>MINSERT</c>.</summary>
+    public DwgInsertData? Insert { get; init; }
+
+    private readonly string? _storedBlockName;
+
+    /// <summary>Block name: the name stored in a <c>BLOCK</c> record, or, for an <c>INSERT</c> or <c>MINSERT</c>,
+    /// the name of the block record it references. For an anonymous block it is the numbered name
+    /// (<c>*U25</c>) stored in the <c>BLOCK</c> record that the block record owns. Null for other entity types
+    /// and when the reference does not resolve.</summary>
+    public string? BlockName
+    {
+        get => _storedBlockName ?? ReferencedBlockName;
+        init => _storedBlockName = value;
+    }
+
+    internal string? ReferencedBlockName { get; set; }
+
+    /// <summary>The <c>ATTRIB</c> entities of an <c>INSERT</c> or <c>MINSERT</c>, in the order of its attribute
+    /// references: <see cref="Attrib"/> holds the tag and <see cref="Text"/> the value. A reference that does not
+    /// resolve is left out and reported in <see cref="DwgDocument.Diagnostics"/>. Empty for other entity
+    /// types.</summary>
+    public IReadOnlyList<DwgEntity> Attributes { get; internal set; } = [];
 
     /// <summary>Decoded Paper Space viewport portal data when the entity is a <c>VIEWPORT</c>.</summary>
     public DwgViewportData? Viewport { get; init; }
