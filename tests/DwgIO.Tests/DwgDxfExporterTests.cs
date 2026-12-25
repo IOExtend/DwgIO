@@ -898,6 +898,8 @@ public class DwgDxfExporterTests
         var document = CreateDrawing([
             Spline(null), // Preview without a stored definition.
             Spline(new DwgSplineData { Degree = 3, FitPoints = [new(0, 0, 0), new(1, 1, 0), new(2, 0, 0)] }),
+            // A control-point record with no controls or knots is malformed, not a fit-point spline.
+            Spline(new DwgSplineData { Degree = 2, KnotTolerance = 1e-7, ControlTolerance = 1e-7 }),
             Spline(Definition(closed: true)),
             Spline(Definition(periodic: true)),
             Spline(Definition(knots: [-2, -1, 0, 1, 2, 3])), // Unclamped.
@@ -906,7 +908,7 @@ public class DwgDxfExporterTests
         var result = DwgDxfExporter.Write(document, output);
         Assert.Equal(1, result.Written);
         Assert.Equal(3, result.UnsupportedByKind[DwgEntityKind.Spline]);
-        Assert.Equal(2, result.Invalid);
+        Assert.Equal(3, result.Invalid);
         Assert.Equal("LINE", Assert.Single(Entities(Encoding.UTF8.GetString(output.ToArray())))[0].Single());
     }
 

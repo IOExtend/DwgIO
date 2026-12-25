@@ -352,7 +352,7 @@ public static class DwgDxfExporter
     private static bool IsSupported(DwgEntity entity) =>
         entity.Kind is DwgEntityKind.Line or DwgEntityKind.Point or DwgEntityKind.Circle or DwgEntityKind.Arc or DwgEntityKind.Ellipse
             or DwgEntityKind.Ray or DwgEntityKind.XLine or DwgEntityKind.Face3d
-        || entity is { Kind: DwgEntityKind.Spline, TypeCode: 0x24, Spline: { IsPeriodic: false, ControlPoints.Count: > 0 } }
+        || entity is { Kind: DwgEntityKind.Spline, TypeCode: 0x24, Spline: { IsPeriodic: false, ControlTolerance: not null } }
         || entity is { Kind: DwgEntityKind.Text, TypeCode: 0x01 }
         || entity is { Kind: DwgEntityKind.MText, TypeCode: 0x2C }
         || entity is { Kind: DwgEntityKind.Solid, TypeCode: 0x1F or 0x20 }
@@ -472,7 +472,7 @@ public static class DwgDxfExporter
         int degree = spline.Degree, count = spline.ControlPoints.Count;
         var knots = spline.Knots;
         // The DXF count fields are signed 16-bit values. Keep the native curve, not a sampled approximation.
-        if (degree < 1 || degree >= count || count > short.MaxValue || knots.Count > short.MaxValue
+        if (count == 0 || degree < 1 || degree >= count || count > short.MaxValue || knots.Count > short.MaxValue
             || knots.Count != count + degree + 1
             || spline.KnotTolerance is not { } knotTolerance || !double.IsFinite(knotTolerance) || knotTolerance < 0
             || spline.ControlTolerance is not { } controlTolerance || !double.IsFinite(controlTolerance) || controlTolerance < 0
