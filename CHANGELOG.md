@@ -23,8 +23,9 @@ API between minor releases.
 
 ### Fixed
 
-- Decode SPLINEs defined by fit points; they were left out of `DwgDocument.Entities` with a diagnostic. Scenes
-  and SVG show them as straight segments through the fit points, and DXF export reports them as unsupported (#28).
+- Decode SPLINEs defined by fit points. They were left out of `DwgDocument.Entities` with a diagnostic, or in
+  older drawings listed with an empty curve. Scenes and SVG show them as straight segments through the fit
+  points, and DXF export reports them as unsupported (#28).
 - Leave out an ELLIPSE or SPLINE whose data runs past its record or has implausible counts, or a SPLINE of an
   unknown form, with a diagnostic, instead of decoding unrelated bytes or an empty curve.
 
