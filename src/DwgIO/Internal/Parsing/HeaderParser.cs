@@ -160,13 +160,18 @@ internal static class HeaderParser
 
         double ltScale = f.Bd();
         double textSize = f.Bd();
-        f.SkipBd(3); // TRACEWID, SKETCHINC, FILLETRAD
+        double traceWid = f.Bd();
+        double sketchInc = f.Bd();
+        double filletRad = f.Bd();
         double thickness = f.Bd();
         f.SkipBd(1); // ANGBASE
         double pdSize = f.Bd();
         double plineWid = f.Bd();
         f.SkipBd(5); // USERR1..5
-        f.SkipBd(4); // CHAMFERA..D
+        double chamferA = f.Bd();
+        double chamferB = f.Bd();
+        double chamferC = f.Bd();
+        f.SkipBd(1); // CHAMFERD (angle)
         f.SkipBd(2); // FACETRES, CMLSCALE
         double ceLtScale = f.Bd();
 
@@ -365,6 +370,12 @@ internal static class HeaderParser
             PdSize = pdSize,
             LtScale = ltScale,
             TextSize = textSize,
+            TraceWid = traceWid,
+            SketchInc = sketchInc,
+            FilletRad = filletRad,
+            ChamferA = chamferA,
+            ChamferB = chamferB,
+            ChamferC = chamferC,
             Thickness = thickness,
             PlineWid = plineWid,
             CeLtScale = ceLtScale,
