@@ -224,6 +224,28 @@ public class ObjectStreamRecordTests
         Assert.Equal([(0x99UL, other)], Places(objects));
     }
 
+    [Theory]
+    [InlineData(0x98, true, false, "record with a wrong CRC")]
+    [InlineData(0, false, false, "record with handle 0")]
+    [InlineData(0x98, false, true, "runs into a record of the handle map")]
+    public void RecordWithAnotherHandleThanItsMapEntry_IsFoundInsideARejectedOne(
+        ulong outerHandle, bool damaged, bool coversListed, string reason)
+    {
+        byte[] inner = Record(0x99);
+        byte[] listed = Record(1);
+        byte[] outer = coversListed ? Enclosing(outerHandle, inner, listed) : Enclosing(outerHandle, inner);
+        var stream = new TestStream();
+        int outerAt = stream.Add(damaged ? Damaged(outer) : outer);
+        int innerAt = stream.Length - 2 - inner.Length - (coversListed ? listed.Length : 0);
+        int listedAt = coversListed ? innerAt + inner.Length : stream.Add(listed);
+
+        var (objects, diagnostics) = Walk(stream, (5, innerAt), (1, listedAt));
+
+        Assert.Equal([(0x99UL, innerAt), (1UL, listedAt)], Places(objects));
+        Assert.StartsWith($"object stream: gap at {outerAt}: ", diagnostics[0], StringComparison.Ordinal);
+        Assert.Contains($"{reason}; skipped {innerAt - outerAt} bytes", diagnostics[0], StringComparison.Ordinal);
+    }
+
     [Fact]
     public void DamagedTail_IsReportedOnce_AndAZeroTailIsNot()
     {

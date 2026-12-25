@@ -260,7 +260,7 @@ internal sealed class ObjectStreamWalker
             }
         }
 
-        if (_gapStart >= 0 && _brokenReason is not null) // zeros up to the stream end are padding
+        if (_gapStart >= 0 && _brokenReason is not null) // a zero size behind the last mapped offset counts as padding
         {
             Report($"object stream: stopped at {_brokenAt}: {_brokenReason}");
         }
