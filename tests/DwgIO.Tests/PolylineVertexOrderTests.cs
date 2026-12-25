@@ -993,6 +993,29 @@ public class PolylineVertexOrderTests
         Assert.Equal(expectedWeight.ToString(CultureInfo.InvariantCulture), records[0][370].Single());
     }
 
+    /// <summary>An incremental save appends the new copy of a record and leaves the replaced one in the stream.</summary>
+    [Fact]
+    public void ReplacedCopiesOfEntitiesAreLeftOut()
+    {
+        ulong[] children = [0x51, 0x52, 0x53, 0x54];
+        var stream = NewObjectStream();
+        WriteLegacyPolyline2d(stream, 0x50, 0, childHandles: children, storedFlags: 0, layer: 0);
+        WriteLegacyVertex2d(stream, 0x51, 0x50, 9, 9, 0);
+        WriteLegacyVertex2d(stream, 0x52, 0x50, 4, 2, -0.15);
+        WriteLegacyVertex2d(stream, 0x53, 0x50, 4, 3, 0.25);
+        WriteSeqEnd(stream, 0x54, 0x50);
+        WriteLegacyVertex2d(stream, 0x51, 0x50, 1, 2, 0.4);
+        WriteLegacyPolyline2d(stream, 0x50, 0, childHandles: children, storedFlags: 1, layer: 0);
+
+        var doc = OpenSyntheticObjectStream(stream, strict: true);
+
+        Assert.Equal([0x52UL, 0x53, 0x54, 0x51, 0x50], doc.Entities.Select(e => e.Handle));
+        // The polyline's vertex list, not the place of the new copy in the stream, orders the vertices.
+        var polyline = doc.Entities[^1];
+        Assert.Equal([1, 5, 1, 2, 0.4, 4, 2, -0.15, 4, 3, 0.25], polyline.Geometry!);
+        Assert.Equal(children, polyline.Polyline2dChildHandles);
+    }
+
     private static void AssertRecordOrderReported(DwgDocument doc, params ulong[] handles) =>
         Assert.Equal(
             handles.Select(h => $"entity {h:X}: incomplete or inconsistent 2D polyline vertices, using record order"),
