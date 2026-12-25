@@ -1,3 +1,4 @@
+using System.Text;
 using DwgIO.Internal.Container;
 using DwgIO.Model;
 
@@ -49,6 +50,9 @@ internal sealed class ObjectRecord
     public HandleStreamReader Handles { get; }
 
     public ObjectHandles CommonHandles { get; }
+
+    /// <summary>Encoding of the 8-bit strings (before R2007).</summary>
+    public Encoding Encoding => MetadataByteCursor.GetEncoding(_codepage);
 
     /// <summary>Opens a record of an R2004 or later drawing.</summary>
     /// <param name="info">Inventory entry of the record.</param>

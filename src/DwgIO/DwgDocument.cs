@@ -87,6 +87,7 @@ public sealed partial class DwgDocument
                 options.Progress?.Report(new DwgReadProgress("objects"));
                 Objects = ReadOptionalObjects(options.MaxObjectCount, classesByCode);
                 Layers = options.ReadLayers ? ReadOptionalLayers() : [];
+                SymbolTables = ReadSymbolTables();
                 var layersByHandle = BuildLayerLookup(Layers);
                 Blocks = ReadOptionalBlocks();
                 Layouts = ReadOptionalLayouts(Blocks, Objects);
@@ -184,6 +185,9 @@ public sealed partial class DwgDocument
 
     /// <summary>Layer table records decoded from <c>LAYER</c> objects in <c>AcDb:AcDbObjects</c>.</summary>
     public IReadOnlyList<DwgLayerInfo> Layers { get; } = [];
+
+    /// <summary>The LAYER, LTYPE and STYLE tables linked through their control objects, and the named dictionaries.</summary>
+    internal SymbolTables SymbolTables { get; } = SymbolTables.Empty;
 
     /// <summary>Block records decoded from <c>BLOCK_RECORD</c> objects in <c>AcDb:AcDbObjects</c>.</summary>
     public IReadOnlyList<DwgBlockInfo> Blocks { get; } = [];
@@ -679,7 +683,7 @@ public sealed partial class DwgDocument
     }
 
     // Malformed data can surface as these runtime exceptions before a parser check rejects it.
-    private static bool IsParseFailure(Exception ex) =>
+    internal static bool IsParseFailure(Exception ex) =>
         ex is DwgException or ArgumentException or OverflowException or IndexOutOfRangeException or InvalidOperationException;
 
     private static DwgException Corrupt(Exception ex) =>
@@ -871,6 +875,14 @@ public sealed partial class DwgDocument
 
         return layers;
     }
+
+    private SymbolTables ReadSymbolTables() => _objectStreamBytes is null
+        ? SymbolTables.Empty
+        : SymbolTables.Read(
+            new SymbolTableSource(Objects, HandleMap, _objectStreamBytes, FileHeader.Version.Year, FileHeader.Codepage),
+            Layers,
+            HeaderVariables?.Handles,
+            (info, ex) => AddDiagnostic($"{info.TypeName} {info.Handle:X} @{info.StreamOffset}: {ex.Message}"));
 
     private static Dictionary<ulong, DwgLayerInfo>? BuildLayerLookup(IReadOnlyList<DwgLayerInfo> layers)
     {

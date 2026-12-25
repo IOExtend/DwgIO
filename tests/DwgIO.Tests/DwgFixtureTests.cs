@@ -12,6 +12,7 @@ namespace DwgIO.Tests;
 public class DwgFixtureTests
 {
     private const string R2004Primitives = "primitives-ac1018.dwg";
+    private const string R2004SymbolTables = "symbol-tables-ac1018.dwg";
 
     /// <summary>Runs <paramref name="check"/> on every fixture and fails with one line per failing file (name only,
     /// never the full path). The check returns false when a file legitimately lacks what it needs (an optional
@@ -174,9 +175,9 @@ public class DwgFixtureTests
             return false;
         }
 
-        // The pinned R2004 writer produced a malformed AppInfo string in this specific public fixture.
-        if (doc.AppInfo is null && Path.GetFileName(path) == R2004Primitives
-            && File.ReadAllBytes(path).AsSpan().SequenceEqual(File.ReadAllBytes(TestFiles.PublicDrawing(R2004Primitives))))
+        // The pinned R2004 writer produced a malformed AppInfo string in these specific public fixtures.
+        if (doc.AppInfo is null && Path.GetFileName(path) is (R2004Primitives or R2004SymbolTables)
+            && File.ReadAllBytes(path).AsSpan().SequenceEqual(File.ReadAllBytes(TestFiles.PublicDrawing(Path.GetFileName(path)))))
         {
             Assert.Contains("AcDb:AppInfo: Metadata section truncated.", doc.Diagnostics);
             return true;

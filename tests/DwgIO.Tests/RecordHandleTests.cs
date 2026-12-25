@@ -376,7 +376,7 @@ public class RecordHandleTests
         }
     }
 
-    private static DwgObjectInfo Info(byte[] payload, ushort typeCode) => new()
+    internal static DwgObjectInfo Info(byte[] payload, ushort typeCode) => new()
     {
         StreamOffset = 0,
         SizeBytes = (uint)payload.Length,
@@ -476,7 +476,7 @@ public class RecordHandleTests
             }
         }, references);
 
-    private static byte[] BuildRecord(int year, byte typeCode, Action<RecordBitWriter> writeBody, (byte, ulong)[] references)
+    internal static byte[] BuildRecord(int year, byte typeCode, Action<RecordBitWriter> writeBody, (byte, ulong)[] references)
     {
         var w = new RecordBitWriter();
         int sizeBit = 0;
