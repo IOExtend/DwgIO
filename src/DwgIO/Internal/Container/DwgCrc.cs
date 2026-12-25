@@ -31,7 +31,7 @@ internal static class DwgCrc
     /// Table-driven 16-bit CRC (CRC-16/ARC style, byte-indexed table) used by R13-R15
     /// files and kept as the table primitive of the format.
     /// </summary>
-    public static ushort Crc16(ushort seed, byte[] data)
+    public static ushort Crc16(ushort seed, ReadOnlySpan<byte> data)
     {
         ushort crc = seed;
         foreach (var b in data)
