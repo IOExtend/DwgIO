@@ -195,7 +195,7 @@ internal static partial class EntityDecoder
             0x2C => DecodeMText(reader, GetStrings(), year, out mtextXAxis, out mtextExtrusion, out mtextLayout),
             0x2D => WithNoText(DecodeLeader(reader, GetStrings(), year, report, out leaderData)),
             0x4D => WithNoText(DecodeLwPolyline(reader, year, objectDataEndBit, report, out polylineExtrusion, out lwPolylineAppearance)),
-            0x4E => DecodeHatch(reader, GetStrings(), year, out hatchData),
+            0x4E => DecodeHatch(reader, GetStrings(), year, report, out hatchData),
             >= 500 when info.ClassName == MultiLeaderClass => DecodeMultiLeader(reader, GetStrings(), year, out multiLeaderData),
             >= 500 when info.ClassName == ArcDimensionClass =>
                 DecodeDimension(reader, GetStrings(), DimensionVariant.ArcLength, year, out dimensionData),
@@ -234,6 +234,7 @@ internal static partial class EntityDecoder
         ulong? blockHeaderHandle = ReadTypeSpecificHandles(
             handles, commonHandles.IsComplete, info.TypeCode, year, viewportData, frozenViewportLayerCount,
             dimensionData, hatchData, leaderData, multiLeaderData, report, ownedAttributeCount, ownedVertexCount, ownedVertexCountComplete, out var ownedAttributeHandles, out ownedVertexList);
+        ReportMissingBoundaryHandles(hatchData, report);
         DwgLayerInfo? layer = layerHandle is ulong lh && layersByHandle is not null && layersByHandle.TryGetValue(lh, out var resolved)
             ? resolved
             : null;

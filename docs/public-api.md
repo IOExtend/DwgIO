@@ -113,6 +113,34 @@ Null properties are left out.
 Jogged radius dimensions (`LARGE_RADIAL_DIMENSION`) are not decoded, because no drawing was available to check their
 layout. They stay in `Entities` with the kind `Unknown` and without `Dimension`.
 
+### Hatches
+
+`Hatch` (`DwgHatchData`) holds the plane, fill, pattern and boundary of a HATCH. Each boundary path in `Loops` has the
+sampled outline in `Points`, for drawing, and the stored data in one of two lists; the other one is null:
+
+- `Edges`: `DwgHatchLineEdge`, `DwgHatchArcEdge`, `DwgHatchEllipseEdge` and `DwgHatchSplineEdge` in path order.
+- `Vertices`: X, Y and bulge of a polyline path.
+
+`BoundaryHandles` are the entities the path was created from. All coordinates are 2D points in the object coordinate
+system of `Extrusion` at `Elevation`, and angles are in radians. Angles are the stored values: a clockwise arc or
+ellipse edge runs from `-StartAngleRadians` to `-EndAngleRadians`. Fit points of a spline are stored since AutoCAD 2010.
+`Loops` has every stored path. A degenerate one has fewer than two sampled points and is not drawn.
+
+`PatternType`, `IsDouble`, `PatternLines`, `PixelSize` and `SeedPoints` are null when the hatch does not store them. A
+solid fill has no angle, scale, double flag or pattern lines. When the fields after the boundary are damaged, the
+boundary and the fields before the damage are kept, and `DwgDocument.Diagnostics` has a message. The fields that were not read
+are null, except `Style` and `AngleRadians`, which are 0, and `ScaleSpacing`, which is 1. `Style` was not read when
+`PatternType` is null; the angle and scale of a pattern fill were not read when `IsDouble` is null. A hatch
+with an unknown edge type or a boundary that does not fit its record is left out of `Entities` and reported.
+
+In JSON, `hatch` has the same data with points as arrays. Each item of `loops` has `flags`, `isClosed`,
+`edges` (with `kind`: `line`, `arc`, `ellipse` or `spline`) or `vertices` (`[x,y,bulge]`), and `boundaryHandles`. The
+sampled points are not written. `elevation` and the numbers in `gradient` are rounded to six decimals, the other numbers
+are not. `angleRadians` and `scaleSpacing` are left out for a solid fill.
+
+Not supported: drawing the pattern lines, and pattern names are not looked up in pattern files. Exports show a pattern
+hatch as its outline.
+
 ### Entity payloads and compatibility
 
 Keep a single `DwgEntity` with a `Kind` discriminator and named, optional properties for
@@ -126,7 +154,7 @@ array offsets. For example:
 - Use `Leader` and `MultiLeader` for leaders, see [Leaders](#leaders).
 - Use `BlockHeaderHandle` to resolve an INSERT, MINSERT or dimension against `DwgDocument.Blocks`;
   the block name belongs to the referenced record, not in the INSERT geometry array.
-- Use `Hatch.Loops` for hatch boundaries and `Viewport` for decoded paper-space viewport data.
+- Use `Hatch.Loops` for hatch boundaries, see [Hatches](#hatches), and `Viewport` for decoded paper-space viewport data.
   The existing polyline arrays are still used where documented on `DwgEntity.Geometry`; do not
   append unrelated fields or use spare numeric slots for future structured data. A sampled SPLINE
   `Geometry` is not its knot vector or original control points; `Spline` holds those.
@@ -152,7 +180,7 @@ field. Both native drawing JSON and `dwgio entities --json` write `isInvisible: 
 the common entity visibility flag is set; otherwise this field is omitted. This is the
 stored flag, not effective visibility inherited from a layer, insert, or viewport.
 Hidden entities remain in the JSON inventory. This JSON is a projection, not a complete serialization of the public model: for example,
-`hatch.loopCount` is present, but boundary loops are currently available only through the API.
+the sampled boundary points of a hatch are available only through the API.
 
 The `spline` object has the members of `DwgSplineData` in camel case. Points and tangents are `[x,y,z]` arrays,
 numbers are not rounded, a non-finite number is written as null and reported once per entity, and a member whose

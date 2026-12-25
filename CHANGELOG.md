@@ -26,6 +26,10 @@ API between minor releases.
 - `DwgDimensionData` gives every stored field of ordinate, linear, aligned, angular, radius and diameter dimensions:
    the points and angles of each variant, the text and block placement, the arrow flips and the dimension style handle.
    The `dimension` object of the JSON export contains them too.
+- `DwgHatchLoop` gives the stored boundary of a HATCH: lines, arcs, elliptical arcs, splines or polyline vertices with
+  bulges, and the handles of the boundary entities. `DwgHatchData` adds the pattern type, pattern lines, double flag,
+  pixel size and seed points. The `hatch` object of the JSON export contains them too, together with the pattern angle
+  and scale (#28).
 - Arc length dimensions (`ARC_DIMENSION`) are decoded, and scenes draw them from their block.
 
 ### Changed
@@ -39,6 +43,8 @@ API between minor releases.
   such a drawing with `DwgReaderOptions.Strict` now fails.
 - An LWPOLYLINE whose vertices or bulges do not fit in its record is reported and left out; previously it could get
   wrong coordinates.
+- `DwgHatchData.Loops`, and `hatch.loopCount` in JSON, include degenerate boundary paths, which were left out before.
+  Exports still do not draw them.
 
 ### Fixed
 
@@ -47,6 +53,10 @@ API between minor releases.
   points, and DXF export reports them as unsupported (#28).
 - Leave out an ELLIPSE or SPLINE whose data runs past its record or has implausible counts, or a SPLINE of an
   unknown form, with a diagnostic, instead of decoding unrelated bytes or an empty curve.
+- Draw clockwise elliptical edges of hatch boundaries on the correct side; the boundary jumped to the mirrored arc.
+- Leave out a HATCH with an unknown boundary edge type or an implausible count, with a diagnostic, instead of decoding
+  unrelated bytes. Damaged fields after the boundary, and boundary references that cannot be read, are now reported; the
+  boundary is kept, but opening such a drawing with `DwgReaderOptions.Strict` fails.
 
 - Decode the `AcDb:Template` description as UTF-16 in R2007 and later drawings so `$MEASUREMENT`
   reads the stored unit system instead of bytes from the description.
