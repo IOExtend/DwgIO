@@ -6,7 +6,7 @@ namespace DwgIO.Internal.Parsing;
 // DIMENSION bodies.
 internal static partial class EntityDecoder
 {
-    private static (DwgEntityKind, double[]?, string?) DecodeDimension(
+    internal static (DwgEntityKind, double[]?, string?) DecodeDimension(
         BitReaderMsb reader,
         RecordStringStream strings,
         ushort typeCode,
