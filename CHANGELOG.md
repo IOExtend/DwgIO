@@ -19,6 +19,11 @@ API between minor releases.
   below 500 no longer changes a fixed type, `objects.byTypeName` in JSON adds up types that
   share a name instead of repeating the key, and entity diagnostics name the type (#20).
 
+- Report inconsistent `AcDb:Classes` lists in `DwgDocument.Diagnostics`: repeated or out-of-range class
+  numbers, data left after the declared entries, an impossible maximum class number and a missing string
+  stream. `DwgDocument.ReadClassTable` and `dwgio classes` now reject a maximum class number of 1 to 498
+  instead of returning an empty list.
+
 - Preserve MTEXT underline and overline commands in DXF without changing paragraph layout;
   strike-through and other rich formatting remain unsupported.
 
