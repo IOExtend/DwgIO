@@ -58,6 +58,8 @@ API between minor releases.
 
 ### Fixed
 
+- In a drawing that was saved incrementally, `DwgEntity.Attributes` of an `INSERT` or `MINSERT` listed the oldest
+  copy of each `ATTRIB`, with the values and position it had before the change. It now lists the current copy (#31).
 - **Behavior change:** `DwgBlockInfo.IsLoaded` was inverted for external references, because the drawing stores
   whether a reference is unloaded. It is now true for a reference that is not marked unloaded and false for an
   unloaded one, so code that negated the old value must stop doing so. Other blocks still report false.

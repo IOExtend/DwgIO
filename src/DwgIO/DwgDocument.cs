@@ -225,7 +225,8 @@ public sealed partial class DwgDocument
         DwgPreview? preview = null, IReadOnlyList<DwgObjectInfo>? objects = null, IEnumerable<string>? diagnostics = null,
         DwgHeaderVariables? headerVariables = null, IReadOnlyList<DwgLayerInfo>? layers = null,
         IReadOnlyList<DwgBlockInfo>? blocks = null, IReadOnlyList<DwgLayoutInfo>? layouts = null,
-        IReadOnlyList<DwgLinetypeInfo>? linetypes = null, IReadOnlyList<DwgTextStyleInfo>? textStyles = null)
+        IReadOnlyList<DwgLinetypeInfo>? linetypes = null, IReadOnlyList<DwgTextStyleInfo>? textStyles = null,
+        DwgHandleMap? handleMap = null)
     {
         Path = path;
         SourcePath = null;
@@ -244,6 +245,7 @@ public sealed partial class DwgDocument
         Linetypes = linetypes ?? [];
         TextStyles = textStyles ?? [];
         Objects = objects ?? [];
+        HandleMap = handleMap;
         _diagnostics.AddRange(diagnostics ?? []);
     }
 
@@ -1349,13 +1351,14 @@ public sealed partial class DwgDocument
         var children = new Dictionary<ulong, DwgEntity>();
         foreach (var entity in entities)
         {
+            // Of the copies an incremental save leaves, the last one is current.
             if (entity.Kind is DwgEntityKind.Attrib or DwgEntityKind.SeqEnd)
             {
-                children.TryAdd(entity.Handle, entity);
+                children[entity.Handle] = entity;
             }
             else if (entity is { Kind: DwgEntityKind.Block, OwnerHandle: ulong record, BlockName: { Length: > 0 } stored })
             {
-                ownedBlockNames.TryAdd(record, stored);
+                ownedBlockNames[record] = stored;
             }
         }
 
