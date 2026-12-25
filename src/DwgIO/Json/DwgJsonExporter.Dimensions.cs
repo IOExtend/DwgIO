@@ -5,7 +5,7 @@ namespace DwgIO.Json;
 
 public static partial class DwgJsonExporter
 {
-    private static void WriteDimension(Utf8JsonWriter writer, DwgEntity entity)
+    private static void WriteDimension(Utf8JsonWriter writer, DwgEntity entity, DwgJsonExportOptions options)
     {
         if (entity.Dimension is { } dim)
         {

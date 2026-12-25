@@ -304,4 +304,9 @@ internal static partial class EntityDecoder
         double span = (ccw ? end - start : start - end) % Math.Tau;
         return (start, span <= 0 ? span + Math.Tau : span);
     }
+
+    /// <summary>Boundary object references of all paths; not decoded yet (#28).</summary>
+    private static void ReadHatchHandles(HandleStreamReader handles, DwgHatchData hatch)
+    {
+    }
 }

@@ -423,14 +423,10 @@ public static partial class DwgJsonExporter
             }
 
             writer.WriteEndArray();
-            if (nonFiniteValues > 0)
-            {
-                options.ReportDiagnostic?.Invoke(
-                    $"entity {entity.Handle:X}: {nonFiniteValues} non-finite geometry value(s) written as null");
-            }
+            ReportNonFiniteValues(options, entity, "geometry", nonFiniteValues);
         }
 
-        WritePolyline(writer, entity);
+        WritePolyline(writer, entity, options);
 
         if (entity.LinePointExtrusion is { } linePointNormal
             && double.IsFinite(linePointNormal.X) && double.IsFinite(linePointNormal.Y) && double.IsFinite(linePointNormal.Z))
@@ -564,8 +560,8 @@ public static partial class DwgJsonExporter
             writer.WriteEndObject();
         }
 
-        WriteDimension(writer, entity);
-        WriteHatch(writer, entity);
+        WriteDimension(writer, entity, options);
+        WriteHatch(writer, entity, options);
 
         writer.WriteEndObject();
         FlushWhenReady(writer);
@@ -596,44 +592,36 @@ public static partial class DwgJsonExporter
     private static void WriteHeaderHandles(Utf8JsonWriter writer, DwgHeaderHandles handles)
     {
         writer.WriteStartObject("handles");
-        WriteHandle("currentLayer", handles.CurrentLayer);
-        WriteHandle("currentTextStyle", handles.CurrentTextStyle);
-        WriteHandle("currentLinetype", handles.CurrentLinetype);
-        WriteHandle("currentMaterial", handles.CurrentMaterial);
-        WriteHandle("currentDimStyle", handles.CurrentDimStyle);
-        WriteHandle("currentMlineStyle", handles.CurrentMlineStyle);
-        WriteHandle("blockControl", handles.BlockControl);
-        WriteHandle("layerControl", handles.LayerControl);
-        WriteHandle("styleControl", handles.StyleControl);
-        WriteHandle("linetypeControl", handles.LinetypeControl);
-        WriteHandle("viewControl", handles.ViewControl);
-        WriteHandle("ucsControl", handles.UcsControl);
-        WriteHandle("vportControl", handles.VportControl);
-        WriteHandle("appIdControl", handles.AppIdControl);
-        WriteHandle("dimStyleControl", handles.DimStyleControl);
-        WriteHandle("groupDictionary", handles.GroupDictionary);
-        WriteHandle("mlineStyleDictionary", handles.MlineStyleDictionary);
-        WriteHandle("namedObjectsDictionary", handles.NamedObjectsDictionary);
-        WriteHandle("layoutsDictionary", handles.LayoutsDictionary);
-        WriteHandle("plotSettingsDictionary", handles.PlotSettingsDictionary);
-        WriteHandle("plotStylesDictionary", handles.PlotStylesDictionary);
-        WriteHandle("materialsDictionary", handles.MaterialsDictionary);
-        WriteHandle("colorsDictionary", handles.ColorsDictionary);
-        WriteHandle("visualStyleDictionary", handles.VisualStyleDictionary);
-        WriteHandle("paperSpaceBlockRecord", handles.PaperSpaceBlockRecord);
-        WriteHandle("modelSpaceBlockRecord", handles.ModelSpaceBlockRecord);
-        WriteHandle("byLayerLinetype", handles.ByLayerLinetype);
-        WriteHandle("byBlockLinetype", handles.ByBlockLinetype);
-        WriteHandle("continuousLinetype", handles.ContinuousLinetype);
+        WriteHandle(writer, "currentLayer", handles.CurrentLayer);
+        WriteHandle(writer, "currentTextStyle", handles.CurrentTextStyle);
+        WriteHandle(writer, "currentLinetype", handles.CurrentLinetype);
+        WriteHandle(writer, "currentMaterial", handles.CurrentMaterial);
+        WriteHandle(writer, "currentDimStyle", handles.CurrentDimStyle);
+        WriteHandle(writer, "currentMlineStyle", handles.CurrentMlineStyle);
+        WriteHandle(writer, "blockControl", handles.BlockControl);
+        WriteHandle(writer, "layerControl", handles.LayerControl);
+        WriteHandle(writer, "styleControl", handles.StyleControl);
+        WriteHandle(writer, "linetypeControl", handles.LinetypeControl);
+        WriteHandle(writer, "viewControl", handles.ViewControl);
+        WriteHandle(writer, "ucsControl", handles.UcsControl);
+        WriteHandle(writer, "vportControl", handles.VportControl);
+        WriteHandle(writer, "appIdControl", handles.AppIdControl);
+        WriteHandle(writer, "dimStyleControl", handles.DimStyleControl);
+        WriteHandle(writer, "groupDictionary", handles.GroupDictionary);
+        WriteHandle(writer, "mlineStyleDictionary", handles.MlineStyleDictionary);
+        WriteHandle(writer, "namedObjectsDictionary", handles.NamedObjectsDictionary);
+        WriteHandle(writer, "layoutsDictionary", handles.LayoutsDictionary);
+        WriteHandle(writer, "plotSettingsDictionary", handles.PlotSettingsDictionary);
+        WriteHandle(writer, "plotStylesDictionary", handles.PlotStylesDictionary);
+        WriteHandle(writer, "materialsDictionary", handles.MaterialsDictionary);
+        WriteHandle(writer, "colorsDictionary", handles.ColorsDictionary);
+        WriteHandle(writer, "visualStyleDictionary", handles.VisualStyleDictionary);
+        WriteHandle(writer, "paperSpaceBlockRecord", handles.PaperSpaceBlockRecord);
+        WriteHandle(writer, "modelSpaceBlockRecord", handles.ModelSpaceBlockRecord);
+        WriteHandle(writer, "byLayerLinetype", handles.ByLayerLinetype);
+        WriteHandle(writer, "byBlockLinetype", handles.ByBlockLinetype);
+        WriteHandle(writer, "continuousLinetype", handles.ContinuousLinetype);
         writer.WriteEndObject();
-
-        void WriteHandle(string name, ulong handle)
-        {
-            if (handle != 0)
-            {
-                writer.WriteString(name, handle.ToString("X", System.Globalization.CultureInfo.InvariantCulture));
-            }
-        }
     }
 
     // Writes the point; a non-finite component is written as null. Returns the number of such components.

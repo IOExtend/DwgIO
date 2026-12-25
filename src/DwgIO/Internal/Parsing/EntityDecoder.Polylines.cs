@@ -231,4 +231,20 @@ internal static partial class EntityDecoder
 
         return (DwgEntityKind.Unknown, [x, y, z, 0.0]);
     }
+
+    private static void ReadPolylineHandles(HandleStreamReader handles, uint ownedVertexCount,
+        bool ownedVertexCountComplete, ref OwnedVertexList ownedVertexList)
+    {
+        // DWG R2004+: vertex ownership references are in drawing order, then SEQEND.
+        // Read and validate them even below the two-vertex rendering minimum.
+        if (ownedVertexCountComplete && ownedVertexCount <= MaxPolylineVertices && ownedVertexCount < handles.MaxRemaining)
+        {
+            ulong[] vertices = ReadTargets(handles, ownedVertexCount);
+            ulong terminator = handles.Read().Target;
+            if (terminator != 0)
+            {
+                ownedVertexList = new(vertices, terminator, Failed: false);
+            }
+        }
+    }
 }

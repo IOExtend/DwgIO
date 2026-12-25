@@ -5,7 +5,7 @@ namespace DwgIO.Json;
 
 public static partial class DwgJsonExporter
 {
-    private static void WriteHatch(Utf8JsonWriter writer, DwgEntity entity)
+    private static void WriteHatch(Utf8JsonWriter writer, DwgEntity entity, DwgJsonExportOptions options)
     {
         if (entity.Hatch is { } hatch)
         {

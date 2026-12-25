@@ -102,6 +102,10 @@ public static class DwgObjectTypes
         [0x1F3] = ("PROXY_OBJECT", NonEntity),
     };
 
+    // DXF names of the class-defined entities this library decodes. Some writers store such a class with the item
+    // class ID of an object, so the name decides for them.
+    private static readonly HashSet<string> DecodedEntityClasses = new(StringComparer.Ordinal);
+
     /// <summary>Name for a fixed type code: the AutoCAD or table name, <c>RESERVED_XX</c> for a code the
     /// specification leaves blank, <c>Class_XX</c> for a class-defined code and <c>Object_XX</c> for any
     /// other code. <see cref="DwgObjectInfo.TypeName"/> also resolves class names.</summary>
@@ -116,11 +120,18 @@ public static class DwgObjectTypes
         FixedTypes.TryGetValue(typeCode, out var type) && type.IsEntity;
 
     /// <summary>The entity flag of a record in one drawing: a class-defined code takes it from its class,
-    /// and is not an entity without one; a class entry never overrides a fixed code.</summary>
+    /// and is not an entity without one; a class entry never overrides a fixed code. A class whose name is in
+    /// <see cref="DecodedEntityClasses"/> is an entity whatever its item class ID.</summary>
     internal static bool IsEntityInDrawing(ushort typeCode, IReadOnlyDictionary<ushort, DwgClassInfo>? classesByCode) =>
+        IsEntityInDrawing(typeCode, classesByCode, DecodedEntityClasses);
+
+    /// <summary>The same rule with the class names given by the caller.</summary>
+    internal static bool IsEntityInDrawing(
+        ushort typeCode, IReadOnlyDictionary<ushort, DwgClassInfo>? classesByCode, HashSet<string> decodedEntityClasses) =>
         typeCode < FirstClassCode
             ? IsEntity(typeCode)
-            : classesByCode is not null && classesByCode.TryGetValue(typeCode, out var cls) && cls.IsEntity;
+            : classesByCode is not null && classesByCode.TryGetValue(typeCode, out var cls)
+                && (cls.IsEntity || decodedEntityClasses.Contains(cls.DxfName));
 
     /// <summary>Every fixed type name the table knows, for validating a filter list.</summary>
     public static IReadOnlyCollection<string> KnownNames { get; } =

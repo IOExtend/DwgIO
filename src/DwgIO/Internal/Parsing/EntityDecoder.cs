@@ -64,6 +64,21 @@ internal static partial class EntityDecoder
         ushort codepage = 30)
         => Decode(info, stream, year, out _, out _, forceEntity, layersByHandle, codepage);
 
+    /// <summary>
+    /// Decodes an entity and also returns what the document needs to assemble polylines.
+    /// </summary>
+    /// <param name="info">Inventory entry of the record.</param>
+    /// <param name="stream">The decompressed <c>AcDb:AcDbObjects</c> section.</param>
+    /// <param name="year">Release year of the drawing.</param>
+    /// <param name="ownedVertexList">Vertex references of a POLYLINE.</param>
+    /// <param name="ownerReadFailed">Whether the owner reference could not be read.</param>
+    /// <param name="forceEntity">Decode the record even when its type code is not a fixed entity code.</param>
+    /// <param name="layersByHandle">Layers for resolving the layer reference.</param>
+    /// <param name="codepage">Codepage of the inline strings (before R2007).</param>
+    /// <param name="report">
+    /// Receives a message when optional data could not be read and the entity is returned without it.
+    /// Unreadable required data throws <see cref="DwgException"/> instead.
+    /// </param>
     internal static DwgEntity? Decode(
         DwgObjectInfo info,
         byte[] stream,
@@ -72,7 +87,8 @@ internal static partial class EntityDecoder
         out bool ownerReadFailed,
         bool forceEntity = false,
         IReadOnlyDictionary<ulong, DwgLayerInfo>? layersByHandle = null,
-        ushort codepage = 30)
+        ushort codepage = 30,
+        Action<string>? report = null)
     {
         ownedVertexList = default;
         ownerReadFailed = false;
@@ -198,8 +214,8 @@ internal static partial class EntityDecoder
         ownerReadFailed = !commonHandles.IsOwnerKnown;
         ulong? layerHandle = commonHandles.Layer?.TargetOrNull;
         ulong? blockHeaderHandle = ReadTypeSpecificHandles(
-            handles, commonHandles.IsComplete, info.TypeCode, year, viewportData, frozenViewportLayerCount, ownedAttributeCount,
-            ownedVertexCount, ownedVertexCountComplete, out var ownedAttributeHandles, out ownedVertexList);
+            handles, commonHandles.IsComplete, info.TypeCode, year, viewportData, frozenViewportLayerCount,
+            dimensionData, hatchData, ownedAttributeCount, ownedVertexCount, ownedVertexCountComplete, out var ownedAttributeHandles, out ownedVertexList);
         DwgLayerInfo? layer = layerHandle is ulong lh && layersByHandle is not null && layersByHandle.TryGetValue(lh, out var resolved)
             ? resolved
             : null;
@@ -264,6 +280,7 @@ internal static partial class EntityDecoder
 
     /// <summary>
     /// Reads the references that follow the common ones and returns the BLOCK_RECORD of an INSERT, MINSERT or dimension.
+    /// Each entity group reads its own references; what was read before a damaged one is kept.
     /// </summary>
     private static ulong? ReadTypeSpecificHandles(
         HandleStreamReader handles,
@@ -272,6 +289,8 @@ internal static partial class EntityDecoder
         int year,
         DwgViewportData? viewport,
         uint frozenViewportLayerCount,
+        DwgDimensionData? dimension,
+        DwgHatchData? hatch,
         uint ownedAttributeCount,
         uint ownedVertexCount,
         bool ownedVertexCountComplete,
@@ -292,47 +311,27 @@ internal static partial class EntityDecoder
         {
             if (typeCode is 0x07 or 0x08)
             {
-                blockHeaderHandle = handles.Read(HandleReferenceKind.HardPointer).TargetOrNull;
-
-                // ODA INSERT/MINSERT (R2004+): the BLOCK_RECORD reference is
-                // followed by one handle per owned ATTRIB, then SEQEND.
-                if (ownedAttributeCount > 0 && ownedAttributeCount < handles.MaxRemaining)
-                {
-                    ulong[] attributes = ReadTargets(ownedAttributeCount);
-                    _ = handles.Read(); // SEQEND; don't publish a truncated list.
-                    ownedAttributeHandles = attributes;
-                }
+                ReadInsertHandles(handles, ownedAttributeCount, ref blockHeaderHandle, ref ownedAttributeHandles);
             }
             else if (typeCode is 0x0F or 0x10 && year >= 2004)
             {
-                // DWG R2004+: vertex ownership references are in drawing order, then SEQEND.
-                // Read and validate them even below the two-vertex rendering minimum.
-                if (ownedVertexCountComplete && ownedVertexCount <= MaxPolylineVertices && ownedVertexCount < handles.MaxRemaining)
-                {
-                    ulong[] vertices = ReadTargets(ownedVertexCount);
-                    ulong terminator = handles.Read().Target;
-                    if (terminator != 0)
-                    {
-                        ownedVertexList = new(vertices, terminator, Failed: false);
-                    }
-                }
+                ReadPolylineHandles(handles, ownedVertexCount, ownedVertexCountComplete, ref ownedVertexList);
             }
-            else if (typeCode is >= 0x14 and <= 0x1A)
+            else if (dimension is not null)
             {
-                _ = handles.Read(HandleReferenceKind.HardPointer); // dimstyle handle
-                blockHeaderHandle = handles.Read(HandleReferenceKind.HardPointer).TargetOrNull;
+                ReadDimensionHandles(handles, dimension, ref blockHeaderHandle);
             }
-
-            if (viewport is not null && ObjectRecordPreamble.HasHandleStreamPosition(year)
-                && frozenViewportLayerCount <= handles.MaxRemaining)
+            else if (typeCode == 0x2D)
             {
-                // ODA VIEWPORT: the frozen-layer references immediately follow the common entity handles.
-                ulong[] layers = Array.FindAll(ReadTargets(frozenViewportLayerCount), h => h != 0);
-                if (layers.Length > 0) viewport.FrozenLayerHandles = Array.AsReadOnly(layers);
-                if (viewport.HasNonRectangularClip && handles.MaxRemaining > 0)
-                {
-                    viewport.ClipBoundaryHandle = handles.Read().TargetOrNull;
-                }
+                ReadLeaderHandles(handles);
+            }
+            else if (hatch is not null)
+            {
+                ReadHatchHandles(handles, hatch);
+            }
+            else if (viewport is not null && ObjectRecordPreamble.HasHandleStreamPosition(year))
+            {
+                ReadViewportHandles(handles, viewport, frozenViewportLayerCount);
             }
         }
         catch (DwgException)
@@ -341,9 +340,41 @@ internal static partial class EntityDecoder
         }
 
         return blockHeaderHandle;
-
-        ulong[] ReadTargets(uint count) => Array.ConvertAll(handles.ReadMany(count), r => r.Target);
     }
+
+    private static void ReadInsertHandles(HandleStreamReader handles, uint ownedAttributeCount,
+        ref ulong? blockHeaderHandle, ref ulong[]? ownedAttributeHandles)
+    {
+        blockHeaderHandle = handles.Read(HandleReferenceKind.HardPointer).TargetOrNull;
+
+        // ODA INSERT/MINSERT (R2004+): the BLOCK_RECORD reference is
+        // followed by one handle per owned ATTRIB, then SEQEND.
+        if (ownedAttributeCount > 0 && ownedAttributeCount < handles.MaxRemaining)
+        {
+            ulong[] attributes = ReadTargets(handles, ownedAttributeCount);
+            _ = handles.Read(); // SEQEND; don't publish a truncated list.
+            ownedAttributeHandles = attributes;
+        }
+    }
+
+    private static void ReadViewportHandles(HandleStreamReader handles, DwgViewportData viewport, uint frozenLayerCount)
+    {
+        if (frozenLayerCount > handles.MaxRemaining)
+        {
+            return;
+        }
+
+        // ODA VIEWPORT: the frozen-layer references immediately follow the common entity handles.
+        ulong[] layers = Array.FindAll(ReadTargets(handles, frozenLayerCount), h => h != 0);
+        if (layers.Length > 0) viewport.FrozenLayerHandles = Array.AsReadOnly(layers);
+        if (viewport.HasNonRectangularClip && handles.MaxRemaining > 0)
+        {
+            viewport.ClipBoundaryHandle = handles.Read().TargetOrNull;
+        }
+    }
+
+    private static ulong[] ReadTargets(HandleStreamReader handles, uint count) =>
+        Array.ConvertAll(handles.ReadMany(count), r => r.Target);
 
     /// <summary>
     /// Reads from the extended data through the lineweight, leaving the reader at the first entity-specific
@@ -768,6 +799,12 @@ internal static partial class EntityDecoder
 
         return (DwgEntityKind.Viewport, null, null);
     }
+
+    internal static DwgPoint2D ReadRawPoint2d(BitReaderMsb reader) =>
+        new(reader.ReadRawDouble(), reader.ReadRawDouble());
+
+    internal static DwgPoint2D ReadPackedPoint2d(BitReaderMsb reader) =>
+        new(reader.ReadPackedDouble(), reader.ReadPackedDouble());
 
     private static DwgPoint3D ReadPackedPoint3d(BitReaderMsb reader) =>
         new(reader.ReadPackedDouble(), reader.ReadPackedDouble(), reader.ReadPackedDouble());

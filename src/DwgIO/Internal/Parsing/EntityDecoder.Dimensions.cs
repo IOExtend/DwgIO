@@ -112,4 +112,12 @@ internal static partial class EntityDecoder
         };
         return (DwgEntityKind.Dimension, null, string.IsNullOrEmpty(userText) ? null : userText);
     }
+
+    /// <summary>Reads the dimension style and the block that holds the drawn dimension.</summary>
+    private static void ReadDimensionHandles(HandleStreamReader handles, DwgDimensionData dimension,
+        ref ulong? blockHeaderHandle)
+    {
+        _ = handles.Read(HandleReferenceKind.HardPointer); // dimstyle handle
+        blockHeaderHandle = handles.Read(HandleReferenceKind.HardPointer).TargetOrNull;
+    }
 }

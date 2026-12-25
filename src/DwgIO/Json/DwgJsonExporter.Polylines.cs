@@ -5,7 +5,7 @@ namespace DwgIO.Json;
 
 public static partial class DwgJsonExporter
 {
-    private static void WritePolyline(Utf8JsonWriter writer, DwgEntity entity)
+    private static void WritePolyline(Utf8JsonWriter writer, DwgEntity entity, DwgJsonExportOptions options)
     {
         if (entity.Kind == DwgEntityKind.Polyline)
         {

@@ -29,4 +29,9 @@ internal static partial class EntityDecoder
 
         return (DwgEntityKind.Leader, payload);
     }
+
+    /// <summary>Annotation and dimension style references; not decoded yet (#28).</summary>
+    private static void ReadLeaderHandles(HandleStreamReader handles)
+    {
+    }
 }
