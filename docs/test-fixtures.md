@@ -3,7 +3,8 @@
 Most tests build their input in the test itself (cipher, decompression, checksums, bit reading, version detection,
 handle map, object stream and metadata parsing) and run everywhere. The fixture tests in `DwgFixtureTests` need real
 drawings. The committed [public primitives](https://github.com/IOExtend/DwgIO/blob/main/test-files/public/README.md) cover R2004, R2010, R2013 and R2018
-in CI on Windows, Linux and macOS. Private fixtures still belong in the ignored test folder or outside the
+in CI on Windows, Linux and macOS. `test-files/public/ac1021` holds AutoCAD 2007 drawings for the parts of
+AC1021 the reader supports. Private fixtures still belong in the ignored test folder or outside the
 repository.
 
 ## Where the drawings are looked for
