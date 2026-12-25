@@ -16,7 +16,8 @@ internal static class ObjectRecordPreamble
     /// <param name="recordBits">Length of the record payload in bits.</param>
     /// <returns>
     /// The size of the trailing handle stream in bits, counted from the end of the payload, or 0 when the record
-    /// carries no usable size (R13/R14, or a size that does not fit the record).
+    /// carries no usable size here: R13 and R14 store it further on, in the common data, and a damaged size does
+    /// not fit the record.
     /// </returns>
     public static ulong ReadUpToHandle(BitReaderMsb reader, int year, int recordBits)
     {
@@ -27,15 +28,22 @@ internal static class ObjectRecordPreamble
             // ODA 20.1/20.2: R2000–R2007 store "Obj size" (RL) right after the type. It is the size of the
             // object data in bits, measured from the start of the payload and excluding the trailing handles,
             // so the handle stream runs from that bit to the end of the record.
-            uint objectSizeBits = reader.ReadRawUInt32();
-            handleStreamBits = objectSizeBits < (uint)recordBits ? (ulong)(recordBits - objectSizeBits) : 0UL;
+            handleStreamBits = HandleStreamBits(reader.ReadRawUInt32(), recordBits);
         }
 
         _ = reader.ReadHandle();
         return handleStreamBits;
     }
 
-    /// <summary>Whether the records of this release carry a handle-stream position (R2000 and later).</summary>
+    /// <summary>
+    /// Size of the trailing handle stream for a stored object size (R13 to R2007), or 0 when it does not fit.
+    /// </summary>
+    /// <param name="objectSizeBits">Size of the object data in bits, from the start of the payload.</param>
+    /// <param name="recordBits">Length of the record payload in bits.</param>
+    public static ulong HandleStreamBits(uint objectSizeBits, int recordBits) =>
+        objectSizeBits < (uint)recordBits ? (ulong)(recordBits - objectSizeBits) : 0UL;
+
+    /// <summary>Whether <see cref="ReadUpToHandle"/> finds the handle-stream position (R2000 and later).</summary>
     public static bool HasHandleStreamPosition(int year) => year >= 2000;
 
     /// <summary>
