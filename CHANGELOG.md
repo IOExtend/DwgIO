@@ -56,6 +56,13 @@ API between minor releases.
   stream. `DwgDocument.ReadClassTable` and `dwgio classes` now reject a maximum class number of 1 to 498
   instead of returning an empty list.
 
+- Keep the stored insertion and alignment points of justified TEXT, ATTRIB and ATTDEF available
+  in the API and JSON, list their text and attribute data in `dwgio entities --json`, and show
+  annotation samples in `dwgio inspect`, one line per entity.
+
+- Turn MTEXT column and dimension breaks and caret control codes into plain text, keep
+  multibyte character escapes, and drop the stray space in caret tolerance stacks.
+
 - Preserve MTEXT underline and overline commands in DXF without changing paragraph layout;
   strike-through and other rich formatting remain unsupported.
 
@@ -135,6 +142,10 @@ API between minor releases.
 
 - Preserve decoded per-entity lineweights in DXF export (#31).
 - Preserve constant and per-vertex widths and signed thickness of LWPOLYLINE entities in DXF export (#31).
+
+- Decode multiline `ATTRIB` and `ATTDEF` records of AutoCAD 2018 and later drawings, which failed with a
+  packed double error: tag, prompt and the value of the embedded MTEXT are read, and `PlainText` drops
+  its formatting codes.
 
 ### Added
 
