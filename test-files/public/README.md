@@ -757,6 +757,32 @@ The independent readback confirms these scale values. No custom linetype
 pattern is required for this metadata-only fixture.
 
 
+### Short plain MTEXT DXF subset
+
+`mtext-dxf-subset-ac1032.dwg` (AC1032; SHA-256
+`570e41d1b0014d356ee9334b4242dd3faa0c71e76b6f36d2cc3716e1bf3fded0`)
+was authored from scratch using ezdxf 1.4.5 and ACadSharp 3.8.35 and is MIT-licensed.
+It contains six MTEXT records and a LINE from (0,0,0) to (4,6,8). Four labels test
+Cyrillic text and paragraph breaks, a tilted baseline with a nonzero Z component,
+an inverted normal, and a vertical plane. The two remaining labels contain an inline
+height command and 250 ASCII characters, outside the short plain-text subset.
+All labels have insertion Y=20, Z=3, left-to-right drawing direction, exact line spacing,
+and these independently read-back values:
+
+| Label | X | Height | Reference width | Attachment | Spacing factor | Baseline | Normal |
+| --- | ---: | ---: | ---: | ---: | ---: | --- | --- |
+| Cyrillic | 1 | 2 | 42 | 5 | .75 | (.6,.8,0) | (0,0,1) |
+| TILTED | 51 | 2.5 | 27 | 9 | 1.25 | (0,.8,-.6) | (0,.6,.8) |
+| MIRRORED | 101 | 3 | 0 | 3 | 2 | (1,0,0) | (0,0,-1) |
+| EDGE | 151 | 3.5 | 21 | 7 | 1 | (0,0,1) | (0,1,0) |
+| Formatted | 201 | 4 | 0 | 1 | 1 | (1,0,0) | (0,0,1) |
+| Long | 251 | 4.5 | 0 | 1 | 1 | (1,0,0) | (0,0,1) |
+
+Create the source DXF with `ezdxf.new("R2018")`, set `$DIMSTYLE` to `Standard`,
+use `modelspace().add_mtext` with the columns above as DXF attributes, and the contents
+`Привет мир\PВторая строка`, `TILTED\P\PSECOND`, `MIRRORED`, `EDGE`,
+`Formatted\H2x;word` and `"X" * 250`. Convert to DWG with `DwgWriter.Write(path, DxfReader.Read(dxfPath))`.
+
 ### MTEXT paragraph layout settings
 
 `mtext-layout-ac1032.dwg` (AC1032; SHA-256

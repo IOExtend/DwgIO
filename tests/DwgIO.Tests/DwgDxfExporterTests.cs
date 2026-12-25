@@ -3498,6 +3498,148 @@ public class DwgDxfExporterTests
         Assert.Equal("LINE", Assert.Single(Entities(Encoding.UTF8.GetString(stream.ToArray())))[0].Single());
     }
 
+    [Fact]
+    public void Write_PublicPlainMTextPreservesWorldPlacementLayoutAndUnicode()
+    {
+        var document = DwgDocument.Open(TestFiles.PublicDrawing("mtext-dxf-subset-ac1032.dwg"));
+        using var output = new MemoryStream();
+        var result = DwgDxfExporter.Write(document, output);
+        Assert.Equal(5, result.Written); // Four paragraphs and one line; rich text and long text remain unsupported.
+        Assert.Equal(0, result.Invalid);
+        Assert.Equal(2, result.UnsupportedByKind[DwgEntityKind.MText]);
+        string text = Encoding.UTF8.GetString(output.ToArray());
+        var labels = Entities(text).Where(e => e[0].Single() == "MTEXT").ToArray();
+        Assert.Equal(4, labels.Length);
+        Assert.Contains("0\r\nSTYLE\r\n", text, StringComparison.Ordinal);
+        Assert.Equal("Привет мир\\PВторая строка", labels[0][1].Single());
+        Assert.Equal("TILTED\\P\\PSECOND", labels[1][1].Single());
+        Assert.Equal("MIRRORED", labels[2][1].Single());
+        Assert.Equal("EDGE", labels[3][1].Single());
+        var expected = new (double[] Insert, double[] Direction, double[] Normal, double Height, double Width, int Attachment, double Spacing)[]
+        {
+            ([1, 20, 3], [.6, .8, 0], [0, 0, 1], 2, 42, 5, .75),
+            ([51, 20, 3], [0, .8, -.6], [0, .6, .8], 2.5, 27, 9, 1.25),
+            ([101, 20, 3], [1, 0, 0], [0, 0, -1], 3, 0, 3, 2),
+            ([151, 20, 3], [0, 0, 1], [0, 1, 0], 3.5, 21, 7, 1),
+        };
+        for (int i = 0; i < labels.Length; i++)
+        {
+            var label = labels[i];
+            var e = expected[i];
+            for (int j = 0; j < 3; j++)
+            {
+                Assert.Equal(e.Insert[j], Number(10 + 10 * j), 12);
+                Assert.Equal(e.Direction[j], Number(11 + 10 * j), 12);
+                Assert.Equal(e.Normal[j], label.Contains(210 + 10 * j) ? Number(210 + 10 * j) : j == 2 ? 1 : 0, 12);
+            }
+            Assert.Equal(e.Height, Number(40));
+            Assert.Equal(e.Width, Number(41));
+            Assert.Equal(e.Attachment, Number(71));
+            Assert.Equal(1, Number(72));
+            Assert.Equal(2, Number(73));
+            Assert.Equal(e.Spacing, Number(44));
+            Assert.Equal("Standard", label[7].Single());
+            double Number(int group) => double.Parse(label[group].Single(), CultureInfo.InvariantCulture);
+        }
+    }
+
+    [Theory]
+    [InlineData("mtext-layout-ac1032.dwg", 4, 0)]
+    [InlineData("mtext-exact-spacing-ac1032.dwg", 3, 0)]
+    [InlineData("mtext-plane-ac1032.dwg", 0, 3)] // Undocumented spacing style 0 must not be guessed.
+    public void Write_PublicMTextLayoutPreservesSupportedRecords(string file, int expected, int unsupported)
+    {
+        var document = DwgDocument.Open(TestFiles.PublicDrawing(file));
+        using var output = new MemoryStream();
+        var result = DwgDxfExporter.Write(document, output);
+        Assert.Equal(0, result.Invalid);
+        Assert.Equal(unsupported, result.UnsupportedByKind.GetValueOrDefault(DwgEntityKind.MText));
+        var source = document.Entities.Where(e => e.Kind == DwgEntityKind.MText && e.IsModelSpace
+            && e.MTextLayout is { LineSpacingStyle: 1 or 2 }).ToArray();
+        Assert.Equal(expected, source.Length);
+        var labels = Entities(Encoding.UTF8.GetString(output.ToArray())).Where(e => e[0].Single() == "MTEXT").ToArray();
+        Assert.Equal(expected, labels.Length);
+        for (int i = 0; i < labels.Length; i++)
+        {
+            Assert.Equal(source[i].Text, labels[i][1].Single());
+            var layout = source[i].MTextLayout!.Value;
+            Assert.Equal(layout.DrawingDirection, uint.Parse(labels[i][72].Single(), CultureInfo.InvariantCulture));
+            Assert.Equal(layout.LineSpacingStyle, uint.Parse(labels[i][73].Single(), CultureInfo.InvariantCulture));
+            Assert.Equal(layout.LineSpacingFactor, double.Parse(labels[i][44].Single(), CultureInfo.InvariantCulture));
+        }
+    }
+
+    [Theory]
+    [InlineData("bad\\H2x;format")]
+    [InlineData("bad\nline")]
+    [InlineData("bad\u2028line")]
+    [InlineData("bad^I")]
+    [InlineData("{bad}")]
+    [InlineData("bad%%d")]
+    [InlineData("%<field>%")]
+    [InlineData("bad\\U+0041")]
+    [InlineData("bad\\")]
+    public void Write_UnsupportedMTextTokensAreNotRewritten(string text)
+    {
+        using var output = new MemoryStream();
+        var result = DwgDxfExporter.Write(CreateDrawing([PlainMText(text)]), output);
+        Assert.Equal(0, result.Written);
+        Assert.Equal(0, result.Invalid);
+        Assert.Equal(1, result.UnsupportedByKind[DwgEntityKind.MText]);
+    }
+
+    [Fact]
+    public void Write_MTextKeepsShortUtf8BoundaryAndSupplementaryCharacters()
+    {
+        string text = new string('Я', 122) + "🙂A"; // 244 + 4 + 1 bytes.
+        using var output = new MemoryStream();
+        var result = DwgDxfExporter.Write(CreateDrawing([PlainMText(text)]), output);
+        Assert.Equal(1, result.Written);
+        Assert.Equal(0, result.Invalid);
+        Assert.Equal(text, Assert.Single(Entities(Encoding.UTF8.GetString(output.ToArray())))[1].Single());
+    }
+
+    [Fact]
+    public void Write_MTextRejectsInvalidGeometryAndLayout()
+    {
+        var labels = new[]
+        {
+            PlainMText("A", baseline: new DwgPoint3D(0, 0, 0)),
+            PlainMText("A", baseline: new DwgPoint3D(0, 0, 1)),
+            PlainMText("A", normal: new DwgPoint3D(double.NaN, 0, 1)),
+            PlainMText("A", layout: new(1, 2, 4.01)),
+            PlainMText("A", layout: new(1, 2, double.NaN)),
+            PlainMText("A", layout: new(0, 2, 1)),
+            PlainMText("A", geometry: [0, 0, 0, 2, 0, 2, 2.5]),
+            PlainMText("A", geometry: [0, 0, 0, -2, 0, 2, 1]),
+            PlainMText("A", geometry: [0, 0, 0, 2, 0, -2, 1]),
+            PlainMText("A", geometry: [double.MaxValue, 0, 0, 2, 0, 2, 1]),
+            PlainMText(new string('Я', 125)),
+        };
+        using var output = new MemoryStream();
+        var result = DwgDxfExporter.Write(CreateDrawing(labels), output);
+        Assert.Equal(0, result.Written);
+        Assert.Equal(9, result.Invalid);
+        Assert.Equal(2, result.UnsupportedByKind[DwgEntityKind.MText]);
+        Assert.Empty(Entities(Encoding.UTF8.GetString(output.ToArray())));
+    }
+
+    private static DwgEntity PlainMText(string text, DwgPoint3D? baseline = null, DwgPoint3D? normal = null,
+        DwgMTextLayout? layout = null, double[]? geometry = null) => new()
+        {
+            Handle = 0x90,
+            TypeCode = 0x2C,
+            TypeName = "MTEXT",
+            Kind = DwgEntityKind.MText,
+            IsModelSpace = true,
+            Geometry = geometry ?? [0, 0, 0, 2, 0, 2, 1],
+            Text = text,
+            MTextLayout = layout ?? new(1, 2, 1),
+            MTextXAxis = baseline,
+            MTextExtrusion = normal,
+            ColorIndex = 256,
+        };
+
     private static DwgEntity Polyline3d(double[] geometry) => new()
     {
         Handle = 0x90, TypeCode = 0x10, TypeName = "POLYLINE_3D", Kind = DwgEntityKind.Polyline3d,

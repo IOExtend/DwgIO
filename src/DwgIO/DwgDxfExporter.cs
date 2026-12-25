@@ -31,7 +31,7 @@ public static class DwgDxfExporter
 
     /// <summary>
     /// Writes LINE, POINT, CIRCLE, ARC, LWPOLYLINE, plain 2D and 3D POLYLINE, nonperiodic clamped SPLINE, ELLIPSE, RAY, XLINE,
-    /// 3DFACE, SOLID, TRACE and TEXT in drawing units. SPLINE uses the stored control points, knots and weights;
+    /// 3DFACE, SOLID, TRACE, TEXT and short plain MTEXT in drawing units. SPLINE uses the stored control points, knots and weights;
     /// closed curves require coincident endpoint control positions; fit-point and periodic splines are not reconstructed.
     /// Curve-fit and spline-fit 3D polylines are reported as unsupported.
     /// Full-turn arcs are written as circles. Near-full arcs whose DXF angles round to the same
@@ -65,7 +65,7 @@ public static class DwgDxfExporter
             if (entity.IsModelSpace && IsSupported(entity) && LayerName(entity, layersByHandle) is { } name)
             {
                 layers.TryAdd(name, new DwgLayerInfo { Handle = 0, Name = name });
-                hasText = hasText || (entity.Kind == DwgEntityKind.Text && IsValidGeometry(entity, out _));
+                hasText = hasText || (entity.Kind is DwgEntityKind.Text or DwgEntityKind.MText && IsValidGeometry(entity, out _));
                 if (entity.Kind == DwgEntityKind.Polyline3d && entity.Geometry is { Length: >= 7 } vertices)
                 {
                     extraVertexHandles += (ulong)((vertices.Length - 1) / 3);
@@ -291,7 +291,15 @@ public static class DwgDxfExporter
             {
                 skipped[entity.Kind] = skipped.GetValueOrDefault(entity.Kind) + 1;
             }
-            else if (LayerName(entity, layersByHandle) is not { } layer || !IsValidGeometry(entity, out string? encodedText))
+            else if (LayerName(entity, layersByHandle) is not { } layer)
+            {
+                invalid++;
+            }
+            else if (IsUnsupportedMText(entity))
+            {
+                skipped[entity.Kind] = skipped.GetValueOrDefault(entity.Kind) + 1;
+            }
+            else if (!IsValidGeometry(entity, out string? encodedText))
             {
                 invalid++;
             }
@@ -346,6 +354,7 @@ public static class DwgDxfExporter
             or DwgEntityKind.Ray or DwgEntityKind.XLine or DwgEntityKind.Face3d
         || entity is { Kind: DwgEntityKind.Spline, TypeCode: 0x24, SplineDefinition: { Periodic: false } }
         || entity is { Kind: DwgEntityKind.Text, TypeCode: 0x01 }
+        || entity is { Kind: DwgEntityKind.MText, TypeCode: 0x2C }
         || entity is { Kind: DwgEntityKind.Solid, TypeCode: 0x1F or 0x20 }
         || entity is { Kind: DwgEntityKind.Polyline3d, TypeCode: 0x10, IsPolyline3dFitted: false }
         || entity is { Kind: DwgEntityKind.Polyline, TypeCode: 0x4D }
@@ -364,6 +373,7 @@ public static class DwgDxfExporter
             DwgEntityKind.Line or DwgEntityKind.Arc or DwgEntityKind.Ray or DwgEntityKind.XLine => 6,
             DwgEntityKind.Circle => 4,
             DwgEntityKind.Text => 9,
+            DwgEntityKind.MText => 7,
             DwgEntityKind.Ellipse or DwgEntityKind.Face3d or DwgEntityKind.Solid => 12,
             DwgEntityKind.Polyline3d => 7, // Closed flag and at least two XYZ vertices.
             DwgEntityKind.Polyline => 8, // Closed flag, elevation and at least two vertex triples.
@@ -435,6 +445,11 @@ public static class DwgDxfExporter
             return IsValidText(entity, geometry, out encodedText);
         }
 
+        if (entity.Kind == DwgEntityKind.MText)
+        {
+            return IsValidMText(entity, geometry, out encodedText);
+        }
+
         if (entity.Kind == DwgEntityKind.Solid)
         {
             return double.IsFinite(entity.SolidThickness) && IsUsableNormal(entity.SolidExtrusion);
@@ -491,6 +506,89 @@ public static class DwgDxfExporter
 
         return true;
     }
+
+    private static bool IsValidMText(DwgEntity entity, double[] geometry, out string? encodedText)
+    {
+        encodedText = null;
+        if (!TryReadValidMText(entity, geometry, out var layout, out string text)
+            || !IsSupportedMTextContent(layout, text))
+        {
+            return false;
+        }
+
+        encodedText = text;
+        return true;
+    }
+
+    private static bool IsUnsupportedMText(DwgEntity entity) =>
+        entity is { Kind: DwgEntityKind.MText, Geometry: { } geometry }
+        && TryReadValidMText(entity, geometry, out var layout, out string text)
+        && !IsSupportedMTextContent(layout, text);
+
+    private static bool TryReadValidMText(DwgEntity entity, double[] geometry,
+        out DwgMTextLayout layout, out string text)
+    {
+        layout = default;
+        text = null!;
+        if (geometry.Length != 7 || geometry[3] <= 0 || geometry[5] < 0
+            || geometry[6] is < 1 or > 9 || geometry[6] != (int)geometry[6]
+            || entity.MTextLayout is not { } storedLayout
+            || !double.IsFinite(storedLayout.LineSpacingFactor)
+            || storedLayout.LineSpacingFactor is < 0.25 or > 4 || !IsUsableNormal(entity.MTextExtrusion)
+            || entity.Text is not { Length: > 0 } storedText)
+        {
+            return false;
+        }
+
+        layout = storedLayout;
+        text = storedText;
+        var baseline = MTextBaseline(entity, geometry);
+        if (!IsUsableNormal(baseline)) return false;
+        var x = RenormalizeDirection(baseline.X, baseline.Y, baseline.Z);
+        var sourceNormal = entity.MTextExtrusion ?? new DwgPoint3D(0, 0, 1);
+        var n = RenormalizeDirection(sourceNormal.X, sourceNormal.Y, sourceNormal.Z);
+        if (Math.Abs(x.X * n.X + x.Y * n.Y + x.Z * n.Z) > 1e-9) return false;
+
+        // Conservatively bound the outline near the WCS anchor, including the paragraph layout.
+        double reach = geometry[5] + geometry[3] * (2 + 2 * text.Length * Math.Max(1, layout.LineSpacingFactor));
+        return double.IsFinite(reach) && Math.Abs(geometry[0]) + reach <= WorldLimit
+            && Math.Abs(geometry[1]) + reach <= WorldLimit && Math.Abs(geometry[2]) + reach <= WorldLimit;
+    }
+
+    // Unsupported-content checks: formatting and control tokens, excess length and undocumented
+    // spacing or direction codes are reported as unsupported, not as invalid geometry.
+    private static bool IsSupportedMTextContent(DwgMTextLayout layout, string text)
+    {
+        if (layout.DrawingDirection is not (1 or 3 or 5) || layout.LineSpacingStyle is not (1 or 2)
+            || text.Length >= 250)
+        {
+            return false;
+        }
+
+        // A first subset: a single short DXF group 1 with plain text and paragraph breaks.
+        // Do not reinterpret fields, font/style commands, Unicode escapes or DXF control tokens.
+        if (text.Contains("%%", StringComparison.Ordinal) || text.Contains("%<", StringComparison.Ordinal))
+            return false;
+        var remaining = text.AsSpan();
+        while (!remaining.IsEmpty)
+        {
+            if (remaining[0] == '\\')
+            {
+                if (remaining.Length < 2 || remaining[1] != 'P') return false;
+                remaining = remaining[2..];
+                continue;
+            }
+
+            if (Rune.DecodeFromUtf16(remaining, out var rune, out int consumed) != OperationStatus.Done
+                || Rune.IsControl(rune) || rune.Value is '{' or '}' or '^' or 0x2028 or 0x2029) return false;
+            remaining = remaining[consumed..];
+        }
+
+        return Utf8.GetByteCount(text) < 250;
+    }
+
+    private static DwgPoint3D MTextBaseline(DwgEntity entity, double[] geometry) =>
+        entity.MTextXAxis ?? new DwgPoint3D(Math.Cos(geometry[4]), Math.Sin(geometry[4]), 0);
 
     private static bool IsValidText(DwgEntity entity, double[] geometry, out string? encodedText)
     {
@@ -1152,6 +1250,7 @@ public static class DwgDxfExporter
             DwgEntityKind.XLine => ("XLINE", "AcDbXline"),
             DwgEntityKind.Face3d => ("3DFACE", "AcDbFace"),
             DwgEntityKind.Text => ("TEXT", "AcDbText"),
+            DwgEntityKind.MText => ("MTEXT", "AcDbMText"),
             DwgEntityKind.Solid => (entity.TypeCode == 0x1F ? "SOLID" : "TRACE", "AcDbTrace"),
             _ => ("ARC", "AcDbCircle"),
         };
@@ -1183,6 +1282,21 @@ public static class DwgDxfExporter
             }
 
             dxf.Pair(100, "AcDbText"); dxf.Pair(73, (int)geometry[8]);
+            return;
+        }
+
+        if (kind == DwgEntityKind.MText)
+        {
+            var layout = entity.MTextLayout!.Value;
+            dxf.Vector(10, geometry[0], geometry[1], geometry[2]);
+            dxf.Pair(40, geometry[3]); dxf.Pair(41, geometry[5]);
+            dxf.Pair(71, (int)geometry[6]); dxf.Pair(72, (int)layout.DrawingDirection);
+            dxf.Pair(1, encodedText!); dxf.Pair(7, "Standard");
+            if (entity.MTextExtrusion is { } normal)
+                WriteUnitDirection(dxf, 210, normal.X, normal.Y, normal.Z);
+            var direction = MTextBaseline(entity, geometry);
+            WriteUnitDirection(dxf, 11, direction.X, direction.Y, direction.Z);
+            dxf.Pair(73, (int)layout.LineSpacingStyle); dxf.Pair(44, layout.LineSpacingFactor);
             return;
         }
 
