@@ -13,7 +13,8 @@ DwgIO is a .NET library and command line tool that reads Autodesk AutoCAD drawin
 - Reads named sections (`AcDb:Header`, `AcDb:AcDbObjects`, ...) as decompressed bytes.
 - Parses drawing metadata: summary information with custom properties and dates, application information, file dependencies and the embedded thumbnail preview.
 - Lists drawing objects through the handle map, resolves class-defined type names and decodes supported entity geometry, text, block references and hatch metadata.
-- Writes a JSON export of the metadata, the section catalog and the decoded entities, including known per-entity lineweights and inheritance values.
+- Lists layers, linetypes, text styles and block definitions, and gives the layer, linetype, owner and space (model, paper or block definition) of each entity.
+- Writes a JSON export of the metadata, the section catalog, layers, blocks and the decoded entities, including known per-entity lineweights and inheritance values.
 - Converts a drawing into a neutral [IOScene](https://www.nuget.org/packages/IOScene) scene document (`DwgIO.Scene.Adapter` package): geometry in metres, ACI and supported true colours, entity handles as source IDs.
 - Exports the scene to Wavefront OBJ (with an MTL colour library) and binary glTF (GLB) through the CLI.
 - Draws supported model-space geometry and text to SVG (`dwgio svg`) in the top view, honoring hidden 3DFACE edges.
@@ -212,7 +213,7 @@ The JSON export also writes to standard output when the target is `-`:
 dwgio drawing.dwg - | jq .summaryInfo
 ```
 
-The JSON writer emits the layer table and entity data incrementally, including on standard output.
+The JSON writer emits the layer and block tables and entity data incrementally, including on standard output.
 2D polyline geometry is stored in object coordinates: native JSON includes `polylineExtrusion`
 for a finite non-default plane and `polylineThickness` for finite nonzero signed thickness.
 LWPOLYLINE also includes finite nonzero `polylineConstantWidth` and complete finite

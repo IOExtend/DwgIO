@@ -6,10 +6,29 @@ API between minor releases.
 
 ## [Unreleased]
 
+### Added
+
+- `DwgDocument.Linetypes` and `DwgDocument.TextStyles` list the linetypes with their patterns and the text styles.
+- `DwgEntity.Layer`, `Linetype`, `EffectiveLinetype` and `LinetypeSource` give the layer and linetype of an entity,
+  including ByLayer and ByBlock assignments.
+- `DwgBlockInfo.Space` and `DwgEntity.Space` tell model space, paper space and block definitions apart.
+- The JSON export lists the block records in `blocks`.
+
+### Changed
+
+- `DwgEntity.OwnerHandle` is no longer null for entities directly in model or paper space; it gives the handle of
+  the block record of that space.
+
 ### Fixed
 
+- Leave out the replaced copies of layers in drawings that were saved incrementally, and take the layer name and
+  colour of an entity from the current copy.
+- Read external references completely; in AutoCAD 2004 drawings such a block could be missing from
+  `DwgDocument.Blocks`.
 - List the entities of a block correctly in `DwgBlockInfo.OwnedEntityHandles` for AutoCAD 2010 and later
-  drawings; the list started with the BLOCK entity and missed the last two entities.
+  drawings; the list started with the BLOCK entity and missed the last two entities. In drawings with several
+  sheets, the last two entities of the active sheet could therefore be shown on another one.
+
 - Preserve R2007 MTEXT indexed colour changes in DXF; malformed commands and true-colour
   formatting remain unsupported.
 
