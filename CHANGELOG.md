@@ -8,6 +8,10 @@ API between minor releases.
 
 ### Fixed
 
+- Decode multiline `ATTRIB` and `ATTDEF` records of AutoCAD 2018 and later drawings, which failed with a
+  packed double error: tag, prompt and the value of the embedded MTEXT are read, and `PlainText` drops
+  its formatting codes.
+
 - Preserve R2007 MTEXT indexed colour changes in DXF; malformed commands and true-colour
   formatting remain unsupported.
 
