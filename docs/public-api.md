@@ -49,6 +49,9 @@ change in any release and is visible only to the test project through `Internals
 | `DwgHeaderVariables`, `DwgHeaderHandles`, `DwgInsUnits`, `DwgPoint2D`, `DwgPoint3D` | Drawing system variables from `AcDb:Header`: `$INSUNITS` (`TryGetSceneUnit`), `$MEASUREMENT`, model-space `$INSBASE`/`$EXTMIN`/`$EXTMAX`/`$LIMMIN`/`$LIMMAX`, paper-space `$PINSBASE`/`$PEXTMIN`/`$PEXTMAX`/`$PLIMMIN`/`$PLIMMAX`, `$LUNITS`/`$LUPREC`, `$AUNITS`/`$AUPREC`, `$PDMODE`/`$PDSIZE`, `$LTSCALE`/`$CELTSCALE`/`$DIMSCALE`, `$CELWEIGHT`, `$TDCREATE`/`$TDUPDATE`, `$HANDSEED`, `$HYPERLINKBASE`, `$FINGERPRINTGUID` and `$VERSIONGUID`. `Variables` maps every decoded variable by name, including those without a property (dimension, user, UCS, camera, loft, location and visual style variables); its remarks list the value types. `Handles` holds the header's object references: current layer, text style, linetype, material, dimension and multiline styles, the table control objects, the named object dictionary and the group, multiline style, layout, plot settings, plot style, material, colour and visual style dictionaries, the `*Model_Space` and `*Paper_Space` block records and the `ByLayer`, `ByBlock` and `Continuous` linetypes (0 when absent). |
 | `DwgTemplate` | The template description of `AcDb:Template`: description and unit system (English/metric). |
 
+`RevHistory`, `AuxHeader` and `Template` are null, with a diagnostic, when their section is truncated or
+malformed.
+
 For MTEXT, the anchor is in drawing coordinates. `MTextExtrusion` / `mtextExtrusion` exposes a non-default
 plane normal; its absence means (0, 0, 1). Model-space SVG projects the glyph plane in top view.
 The optional `MTextLayout` / `mtextLayout` exposes the stored drawing-direction code, line-spacing

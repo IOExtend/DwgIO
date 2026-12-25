@@ -33,6 +33,11 @@ API between minor releases.
   whether a reference is unloaded. It is now true for a reference that is not marked unloaded and false for an
   unloaded one, so code that negated the old value must stop doing so. Other blocks still report false.
 
+- Report a diagnostic for a damaged `AcDb:RevHistory`, `AcDb:AuxHeader`, `AcDb:Template` or
+  `AcDb:AppInfoHistory` section that was read without one: stored pages shorter than the declared size, a
+  cut-off R2018 auxiliary header, a missing auxiliary header marker, an undefined unit system or a
+  signature cut short. `DwgAuxHeader.Handseed` no longer includes the educational plot stamp (#36).
+
 - Decode the `AcDb:Template` description as UTF-16 in R2007 and later drawings so `$MEASUREMENT`
   reads the stored unit system instead of bytes from the description.
 

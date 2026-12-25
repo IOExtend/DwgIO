@@ -63,9 +63,9 @@ public sealed partial class DwgDocument
                 {
                     AppInfoHistoryInfo = SummarizeAppInfoHistory(history.Data, history.CoveredLength);
                 }
-                RevHistory = TryReadMetadata("AcDb:RevHistory", b => RevHistoryParser.Parse(b));
-                AuxHeader = TryReadMetadata("AcDb:AuxHeader", b => AuxHeaderParser.Parse(b));
-                Template = TryReadMetadata("AcDb:Template", b => TemplateParser.Parse(b, fileHeader.Version.Year, fileHeader.Codepage));
+                RevHistory = TryReadStoredMetadata("AcDb:RevHistory", b => RevHistoryParser.Parse(b));
+                AuxHeader = TryReadStoredMetadata("AcDb:AuxHeader", b => AuxHeaderParser.Parse(b));
+                Template = TryReadStoredMetadata("AcDb:Template", b => TemplateParser.Parse(b, fileHeader.Version.Year, fileHeader.Codepage));
             }
 
             if (options.ReadHeader)
@@ -1699,6 +1699,37 @@ public sealed partial class DwgDocument
         }
 
         return TryParseMetadata(sectionName, parse, entry);
+    }
+
+    // For sections whose values must all come from stored pages: a short page leaves a zero-filled remainder
+    // that would parse as real values. A section with no stored page at all is parsed as zeros, because
+    // drawings omit pages that would hold only zeros.
+    private T? TryReadStoredMetadata<T>(string sectionName, Func<byte[], T> parse)
+        where T : class
+    {
+        if (!TryGetReadableSection(sectionName, out var entry))
+        {
+            return null;
+        }
+
+        try
+        {
+            var pageLayout = new List<SectionPageLayout>();
+            byte[] bytes = ReadSectionCore(entry, pageLayout);
+            int covered = CoveredPrefixLength(pageLayout);
+            if (pageLayout.Count > 0 && covered < bytes.Length)
+            {
+                AddDiagnostic($"{sectionName}: the section is truncated; the stored pages cover {covered} of {bytes.Length} declared bytes.");
+                return null;
+            }
+
+            return parse(bytes);
+        }
+        catch (Exception ex) when (IsParseFailure(ex))
+        {
+            AddDiagnostic($"{sectionName}: {ex.Message}");
+            return null;
+        }
     }
 
     private T? TryParseMetadata<T>(string sectionName, Func<byte[], T> parse, SectionEntry entry)
