@@ -211,9 +211,10 @@ public class DwgFixtureTests
             return false;
         }
 
-        // The pinned R2004 writer produced a malformed AppInfo string in this specific public fixture.
-        if (doc.AppInfo is null && Path.GetFileName(path) == R2004Primitives
-            && File.ReadAllBytes(path).AsSpan().SequenceEqual(File.ReadAllBytes(TestFiles.PublicDrawing(R2004Primitives))))
+        // The pinned R2004 writer produced a malformed AppInfo string in its public fixtures.
+        string name = Path.GetFileName(path);
+        if (doc.AppInfo is null && name is R2004Primitives or "block-references-ac1018.dwg"
+            && File.ReadAllBytes(path).AsSpan().SequenceEqual(File.ReadAllBytes(TestFiles.PublicDrawing(name))))
         {
             Assert.Contains("AcDb:AppInfo: Metadata section truncated.", doc.Diagnostics);
             return true;

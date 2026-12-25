@@ -578,6 +578,11 @@ public static partial class DwgJsonExporter
                 writer.WriteEndObject();
             }
 
+            if (entity.Kind == DwgEntityKind.Insert)
+            {
+                WriteBlockReference(writer, entity);
+            }
+
             if (entity.Dimension is { } dim)
             {
                 writer.WriteStartObject("dimension");
@@ -693,6 +698,48 @@ public static partial class DwgJsonExporter
         writer.WriteEndArray();
         writer.WriteEndObject();
         writer.Flush();
+    }
+
+    // INSERT and MINSERT: block name, placement and attribute values. Each ATTRIB also keeps its own entry in
+    // "entities", which the handle identifies.
+    private static void WriteBlockReference(Utf8JsonWriter writer, DwgEntity entity)
+    {
+        if (entity.BlockName is { } blockName)
+        {
+            writer.WriteString("block", blockName);
+        }
+
+        if (entity.Insert is { } insert)
+        {
+            writer.WriteStartObject("insert");
+            // A non-finite value is written as null; "geometry" holds the same values and reports them.
+            WritePoint3D(writer, "insertionPoint", insert.InsertionPoint);
+            WritePoint3D(writer, "scale", insert.Scale);
+            WriteNumberOrNull(writer, "rotation", insert.Rotation);
+            WritePoint3D(writer, "extrusion", insert.Extrusion);
+            if (entity.TypeCode == 0x08)
+            {
+                writer.WriteNumber("columnCount", insert.ColumnCount);
+                writer.WriteNumber("rowCount", insert.RowCount);
+                WriteNumberOrNull(writer, "columnSpacing", insert.ColumnSpacing);
+                WriteNumberOrNull(writer, "rowSpacing", insert.RowSpacing);
+            }
+
+            writer.WriteEndObject();
+        }
+
+        writer.WriteStartArray("attributes");
+        foreach (var attribute in entity.Attributes)
+        {
+            writer.WriteStartObject();
+            writer.WriteString("handle", attribute.Handle.ToString("X", System.Globalization.CultureInfo.InvariantCulture));
+            writer.WriteString("tag", attribute.Attrib?.Tag);
+            writer.WriteString("value", attribute.Text);
+            writer.WriteEndObject();
+            FlushWhenReady(writer);
+        }
+
+        writer.WriteEndArray();
     }
 
     // Utf8JsonWriter retains pending bytes until Flush when backed by a Stream.

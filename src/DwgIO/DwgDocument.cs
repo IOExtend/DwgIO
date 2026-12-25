@@ -1209,8 +1209,109 @@ public sealed partial class DwgDocument
         }
 
         LinkOwnedAttributes(entities);
+        LinkBlockReferences(entities, Blocks, AddDiagnostic);
         return entities;
     }
+
+    /// <summary>Gives each INSERT and MINSERT its block name and ATTRIB entities by following its handle
+    /// references. Run after <see cref="LinkOwnedAttributes"/>, which settles the ATTRIB owners.</summary>
+    internal static void LinkBlockReferences(IReadOnlyList<DwgEntity> entities,
+        IReadOnlyList<DwgBlockInfo> blocks, Action<string> report)
+    {
+        var blockNames = new Dictionary<ulong, string>(blocks.Count);
+        foreach (var block in blocks)
+        {
+            blockNames.TryAdd(block.Handle, block.Name);
+        }
+
+        // An anonymous block record is named without its number ("*U"); the BLOCK it owns has it ("*U25").
+        var ownedBlockNames = new Dictionary<ulong, string>();
+        var children = new Dictionary<ulong, DwgEntity>();
+        foreach (var entity in entities)
+        {
+            if (entity.Kind is DwgEntityKind.Attrib or DwgEntityKind.SeqEnd)
+            {
+                children.TryAdd(entity.Handle, entity);
+            }
+            else if (entity is { Kind: DwgEntityKind.Block, OwnerHandle: ulong record, BlockName: { Length: > 0 } stored })
+            {
+                ownedBlockNames.TryAdd(record, stored);
+            }
+        }
+
+        HashSet<ulong>? entityHandles = null; // only needed to explain an attribute reference that failed
+        foreach (var insert in entities)
+        {
+            if (insert.Kind != DwgEntityKind.Insert)
+            {
+                continue;
+            }
+
+            if (insert.BlockHeaderHandle is not ulong blockHandle)
+            {
+                report($"entity {insert.Handle:X}: no block record reference");
+            }
+            else if (blockNames.TryGetValue(blockHandle, out string? name))
+            {
+                insert.ReferencedBlockName =
+                    IsAnonymousBlockName(name) && ownedBlockNames.TryGetValue(blockHandle, out string? numbered)
+                        ? numbered
+                        : name;
+            }
+            else
+            {
+                report($"entity {insert.Handle:X}: block record {blockHandle:X} not found");
+            }
+
+            if (insert.OwnedAttributeHandles is not { } handles)
+            {
+                if (insert.Insert is { HasAttributes: true })
+                {
+                    report($"entity {insert.Handle:X}: attribute references could not be read");
+                }
+
+                continue;
+            }
+
+            var attributes = new List<DwgEntity>(handles.Length);
+            var listed = new HashSet<ulong>();
+            foreach (ulong handle in handles)
+            {
+                bool first = listed.Add(handle);
+                if (first && children.TryGetValue(handle, out var attribute)
+                    && attribute.Kind == DwgEntityKind.Attrib && attribute.OwnerHandle == insert.Handle)
+                {
+                    attributes.Add(attribute);
+                }
+                else if (first && !(entityHandles ??= entities.Select(e => e.Handle).ToHashSet()).Contains(handle))
+                {
+                    // Absent from the drawing, or its record failed to decode.
+                    report($"entity {insert.Handle:X}: attribute reference {handle:X} not found");
+                }
+                else
+                {
+                    report($"entity {insert.Handle:X}: attribute reference {handle:X} is repeated or is not an ATTRIB of this insert");
+                }
+            }
+
+            insert.Attributes = attributes.AsReadOnly();
+
+            if (insert.SeqEndHandle is not ulong seqEnd || !children.TryGetValue(seqEnd, out var terminator)
+                || terminator.Kind != DwgEntityKind.SeqEnd)
+            {
+                report($"entity {insert.Handle:X}: SEQEND not found");
+            }
+            else if (terminator.OwnerHandle is ulong owner && owner != insert.Handle)
+            {
+                report($"entity {insert.Handle:X}: SEQEND {seqEnd:X} belongs to {owner:X}, not to this insert");
+            }
+        }
+    }
+
+    private static bool IsAnonymousBlockName(string name) =>
+        name.StartsWith('*')
+        && !name.StartsWith("*Model_Space", StringComparison.OrdinalIgnoreCase)
+        && !name.StartsWith("*Paper_Space", StringComparison.OrdinalIgnoreCase);
 
     internal static void LinkOwnedAttributes(IReadOnlyList<DwgEntity> entities)
     {
