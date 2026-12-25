@@ -1,3 +1,5 @@
+using System.Collections.ObjectModel;
+
 namespace DwgIO.Model;
 
 /// <summary>
@@ -93,10 +95,34 @@ public readonly record struct DwgPoint2D(double X, double Y);
 public readonly record struct DwgPoint3D(double X, double Y, double Z);
 
 /// <summary>
-/// Core drawing system variables decoded from the <c>AcDb:Header</c> section.
+/// Core drawing system variables decoded from the <c>AcDb:Header</c> section. <see cref="Variables"/> holds
+/// these and the remaining header variables by name.
 /// </summary>
 public sealed class DwgHeaderVariables
 {
+    private ReadOnlyDictionary<string, object>? _variables;
+
+    /// <summary>
+    /// Every header variable as a name-to-value map with case-insensitive keys. Keys are the system variable
+    /// names with a leading <c>$</c> (<c>$LTSCALE</c>); the table control objects, root dictionaries, layout
+    /// block records and standard linetypes have no variable name and use names such as <c>LAYER_CONTROL</c>,
+    /// <c>DICTIONARY_ACAD_LAYOUT</c>, <c>BLOCK_RECORD_MODEL_SPACE</c> and <c>LTYPE_BYLAYER</c>.
+    /// </summary>
+    /// <remarks>
+    /// A value is a <see cref="bool"/>, <see cref="byte"/>, <see cref="short"/>, <see cref="int"/>,
+    /// <see cref="long"/>, <see cref="double"/>, <see cref="string"/>, <see cref="DwgPoint2D"/>,
+    /// <see cref="DwgPoint3D"/>, <see cref="DateTime"/> (UTC), <see cref="TimeSpan"/>,
+    /// <see cref="DwgInsUnits"/> or, for a handle, <see cref="ulong"/>. A variable with a property on this
+    /// type or on <see cref="Handles"/> has the same value in both. Colours are ACI indexes; a true colour
+    /// adds a <c>_RGB</c> entry (<c>$CECOLOR_RGB</c>, <see cref="uint"/> 0xRRGGBB). Variables that the release
+    /// does not store, null handle references and invalid times are left out.
+    /// </remarks>
+    public IReadOnlyDictionary<string, object> Variables => _variables ??= BuildVariables();
+
+    /// <summary>The variables as the reader decoded them, including those without a property.</summary>
+    internal IReadOnlyDictionary<string, object> DecodedVariables { get; init; } =
+        ReadOnlyDictionary<string, object>.Empty;
+
     /// <summary>Default block and xref insertion units (<c>$INSUNITS</c>).</summary>
     public DwgInsUnits InsUnits { get; init; }
 
@@ -223,7 +249,11 @@ public sealed class DwgHeaderVariables
     /// <summary>Current entity ACI colour index (<c>$CECOLOR</c>; 0=BYBLOCK, 256=BYLAYER).</summary>
     public short CeColorIndex { get; init; }
 
-    /// <summary>Raw encoded current entity lineweight index (<c>$CELWEIGHT</c> from header flags).</summary>
+    /// <summary>Current entity true colour as 0xRRGGBB, or null when <c>$CECOLOR</c> is not a true colour.</summary>
+    public uint? CeTrueColorRgb { get; init; }
+
+    /// <summary>Current entity lineweight (<c>$CELWEIGHT</c>) in hundredths of a millimetre;
+    /// -1=BYLAYER, -2=BYBLOCK, -3=DEFAULT.</summary>
     public short CeLWeight { get; init; }
 
     /// <summary>Drawing creation timestamp in UTC (<c>$TDCREATE</c>), when valid.</summary>
@@ -269,6 +299,107 @@ public sealed class DwgHeaderVariables
         };
         return unit.Length > 0;
     }
+
+    // The properties are written over the decoded values, so an object built in code is consistent too.
+    private ReadOnlyDictionary<string, object> BuildVariables()
+    {
+        var map = new Dictionary<string, object>(DecodedVariables, StringComparer.OrdinalIgnoreCase);
+        Set(map, "$INSUNITS", InsUnits);
+        Set(map, "$MEASUREMENT", Measurement);
+        Set(map, "$INSBASE", InsBase);
+        Set(map, "$EXTMIN", ExtMin);
+        Set(map, "$EXTMAX", ExtMax);
+        Set(map, "$LIMMIN", LimMin);
+        Set(map, "$LIMMAX", LimMax);
+        Set(map, "$LIMCHECK", LimCheck);
+        Set(map, "$PINSBASE", PInsBase);
+        Set(map, "$PEXTMIN", PExtMin);
+        Set(map, "$PEXTMAX", PExtMax);
+        Set(map, "$PLIMMIN", PLimMin);
+        Set(map, "$PLIMMAX", PLimMax);
+        Set(map, "$PLIMCHECK", PLimCheck);
+        Set(map, "$LUNITS", LUnits);
+        Set(map, "$LUPREC", LUprec);
+        Set(map, "$AUNITS", AUnits);
+        Set(map, "$AUPREC", AUprec);
+        Set(map, "$ANGDIR", AngDir);
+        Set(map, "$MIRRTEXT", MirrText);
+        Set(map, "$PLINEGEN", PlineGen);
+        Set(map, "$ORTHOMODE", OrthoMode);
+        Set(map, "$FILLMODE", FillMode);
+        Set(map, "$QTEXTMODE", QTextMode);
+        Set(map, "$PSLTSCALE", PsLtScale);
+        Set(map, "$PDMODE", PdMode);
+        Set(map, "$PDSIZE", PdSize);
+        Set(map, "$LTSCALE", LtScale);
+        Set(map, "$TEXTSIZE", TextSize);
+        Set(map, "$TRACEWID", TraceWid);
+        Set(map, "$SKETCHINC", SketchInc);
+        Set(map, "$FILLETRAD", FilletRad);
+        Set(map, "$CHAMFERA", ChamferA);
+        Set(map, "$CHAMFERB", ChamferB);
+        Set(map, "$CHAMFERC", ChamferC);
+        Set(map, "$THICKNESS", Thickness);
+        Set(map, "$PLINEWID", PlineWid);
+        Set(map, "$CELTSCALE", CeLtScale);
+        Set(map, "$DIMSCALE", DimScale);
+        Set(map, "$CECOLOR", CeColorIndex);
+        Set(map, "$CECOLOR_RGB", CeTrueColorRgb);
+        Set(map, "$CELWEIGHT", CeLWeight);
+        Set(map, "$TDCREATE", CreatedUtc);
+        Set(map, "$TDUPDATE", ModifiedUtc);
+        Set(map, "$HANDSEED", Handseed);
+        Set(map, "$MENUNAME", MenuName);
+        Set(map, "$HYPERLINKBASE", HyperlinkBase);
+        Set(map, "$FINGERPRINTGUID", FingerprintGuid);
+        Set(map, "$VERSIONGUID", VersionGuid);
+
+        SetHandle(map, "$CLAYER", Handles.CurrentLayer);
+        SetHandle(map, "$TEXTSTYLE", Handles.CurrentTextStyle);
+        SetHandle(map, "$CELTYPE", Handles.CurrentLinetype);
+        SetHandle(map, "$CMATERIAL", Handles.CurrentMaterial);
+        SetHandle(map, "$DIMSTYLE", Handles.CurrentDimStyle);
+        SetHandle(map, "$CMLSTYLE", Handles.CurrentMlineStyle);
+        SetHandle(map, "BLOCK_CONTROL", Handles.BlockControl);
+        SetHandle(map, "LAYER_CONTROL", Handles.LayerControl);
+        SetHandle(map, "STYLE_CONTROL", Handles.StyleControl);
+        SetHandle(map, "LTYPE_CONTROL", Handles.LinetypeControl);
+        SetHandle(map, "VIEW_CONTROL", Handles.ViewControl);
+        SetHandle(map, "UCS_CONTROL", Handles.UcsControl);
+        SetHandle(map, "VPORT_CONTROL", Handles.VportControl);
+        SetHandle(map, "APPID_CONTROL", Handles.AppIdControl);
+        SetHandle(map, "DIMSTYLE_CONTROL", Handles.DimStyleControl);
+        SetHandle(map, "DICTIONARY_ACAD_GROUP", Handles.GroupDictionary);
+        SetHandle(map, "DICTIONARY_ACAD_MLINESTYLE", Handles.MlineStyleDictionary);
+        SetHandle(map, "DICTIONARY_NAMED_OBJECTS", Handles.NamedObjectsDictionary);
+        SetHandle(map, "DICTIONARY_ACAD_LAYOUT", Handles.LayoutsDictionary);
+        SetHandle(map, "DICTIONARY_ACAD_PLOTSETTINGS", Handles.PlotSettingsDictionary);
+        SetHandle(map, "DICTIONARY_ACAD_PLOTSTYLENAME", Handles.PlotStylesDictionary);
+        SetHandle(map, "DICTIONARY_ACAD_MATERIAL", Handles.MaterialsDictionary);
+        SetHandle(map, "DICTIONARY_ACAD_COLOR", Handles.ColorsDictionary);
+        SetHandle(map, "DICTIONARY_ACAD_VISUALSTYLE", Handles.VisualStyleDictionary);
+        SetHandle(map, "BLOCK_RECORD_PAPER_SPACE", Handles.PaperSpaceBlockRecord);
+        SetHandle(map, "BLOCK_RECORD_MODEL_SPACE", Handles.ModelSpaceBlockRecord);
+        SetHandle(map, "LTYPE_BYLAYER", Handles.ByLayerLinetype);
+        SetHandle(map, "LTYPE_BYBLOCK", Handles.ByBlockLinetype);
+        SetHandle(map, "LTYPE_CONTINUOUS", Handles.ContinuousLinetype);
+        return new ReadOnlyDictionary<string, object>(map);
+    }
+
+    private static void Set(Dictionary<string, object> map, string name, object? value)
+    {
+        if (value is null)
+        {
+            map.Remove(name);
+        }
+        else
+        {
+            map[name] = value;
+        }
+    }
+
+    private static void SetHandle(Dictionary<string, object> map, string name, ulong handle) =>
+        Set(map, name, handle == 0 ? null : handle);
 }
 
 /// <summary>

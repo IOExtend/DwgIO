@@ -47,7 +47,12 @@ dwgio inspect drawing.dwg --header-only
 ```
 
 When the drawing header is available, `inspect` reports insertion units, stored model-space
-extents (not a new geometry measurement) and the current layer when a handle was decoded.
+extents (not a new geometry measurement) and the current layer: its name and handle, `unresolved` when
+no layer has that handle, or `not set` when the drawing stores no reference.
+
+The library exposes common header variables as properties of `DwgDocument.HeaderVariables` and all
+decoded ones by name in `HeaderVariables.Variables` (`Variables["$LATITUDE"]`); the JSON export writes
+both, the latter as `headerVariables.variables`.
 
 Export metadata, the section catalog and the decoded entities to JSON:
 

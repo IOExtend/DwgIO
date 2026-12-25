@@ -8,6 +8,10 @@ API between minor releases.
 
 ### Added
 
+- `DwgHeaderVariables.Variables` maps every header variable of R2004 and later drawings by name, and the
+  JSON export writes it as `headerVariables.variables`. The reader now also decodes the camera, loft,
+  geographic location, frame, interference and shadow variables that R2007 and later store after the
+  standard linetypes. `CeTrueColorRgb` / `ceTrueColorRgb` holds a true current colour (#27).
 - `DwgDocument.Linetypes` and `DwgDocument.TextStyles` list the linetypes with their patterns and the text styles.
 - `DwgEntity.Layer`, `Linetype`, `EffectiveLinetype` and `LinetypeSource` give the layer and linetype of an entity,
   including ByLayer and ByBlock assignments.
@@ -43,8 +47,25 @@ API between minor releases.
   below 500 no longer changes a fixed type, `objects.byTypeName` in JSON adds up types that
   share a name instead of repeating the key, and entity diagnostics name the type (#20).
 
+- Report inconsistent `AcDb:Classes` lists in `DwgDocument.Diagnostics`: repeated or out-of-range class
+  numbers, data left after the declared entries, an impossible maximum class number and a missing string
+  stream. `DwgDocument.ReadClassTable` and `dwgio classes` now reject a maximum class number of 1 to 498
+  instead of returning an empty list.
+
 - Preserve MTEXT underline and overline commands in DXF without changing paragraph layout;
   strike-through and other rich formatting remain unsupported.
+
+- `$CECOLOR` of R2004 and later drawings is the colour the header stores (256 = BYLAYER for a default
+  drawing), not the unused index 0.
+
+- `$CELWEIGHT` uses the codes AutoCAD writes (29 = BYLAYER, 30 = BYBLOCK, 31 = DEFAULT) and gives an
+  explicit lineweight in hundredths of a millimetre instead of its table index. Before, AutoCAD drawings
+  with BYLAYER read as DEFAULT.
+
+- A header whose string stream ends early, or that ends before the R2007 and later tail is complete, now
+  produces a diagnostic instead of empty strings or partial values.
+
+- `inspect` prints `Current layer: not set` when the header stores no layer reference.
 
 - Preserve literal MTEXT escapes for backslashes, braces and nonbreaking spaces in DXF,
   including across Unicode chunk boundaries; other formatting remains unsupported.

@@ -692,7 +692,8 @@ public sealed partial class DwgDocument
             FileHeader.Version.Year,
             FileHeader.Codepage,
             CoveredPrefixLength(pageLayout),
-            FileHeader.MaintenanceVersion);
+            FileHeader.MaintenanceVersion,
+            AddDiagnostic);
     }
 
     private void AddDiagnostic(string message)
@@ -775,7 +776,8 @@ public sealed partial class DwgDocument
                 FileHeader.Version.Year,
                 FileHeader.Codepage,
                 CoveredPrefixLength(pageLayout),
-                FileHeader.MaintenanceVersion);
+                FileHeader.MaintenanceVersion,
+                AddDiagnostic);
         }
         catch (Exception ex) when (IsParseFailure(ex))
         {
