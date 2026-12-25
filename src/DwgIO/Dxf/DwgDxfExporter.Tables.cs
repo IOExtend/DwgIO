@@ -149,11 +149,13 @@ public static partial class DwgDxfExporter
                 AddSpace(string.Create(CultureInfo.InvariantCulture, $"*Paper_Space{sheet++}"), block, DwgSpace.Paper);
             }
 
-            // The record of an anonymous block has no number. The BLOCK entity it owns stores the full name.
+            // The record of an anonymous block has no number. The BLOCK entity it owns usually stores the full name; a
+            // copy of a dynamic block can store the name of the block it was made from instead.
             var fullNames = begins.Where(b => b.Value.BlockName is { Length: > 0 }).ToDictionary(b => b.Key, b => b.Value.BlockName!);
 
             var definitions = blocks.Where(b => b.Space != DwgSpace.Paper && b != model)
-                .Select(b => (Block: b, Name: b.Name.StartsWith('*') ? fullNames.GetValueOrDefault(b.Handle, b.Name) : b.Name))
+                .Select(b => (Block: b, Name: b.Name.StartsWith('*') && fullNames.TryGetValue(b.Handle, out string? full)
+                    && full.StartsWith(b.Name, StringComparison.OrdinalIgnoreCase) ? full : b.Name))
                 .Select(b => (b.Block, b.Name, IsUnnumbered: b.Name.Length > 1 && b.Name[0] == '*' && !char.IsAsciiDigit(b.Name[^1])));
             int number = 0;
             var names = blocks.Select(b => fullNames.GetValueOrDefault(b.Handle, b.Name)).ToHashSet(StringComparer.OrdinalIgnoreCase);
@@ -245,7 +247,10 @@ public static partial class DwgDxfExporter
                     order.TryAdd(handle, order.Count);
                 }
 
-                space.Entities = [.. space.Entities.OrderBy(e => order.GetValueOrDefault(e.Handle, int.MaxValue))];
+                // A record that neither its block nor the handle map lists is a deleted entity.
+                _erased.UnionWith(space.Entities.Where(e => !order.ContainsKey(e.Handle) && IsUnmapped(e)));
+                space.Entities = [.. space.Entities.Where(e => !_erased.Contains(e))
+                    .OrderBy(e => order.GetValueOrDefault(e.Handle, int.MaxValue))];
             }
         }
 

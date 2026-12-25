@@ -31,7 +31,8 @@ public static partial class DwgDxfExporter
                 "$SHOWHIST", "$DWFFRAME", "$DGNFRAME", "$CSHADOW"]),
             (290, ["$LWDISPLAY", "$XEDIT", "$PSTYLEMODE", "$EXTNAMES", "$OLESTARTUP", "$CAMERADISPLAY"]),
             (370, ["$CELWEIGHT"]),
-            (62, ["$CECOLOR"]),
+            (380, ["$CEPSNTYPE"]),
+            (62, ["$CECOLOR", "$INTERFERECOLOR"]),
             (1, ["$HYPERLINKBASE", "$PROJECTNAME"]),
             (2, ["$FINGERPRINTGUID", "$VERSIONGUID"]),
         ];
@@ -103,8 +104,12 @@ public static partial class DwgDxfExporter
             }
 
             WriteVariable("$DIMJOGANG", "$DIMJOGANG", 40);
+            WriteVariable("$DIMTFILLCLR", "$DIMTFILLCLR", 70);
+            // The drawing stores universal time only, so it also stands in for the local time.
             WriteTime("$TDCREATE", header.CreatedUtc);
+            WriteTime("$TDUCREATE", header.CreatedUtc);
             WriteTime("$TDUPDATE", header.ModifiedUtc);
+            WriteTime("$TDUUPDATE", header.ModifiedUtc);
             foreach (string name in (string[])["$TDINDWG", "$TDUSRTIMER"])
             {
                 if (header.Variables.TryGetValue(name, out object? value) && value is TimeSpan duration)
@@ -131,9 +136,9 @@ public static partial class DwgDxfExporter
             {
                 if (time is { } value)
                 {
-                    // Days since noon, 1 January 4713 BC.
+                    // The Julian day number of the date plus the part of the day since midnight, not since noon.
                     _dxf.Pair(9, name);
-                    _dxf.Pair(40, 2451545 + (value - new DateTime(2000, 1, 1, 12, 0, 0, value.Kind)).TotalDays);
+                    _dxf.Pair(40, 2451545 + (value - new DateTime(2000, 1, 1, 0, 0, 0, value.Kind)).TotalDays);
                 }
             }
 

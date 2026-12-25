@@ -35,7 +35,9 @@ public static partial class DwgDxfExporter
 
     /// <summary>
     /// Text as a DXF string: control characters become a caret pair and a caret gets a space, because a reader would
-    /// combine it with the next character. An unpaired surrogate becomes U+FFFD.
+    /// combine it with the next character. A character outside the basic multilingual plane becomes the <c>\U+</c>
+    /// escapes of its two UTF-16 units, because AutoCAD does not open a file that holds its UTF-8 bytes. An unpaired
+    /// surrogate becomes U+FFFD.
     /// </summary>
     private static string EncodeString(string value) => EncodeControls(value, encodeCaret: true);
 
@@ -47,6 +49,7 @@ public static partial class DwgDxfExporter
         {
             var status = Rune.DecodeFromUtf16(remaining, out var rune, out int consumed);
             string? replacement = status != OperationStatus.Done ? "\uFFFD"
+                : !rune.IsBmp ? string.Create(CultureInfo.InvariantCulture, $"\\U+{(int)remaining[0]:X4}\\U+{(int)remaining[1]:X4}")
                 : rune.Value < 0x20 ? "^" + (char)(rune.Value + 0x40)
                 : rune.Value is 0x7F or 0x85 or 0x2028 or 0x2029 ? " " // some readers end a line here
                 : encodeCaret && rune.Value == '^' ? "^ "
@@ -77,6 +80,10 @@ public static partial class DwgDxfExporter
         private readonly List<DwgEntity> _entities = [];
         private readonly Dictionary<ulong, DwgEntity> _entitiesByHandle = [];
         private readonly HashSet<DwgEntity> _superseded = new(ReferenceEqualityComparer.Instance);
+
+        // Deleted entities whose records the stream still holds, and the handles of the current records.
+        private readonly HashSet<DwgEntity> _erased = new(ReferenceEqualityComparer.Instance);
+        private HashSet<ulong> _mapped = [];
         private readonly Dictionary<ulong, DwgEntity> _parents = [];
         private readonly Dictionary<ulong, List<DwgEntity>> _attributes = [];
 
@@ -163,6 +170,7 @@ public static partial class DwgDxfExporter
         private void FindCurrentEntities()
         {
             // Of the copies an incremental save leaves, the last one is current.
+            _mapped = [.. _document.HandleMap?.Entries.Select(e => e.Handle) ?? []];
             for (int i = _document.Entities.Count - 1; i >= 0; i--)
             {
                 var entity = _document.Entities[i];
@@ -199,10 +207,19 @@ public static partial class DwgDxfExporter
                 if (entity.Kind == DwgEntityKind.Attrib && ParentOf(entity) is { Kind: DwgEntityKind.Insert, Handle: not 0 } insert
                     && !_attributes[insert.Handle].Contains(entity))
                 {
-                    _attributes[insert.Handle].Add(entity);
+                    if (IsUnmapped(entity))
+                    {
+                        _erased.Add(entity); // neither the block reference nor the handle map lists it
+                    }
+                    else
+                    {
+                        _attributes[insert.Handle].Add(entity);
+                    }
                 }
             }
         }
+
+        private bool IsUnmapped(DwgEntity entity) => _mapped.Count > 0 && entity.Handle != 0 && !_mapped.Contains(entity.Handle);
 
         /// <summary>The polyline or block reference that a vertex, attribute or SEQEND belongs to.</summary>
         private DwgEntity? ParentOf(DwgEntity entity) =>
@@ -221,6 +238,10 @@ public static partial class DwgDxfExporter
                 if (_superseded.Contains(entity))
                 {
                     _skipped[entity] = (DwgDxfSkipReason.Superseded, "The drawing has a newer copy of this entity.");
+                }
+                else if (_erased.Contains(entity))
+                {
+                    _skipped[entity] = (DwgDxfSkipReason.Erased, "The entity was deleted; the file still holds its record.");
                 }
                 else if (entity.Kind is DwgEntityKind.Vertex or DwgEntityKind.SeqEnd or DwgEntityKind.Block or DwgEntityKind.EndBlk)
                 {

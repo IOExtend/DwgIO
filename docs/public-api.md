@@ -272,7 +272,9 @@ foreach (var skip in result.SkippedByType)
 
 `WriteDrawing` writes ASCII DXF of version AC1021 (AutoCAD 2007) as UTF-8 without a byte order mark, and leaves the
 stream open. AC1021 is the first version whose text is Unicode, so names and text need no escapes, and the first with
-MULTILEADER. AutoCAD and other DXF programs that support Unicode text read it.
+MULTILEADER. AutoCAD and other DXF programs that support Unicode text read it. The exception is a character outside
+the basic multilingual plane, such as an emoji: it is written as the `\U+` escapes of its two UTF-16 units, because
+Autodesk's DXF reader does not open a file that holds its UTF-8 bytes.
 
 The file has:
 
@@ -291,12 +293,17 @@ unique, and all references follow. An entity without a known layer is written to
 `VERTEX` and `SEQEND` records that are part of a written block or entity, and `Skipped`. Each `DwgDxfSkippedEntity` has
 the handle, the type name, a `DwgDxfSkipReason` and a sentence; `SkippedByType` counts them by type and reason. A skipped
 entity never stops the export. Skipped are types without a decoder, damaged or inconsistent records, curve-fit and
-spline-fit 3D polylines, references to missing blocks, references that make a block contain itself, and older copies left
-by incremental saves.
+spline-fit 3D polylines, references to missing blocks, references that make a block contain itself, older copies left
+by incremental saves, and deleted entities whose records the file still holds.
 
 Not kept, because the reader does not decode it: dimension styles and multileader styles (dimensions and leaders refer to
 a style `Standard`, which has the current dimension variables of the drawing), plot settings, transparency, MTEXT
 backgrounds and columns, colour book names, groups and extended data. A multiline attribute value is written on one line.
+
+A spline that has only fit points is written as fit points and tangents. AC1021 has no place for the knot
+parameterization that AutoCAD 2013 and later store, and a reader assumes chord length, so a spline with uniform or
+square-root parameterization can be drawn with a different shape.
+
 The output was compared with DXF files that AutoCAD saved from the same drawings, but was not opened in AutoCAD itself.
 
 ## Partial DXF export (`DwgIO.Dxf`)

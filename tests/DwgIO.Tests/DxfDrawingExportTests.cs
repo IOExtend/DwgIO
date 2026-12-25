@@ -63,8 +63,22 @@ public class DxfDrawingExportTests
         Assert.Equal(y, line.Number(20));
         Assert.Equal("Стены", line[8]);
         Assert.Contains("Стены", dxf.Names("LAYER"));
-        Assert.Equal("Дверь 門 😀 ø ^  50%%d", dxf.Single("TEXT")[1]);
+        Assert.Equal("Дверь 門 \\U+D83D\\U+DE00 ø ^  50%%d", dxf.Single("TEXT")[1]);
         Assert.Equal("Окно\\P{\\C1;красное}^Jвторая ^I строка", dxf.Single("MTEXT")[1]);
+    }
+
+    [Fact]
+    public void WriteDrawing_EscapesCharactersOutsideTheBasicPlaneInEveryString()
+    {
+        // AutoCAD does not open a file with four-byte UTF-8 characters.
+        const string face = "\U0001F600", escaped = "\\U+D83D\\U+DE00";
+        var (dxf, _) = Export(Drawing([Line(0x100, 0, 0, layer: face), MText(0x101, face + face)],
+            header: new DwgHeaderVariables { HyperlinkBase = face }));
+
+        Assert.Contains(escaped, dxf.Names("LAYER"));
+        Assert.Equal(escaped, dxf.Single("LINE")[8]);
+        Assert.Equal(escaped + escaped, dxf.Single("MTEXT")[1]);
+        Assert.Equal(escaped, dxf.Header("$HYPERLINKBASE"));
     }
 
     [Fact]
@@ -192,6 +206,23 @@ public class DxfDrawingExportTests
     }
 
     [Fact]
+    public void WriteDrawing_NumbersAnonymousBlockWhoseBlockEntityNamesAnotherBlock()
+    {
+        const ulong copy = 0x61, numbered = 0x62;
+        var (dxf, _) = Export(Drawing(
+            [Begin(0x100, "Door", copy), Begin(0x101, "*U7", numbered), Insert(0x102, copy, owner: Model)],
+            blocks:
+            [
+                Block(Model, "*Model_Space", DwgSpace.Model), Block(Door, "Door", DwgSpace.BlockDefinition),
+                Block(copy, "*U", DwgSpace.BlockDefinition), Block(numbered, "*U", DwgSpace.BlockDefinition),
+            ]));
+
+        AssertStructure(dxf);
+        Assert.Equal(["*Model_Space", "*Paper_Space", "Door", "*U1", "*U7"], dxf.Names("BLOCK_RECORD"));
+        Assert.Equal("*U1", dxf.Single("INSERT")[2]);
+    }
+
+    [Fact]
     public void WriteDrawing_SkipsReferenceThatMakesABlockContainItself()
     {
         const ulong window = 0x61;
@@ -256,7 +287,9 @@ public class DxfDrawingExportTests
         Assert.Equal("4,5", dxf.Header("$LIMMAX"));
         Assert.Equal("25", dxf.Header("$CELWEIGHT"));
         Assert.Equal("1", dxf.Header("$AUNITS"));
-        Assert.Equal("2451546", dxf.Header("$TDCREATE"));
+        // Julian dates of a drawing count their fraction from midnight.
+        Assert.Equal("2451546.5", dxf.Header("$TDCREATE"));
+        Assert.Equal("2451546.5", dxf.Header("$TDUCREATE"));
         Assert.Equal("https://example.org/ä", dxf.Header("$HYPERLINKBASE"));
         Assert.Equal("0", dxf.Header("$INSUNITS")); // AC1021 has no US survey units
         Assert.Null(dxf.Header("$TEXTSIZE")); // zero is not a valid size
@@ -299,6 +332,8 @@ public class DxfDrawingExportTests
     [InlineData(1.1, 1.1 + Math.Tau, 0, Math.Tau)]
     [InlineData(5.3, 5.3 + Math.Tau, 0, Math.Tau)]
     [InlineData(1, 2, 1, 2)]
+    [InlineData(-0.7, -0.7 + Math.Tau - 1e-12, 0, Math.Tau)] // a whole turn that rounding left short
+    [InlineData(-0.7, -0.7 + Math.Tau + 1e-12, 0, Math.Tau)] // and past
     public void WriteDrawing_KeepsEllipticalArcsStoredBeyondOneTurn(double start, double end, double expectedStart, double expectedEnd)
     {
         var (dxf, result) = Export(Drawing(
@@ -341,6 +376,31 @@ public class DxfDrawingExportTests
         Assert.Equal((4, 5, 6), (dimension.Number(11), dimension.Number(21), dimension.Number(31)));
         Assert.Equal(typeCode is 0x19 or 0x1A ? 10 : 7, dimension.Number(typeCode is 0x19 or 0x1A ? 15 : 13));
         Assert.Equal("Standard", dimension[3]);
+    }
+
+    [Fact]
+    public void WriteDrawing_LeavesOutDeletedEntitiesThatTheFileStillHolds()
+    {
+        // 0x100 is listed by its block, 0x102 by the handle map; nothing lists 0x101.
+        var (dxf, result) = Export(Drawing([Line(0x100, 0, 0), Line(0x101, 1, 0), Line(0x102, 2, 0)],
+            blocks: [Block(Model, "*Model_Space", DwgSpace.Model, 0x100)], mapped: [0x102]));
+
+        AssertStructure(dxf);
+        Assert.Equal(2, dxf.Records.Count(r => r.Type == "LINE"));
+        var skipped = Assert.Single(result.Skipped);
+        Assert.Equal((0x101UL, DwgDxfSkipReason.Erased), (skipped.Handle, skipped.Reason));
+    }
+
+    [Fact]
+    public void WriteDrawing_WritesTheObliqueAngleWithTheCommonDimensionGroups()
+    {
+        var (dxf, _) = Export(Drawing([Entity(0x100, 0x15, "DIMENSION_LINEAR", DwgEntityKind.Dimension,
+            dimension: new DwgDimensionData { RotationRadians = 0, ExtensionLineAngleRadians = Math.PI / 4 })]));
+
+        var dimension = dxf.Single("DIMENSION");
+        Assert.Equal(45, dimension.Number(52), 12);
+        // AutoCAD does not open a file that has it after the subclass marker of the aligned dimension.
+        Assert.True(dimension.IndexOf(52, "45") < dimension.IndexOf(100, "AcDbAlignedDimension"));
     }
 
     /// <summary>Checks that hold for every file: pairs, sections, unique handles below the seed, owners and names that exist.</summary>
@@ -390,7 +450,7 @@ public class DxfDrawingExportTests
 
     private static DwgDocument Drawing(DwgEntity[] entities, DwgBlockInfo[]? blocks = null, DwgLayoutInfo[]? layouts = null,
         DwgLayerInfo[]? layers = null, DwgLinetypeInfo[]? linetypes = null, DwgTextStyleInfo[]? styles = null,
-        DwgHeaderVariables? header = null, DwgObjectInfo[]? objects = null) =>
+        DwgHeaderVariables? header = null, DwgObjectInfo[]? objects = null, ulong[]? mapped = null) =>
         new("synthetic.dwg", new DwgFileHeader
         {
             Version = new DwgVersionInfo { Magic = "AC1032", Release = "R2018", Year = 2018, Family = DwgContainerFamily.R2004Family },
@@ -398,7 +458,8 @@ public class DxfDrawingExportTests
             PreviewOffset = 0,
             Codepage = 30,
         }, entities, headerVariables: header, layers: layers, blocks: blocks, layouts: layouts, linetypes: linetypes,
-            textStyles: styles, objects: objects);
+            textStyles: styles, objects: objects,
+            handleMap: mapped is null ? null : new DwgHandleMap { Entries = [.. mapped.Select(h => new DwgHandleMapEntry(h, 0))] });
 
     private static DwgBlockInfo Block(ulong handle, string name, DwgSpace space, params ulong[] entities) =>
         new() { Handle = handle, Name = name, Space = space, OwnedEntityHandles = entities };
@@ -453,6 +514,16 @@ public class DxfDrawingExportTests
         Geometry = [0, 0, 0, 2.5, 0, 0, 1],
         Text = text,
         ColorIndex = 256,
+    };
+
+    private static DwgEntity Begin(ulong handle, string name, ulong record) => new()
+    {
+        Handle = handle,
+        TypeCode = 4,
+        TypeName = "BLOCK",
+        Kind = DwgEntityKind.Block,
+        BlockName = name,
+        OwnerHandle = record,
     };
 
     private static DwgEntity Insert(ulong handle, ulong block, ulong? owner = null) => new()
@@ -565,6 +636,8 @@ public class DxfDrawingExportTests
         public bool Has(int code) => _groups.Exists(g => g.Code == code);
 
         public List<string> Values(int code) => [.. _groups.Where(g => g.Code == code).Select(g => g.Value)];
+
+        public int IndexOf(int code, string value) => _groups.FindIndex(g => g.Code == code && g.Value.StartsWith(value, StringComparison.Ordinal));
 
         public double Number(int code) => double.Parse(this[code], CultureInfo.InvariantCulture);
 

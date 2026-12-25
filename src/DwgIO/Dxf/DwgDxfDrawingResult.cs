@@ -22,6 +22,9 @@ public enum DwgDxfSkipReason
 
     /// <summary>An older copy of an entity, left in the file by an incremental save.</summary>
     Superseded,
+
+    /// <summary>A deleted entity whose record the file still holds: neither the handle map nor its owner lists it.</summary>
+    Erased,
 }
 
 /// <summary>An entity that <see cref="DwgDxfExporter.WriteDrawing"/> left out.</summary>

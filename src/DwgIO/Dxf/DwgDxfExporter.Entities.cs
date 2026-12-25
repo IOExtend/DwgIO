@@ -158,6 +158,14 @@ public static partial class DwgDxfExporter
         /// <summary>The entities that the partial export writes too, with its checks.</summary>
         private void WriteShared(DwgEntity entity)
         {
+            // A whole ellipse stays one record. The partial export writes it as two halves, or leaves it out, when
+            // rounding leaves its ends a hair short of a turn apart or past it.
+            if (entity is { Kind: DwgEntityKind.Ellipse, Geometry: { Length: >= 12 } whole }
+                && Math.Abs(Math.Abs(whole[8] - whole[7]) - Math.Tau) <= 1e-8)
+            {
+                entity = WithParameters(entity, whole, 0, Math.Tau);
+            }
+
             if (entity is { Kind: DwgEntityKind.Ellipse, Geometry: { Length: >= 12 } ellipse }
                 && (Math.Abs(ellipse[7]) > Math.Tau || Math.Abs(ellipse[8]) > Math.Tau))
             {
