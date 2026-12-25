@@ -68,8 +68,10 @@ array offsets. For example:
 - Use `Text` for the stored string and `PlainText` for its display form. `Attrib` and
   `Dimension` hold their own metadata rather than encoding it in numeric slots.
 - On an INSERT or MINSERT, `BlockName` is the name of the record in `DwgDocument.Blocks` that
-  `BlockHeaderHandle` references; on a `BLOCK` record it is the stored name. The name is not part
-  of the INSERT geometry array.
+  `BlockHeaderHandle` references; on a `BLOCK` record it is the stored name. An anonymous block
+  record (`*U`, `*D` and so on, other than model and paper space) is named there without its
+  number, so for it `BlockName` is the name of the `BLOCK` record that it owns (`*U25`), or the
+  name in `Blocks` if there is no such record. The name is not part of the INSERT geometry array.
   `Insert` (`DwgInsertData`) holds the stored insertion point, three scale factors, rotation in
   radians, extrusion, attribute flag and MINSERT column/row layout. The insertion point is in the
   object coordinate system of the extrusion.

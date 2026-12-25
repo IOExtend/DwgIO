@@ -247,8 +247,9 @@ public sealed class DwgEntity
     private readonly string? _storedBlockName;
 
     /// <summary>Block name: the name stored in a <c>BLOCK</c> record, or, for an <c>INSERT</c> or <c>MINSERT</c>,
-    /// the name of the block record it references. Null for other entity types and when the reference does not
-    /// resolve.</summary>
+    /// the name of the block record it references. For an anonymous block it is the numbered name
+    /// (<c>*U25</c>) stored in the <c>BLOCK</c> record that the block record owns. Null for other entity types
+    /// and when the reference does not resolve.</summary>
     public string? BlockName
     {
         get => _storedBlockName ?? ReferencedBlockName;

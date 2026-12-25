@@ -182,8 +182,17 @@ public class BlockReferenceRecordTests
                 {
                     case 0x04:
                         releases.Add(doc.FileHeader.Version.Year);
-                        Assert.Equal(blocks[entity.OwnerHandle ?? BlockOfSpace(doc, entity)].Name, entity.BlockName,
-                            ignoreCase: true);
+                        string name = blocks[entity.OwnerHandle ?? BlockOfSpace(doc, entity)].Name;
+                        // The table may name an anonymous block without the number that the BLOCK record has.
+                        if (name.StartsWith('*'))
+                        {
+                            Assert.StartsWith(name, entity.BlockName, StringComparison.OrdinalIgnoreCase);
+                        }
+                        else
+                        {
+                            Assert.Equal(name, entity.BlockName, ignoreCase: true);
+                        }
+
                         break;
                     case 0x07 or 0x08:
                         inserts++;

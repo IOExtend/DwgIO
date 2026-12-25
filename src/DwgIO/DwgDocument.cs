@@ -1223,12 +1223,18 @@ public sealed partial class DwgDocument
             blockNames.TryAdd(block.Handle, block.Name);
         }
 
+        // An anonymous block record is named without its number ("*U"); the BLOCK it owns has it ("*U25").
+        var ownedBlockNames = new Dictionary<ulong, string>();
         var children = new Dictionary<ulong, DwgEntity>();
         foreach (var entity in entities)
         {
             if (entity.Kind is DwgEntityKind.Attrib or DwgEntityKind.SeqEnd)
             {
                 children.TryAdd(entity.Handle, entity);
+            }
+            else if (entity is { Kind: DwgEntityKind.Block, OwnerHandle: ulong record, BlockName: { Length: > 0 } stored })
+            {
+                ownedBlockNames.TryAdd(record, stored);
             }
         }
 
@@ -1245,7 +1251,10 @@ public sealed partial class DwgDocument
             }
             else if (blockNames.TryGetValue(blockHandle, out string? name))
             {
-                insert.ReferencedBlockName = name;
+                insert.ReferencedBlockName =
+                    IsAnonymousBlockName(name) && ownedBlockNames.TryGetValue(blockHandle, out string? numbered)
+                        ? numbered
+                        : name;
             }
             else
             {
@@ -1286,6 +1295,11 @@ public sealed partial class DwgDocument
             }
         }
     }
+
+    private static bool IsAnonymousBlockName(string name) =>
+        name.StartsWith('*')
+        && !name.StartsWith("*Model_Space", StringComparison.OrdinalIgnoreCase)
+        && !name.StartsWith("*Paper_Space", StringComparison.OrdinalIgnoreCase);
 
     internal static void LinkOwnedAttributes(IReadOnlyList<DwgEntity> entities)
     {

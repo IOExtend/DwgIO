@@ -78,6 +78,37 @@ public class BlockReferenceLinkingTests
     }
 
     [Fact]
+    public void Inserts_OfAnonymousBlocks_TakeTheNumberFromTheBlockRecordTheyOwn()
+    {
+        DwgBlockInfo[] records =
+        [
+            new() { Handle = 0x50, Name = "*U" },
+            new() { Handle = 0x51, Name = "*U" },
+            new() { Handle = 0x52, Name = "*U" },               // owns no BLOCK record
+            new() { Handle = 0x53, Name = "DOOR" },
+            new() { Handle = 0x54, Name = "*Model_Space" },
+            new() { Handle = 0x55, Name = "*Paper_Space" },
+        ];
+        var inserts = records
+            .Select(r => Insert(r.Handle - 0x40, handles: null, seqEnd: null, block: r.Handle))
+            .ToArray();
+        DwgEntity[] definitions =
+        [
+            Definition(0x60, record: 0x50, "*U25"),
+            Definition(0x61, record: 0x51, "*U18"),
+            Definition(0x63, record: 0x53, "OTHER"),
+            Definition(0x64, record: 0x54, "*Model_Space_1"),
+            Definition(0x65, record: 0x55, "*Paper_Space0"),
+        ];
+        var diagnostics = new List<string>();
+
+        DwgDocument.LinkBlockReferences([.. inserts, .. definitions], records, diagnostics.Add);
+
+        Assert.Empty(diagnostics);
+        Assert.Equal(["*U25", "*U18", "*U", "DOOR", "*Model_Space", "*Paper_Space"], inserts.Select(i => i.BlockName));
+    }
+
+    [Fact]
     public void Inserts_ClaimingOneOwnerlessAttribute_BothLeaveItOut()
     {
         var shared = Attribute(0x61, "MARK", "D-1");
@@ -125,9 +156,15 @@ public class BlockReferenceLinkingTests
         {
             var doc = DwgDocument.Open(path);
             var blocks = doc.Blocks.ToDictionary(b => b.Handle);
+            var definitions = doc.Entities
+                .Where(e => e is { Kind: DwgEntityKind.Block, OwnerHandle: not null })
+                .ToDictionary(e => e.OwnerHandle!.Value, e => e.BlockName);
             foreach (var insert in doc.Entities.Where(e => e.Kind == DwgEntityKind.Insert))
             {
-                Assert.Equal(blocks[insert.BlockHeaderHandle!.Value].Name, insert.BlockName);
+                // An anonymous record is named without the number that its BLOCK record has.
+                string record = blocks[insert.BlockHeaderHandle!.Value].Name;
+                Assert.Equal(record.StartsWith('*') ? definitions[insert.BlockHeaderHandle.Value] : record,
+                    insert.BlockName);
                 Assert.Equal(insert.OwnedAttributeHandles ?? [], insert.Attributes.Select(a => a.Handle));
                 Assert.All(insert.Attributes, a =>
                 {
@@ -188,4 +225,14 @@ public class BlockReferenceLinkingTests
 
     private static DwgEntity SeqEnd(ulong handle) =>
         new() { Handle = handle, TypeCode = 0x06, TypeName = "SEQEND", Kind = DwgEntityKind.SeqEnd };
+
+    private static DwgEntity Definition(ulong handle, ulong record, string name) => new()
+    {
+        Handle = handle,
+        TypeCode = 0x04,
+        TypeName = "BLOCK",
+        Kind = DwgEntityKind.Block,
+        OwnerHandle = record,
+        BlockName = name,
+    };
 }
