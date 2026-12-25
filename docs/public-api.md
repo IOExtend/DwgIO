@@ -12,11 +12,11 @@ change in any release and is visible only to the test project through `Internals
 
 | Type | Use |
 |---|---|
-| `DwgDocument` | Opens a drawing (`Open` / `OpenAsync` from path or stream) and gives `SourcePath` (null for streams), `Path`, `Version`, file and container headers, header variables (`HeaderVariables`), the tables `Layers`, `Linetypes`, `TextStyles` and `Blocks`, section catalog, metadata, handle map, object inventory, entities and `Diagnostics`. `ReadSection(name)` returns decompressed section bytes; `ReleaseSectionBuffers()` drops retained raw buffers; `SaveJson` / `ToJson` write JSON. |
+| `DwgDocument` | Opens a drawing (`Open` / `OpenAsync` from path or stream) and gives `SourcePath` (null for streams), `Path`, `Version`, file and container headers, header variables (`HeaderVariables`), the tables `Layers`, `Linetypes`, `TextStyles` and `Blocks`, section catalog, metadata, handle map, object inventory, entities and `Diagnostics`. `Open` reads pages on demand from a file or a seekable stream and buffers other streams; `OpenAsync` always buffers. `ReadSection(name)` returns decompressed section bytes and reads them from the same file or stream, which must still be available and unchanged; the caller owns the stream. `ReleaseSectionBuffers()` drops the raw input; `SaveJson` / `ToJson` write JSON. |
 | `DwgReaderOptions` | What `Open` reads and enforces: `ReadSectionMap`, `ReadSummaryInfo`, `ReadMetadata`, `ReadHeader`, `ReadClasses`, `ReadObjects`, `ReadLayers`, `ReadEntities`, `VerifyChecksums`, `Strict` (throws on diagnostics), `ReleaseSectionBuffers`, `MaxFileBytes`, `MaxSectionBytes`, `MaxDecompressedBytes`, `MaxObjectCount`, `Progress` and `DiagnosticOutput`. |
 | `DwgReadProgress` | Synchronous phase updates (`Phase`, `Completed`, `Total`) delivered via `DwgReaderOptions.Progress`. |
 | `DwgExitCodes` | Standard CLI exit codes (`Ok = 0`, `Usage = 1`, `FileNotFound = 2`, `UnsupportedVersion = 3`, `ParseError = 4`, `NoPreview = 5`). |
-| `DwgException` | Thrown for a damaged or truncated file, exceeded reader limits, `Strict` diagnostic failures, and by `ReadSection` when buffers were released or a section is missing. |
+| `DwgException` | Thrown for a damaged or truncated file, exceeded reader limits, `Strict` diagnostic failures, and by `ReadSection` when the input was released, closed, removed or changed, or a section is missing. |
 | `DwgUnsupportedVersionException` | Thrown when the version is not recognised or its container is not implemented yet (R13 to R2000, R2007). Derives from `DwgException`. |
 
 `DwgDocument.Open` throws `FileNotFoundException` when the file does not exist.

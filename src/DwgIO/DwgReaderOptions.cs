@@ -58,9 +58,10 @@ public sealed class DwgReaderOptions
     public bool Strict { get; set; }
 
     /// <summary>
-    /// Drop raw file and decompressed object-stream buffers once <see cref="DwgDocument.Open(string, DwgReaderOptions?)"/>
-    /// finishes parsing (default: false). Enable for consumers such as scene adapters that do not call
-    /// <see cref="DwgDocument.ReadSection(string)"/> after opening.
+    /// Drop the raw input (a buffer, or the reference to the caller's stream or file) once
+    /// <see cref="DwgDocument.Open(string, DwgReaderOptions?)"/> finishes parsing (default: false).
+    /// Enable for consumers such as scene adapters that do not call <see cref="DwgDocument.ReadSection(string)"/>
+    /// after opening.
     /// </summary>
     public bool ReleaseSectionBuffers { get; set; }
 

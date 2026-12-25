@@ -219,7 +219,7 @@ public class InputHardeningTests
     };
 
     // Lays the pages out back to back; page numbers start at 1.
-    private static (byte[] File, PageMap Pages) BuildFile(params Func<uint, byte[]>[] pages)
+    private static (ByteSource File, PageMap Pages) BuildFile(params Func<uint, byte[]>[] pages)
     {
         var file = new List<byte>();
         var entries = new List<PageMapEntry>();
@@ -230,7 +230,7 @@ public class InputHardeningTests
             file.AddRange(bytes);
         }
 
-        return ([.. file], new PageMap { Entries = entries });
+        return (new MemoryByteSource([.. file]), new PageMap { Entries = entries });
     }
 
     private static SectionEntry Section(ulong size, uint maxPageSize, params (uint Number, ulong Start)[] pages) => new()
