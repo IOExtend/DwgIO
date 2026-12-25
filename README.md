@@ -205,7 +205,8 @@ dwgio drawing.dwg drawing-slate.html --mode 2d --bg slate
 dwgio drawing.dwg drawing-3d.html --mode 3d
 ```
 
-List the decoded entities, one line each, optionally filtered by type and as JSON:
+List the decoded entities, one line each, optionally filtered by type and as JSON. TEXT, MTEXT,
+ATTRIB and ATTDEF entries carry `text`, `plainText` when it differs, and `attrib` for attributes:
 
 ```sh
 dwgio entities drawing.dwg --type LINE,CIRCLE

@@ -41,7 +41,7 @@ change in any release and is visible only to the test project through `Internals
 | `DwgLinetypeInfo`, `DwgLinetypeDash` | One linetype record (`0x39`): `Handle`, `Name`, `Description`, `PatternLength` and the `Dashes` with their length and optional text or shape. `ByLayer` and `ByBlock` are listed like any other linetype. |
 | `DwgTextStyleInfo` | One text style record (`0x35`): `Handle`, `Name`, `FontFile`, `BigFontFile`, `FixedHeight`, `WidthFactor`, `ObliqueAngleRadians` and orientation flags. `IsShapeFile` marks a shape file loaded for linetypes. |
 | `DwgBlockInfo`, `DwgSpace` | One block record (`0x31`): `Handle`, `Name`, base point, external reference data, `LayoutHandle`, `OwnedEntityHandles` and `Space` (`Model`, `Paper`, `BlockDefinition` or `Unknown`). `IsLoaded` is true for an external reference that the host does not mark as unloaded; it does not check the referenced file. |
-| `DwgEntity`, `DwgEntityKind` | A decoded entity with its handle, type, colour (`ColorIndex`, `TrueColorRgb`, optional `ColorBookHandle` identifying a referenced DBCOLOR object without resolving its RGB, and BYLAYER-resolved `EffectiveColorIndex`/`EffectiveTrueColorRgb`), layer (`Layer`, `LayerHandle`, `LayerName`), linetype (`Linetype`, `EffectiveLinetype`, `LinetypeSource`), owner and space (`OwnerHandle`, `Space`), linetype scale (`LineTypeScale`; finite positive non-default values also in native JSON and DXF), decoded lineweight (`LineWeight`, nullable), LINE/POINT signed thickness and extrusion direction (`LinePointThickness`, `LinePointExtrusion`), POINT display rotation in radians (`PointRotation`), `IsModelSpace` and stored `IsInvisible` flags, `Text`/`PlainText` and decoded `Geometry` for LINE, CIRCLE, ARC, POINT, LWPOLYLINE, ELLIPSE, SOLID/TRACE, 3DFACE, RAY, XLINE, TEXT and MTEXT. |
+| `DwgEntity`, `DwgEntityKind` | A decoded entity with its handle, type, colour (`ColorIndex`, `TrueColorRgb`, optional `ColorBookHandle` identifying a referenced DBCOLOR object without resolving its RGB, and BYLAYER-resolved `EffectiveColorIndex`/`EffectiveTrueColorRgb`), layer (`Layer`, `LayerHandle`, `LayerName`), linetype (`Linetype`, `EffectiveLinetype`, `LinetypeSource`), owner and space (`OwnerHandle`, `Space`), linetype scale (`LineTypeScale`; finite positive non-default values also in native JSON and DXF), decoded lineweight (`LineWeight`, nullable), LINE/POINT signed thickness and extrusion direction (`LinePointThickness`, `LinePointExtrusion`), POINT display rotation in radians (`PointRotation`), `IsModelSpace` and stored `IsInvisible` flags, `Text`/`PlainText` and decoded `Geometry` for LINE, CIRCLE, ARC, POINT, LWPOLYLINE, ELLIPSE, SOLID/TRACE, 3DFACE, RAY, XLINE, TEXT, MTEXT, ATTRIB and ATTDEF. |
 | `DwgDocument.AppInfoHistory` | Decompressed bytes of `AcDb:AppInfoHistory` when available. May contain personal data. |
 | `DwgDocument.AppInfoHistoryInfo` | Entry count and recorded application version for the recognized UTF-16 AppInfoDataList variant. It is null, with a diagnostic, when the stored pages do not cover the declared section size. Embedded history properties are not included in JSON or CLI summaries. |
 | `DwgRevHistory` | The save references of `AcDb:RevHistory`: layout version pair and one value per recorded save. |
@@ -55,7 +55,17 @@ The optional `MTextLayout` / `mtextLayout` exposes the stored drawing-direction 
 style and relative line-spacing factor (including defaults). The JSON object omits a non-finite factor,
 but retains the two integer codes. These are metadata only; the preview layout is unchanged.
 
-For MTEXT, `PlainText` turns `\P` into a line break, strips recognized paragraph properties and preserves text following malformed paragraph commands.
+For MTEXT, `PlainText` turns `\P`, `\N` and `\X` into line breaks, converts the caret codes `^I` (tab),
+`^J` (line break), `^M` (dropped) and `^ ` (literal caret), strips recognized paragraph properties and
+preserves text following malformed paragraph commands. `\M+` multibyte character escapes are left as
+stored, and superscript or subscript stacks keep a `/`.
+
+TEXT, ATTRIB and ATTDEF share one `Geometry` layout,
+`[x, y, elevation, height, rotationRadians, widthFactor, obliqueRadians, horizontalAlignment, verticalAlignment]`,
+in object coordinates (`TextExtrusion`). The `[x, y, elevation]` anchor is the alignment point of justified
+text (other than aligned or fit), and the insertion point otherwise. `TextInsertionPoint` always holds the
+stored insertion point, and `TextAlignmentPoint` is non-null only for justified text; both JSON listings write
+`textInsertionPoint` and `textAlignmentPoint` in that case only.
 
 For a SPLINE defined by control points, the reader adds interior knots that can form corners to the uniform
 sample grid. If the combined sample set would exceed the point budget, the reader keeps the uniform grid.

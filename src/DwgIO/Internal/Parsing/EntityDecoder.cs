@@ -156,8 +156,8 @@ internal static partial class EntityDecoder
         (DwgEntityKind kind, double[]? geometry, string? text)? body = info.TypeCode switch
         {
             0x01 => DecodeText(reader, GetStrings(), year, out textExtrusion, out textPlacement),
-            0x02 => DecodeAttribOrAttDef(reader, GetStrings(), year, isAttDef: false, out attribData, out textExtrusion),
-            0x03 => DecodeAttribOrAttDef(reader, GetStrings(), year, isAttDef: true, out attribData, out textExtrusion),
+            0x02 => DecodeAttribOrAttDef(reader, GetStrings(), year, isAttDef: false, out attribData, out textExtrusion, out textPlacement),
+            0x03 => DecodeAttribOrAttDef(reader, GetStrings(), year, isAttDef: true, out attribData, out textExtrusion, out textPlacement),
             0x04 => DecodeBlock(reader, GetStrings(), year, out blockName),
             0x05 => (DwgEntityKind.EndBlk, null, null),
             0x06 => (DwgEntityKind.SeqEnd, null, null),
@@ -846,9 +846,10 @@ internal static partial class EntityDecoder
         int year,
         bool isAttDef,
         out DwgAttribData attrib,
-        out DwgPoint3D? extrusion)
+        out DwgPoint3D? extrusion,
+        out DwgTextPlacement? placement)
     {
-        (_, double[] geometry, string text) = DecodeText(reader, strings, year, out extrusion, out _);
+        (_, double[] geometry, string text) = DecodeText(reader, strings, year, out extrusion, out placement);
         if (year >= 2010)
         {
             _ = reader.ReadRawByte(); // version / is_locked_in_block
