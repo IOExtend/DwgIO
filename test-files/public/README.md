@@ -34,9 +34,9 @@ The source repository holds AutoCAD's own DXF of each drawing (`basics-<year>.dx
 expected values. Each DXF was saved after its DWG, so `$HANDSEED` differs.
 
 The drawings keep what AutoCAD stored in them: a preview image of the drawing, the author's login name as "last saved by",
-and the author's save path. The source repository published the drawings under CC0, and the committed copies keep this
-author metadata under an explicit maintainer exception to the personal-data rule; the values are not repeated in the
-repository.
+the author's save path and, in the layout plot settings, a printer configuration path under `C:\Documents and Settings`
+that names another Windows account. The committed copies are byte-for-byte, so they keep all of it; the values are not
+repeated here.
 
 `DwgDocument.Open` refuses the R2007 file; its class table, stored header and raw sections can be read.
 
