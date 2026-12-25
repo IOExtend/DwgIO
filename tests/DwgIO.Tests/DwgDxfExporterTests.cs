@@ -3632,6 +3632,84 @@ public class DwgDxfExporterTests
         Assert.Equal(text, Assert.Single(Entities(Encoding.UTF8.GetString(output.ToArray())))[1].Single());
     }
 
+    [Theory]
+    [InlineData(@"\C0;block \C256;layer \C1;red \C255;white")]
+    [InlineData(@"Before \C007;white \C42;next")]
+    [InlineData(@"\L\C3;green\l\P\O\C5;blue\o")]
+    [InlineData(@"\{literal \\C257;\} \C2;Кириллица")]
+    [InlineData(@"\C1;\C2;yellow")]
+    public void Write_MTextPreservesIndexedColourCommands(string text)
+    {
+        using var output = new MemoryStream();
+        var result = DwgDxfExporter.Write(CreateDrawing([PlainMText(text)]), output);
+        Assert.Equal(1, result.Written);
+        Assert.Equal(0, result.Invalid);
+        Assert.Equal(0, result.UnsupportedByKind.GetValueOrDefault(DwgEntityKind.MText));
+        Assert.Equal(text, Assert.Single(Entities(Encoding.UTF8.GetString(output.ToArray())))[1].Single());
+    }
+
+    [Theory]
+    [InlineData(@"\C257;bad")]
+    [InlineData(@"\C1missing")]
+    [InlineData(@"\C;bad")]
+    [InlineData(@"\C-1;bad")]
+    [InlineData(@"\C+1;bad")]
+    [InlineData(@"\C0001;bad")]
+    [InlineData(@"\C1x;bad")]
+    [InlineData(@"\C１;bad")]
+    [InlineData(@"\c255;rgb")]
+    [InlineData(@"{\C1;red}")]
+    [InlineData(@"\C1;red\H2x;size")]
+    [InlineData(@"\C")]
+    [InlineData(@"\C1")]
+    public void Write_MTextRejectsOtherAndIncompleteColourCommands(string text)
+    {
+        using var output = new MemoryStream();
+        var result = DwgDxfExporter.Write(CreateDrawing([PlainMText(new string('A', 600) + @"\C256;ok" + text)]), output);
+        Assert.Equal(0, result.Written);
+        Assert.Equal(0, result.Invalid);
+        Assert.Equal(1, result.UnsupportedByKind[DwgEntityKind.MText]);
+    }
+
+    [Fact]
+    public void Write_PublicMTextIndexedColoursPreserveTokensAcrossChunksAndObjectLengthBoundaries()
+    {
+        var document = DwgDocument.Open(TestFiles.PublicDrawing("mtext-indexed-colours-ac1032.dwg"));
+        string[] expected = [
+            @"\C0;block \C256;layer \C1;red \C255;white", @"Before \C007;white \C42;next",
+            @"\L\C3;green\l\P\O\C5;blue\o", @"\{literal \\C257;\} \C2;Кириллица", @"\C1;\C2;yellow",
+            new string('A', 249) + @"\C4;cyan", @"\C2;" + new string('Б', 244) + @"\C255;🙂",
+            @"\C1;" + new string('A', 2043), @"\C2;" + new string('Б', 2042) + "🙂",
+            @"\C255;" + new string('Ж', 2046) + "🙂" + @"\C0;end", "plain",
+        ];
+        var source = document.Entities.Where(e => e.Kind == DwgEntityKind.MText).ToArray();
+        Assert.Equal(22, source.Length);
+        Assert.Equal(expected, source.Take(expected.Length).Select(e => e.Text));
+        using var output = new MemoryStream();
+        var result = DwgDxfExporter.Write(document, output);
+        Assert.Equal(12, result.Written);
+        Assert.Equal(0, result.Invalid);
+        Assert.Equal(11, result.UnsupportedByKind[DwgEntityKind.MText]);
+        var entities = Entities(Encoding.UTF8.GetString(output.ToArray()));
+        Assert.Single(entities, e => e[0].Single() == "LINE");
+        var labels = entities.Where(e => e[0].Single() == "MTEXT").ToArray();
+        Assert.Equal(expected.Length, labels.Length);
+        for (int i = 0; i < labels.Length; i++)
+        {
+            var label = labels[i];
+            Assert.All(label[3], chunk => Assert.Equal(250, chunk.EnumerateRunes().Count()));
+            Assert.InRange(label[1].Single().EnumerateRunes().Count(), 0, 249);
+            Assert.Equal(expected[i], string.Concat(label[3]) + label[1].Single());
+            Assert.Equal(expected[i].EnumerateRunes().Count() / 250, label[3].Count());
+            Assert.Equal(i * 100, double.Parse(label[10].Single(), CultureInfo.InvariantCulture));
+            Assert.Equal(10, double.Parse(label[20].Single(), CultureInfo.InvariantCulture));
+            Assert.Equal(2, double.Parse(label[40].Single(), CultureInfo.InvariantCulture));
+            Assert.Equal(35, double.Parse(label[41].Single(), CultureInfo.InvariantCulture));
+            Assert.Equal("2", label[73].Single());
+            Assert.Equal("1", label[44].Single());
+        }
+    }
+
     [Fact]
     public void Write_PublicMTextDecorationsPreserveTextAcrossChunksAndObjectLengthBoundaries()
     {
