@@ -72,9 +72,15 @@ public class BlockReferenceLinkingTests
         var diagnostics = Link(insert, own, foreign, text, SeqEnd(0x65));
 
         Assert.Equal([own], insert.Attributes);
-        ulong[] skipped = [0x62, 0x63, 0x64, 0, 0x61];
-        Assert.Equal(skipped.Select(h =>
-            $"entity 10: attribute reference {h:X} is repeated or is not an ATTRIB of this insert"), diagnostics);
+        const string other = "is repeated or is not an ATTRIB of this insert";
+        Assert.Equal(
+        [
+            $"entity 10: attribute reference 62 {other}",
+            $"entity 10: attribute reference 63 {other}",
+            "entity 10: attribute reference 64 not found",
+            "entity 10: attribute reference 0 not found",
+            $"entity 10: attribute reference 61 {other}",
+        ], diagnostics);
     }
 
     [Fact]
@@ -106,6 +112,19 @@ public class BlockReferenceLinkingTests
 
         Assert.Empty(diagnostics);
         Assert.Equal(["*U25", "*U18", "*U", "DOOR", "*Model_Space", "*Paper_Space"], inserts.Select(i => i.BlockName));
+    }
+
+    [Theory]
+    [InlineData(0x10UL, null)]
+    [InlineData(null, null)]    // no stored owner to compare
+    [InlineData(0x20UL, "entity 10: SEQEND 62 belongs to 20, not to this insert")]
+    public void Insert_ReportsASeqEndThatBelongsToAnotherEntity(ulong? owner, string? expected)
+    {
+        var insert = Insert(0x10, [0x61], seqEnd: 0x62);
+
+        var diagnostics = Link(insert, Attribute(0x61, "MARK", "D-1"), SeqEnd(0x62, owner));
+
+        Assert.Equal(expected is null ? [] : [expected], diagnostics);
     }
 
     [Fact]
@@ -223,8 +242,8 @@ public class BlockReferenceLinkingTests
         Attrib = new DwgAttribData { Tag = tag },
     };
 
-    private static DwgEntity SeqEnd(ulong handle) =>
-        new() { Handle = handle, TypeCode = 0x06, TypeName = "SEQEND", Kind = DwgEntityKind.SeqEnd };
+    private static DwgEntity SeqEnd(ulong handle, ulong? owner = null) =>
+        new() { Handle = handle, TypeCode = 0x06, TypeName = "SEQEND", Kind = DwgEntityKind.SeqEnd, OwnerHandle = owner };
 
     private static DwgEntity Definition(ulong handle, ulong record, string name) => new()
     {

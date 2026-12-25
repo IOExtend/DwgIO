@@ -1238,6 +1238,7 @@ public sealed partial class DwgDocument
             }
         }
 
+        HashSet<ulong>? entityHandles = null; // only needed to explain an attribute reference that failed
         foreach (var insert in entities)
         {
             if (insert.Kind != DwgEntityKind.Insert)
@@ -1275,10 +1276,16 @@ public sealed partial class DwgDocument
             var listed = new HashSet<ulong>();
             foreach (ulong handle in handles)
             {
-                if (listed.Add(handle) && children.TryGetValue(handle, out var attribute)
+                bool first = listed.Add(handle);
+                if (first && children.TryGetValue(handle, out var attribute)
                     && attribute.Kind == DwgEntityKind.Attrib && attribute.OwnerHandle == insert.Handle)
                 {
                     attributes.Add(attribute);
+                }
+                else if (first && !(entityHandles ??= entities.Select(e => e.Handle).ToHashSet()).Contains(handle))
+                {
+                    // Absent from the drawing, or its record failed to decode.
+                    report($"entity {insert.Handle:X}: attribute reference {handle:X} not found");
                 }
                 else
                 {
@@ -1292,6 +1299,10 @@ public sealed partial class DwgDocument
                 || terminator.Kind != DwgEntityKind.SeqEnd)
             {
                 report($"entity {insert.Handle:X}: SEQEND not found");
+            }
+            else if (terminator.OwnerHandle is ulong owner && owner != insert.Handle)
+            {
+                report($"entity {insert.Handle:X}: SEQEND {seqEnd:X} belongs to {owner:X}, not to this insert");
             }
         }
     }
