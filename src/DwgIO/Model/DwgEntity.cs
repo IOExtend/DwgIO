@@ -51,7 +51,7 @@ public enum DwgEntityKind
     /// <summary>POLYLINE_3D: 3D polyline with vertices and closed flag.</summary>
     Polyline3d,
 
-    /// <summary>SPLINE: evaluated B-spline / NURBS curve as sampled 3D vertices.</summary>
+    /// <summary>SPLINE: evaluated B-spline / NURBS curve as sampled 3D vertices, or the points it is fitted to.</summary>
     Spline,
 
     /// <summary>VIEWPORT: Paper Space viewport window into Model Space.</summary>
@@ -80,6 +80,17 @@ public enum DwgEntityKind
 
     /// <summary>SEQEND: end-of-subentities sequence marker.</summary>
     SeqEnd,
+
+    /// <summary>VERTEX_*: one vertex or face of a POLYLINE. Its data is part of the POLYLINE it belongs to.</summary>
+    Vertex,
+
+    /// <summary>POLYLINE_PFACE: polyface mesh, see <see cref="DwgEntity.PolyfaceMesh"/>.</summary>
+    PolyfaceMesh,
+
+    /// <summary>POLYLINE_MESH: polygon mesh, see <see cref="DwgEntity.PolygonMesh"/>.</summary>
+    PolygonMesh,
+    /// <summary>MULTILEADER: leader lines with text or block content, see <see cref="DwgEntity.MultiLeader"/>.</summary>
+    MultiLeader,
 }
 
 /// <summary>
@@ -109,6 +120,7 @@ public sealed class DwgEntity
     /// <item><description><see cref="DwgEntityKind.Point"/>: <c>[x, y, z]</c></description></item>
     /// <item><description><see cref="DwgEntityKind.Polyline"/>: <c>[isClosed (0|1), elevation, x0, y0, bulge0, ...]</c></description></item>
     /// <item><description><see cref="DwgEntityKind.Ellipse"/>: <c>[cx, cy, cz, mx, my, mz, ratio, startRad, endRad, nx, ny, nz]</c></description></item>
+    /// <item><description><see cref="DwgEntityKind.Spline"/>: <c>[isClosed (0|1), x0, y0, z0, ...]</c>, the sampled curve or the fit points; see <see cref="Spline"/></description></item>
     /// <item><description><see cref="DwgEntityKind.Solid"/> / <see cref="DwgEntityKind.Face3d"/>: <c>[x1, y1, z1, x2, y2, z2, x3, y3, z3, x4, y4, z4]</c></description></item>
     /// <item><description><see cref="DwgEntityKind.Ray"/> / <see cref="DwgEntityKind.XLine"/>: <c>[x, y, z, dx, dy, dz]</c></description></item>
     /// <item><description><see cref="DwgEntityKind.Text"/> / <see cref="DwgEntityKind.Attrib"/> / <see cref="DwgEntityKind.AttDef"/>: <c>[x, y, elevation, height, rotationRad, widthFactor, obliqueRad, horizontalAlignment, verticalAlignment]</c>;
@@ -158,6 +170,18 @@ public sealed class DwgEntity
     /// unsupported by DXF export until their fitted geometry can be reconstructed.</summary>
     public bool IsPolyline3dFitted { get; init; }
 
+    /// <summary>
+    /// Vertices and faces of a <c>POLYLINE_PFACE</c>. Null for other types and when its vertex sequence is incomplete
+    /// or inconsistent, which is reported in <see cref="DwgDocument.Diagnostics"/>.
+    /// </summary>
+    public DwgPolyfaceMeshData? PolyfaceMesh { get; internal set; }
+
+    /// <summary>
+    /// Vertex grid of a <c>POLYLINE_MESH</c>. Null for other types and when its vertex sequence is incomplete or
+    /// inconsistent, which is reported in <see cref="DwgDocument.Diagnostics"/>.
+    /// </summary>
+    public DwgPolygonMeshData? PolygonMesh { get; internal set; }
+
     /// <summary>LINE/POINT extrusion direction. Null is the default (0, 0, 1); their stored positions remain in WCS.</summary>
     public DwgPoint3D? LinePointExtrusion { get; init; }
 
@@ -189,9 +213,6 @@ public sealed class DwgEntity
     // Retain lightweight polyline width and thickness separately from the centerline geometry.
     internal DwgLwPolylineAppearance? LwPolylineAppearance { get; init; }
 
-    // Keep the exact spline definition separate from the sampled display Geometry.
-    internal DwgSplineDefinition? SplineDefinition { get; init; }
-
     // Keep the raw positions separate from the display anchor in Geometry.
     // Only TEXT, ATTRIB and ATTDEF entities allocate the raw placement.
     internal DwgTextPlacement? TextPlacement { get; init; }
@@ -208,6 +229,10 @@ public sealed class DwgEntity
 
     /// <summary>Stored VERTEX_3D role flags, read while the vertex is folded into its owning 3D polyline.</summary>
     internal byte Vertex3dFlags { get; init; }
+
+    /// <summary>The shorts of a mesh header or face record in stored order, from which the document builds
+    /// <see cref="PolyfaceMesh"/> and <see cref="PolygonMesh"/>. Null for other types.</summary>
+    internal short[]? MeshFields { get; init; }
 
     /// <summary>Stored MTEXT baseline direction in drawing coordinates when it has a nonzero Z component.
     /// The MTEXT anchor is already in drawing coordinates, not OCS.</summary>
@@ -265,7 +290,7 @@ public sealed class DwgEntity
     /// Null when geometry is only assembled from record order or widths are unknown.</summary>
     internal ulong[]? Polyline2dChildHandles { get; init; }
 
-    /// <summary>Referenced <c>BLOCK_RECORD</c> handle when the entity is an <c>INSERT</c> or <c>MINSERT</c>.</summary>
+    /// <summary>Referenced <c>BLOCK_RECORD</c> handle when the entity is an <c>INSERT</c>, <c>MINSERT</c> or dimension.</summary>
     public ulong? BlockHeaderHandle { get; init; }
 
     /// <summary>Decoded placement when the entity is an <c>INSERT</c> or <c>MINSERT</c>.</summary>
@@ -297,11 +322,20 @@ public sealed class DwgEntity
     /// <summary>Decoded attribute metadata when the entity is an <c>ATTRIB</c> or <c>ATTDEF</c>.</summary>
     public DwgAttribData? Attrib { get; init; }
 
-    /// <summary>Decoded dimension definition points and measurement when the entity is a <c>DIMENSION_*</c>.</summary>
+    /// <summary>Stored control points and knots, or fit points, when the entity is a <c>SPLINE</c>.</summary>
+    public DwgSplineData? Spline { get; init; }
+
+    /// <summary>Decoded dimension data when the entity is a <c>DIMENSION_*</c> or <c>ARC_DIMENSION</c>.</summary>
     public DwgDimensionData? Dimension { get; init; }
 
     /// <summary>Decoded boundary paths and fill metadata when the entity is a <c>HATCH</c>.</summary>
     public DwgHatchData? Hatch { get; init; }
+
+    /// <summary>Decoded path, annotation reference and style when the entity is a <c>LEADER</c>.</summary>
+    public DwgLeaderData? Leader { get; init; }
+
+    /// <summary>Decoded leader lines, content and style values when the entity is a <c>MULTILEADER</c>.</summary>
+    public DwgMultiLeaderData? MultiLeader { get; init; }
 
     /// <summary>DXF 62 colour index from the common preamble: the low 9 bits of the stored colour value,
     /// so 0 is BYBLOCK, 1 to 255 are indexed colours and 256 is BYLAYER.</summary>
@@ -359,15 +393,16 @@ public sealed class DwgEntity
 
     /// <summary>Stored text of <see cref="DwgEntityKind.Text"/>, <see cref="DwgEntityKind.MText"/>,
     /// <see cref="DwgEntityKind.Attrib"/>, <see cref="DwgEntityKind.AttDef"/> (the default value) and
-    /// <see cref="DwgEntityKind.Dimension"/> (the override) entities, with any formatting codes.</summary>
+    /// <see cref="DwgEntityKind.Dimension"/> (the override) entities, with any formatting codes, and the text
+    /// content of a <see cref="DwgEntityKind.MultiLeader"/>.</summary>
     public string? Text { get; init; }
 
     /// <summary>Human-readable text for <see cref="DwgEntityKind.Text"/>, <see cref="DwgEntityKind.MText"/>,
-    /// <see cref="DwgEntityKind.Attrib"/>, <see cref="DwgEntityKind.AttDef"/> and <see cref="DwgEntityKind.Dimension"/>
-    /// with MTEXT formatting and CAD Unicode/special escapes decoded.</summary>
+    /// <see cref="DwgEntityKind.Attrib"/>, <see cref="DwgEntityKind.AttDef"/>, <see cref="DwgEntityKind.Dimension"/>
+    /// and <see cref="DwgEntityKind.MultiLeader"/> with MTEXT formatting and CAD Unicode/special escapes decoded.</summary>
     public string? PlainText => Text is null ? null : Kind switch
     {
-        DwgEntityKind.MText or DwgEntityKind.Dimension => StripMTextFormatting(Text),
+        DwgEntityKind.MText or DwgEntityKind.Dimension or DwgEntityKind.MultiLeader => StripMTextFormatting(Text),
         _ when Attrib is { HasMTextValue: true } => StripMTextFormatting(Text),
         _ => DecodeCadEscapes(Text),
     };
@@ -400,6 +435,12 @@ public sealed class DwgEntity
                 string.Create(CultureInfo.InvariantCulture, $"{TypeName} {Handle:X}: m={dim.ActualMeasurement:F3} \"{SingleLine(PlainText)}\""),
             DwgEntityKind.Leader when Geometry is { Length: >= 4 } g =>
                 string.Create(CultureInfo.InvariantCulture, $"LEADER {Handle:X}: {(g.Length - 1) / 3} vertices"),
+            DwgEntityKind.PolyfaceMesh when PolyfaceMesh is { } mesh =>
+                string.Create(CultureInfo.InvariantCulture, $"{TypeName} {Handle:X}: {mesh.Vertices.Count} vertices, {mesh.Faces.Count} faces"),
+            DwgEntityKind.PolygonMesh when PolygonMesh is { } mesh =>
+                string.Create(CultureInfo.InvariantCulture, $"{TypeName} {Handle:X}: {mesh.MVertexCount} x {mesh.NVertexCount}, {mesh.Vertices.Count} vertices"),
+            DwgEntityKind.MultiLeader when MultiLeader is { } leader =>
+                string.Create(CultureInfo.InvariantCulture, $"{TypeName} {Handle:X}: {leader.Roots.Sum(root => root.Lines.Count)} leader lines{(Text is null ? "" : $" \"{PlainText}\"")}"),
             DwgEntityKind.Hatch when Hatch is { } hatch =>
                 string.Create(CultureInfo.InvariantCulture, $"HATCH {Handle:X}: {(hatch.IsGradient ? "GRADIENT" : hatch.IsSolidFill ? "SOLID" : hatch.PatternName)} ({hatch.Loops.Count} loops)"),
             _ => $"{TypeName} {Handle:X}",
@@ -685,9 +726,6 @@ public sealed class DwgEntity
 /// <param name="LineSpacingStyle">Stored line spacing mode (1: at least; 2: exact).</param>
 /// <param name="LineSpacingFactor">Multiplier of the default line spacing, not a distance in drawing units.</param>
 public readonly record struct DwgMTextLayout(uint DrawingDirection, uint LineSpacingStyle, double LineSpacingFactor);
-
-internal sealed record DwgSplineDefinition(int Degree, bool Rational, bool Closed, bool Periodic,
-    double KnotTolerance, double ControlTolerance, double[] Knots, (double X, double Y, double Z, double W)[] Controls);
 
 internal sealed record DwgTextPlacement(DwgPoint3D Insert, DwgPoint3D? Alignment, double Thickness, int GenerationFlags);
 

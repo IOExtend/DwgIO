@@ -624,7 +624,7 @@ public static class DwgSvgExporter
                     }
 
                     break;
-                case (DwgEntityKind.Hatch, _) when entity.Hatch is { Loops.Count: > 0 } hatch:
+                case (DwgEntityKind.Hatch, _) when entity.Hatch is { } hatch && hatch.Loops.Any(loop => loop.Points.Count >= 2):
                     if (TryBuildHatch(hatch, scale, entity, hatchAnchors, options.ReportDiagnostic, out var hatchPath))
                     {
                         shapes.Add(hatchPath);

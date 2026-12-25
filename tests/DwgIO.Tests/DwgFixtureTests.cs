@@ -11,8 +11,13 @@ namespace DwgIO.Tests;
 /// </summary>
 public class DwgFixtureTests
 {
+    private const string R2004Polylines = "polylines-ac1018.dwg";
     private const string R2004Primitives = "primitives-ac1018.dwg";
     private const string R2004SymbolTables = "symbol-tables-ac1018.dwg";
+    private const string R2004Leaders = "leaders-ac1018.dwg";
+    private const string R2004Curves = "curves-ac1018.dwg";
+    private const string R2004Dimensions = "dimensions-ac1018.dwg";
+    private const string R2004Hatches = "hatches-ac1018.dwg";
 
     /// <summary>Runs <paramref name="check"/> on every fixture and fails with one line per failing file (name only,
     /// never the full path). The check returns false when a file legitimately lacks what it needs (an optional
@@ -213,8 +218,16 @@ public class DwgFixtureTests
         }
 
         // The pinned R2004 writer produced a malformed AppInfo string in these specific public fixtures.
-        if (doc.AppInfo is null && Path.GetFileName(path) is (R2004Primitives or R2004SymbolTables or "block-references-ac1018.dwg")
+        if (doc.AppInfo is null && Path.GetFileName(path) is (R2004Primitives or R2004SymbolTables or R2004Dimensions or R2004Leaders or R2004Curves or R2004Hatches or "block-references-ac1018.dwg")
             && File.ReadAllBytes(path).AsSpan().SequenceEqual(File.ReadAllBytes(TestFiles.PublicDrawing(Path.GetFileName(path)))))
+        {
+            Assert.Contains("AcDb:AppInfo: Metadata section truncated.", doc.Diagnostics);
+            return true;
+        }
+
+        // The committed polyline fixture has the same malformed string.
+        if (doc.AppInfo is null && Path.GetFileName(path) is R2004Polylines
+            && File.ReadAllBytes(path).AsSpan().SequenceEqual(File.ReadAllBytes(TestFiles.PublicDrawing(R2004Polylines))))
         {
             Assert.Contains("AcDb:AppInfo: Metadata section truncated.", doc.Diagnostics);
             return true;

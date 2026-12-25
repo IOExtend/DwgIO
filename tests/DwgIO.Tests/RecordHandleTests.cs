@@ -323,8 +323,8 @@ public class RecordHandleTests
             }
 
             // Entities that could not be decoded are not in document.Entities, so the type decides.
-            var entityClasses = document.Classes.Where(c => c.IsEntity).Select(c => c.ClassNumber).ToHashSet();
-            foreach (var info in document.Objects.Where(o => !DwgObjectTypes.IsEntity(o.TypeCode) && !entityClasses.Contains(o.TypeCode)))
+            var classes = document.Classes.ToDictionary(c => c.ClassNumber);
+            foreach (var info in document.Objects.Where(o => !DwgObjectTypes.IsEntityInDrawing(o.TypeCode, classes)))
             {
                 var record = ObjectRecord.Open(info, stream, year, document.FileHeader.Codepage);
                 Assert.True(record.CommonHandles.IsComplete);

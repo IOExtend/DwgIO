@@ -5,6 +5,9 @@ namespace DwgIO.Internal.Parsing;
 /// </summary>
 internal static class SplineEvaluator
 {
+    /// <summary>A curve of a higher degree is shown by its control polygon.</summary>
+    internal const int MaxDegree = 100;
+
     public static List<(double X, double Y, double Z)> Evaluate(
         int degree,
         IReadOnlyList<double> knots,
@@ -19,7 +22,8 @@ internal static class SplineEvaluator
             return result;
         }
 
-        if (degree < 1 || knots.Count != n + degree + 1)
+        // Sampling costs degree² per point, so a damaged degree must not reach it.
+        if (degree < 1 || degree > MaxDegree || knots.Count != n + degree + 1)
         {
             foreach (var p in controlPoints)
             {

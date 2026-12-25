@@ -41,7 +41,8 @@ change in any release and is visible only to the test project through `Internals
 | `DwgLinetypeInfo`, `DwgLinetypeDash` | One linetype record (`0x39`): `Handle`, `Name`, `Description`, `PatternLength` and the `Dashes` with their length and optional text or shape. `ByLayer` and `ByBlock` are listed like any other linetype. |
 | `DwgTextStyleInfo` | One text style record (`0x35`): `Handle`, `Name`, `FontFile`, `BigFontFile`, `FixedHeight`, `WidthFactor`, `ObliqueAngleRadians` and orientation flags. `IsShapeFile` marks a shape file loaded for linetypes. |
 | `DwgBlockInfo`, `DwgSpace` | One block record (`0x31`): `Handle`, `Name`, base point, external reference data, `LayoutHandle`, `OwnedEntityHandles` and `Space` (`Model`, `Paper`, `BlockDefinition` or `Unknown`). `IsLoaded` is true for an external reference that the host does not mark as unloaded; it does not check the referenced file. |
-| `DwgEntity`, `DwgEntityKind` | A decoded entity with its handle, type, colour (`ColorIndex`, `TrueColorRgb`, optional `ColorBookHandle` identifying a referenced DBCOLOR object without resolving its RGB, and BYLAYER-resolved `EffectiveColorIndex`/`EffectiveTrueColorRgb`), layer (`Layer`, `LayerHandle`, `LayerName`), linetype (`Linetype`, `EffectiveLinetype`, `LinetypeSource`), owner and space (`OwnerHandle`, `Space`), linetype scale (`LineTypeScale`; finite positive non-default values also in native JSON and DXF), decoded lineweight (`LineWeight`, nullable), LINE/POINT signed thickness and extrusion direction (`LinePointThickness`, `LinePointExtrusion`), POINT display rotation in radians (`PointRotation`), `IsModelSpace` and stored `IsInvisible` flags, `Text`/`PlainText` and decoded `Geometry` for LINE, CIRCLE, ARC, POINT, LWPOLYLINE, ELLIPSE, SOLID/TRACE, 3DFACE, RAY, XLINE, TEXT, MTEXT, ATTRIB and ATTDEF. |
+| `DwgEntity`, `DwgEntityKind` | A decoded entity with its handle, type, colour (`ColorIndex`, `TrueColorRgb`, optional `ColorBookHandle` identifying a referenced DBCOLOR object without resolving its RGB, and BYLAYER-resolved `EffectiveColorIndex`/`EffectiveTrueColorRgb`), layer (`Layer`, `LayerHandle`, `LayerName`), linetype (`Linetype`, `EffectiveLinetype`, `LinetypeSource`), owner and space (`OwnerHandle`, `Space`), linetype scale (`LineTypeScale`; finite positive non-default values also in native JSON and DXF), decoded lineweight (`LineWeight`, nullable), LINE/POINT signed thickness and extrusion direction (`LinePointThickness`, `LinePointExtrusion`), POINT display rotation in radians (`PointRotation`), `IsModelSpace` and stored `IsInvisible` flags, `Text`/`PlainText` and decoded `Geometry` for LINE, CIRCLE, ARC, POINT, LWPOLYLINE, ELLIPSE, SOLID/TRACE, 3DFACE, RAY, XLINE, TEXT and MTEXT. |
+| `DwgSplineData` | The stored definition of a SPLINE (`DwgEntity.Spline`): degree, the rational, closed and periodic flags, and either knots, control points, optional weights and two tolerances, or fit points with their tolerance and end tangents. AutoCAD 2013 and later drawings also give the raw spline flags and knot parameterization code. Points and tangents are in world coordinates. |
 | `DwgDocument.AppInfoHistory` | Decompressed bytes of `AcDb:AppInfoHistory` when available. May contain personal data. |
 | `DwgDocument.AppInfoHistoryInfo` | Entry count and recorded application version for the recognized UTF-16 AppInfoDataList variant. It is null, with a diagnostic, when the stored pages do not cover the declared section size. Embedded history properties are not included in JSON or CLI summaries. |
 | `DwgRevHistory` | The save references of `AcDb:RevHistory`: layout version pair and one value per recorded save. |
@@ -69,6 +70,13 @@ stored insertion point, and `TextAlignmentPoint` is non-null only for justified 
 
 For a SPLINE defined by control points, the reader adds interior knots that can form corners to the uniform
 sample grid. If the combined sample set would exceed the point budget, the reader keeps the uniform grid.
+A degree above 100 is not sampled; `Geometry` then holds the control points.
+
+For a SPLINE defined by fit points, `Geometry` holds the fit points themselves. The reader does not rebuild the
+curve through them, so scene and SVG output show straight segments from point to point. Only AutoCAD 2013 and
+later drawings store whether such a spline is closed; for older ones `DwgSplineData.IsClosed` is false.
+A list of `DwgSplineData` that does not belong to the stored form is empty. `Weights` is null when the record
+stores no weights, whatever `IsRational` says.
 
 ### Layer, linetype, owner and space of an entity
 
@@ -85,6 +93,61 @@ is false for vertices and attributes that have an owner of their own.
 A reference that leads to no decoded record does not throw: `Layer`, `Linetype` and `EffectiveLinetype` are
 then null and `Space` is `Unknown`, while `LayerHandle` and `OwnerHandle` keep the stored handle. With
 `ReadLayers` off, `Layer` is null, as is the effective linetype of entities that inherit it from the layer.
+
+### Dimensions
+
+`Dimension` (`DwgDimensionData`) holds the stored fields of a dimension; `TypeName` tells the variant. Text and block
+placement, flags and `StyleHandle` are common to all variants. The points depend on the variant (DXF group in
+brackets), and a property that a variant does not store is null:
+
+| `TypeName` | `DefinitionPoint` (10) | `XLine1Point`, `XLine2Point` | Further properties |
+|---|---|---|---|
+| `DIMENSION_ORDINATE` | origin | feature location (13), leader end (14) | `IsOrdinateX` |
+| `DIMENSION_LINEAR` | on the dimension line | extension line origins (13, 14) | `ExtensionLineAngleRadians`, `RotationRadians` |
+| `DIMENSION_ALIGNED` | on the dimension line | extension line origins (13, 14) | `ExtensionLineAngleRadians` |
+| `DIMENSION_ANG3PT` | on the dimension arc | extension line origins (13, 14) | `VertexPoint` (15) |
+| `DIMENSION_ANG2LN` | end of the second line | first line (13, 14) | `SecondLineStartPoint` (15), `DimensionArcPoint` (16) |
+| `DIMENSION_RADIUS` | centre | `CurvePoint` repeated, null | `CurvePoint` (15), `LeaderLength` |
+| `DIMENSION_DIAMETER` | opposite point on the curve | `CurvePoint` repeated, null | `CurvePoint` (15), `LeaderLength` |
+| `ARC_DIMENSION` | on the dimension arc | extension line origins (13, 14) | `VertexPoint` (15), `IsPartialArc`, `ArcStartAngleRadians`, `ArcEndAngleRadians`, `HasArcLeader`, `ArcLeaderPoint1`, `ArcLeaderPoint2` |
+
+3D points are in world coordinates. `TextMidPoint`, `BlockInsertionPoint` and `DimensionArcPoint` are 2D points in the
+object coordinate system of `Extrusion` at `Elevation`. Angles are in radians, including `ActualMeasurement` of the two
+angular variants. `FlipArrow1` and `FlipArrow2` are null in AutoCAD 2004 drawings, which do not store them. `Flags` is
+the stored byte, not DXF group 70.
+
+In JSON the `dimension` object has the same names in camelCase, plus `blockHandle`; points are `[x,y]` or `[x,y,z]`
+arrays. `actualMeasurement`, `textMidPoint` and `definitionPoint` are rounded to six decimals, the other numbers are not.
+Null properties are left out.
+
+Jogged radius dimensions (`LARGE_RADIAL_DIMENSION`) are not decoded, because no drawing was available to check their
+layout. They stay in `Entities` with the kind `Unknown` and without `Dimension`.
+
+### Hatches
+
+`Hatch` (`DwgHatchData`) holds the plane, fill, pattern and boundary of a HATCH. Each boundary path in `Loops` has the
+sampled outline in `Points`, for drawing, and the stored data in one of two lists; the other one is null:
+
+- `Edges`: `DwgHatchLineEdge`, `DwgHatchArcEdge`, `DwgHatchEllipseEdge` and `DwgHatchSplineEdge` in path order.
+- `Vertices`: X, Y and bulge of a polyline path.
+
+`BoundaryHandles` are the entities the path was created from. All coordinates are 2D points in the object coordinate
+system of `Extrusion` at `Elevation`, and angles are in radians. Angles are the stored values: a clockwise arc or
+ellipse edge runs from `-StartAngleRadians` to `-EndAngleRadians`. Fit points of a spline are stored since AutoCAD 2010.
+`Loops` has every stored path. A degenerate one has fewer than two sampled points and is not drawn.
+
+`PatternType`, `IsDouble`, `PatternLines`, `PixelSize` and `SeedPoints` are null when the hatch does not store them. A
+solid fill has no angle, scale, double flag or pattern lines. When the fields after the boundary are damaged, the
+boundary and the fields before the damage are kept, the rest is null, and `DwgDocument.Diagnostics` has a message. A hatch
+with an unknown edge type or a boundary that does not fit its record is left out of `Entities` and reported.
+
+In JSON, `hatch` has the same data with points as arrays. Each item of `loops` has `flags`, `isClosed`,
+`edges` (with `kind`: `line`, `arc`, `ellipse` or `spline`) or `vertices` (`[x,y,bulge]`), and `boundaryHandles`. The
+sampled points are not written. `elevation` and the numbers in `gradient` are rounded to six decimals, the other numbers
+are not. `angleRadians` and `scaleSpacing` are left out for a solid fill.
+
+Not supported: drawing the pattern lines, and pattern names are not looked up in pattern files. Exports show a pattern
+hatch as its outline.
 
 ### Entity payloads and compatibility
 
@@ -108,10 +171,13 @@ array offsets. For example:
   each tag from `Attrib.Tag` and the value from `Text` or `PlainText`. The same entities stay in
   `DwgDocument.Entities`. A missing block record, `ATTRIB` or `SEQEND` is reported in
   `Diagnostics`; `BlockName` is then null or the affected attribute is left out.
-- Use `Hatch.Loops` for hatch boundaries and `Viewport` for decoded paper-space viewport data.
+- Use `Leader` and `MultiLeader` for leaders, see [Leaders](#leaders).
+- Use `BlockHeaderHandle` to resolve an INSERT, MINSERT or dimension against `DwgDocument.Blocks`;
+  the block name belongs to the referenced record, not in the INSERT geometry array.
+- Use `Hatch.Loops` for hatch boundaries, see [Hatches](#hatches), and `Viewport` for decoded paper-space viewport data.
   The existing polyline arrays are still used where documented on `DwgEntity.Geometry`; do not
   append unrelated fields or use spare numeric slots for future structured data. A sampled SPLINE
-  `Geometry` is not its knot vector or original control points.
+  `Geometry` is not its knot vector or original control points; `Spline` holds those.
 
 The four original `Geometry` layouts are kept unchanged, in drawing units:
 
@@ -128,14 +194,17 @@ Do not infer that every `DwgEntity` has a usable array: geometry can be absent e
 
 The decoded-document JSON keeps the `geometry` member in the same order when present
 (with existing number rounding to six decimal places, and `null` for non-finite values).
-Use separate named members for type-specific data, for example `text`, `attrib`, `dimension`
-and `hatch`. Add new data through optional fields rather than changing the shape of an existing
+Use separate named members for type-specific data, for example `text`, `attrib`, `spline`, `dimension`,
+`hatch`, `leader` and `multiLeader`. Add new data through optional fields rather than changing the shape of an existing
 field. Both native drawing JSON and `dwgio entities --json` write `isInvisible: true` when
 the common entity visibility flag is set; otherwise this field is omitted. This is the
 stored flag, not effective visibility inherited from a layer, insert, or viewport.
 Hidden entities remain in the JSON inventory. This JSON is a projection, not a complete serialization of the public model: for example,
-`hatch.loopCount` is present, but boundary loops are currently available only through the API.
+the sampled boundary points of a hatch are available only through the API.
 
+The `spline` object has the members of `DwgSplineData` in camel case. Points and tangents are `[x,y,z]` arrays,
+numbers are not rounded, a non-finite number is written as null and reported once per entity, and a member whose
+value is null is left out. ELLIPSE has no such object: `geometry` holds all its stored fields.
 Native JSON adds three members to each `INSERT` and `MINSERT` entry (`dwgio entities --json` does not):
 
 - `block`: the block name, omitted when the block record does not resolve.
@@ -144,6 +213,31 @@ Native JSON adds three members to each `INSERT` and `MINSERT` entry (`dwgio enti
   and `rowSpacing`. These are not rounded, unlike `geometry`; a non-finite number is `null`.
 - `attributes`: `{handle, tag, value}` in reference order, empty when there are none. `value` is the
   stored text. The `ATTRIB` entry with the same handle holds the rest of the record.
+
+### Leaders
+
+`Leader` (`DwgLeaderData`) holds the path of a LEADER, its plane and offsets, and the handles of its annotation and
+dimension style. The text box size is stored only in AutoCAD 2004 drawings and is null for later ones. When the
+fields after the path cannot be read, they are null, the path is kept and `DwgDocument.Diagnostics` has a message.
+
+`MultiLeader` (`DwgMultiLeaderData`) holds a MULTILEADER:
+
+- `Roots` with their `Lines`. A line does not repeat the `ConnectionPoint` of its root, where it ends.
+- `Text` or `Block`, or neither for a leader without content. `DwgEntity.Text` and `PlainText` give the text too.
+- `BlockLabels`, the values of the attributes in the content block.
+- The style values of the entity. `OverrideFlags` tells which of them override the style in `StyleHandle`. Values whose
+  name starts with `Context` are the ones stored with the drawn leader.
+
+`Geometry` is null for a MULTILEADER. A record that does not match the expected layout is left out of `Entities` and
+reported in `Diagnostics`. Text content was checked on drawings saved by AutoCAD in all supported releases. Block content,
+block labels and leaders on two sides were checked only on drawings from another writer, and gaps in leader lines only
+on synthetic records.
+
+Not supported: the values of the MLEADERSTYLE object, drawing a MULTILEADER in the scene, SVG and DXF exports, and
+leaders stored as proxy entities.
+
+In JSON the members `leader` and `multiLeader` have the same names and nesting. Points are arrays, numbers are not
+rounded, and values that the release does not store are omitted.
 
 ## JSON export (`DwgIO.Json`)
 
@@ -316,6 +410,18 @@ VERTEX_2D role flags in the same assembled order as coordinates and bulges, incl
 null means unavailable. Native JSON emits the raw header flags when bits other than closure are set,
 the curve type when nonzero, and the complete vertex-role list when at least one flag is nonzero.
 Fitted geometry is not reconstructed by this metadata.
+When the stored vertex list of a POLYLINE_2D is incomplete or inconsistent, the vertices are returned in record order
+and `DwgDocument.Diagnostics` reports it.
+
+`DwgEntity.PolyfaceMesh` (`DwgPolyfaceMeshData`) holds the vertices and faces of a POLYLINE_PFACE, and
+`DwgEntity.PolygonMesh` (`DwgPolygonMeshData`) the grid settings, vertices and vertex flags of a POLYLINE_MESH.
+Vertices are in world coordinates. The indices of a `DwgPolyfaceFace` start at 1; 0 is unused, and a negative index
+marks the edge that starts at that vertex as invisible. A smoothed polygon mesh stores control points and surface
+points in one list; use `VertexFlags` to tell them apart. Both properties are null, with a diagnostic, when a vertex or
+the SEQEND is missing or belongs to another entity. `Geometry` stays null. Native JSON has the same data, unrounded, in
+`polyfaceMesh` and `polygonMesh`. The polygon mesh layout follows the format specification and was checked with
+drawings from one independent writer only. Meshes are not drawn or exported to DXF.
+The vertex records are listed with the kind `Vertex` and without geometry of their own.
 
 For LWPOLYLINE and legacy POLYLINE_2D, `DwgEntity.PolylineExtrusion` exposes the stored extrusion
 normal when present. Their `Geometry` arrays retain the OCS vertices, bulges and elevation, and

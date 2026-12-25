@@ -13,9 +13,12 @@ internal static partial class EntityDecoder
     /// <param name="cap">Largest accepted count.</param>
     /// <param name="bodyEndBit">End of the record body, see <see cref="RecordStringStream.BodyEndBit"/>.</param>
     /// <exception cref="DwgException">The count is above the cap or its elements cannot fit in the body.</exception>
-    internal static int ReadCount(BitReaderMsb reader, string what, int minBitsPerItem, int cap, int bodyEndBit)
+    internal static int ReadCount(BitReaderMsb reader, string what, int minBitsPerItem, int cap, int bodyEndBit) =>
+        CheckCount(reader, reader.ReadPackedInt(), what, minBitsPerItem, cap, bodyEndBit);
+
+    /// <summary>The check of <see cref="ReadCount"/> for a count that has been read already, with the reader after it.</summary>
+    internal static int CheckCount(BitReaderMsb reader, uint count, string what, int minBitsPerItem, int cap, int bodyEndBit)
     {
-        uint count = reader.ReadPackedInt();
         if (count > cap)
         {
             throw new DwgException($"{what} count ({count}) exceeds safety cap.");
