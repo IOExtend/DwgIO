@@ -813,7 +813,7 @@ public class DwgDxfExporterTests
     [Fact]
     public void Write_RationalSplinePreservesNativeWeightsAndWorldCoordinates()
     {
-        var definition = new DwgSplineDefinition(2, true, false, false, 1e-7, 2e-7,
+        var definition = SplineData(2, true, false, false, 1e-7, 2e-7,
             [0, 0, 0, 1, 1, 1], [(13, 20, 8, 1), (13, 23, 8, Math.Sqrt(0.5)), (10, 23, 8, 1)]);
         using var output = new MemoryStream();
         var result = DwgDxfExporter.Write(CreateDrawing([Spline(definition)]), output);
@@ -863,7 +863,7 @@ public class DwgDxfExporterTests
     public void Write_ClosedClampedSplineKeepsNativeControlPointCurve(bool rational)
     {
         double weight = rational ? Math.Sqrt(0.5) : 1;
-        var definition = new DwgSplineDefinition(2, rational, true, false, 1e-7, 2e-7,
+        var definition = SplineData(2, rational, true, false, 1e-7, 2e-7,
             [0, 0, 0, .5, .5, 1, 1, 1],
             [(13, 20, 8, 1), (15, 23, 9, weight), (17, 20, 8, 1), (15, 17, 7, weight), (13, 20, 8, 1)]);
         using var output = new MemoryStream();
@@ -890,30 +890,47 @@ public class DwgDxfExporterTests
     [Fact]
     public void Write_UnsupportedSplineFormsDoNotBecomeSampledPolylines()
     {
-        var definition = new DwgSplineDefinition(2, false, false, false, 1e-7, 1e-7,
-            [0, 0, 0, 1, 1, 1], [(0, 0, 0, 1), (1, 1, 0, 1), (2, 0, 0, 1)]);
+        static DwgSplineData Definition(bool closed = false, bool periodic = false, double[]? knots = null) =>
+            SplineData(2, false, closed, periodic, 1e-7, 1e-7, knots ?? [0, 0, 0, 1, 1, 1],
+                [(0, 0, 0, 1), (1, 1, 0, 1), (2, 0, 0, 1)]);
+
         using var output = new MemoryStream();
         var document = CreateDrawing([
-            Spline(null), // Fit-point-only preview.
-            Spline(definition with { Closed = true }),
-            Spline(definition with { Periodic = true }),
-            Spline(definition with { Knots = [-2, -1, 0, 1, 2, 3] }), // Unclamped.
+            Spline(null), // Preview without a stored definition.
+            Spline(new DwgSplineData { Degree = 3, FitPoints = [new(0, 0, 0), new(1, 1, 0), new(2, 0, 0)] }),
+            Spline(Definition(closed: true)),
+            Spline(Definition(periodic: true)),
+            Spline(Definition(knots: [-2, -1, 0, 1, 2, 3])), // Unclamped.
             Entity(DwgEntityKind.Line, [0, 0, 0, 1, 1, 0]),
         ]);
         var result = DwgDxfExporter.Write(document, output);
         Assert.Equal(1, result.Written);
-        Assert.Equal(2, result.UnsupportedByKind[DwgEntityKind.Spline]);
+        Assert.Equal(3, result.UnsupportedByKind[DwgEntityKind.Spline]);
         Assert.Equal(2, result.Invalid);
         Assert.Equal("LINE", Assert.Single(Entities(Encoding.UTF8.GetString(output.ToArray())))[0].Single());
     }
 
-    private static DwgEntity Spline(DwgSplineDefinition? definition) => new()
+    private static DwgSplineData SplineData(int degree, bool rational, bool closed, bool periodic,
+        double knotTolerance, double controlTolerance, double[] knots, (double X, double Y, double Z, double W)[] controls) => new()
+    {
+        Degree = degree,
+        IsRational = rational,
+        IsClosed = closed,
+        IsPeriodic = periodic,
+        KnotTolerance = knotTolerance,
+        ControlTolerance = controlTolerance,
+        Knots = knots,
+        ControlPoints = controls.Select(c => new DwgPoint3D(c.X, c.Y, c.Z)).ToArray(),
+        Weights = controls.Select(c => c.W).ToArray(),
+    };
+
+    private static DwgEntity Spline(DwgSplineData? definition) => new()
     {
         Handle = 0x91,
         TypeCode = 0x24,
         TypeName = "SPLINE",
         Kind = DwgEntityKind.Spline,
-        SplineDefinition = definition,
+        Spline = definition,
         LayerName = "Curves",
         ColorIndex = 3,
         Geometry = [0, 0, 0, 0, 1, 1, 0], // Preview samples are intentionally not the native controls.

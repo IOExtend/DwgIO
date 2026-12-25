@@ -580,7 +580,8 @@ public class PolylineVertexOrderTests
         }
         WriteSeqEnd(stream, 0x54, validTerminator ? 0x50UL : 0x60UL);
 
-        var doc = OpenSyntheticObjectStream(stream, strict: true);
+        var doc = OpenSyntheticObjectStream(stream, strict: validTerminator);
+        AssertRecordOrderReported(doc, validTerminator ? [] : [0x50]);
         var poly = Assert.Single(doc.Entities, e => e.TypeCode == 0x0F);
         double[] expected = validTerminator
             ? [1, 5, 1, 2, 0.4, 4, 2, -0.15, 4, 3, 0.25]
@@ -608,7 +609,9 @@ public class PolylineVertexOrderTests
 
         var doc = OpenSyntheticObjectStream(stream);
 
-        string diagnostic = Assert.Single(doc.Diagnostics);
+        Assert.Equal(2, doc.Diagnostics.Count);
+        Assert.Contains("entity 50: incomplete or inconsistent 2D polyline vertices", doc.Diagnostics[1], StringComparison.Ordinal);
+        string diagnostic = doc.Diagnostics[0];
         Assert.Contains("entity 52", diagnostic, StringComparison.Ordinal);
         Assert.Contains("VERTEX_2D body crosses the handle stream boundary", diagnostic, StringComparison.Ordinal);
         Assert.DoesNotContain(doc.Entities, e => e.Handle == 0x52);
@@ -663,8 +666,8 @@ public class PolylineVertexOrderTests
         Assert.Equal([1, 5, 1, 2, 0.4, 4, 2, -0.15, 4, 3, 0.25],
             Assert.Single(control.Entities, e => e.TypeCode == 0x0F).Geometry!);
 
-        var doc = OpenSyntheticObjectStream(Build(omitLastCountBit: true), strict: true);
-        Assert.Empty(doc.Diagnostics);
+        var doc = OpenSyntheticObjectStream(Build(omitLastCountBit: true));
+        AssertRecordOrderReported(doc, 0x50);
         Assert.Equal([1, 5, 4, 3, 0.25, 4, 2, -0.15, 1, 2, 0.4],
             Assert.Single(doc.Entities, e => e.TypeCode == 0x0F).Geometry!);
     }
@@ -691,8 +694,8 @@ public class PolylineVertexOrderTests
         WriteLegacyVertices(stream, reverse: true, badMiddleOwnerLength, omitMiddleOwner);
         WriteSeqEnd(stream, 0x54, 0x50);
 
-        var doc = OpenSyntheticObjectStream(stream, strict: true);
-        Assert.Empty(doc.Diagnostics);
+        var doc = OpenSyntheticObjectStream(stream, strict: expectStoredOrder);
+        AssertRecordOrderReported(doc, expectStoredOrder ? [] : [0x50]);
         double[] expected = expectStoredOrder
             ? [1, 5, 1, 2, 0.4, 4, 2, -0.15, 4, 3, 0.25]
             : [1, 5, 4, 3, 0.25, 4, 2, -0.15, 1, 2, 0.4];
@@ -765,7 +768,7 @@ public class PolylineVertexOrderTests
         }
         else
         {
-            Assert.Empty(doc.Diagnostics);
+            AssertRecordOrderReported(doc, 0x60);
         }
 
         using var output = new MemoryStream();
@@ -790,9 +793,9 @@ public class PolylineVertexOrderTests
         WriteLegacyVertex2d(stream, 0x63, 0x60, 14, 15, 0);
         WriteSeqEnd(stream, 0x54, 0);
 
-        var doc = OpenSyntheticObjectStream(stream, strict: true);
+        var doc = OpenSyntheticObjectStream(stream);
 
-        Assert.Empty(doc.Diagnostics);
+        AssertRecordOrderReported(doc, 0x50, 0x60);
         var first = Assert.Single(doc.Entities, e => e.Handle == 0x50);
         Assert.Equal([1, 5, 4, 3, 0.25, 4, 2, -0.15, 1, 2, 0.4], first.Geometry!);
         Assert.Null(first.Polyline2dChildHandles);
@@ -836,13 +839,14 @@ public class PolylineVertexOrderTests
         Assert.Null(polyline.Polyline2dChildHandles);
         if (threeDimensionalClaimants == 1)
         {
-            Assert.Empty(doc.Diagnostics);
+            AssertRecordOrderReported(doc, 0x50);
         }
         else
         {
-            Assert.Equal(2, doc.Diagnostics.Count);
-            Assert.All(doc.Diagnostics, d =>
-                Assert.Contains("incomplete or inconsistent 3D polyline vertices", d, StringComparison.Ordinal));
+            Assert.Equal(3, doc.Diagnostics.Count);
+            Assert.Equal(2, doc.Diagnostics.Count(d =>
+                d.Contains("incomplete or inconsistent 3D polyline vertices", StringComparison.Ordinal)));
+            Assert.Single(doc.Diagnostics, d => d.Contains("entity 50: incomplete or inconsistent 2D", StringComparison.Ordinal));
         }
     }
 
@@ -865,9 +869,9 @@ public class PolylineVertexOrderTests
 
         WriteSeqEnd(stream, 0x54, incomplete ? 0x50UL : 0x60UL);
 
-        var doc = OpenSyntheticObjectStream(stream, strict: true);
+        var doc = OpenSyntheticObjectStream(stream);
 
-        Assert.Empty(doc.Diagnostics);
+        AssertRecordOrderReported(doc, 0x50);
         var polyline = Assert.Single(doc.Entities, e => e.TypeCode == 0x0F);
         Assert.Null(polyline.Polyline2dChildHandles);
         double[] expected = incomplete
@@ -964,6 +968,11 @@ public class PolylineVertexOrderTests
         Assert.Equal(["POLYLINE", "VERTEX", "VERTEX", "SEQEND"], records.Select(r => r[0].Single()));
         Assert.Equal(expectedWeight.ToString(CultureInfo.InvariantCulture), records[0][370].Single());
     }
+
+    private static void AssertRecordOrderReported(DwgDocument doc, params ulong[] handles) =>
+        Assert.Equal(
+            handles.Select(h => $"entity {h:X}: incomplete or inconsistent 2D polyline vertices, using record order"),
+            doc.Diagnostics);
 
     private static void WriteLegacyPolyline2d(RecordBitWriter stream, ulong handle, byte lineWeight,
         ulong[]? childHandles = null, ulong owner = 0, bool omitOwner = true,
@@ -1213,7 +1222,7 @@ public class PolylineVertexOrderTests
         return (payload, info);
     }
 
-    private static RecordBitWriter NewObjectStream()
+    internal static RecordBitWriter NewObjectStream()
     {
         var stream = new RecordBitWriter();
         stream.WriteRawByte(0xCA);
@@ -1351,7 +1360,7 @@ public class PolylineVertexOrderTests
     private static void WriteSeqEnd(RecordBitWriter stream, ulong handle, ulong owner) =>
         WriteEntityRecord(stream, 0x06, handle, owner, 0x22, _ => { }, []);
 
-    internal static DwgDocument OpenSyntheticObjectStream(RecordBitWriter stream, bool strict = false)
+    internal static DwgDocument OpenSyntheticObjectStream(RecordBitWriter stream, bool strict = false, string magic = "AC1032")
     {
         byte[] objectBytes = stream.ToArray();
         var page = new byte[0x20 + objectBytes.Length];
@@ -1374,7 +1383,7 @@ public class PolylineVertexOrderTests
 
         var fileHeader = new DwgFileHeader
         {
-            Version = DwgVersionInfo.FromMagic("AC1032"u8.ToArray()),
+            Version = DwgVersionInfo.FromMagic(Encoding.ASCII.GetBytes(magic)),
             MaintenanceVersion = 0,
             PreviewOffset = 0,
             Codepage = 30,

@@ -287,6 +287,60 @@ d.Entities.Add(circle);
 DwgWriter.Write("closed-clamped-splines-ac1032.dwg", d);
 ```
 
+### Ellipses and splines
+
+| Drawing | SHA-256 |
+| --- | --- |
+| `curves-ac1018.dwg` | `0f7c61a8b9902444876990984209d0559ea58a27489161315e9a0524f28600c2` |
+| `curves-ac1024.dwg` | `b010735cbb5aeeb6e0b07628714409abc202c5d74bcf76c6375d5edac187b935` |
+| `curves-ac1027.dwg` | `cf4c86682b9c8e310f0573fe40c665ee58bcac1a1b113305a5f37c93e8e7cd24` |
+| `curves-ac1032.dwg` | `4c134aea92b801ea10b81862d84cca4ca248131975b1d5a1736ff02a30c1f0b5` |
+
+These original MIT-licensed drawings were created from scratch with ACadSharp 3.8.35. Each holds a partial
+ellipse in the default plane, a partial ellipse with normal (0, 0.6, 0.8), a rational quadratic spline on four
+control points and a cubic spline on four fit points with both tangents. Like the R2004 primitives, the AC1018
+file has a malformed `AcDb:AppInfo` string. To regenerate using the same console project:
+
+```csharp
+using ACadSharp;
+using ACadSharp.Entities;
+using ACadSharp.IO;
+using CSMath;
+
+foreach (var version in new[] { ACadVersion.AC1018, ACadVersion.AC1024, ACadVersion.AC1027, ACadVersion.AC1032 })
+{
+    var drawing = new CadDocument(version);
+    drawing.Entities.Add(new Ellipse
+    {
+        Center = new XYZ(1, 2, 3), MajorAxisEndPoint = new XYZ(4, 3, 0), RadiusRatio = 0.5,
+        StartParameter = 0.25, EndParameter = 2.5,
+    });
+    drawing.Entities.Add(new Ellipse
+    {
+        Center = new XYZ(11, 12, 13), MajorAxisEndPoint = new XYZ(7, 0, 0), Normal = new XYZ(0, 0.6, 0.8),
+        RadiusRatio = 0.25, StartParameter = 3.5, EndParameter = 5.5,
+    });
+
+    var control = new Spline { Degree = 2 };
+    control.ControlPoints.AddRange(new[] { new XYZ(20, 1, 2), new XYZ(23, 7, 3), new XYZ(29, 1, 4), new XYZ(31, 5, 6) });
+    control.Knots.AddRange(new[] { 0d, 0, 0, 0.4, 1, 1, 1 });
+    control.Weights.AddRange(new[] { 1d, 0.75, 1.25, 2 });
+    control.Flags |= SplineFlags.Rational;
+    control.KnotTolerance = 1e-7;
+    control.ControlPointTolerance = 2e-7;
+    drawing.Entities.Add(control);
+
+    var fit = new Spline { Degree = 3 };
+    fit.FitPoints.AddRange(new[] { new XYZ(40, 1, 2), new XYZ(43, 8, 3), new XYZ(47, 2, 4), new XYZ(52, 6, 5) });
+    fit.FitTolerance = 0.125;
+    fit.StartTangent = new XYZ(1, 2, 0.5);
+    fit.EndTangent = new XYZ(3, -1, 0.25);
+    drawing.Entities.Add(fit);
+
+    DwgWriter.Write($"curves-{version.ToString().ToLowerInvariant()}.dwg", drawing);
+}
+```
+
 ### Global layer visibility
 
 `global-layer-visibility-ac1032.dwg` is an original MIT-licensed drawing
@@ -1219,6 +1273,126 @@ The writer stores the STYLE control object where other writers store the null ex
 record, does not set the shape-file flag, and like the R2004 primitives gives a malformed `AcDb:AppInfo`
 string in the AC1018 file.
 
+### Leaders and multileaders
+
+| Drawing | SHA-256 |
+| --- | --- |
+| `leaders-ac1018.dwg` | `1743244ec78388f5b74c90e795149069bc7035522c2f8d39761502fe470f8ade` |
+| `leaders-ac1024.dwg` | `f296e12b1dcb8ea2724e83b25d2575a14fdf1626c82ac1fa374df88fce47fee0` |
+| `leaders-ac1027.dwg` | `9172a5f0c9bf903de522fe44466ec90ba35a4a8945f87299d952334a3321ff07` |
+| `leaders-ac1032.dwg` | `484a2b295d75640fe85aca3137e1d38c5670f3405d4c0b82ec9205c3202a6c26` |
+
+These original MIT-licensed drawings were created from scratch with ACadSharp 3.8.35. Each has a LEADER without
+annotation, a MULTILEADER with text and leaders on two sides, and a MULTILEADER with a block and one attribute value.
+The writer stores the MULTILEADER class with the item class ID of an object (499), and the AC1018 file has the
+malformed `AcDb:AppInfo` string described for the primitives. The project setup is the one described there; the
+recipe is:
+
+```csharp
+using ACadSharp;
+using ACadSharp.Entities;
+using ACadSharp.IO;
+using ACadSharp.Objects;
+using ACadSharp.Tables;
+using CSMath;
+using Context = ACadSharp.Objects.MultiLeaderObjectContextData;
+
+foreach (var version in new[] { ACadVersion.AC1018, ACadVersion.AC1024, ACadVersion.AC1027, ACadVersion.AC1032 })
+{
+    var drawing = new CadDocument(version);
+    var leader = new Leader
+    {
+        CreationType = LeaderCreationType.CreatedWithoutAnnotation,
+        PathType = LeaderPathType.Spline, ArrowHeadEnabled = true, HookLineDirection = HookLineDirection.Same,
+        HorizontalDirection = new XYZ(0, 1, 0), BlockOffset = new XYZ(0.5, 0.25, 0),
+        AnnotationOffset = new XYZ(1.5, -0.5, 0), TextHeight = 2.75, TextWidth = 18.5,
+    };
+    leader.Vertices.Add(new XYZ(10, 20, 0));
+    leader.Vertices.Add(new XYZ(20, 40, 0));
+    leader.Vertices.Add(new XYZ(29, 40, 0));
+    drawing.Entities.Add(leader);
+
+    var marker = new BlockRecord("Marker");
+    marker.Entities.Add(new Circle(new XYZ(0, 0, 0), 2));
+    var number = new AttributeDefinition { Tag = "NUMBER", Prompt = "Number", Value = "0", Height = 1.5 };
+    marker.Entities.Add(number);
+    drawing.BlockRecords.Add(marker);
+
+    var text = new MultiLeader
+    {
+        ContentType = LeaderContentType.MText, PathType = MultiLeaderPathType.StraightLineSegments,
+        PropertyOverrideFlags = MultiLeaderPropertyOverrideFlags.LineColor | MultiLeaderPropertyOverrideFlags.TextHeight,
+        LineColor = new Color(3), LeaderLineWeight = LineWeightType.W35, EnableLanding = true, EnableDogleg = true,
+        LandingDistance = 4.5, ArrowheadSize = 1.25, ScaleFactor = 2, TextFrame = true,
+    };
+    var content = text.ContextData;
+    content.ScaleFactor = 2;
+    content.ContentBasePoint = new XYZ(60, 50, 0);
+    content.TextHeight = 3.5;
+    content.ArrowheadSize = 2.5;
+    content.LandingGap = 0.75;
+    content.BaseDirection = new XYZ(1, 0, 0);
+    content.BaseVertical = new XYZ(0, 1, 0);
+    content.HasTextContents = true;
+    content.TextLabel = "Pump {\\C1;P-1}\\PDN 50";
+    content.TextNormal = new XYZ(0, 0, 1);
+    content.TextLocation = new XYZ(61, 52, 0);
+    content.Direction = new XYZ(1, 0, 0);
+    content.TextRotation = 0.125;
+    content.BoundaryWidth = 24;
+    content.BoundaryHeight = 8;
+    content.LineSpacingFactor = 1.1;
+    content.LineSpacing = LineSpacingStyle.Exactly;
+    var left = new Context.LeaderRoot
+    {
+        ContentValid = true, ConnectionPoint = new XYZ(55, 50, 0), Direction = new XYZ(1, 0, 0), LandingDistance = 9,
+    };
+    left.Lines.Add(Line(0, new XYZ(40, 10, 0), new XYZ(45, 30, 0)));
+    left.Lines.Add(Line(1, new XYZ(35, 60, 0)));
+    var right = new Context.LeaderRoot
+    {
+        ContentValid = true, ConnectionPoint = new XYZ(90, 50, 0), Direction = new XYZ(-1, 0, 0), LeaderIndex = 1, LandingDistance = 7,
+    };
+    right.Lines.Add(Line(2, new XYZ(110, 20, 0)));
+    content.LeaderRoots.Add(left);
+    content.LeaderRoots.Add(right);
+    drawing.Entities.Add(text);
+
+    var block = new MultiLeader
+    {
+        ContentType = LeaderContentType.Block, PathType = MultiLeaderPathType.Spline, BlockContent = marker,
+        BlockContentScale = new XYZ(2, 3, 4), BlockContentRotation = 0.5, ArrowheadSize = 1.75,
+    };
+    block.BlockAttributes.Add(new MultiLeader.BlockAttribute { AttributeDefinition = number, Text = "17", Index = 1, Width = 6.5 });
+    content = block.ContextData;
+    content.HasContentsBlock = true;
+    content.BlockContent = marker;
+    content.BlockContentNormal = new XYZ(0, 0, 1);
+    content.BlockContentLocation = new XYZ(150, 50, 0);
+    content.BlockContentScale = new XYZ(2, 3, 4);
+    content.BlockContentRotation = 0.5;
+    var root = new Context.LeaderRoot
+    {
+        ContentValid = true, ConnectionPoint = new XYZ(140, 50, 0), Direction = new XYZ(1, 0, 0), LandingDistance = 5,
+    };
+    root.Lines.Add(Line(0, new XYZ(120, 10, 0), new XYZ(130, 30, 0)));
+    content.LeaderRoots.Add(root);
+    drawing.Entities.Add(block);
+    DwgWriter.Write($"leaders-{version.ToString().ToLowerInvariant()}.dwg", drawing);
+}
+
+static Context.LeaderLine Line(int index, params XYZ[] points)
+{
+    var line = new Context.LeaderLine { Index = index };
+    foreach (var point in points)
+    {
+        line.Points.Add(point);
+    }
+
+    return line;
+}
+```
+
 ### Dimension variants
 
 | Drawing | SHA-256 |
@@ -1419,3 +1593,69 @@ d.saveas('source.dxf')
 
 Then use `DwgWriter.Write(path, DxfReader.Read(source))`. The 22 source strings
 were independently read back; 11 supported labels and one line are retained.
+
+### Polylines and polyline meshes
+
+The `polylines-*` drawings are original MIT-licensed drawings generated with ACadSharp 3.8.35.
+
+| Drawing | DWG release | SHA-256 of the committed file |
+| --- | --- | --- |
+| `polylines-ac1018.dwg` | AC1018 (2004) | `16b816a9ec184c3de836f9422f2aa32ed9baf33c2736c037f813b79d42086387` |
+| `polylines-ac1032.dwg` | AC1032 (2018) | `801045947ce0fc3f979a532fcb1c15360c39eea8ea365a73a633d3df0d4ffbfa` |
+
+Model space holds one LWPOLYLINE, 2D POLYLINE, 3D POLYLINE, polyface mesh and polygon mesh:
+
+```csharp
+using ACadSharp;
+using ACadSharp.Entities;
+using ACadSharp.IO;
+using CSMath;
+
+foreach (var version in new[] { ACadVersion.AC1018, ACadVersion.AC1032 })
+{
+    var drawing = new CadDocument(version);
+
+    var light = new LwPolyline { Elevation = 5, Thickness = 0.5, IsClosed = true };
+    light.Vertices.Add(new LwPolyline.Vertex(new XY(1, 2)) { Bulge = 0.25, StartWidth = 0.1, EndWidth = 0.2 });
+    light.Vertices.Add(new LwPolyline.Vertex(new XY(11, 3)) { Bulge = -0.5, StartWidth = 0.3, EndWidth = 0.4 });
+    light.Vertices.Add(new LwPolyline.Vertex(new XY(12, 14)) { StartWidth = 0.5, EndWidth = 0.6 });
+    drawing.Entities.Add(light);
+
+    var flat = new Polyline2D { Elevation = 6 };
+    flat.Vertices.Add(new Vertex2D(new XY(21, 2)) { Bulge = 0.75, StartWidth = 0.7, EndWidth = 0.8 });
+    flat.Vertices.Add(new Vertex2D(new XY(31, 4)) { StartWidth = 0.9, EndWidth = 1.1 });
+    drawing.Entities.Add(flat);
+
+    var spatial = new Polyline3D { IsClosed = true };
+    spatial.Vertices.Add(new Vertex3D(new XYZ(41, 1, 2)));
+    spatial.Vertices.Add(new Vertex3D(new XYZ(51, 3, 4)));
+    spatial.Vertices.Add(new Vertex3D(new XYZ(52, 13, 5)));
+    drawing.Entities.Add(spatial);
+
+    // A pyramid: a four-sided base with one hidden edge, and two triangles.
+    var polyface = new PolyfaceMesh();
+    foreach (var point in new[] { new XYZ(61, 1, 0), new XYZ(71, 2, 0), new XYZ(72, 12, 0), new XYZ(62, 11, 0), new XYZ(66, 6, 8) })
+    {
+        polyface.Vertices.Add(new VertexFaceMesh(point));
+    }
+
+    polyface.Faces.Add(new VertexFaceRecord { Index1 = 1, Index2 = -2, Index3 = 3, Index4 = 4 });
+    polyface.Faces.Add(new VertexFaceRecord { Index1 = 1, Index2 = 2, Index3 = 5 });
+    polyface.Faces.Add(new VertexFaceRecord { Index1 = 2, Index2 = 3, Index3 = 5 });
+    drawing.Entities.Add(polyface);
+
+    var polygon = new PolygonMesh { IsClosed = true, MVertexCount = 3, NVertexCount = 2, MSmoothSurfaceDensity = 7, NSmoothSurfaceDensity = 9 };
+    for (int m = 0; m < 3; m++)
+    {
+        for (int n = 0; n < 2; n++)
+        {
+            polygon.Vertices.Add(new PolygonMeshVertex(new XYZ(81 + 10 * m, 1 + 5 * n, m + 0.5 * n)) { Flags = VertexFlags.PolygonMesh3D });
+        }
+    }
+
+    drawing.Entities.Add(polygon);
+    DwgWriter.Write($"polylines-{version.ToString().ToLowerInvariant()}.dwg", drawing);
+}
+```
+
+The AC1018 file has the malformed `AcDb:AppInfo` string of the other R2004 fixtures.

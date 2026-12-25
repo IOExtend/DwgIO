@@ -25,13 +25,15 @@ internal sealed class EntityRecordBuilder
     private const int StringChunk = 0x8000;
     private readonly int _year;
     private readonly ushort _typeCode;
+    private readonly ulong _handle;
+    private readonly ulong _ownerHandle;
     private readonly int _handleStreamSizeByte;
     private readonly int _objectSizeBit;
     private readonly int _bodyStartBit;
     private readonly List<string> _strings = [];
     private readonly List<(byte Code, ulong Value)> _handles = [];
 
-    public EntityRecordBuilder(int year, ushort typeCode)
+    public EntityRecordBuilder(int year, ushort typeCode, ulong handle = EntityHandle, ulong ownerHandle = OwnerHandle)
     {
         if (year is not (2004 or 2010 or 2013 or 2018))
         {
@@ -40,6 +42,8 @@ internal sealed class EntityRecordBuilder
 
         _year = year;
         _typeCode = typeCode;
+        _handle = handle;
+        _ownerHandle = ownerHandle;
         if (year >= 2010)
         {
             _handleStreamSizeByte = Body.BytesUsed;
@@ -55,7 +59,7 @@ internal sealed class EntityRecordBuilder
             Body.WriteRawUInt32(0); // object data size in bits, patched in Build
         }
 
-        Body.WriteHandle(0, 1, EntityHandle);
+        Body.WriteHandle(0, 1, handle);
         WriteCommonData();
         _bodyStartBit = Body.BitsUsed;
     }
@@ -99,7 +103,7 @@ internal sealed class EntityRecordBuilder
         }
 
         int dataEndBit = Body.BitsUsed;
-        WriteHandle(4, OwnerHandle);
+        WriteHandle(4, _ownerHandle);
         WriteHandle(4, 0x30); // reactor
         WriteHandle(3, 0x31); // extension dictionary
         WriteHandle(5, LayerHandle);
@@ -127,7 +131,7 @@ internal sealed class EntityRecordBuilder
             Body.PatchRawUInt32(_objectSizeBit, (uint)dataEndBit);
         }
 
-        return new EntityRecord(Body.ToArray(), _year, _typeCode, _bodyStartBit, bodyEndBit);
+        return new EntityRecord(Body.ToArray(), _year, _typeCode, _bodyStartBit, bodyEndBit) { Handle = _handle };
     }
 
     private void WriteCommonData()
@@ -217,6 +221,18 @@ internal sealed class EntityRecordBuilder
 /// <param name="BodyEndBit">First bit after the type-specific fields.</param>
 internal sealed record EntityRecord(byte[] Payload, int Year, ushort TypeCode, int BodyStartBit, int BodyEndBit)
 {
+    /// <summary>Handle of the entity.</summary>
+    public ulong Handle { get; init; } = EntityRecordBuilder.EntityHandle;
+
+    /// <summary>Appends the record to an object stream.</summary>
+    public void AppendTo(RecordBitWriter stream) => stream.WriteRecord(p =>
+    {
+        foreach (byte b in Payload)
+        {
+            p.WriteRawByte(b);
+        }
+    }, handleSizeBytes: Year >= 2010 ? 3 : 0);
+
     /// <summary>Decodes the record the way the document does.</summary>
     /// <param name="className">Class name for a code of 500 or above.</param>
     /// <param name="report">Receives the messages about optional data that could not be read.</param>
@@ -232,7 +248,7 @@ internal sealed record EntityRecord(byte[] Payload, int Year, ushort TypeCode, i
     {
         var reader = new BitReaderMsb(Payload);
         ulong handleStreamBits = ObjectRecordPreamble.ReadUpToHandle(reader, Year, Payload.Length * 8);
-        _ = EntityDecoder.ReadCommonEntityData(reader, Year, EntityRecordBuilder.EntityHandle);
+        _ = EntityDecoder.ReadCommonEntityData(reader, Year, Handle);
         var strings = RecordStringStream.Open(Info(null), Payload, Year, 30, handleStreamBits, reader.PositionBit, "record");
         return (reader, strings);
     }
@@ -243,8 +259,8 @@ internal sealed record EntityRecord(byte[] Payload, int Year, ushort TypeCode, i
         SizeBytes = (uint)Payload.Length,
         TypeCode = TypeCode,
         ClassName = className,
-        Handle = EntityRecordBuilder.EntityHandle,
-        StreamHandle = new DwgHandle(0, 1, EntityRecordBuilder.EntityHandle),
+        Handle = Handle,
+        StreamHandle = new DwgHandle(0, 1, Handle),
         BitsStart = 0,
         BitsLength = Payload.Length,
     };
