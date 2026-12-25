@@ -154,6 +154,22 @@ public class R2007RecordStringTests
         Assert.Throws<DwgException>(() => damaged.Decode());
     }
 
+    [Theory]
+    [InlineData(1)]
+    [InlineData(16)]
+    public void AStringThatStartsInsideTheLastDataFieldIsRejected(int extraBits)
+    {
+        // The height is the last field before the string, so a grown length starts the string inside it.
+        var record = MinimalTextRecord("text");
+        Assert.Equal("text", record.Decode().Text);
+
+        int stringBits = DataEndBit(record.Payload) - LengthAndFlagBits - record.BodyEndBit;
+        var damaged = Patch(record, w => PatchStringLength(w, stringBits + extraBits));
+
+        var error = Assert.Throws<DwgException>(() => damaged.Decode());
+        Assert.Contains("runs past its end", error.Message, StringComparison.Ordinal);
+    }
+
     [Fact]
     public void ATextLongerThanTheStringAreaIsRejected()
     {
@@ -202,6 +218,21 @@ public class R2007RecordStringTests
         }
 
         w.WritePackedShortRaw(2); // vertical alignment
+        return builder.Build();
+    }
+
+    private static EntityRecord MinimalTextRecord(string text)
+    {
+        // Flags 0xFF leave the insertion point, extrusion, thickness, height and the text itself.
+        var builder = new EntityRecordBuilder(Year, TextType);
+        var w = builder.Body;
+        w.WriteRawByte(0xFF);
+        w.WriteRawDouble(1.5);
+        w.WriteRawDouble(2.5);
+        w.WriteBit(true); // default extrusion
+        w.WriteBit(true); // no thickness
+        w.WriteRawDouble(3.5); // height, the last data field before the text
+        builder.AddString(text);
         return builder.Build();
     }
 
