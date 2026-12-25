@@ -564,7 +564,7 @@ public static class DwgDxfExporter
             return false;
         }
 
-        // Plain text, literal escapes, paragraph breaks, line decorations and indexed colours.
+        // Plain text, literal escapes, paragraph breaks, line decorations and colour changes.
         // Validate before writing any chunks; strike-through was introduced in R2013.
         // Do not reinterpret fields, font/style commands, Unicode escapes or DXF control tokens.
         if (text.Contains("%%", StringComparison.Ordinal) || text.Contains("%<", StringComparison.Ordinal))
@@ -575,16 +575,19 @@ public static class DwgDxfExporter
             if (remaining[0] == '\\')
             {
                 if (remaining.Length < 2) return false;
-                if (remaining[1] == 'C')
+                if (remaining[1] is 'C' or 'c')
                 {
-                    // Accept only a complete indexed-colour command (ACI 0 through 256).
+                    // Accept complete indexed (ACI 0–256) or 24-bit RGB commands.
                     // Scan the original ASCII digits and preserve the token verbatim.
+                    bool indexed = remaining[1] == 'C';
+                    int digitLimit = indexed ? 3 : 8;
+                    int maximum = indexed ? 256 : 0xFFFFFF;
                     int end = 2, value = 0;
-                    while (end < remaining.Length && end < 5 && remaining[end] is >= '0' and <= '9')
+                    while (end < remaining.Length && end < 2 + digitLimit && remaining[end] is >= '0' and <= '9')
                     {
                         value = value * 10 + remaining[end++] - '0';
                     }
-                    if (end == 2 || end >= remaining.Length || remaining[end] != ';' || value > 256) return false;
+                    if (end == 2 || end >= remaining.Length || remaining[end] != ';' || value > maximum) return false;
                     remaining = remaining[(end + 1)..];
                     continue;
                 }
