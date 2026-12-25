@@ -8,6 +8,9 @@ API between minor releases.
 
 ### Fixed
 
+- Decode the `AcDb:Template` description as UTF-16 in R2007 and later drawings so `$MEASUREMENT`
+  reads the stored unit system instead of bytes from the description.
+
 - Resolve the block of an INSERT, MINSERT or DIMENSION with its own plot style in AutoCAD 2010 and later
   drawings; previously it pointed to another object, so scenes left the block out. The attribute and
   vertex lists of such entities are read correctly too, so a polyline keeps its stored vertex order.
