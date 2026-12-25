@@ -54,6 +54,9 @@ API between minor releases.
 
 - Leave out the replaced copies of layers in drawings that were saved incrementally, and take the layer name and
   colour of an entity from the current copy.
+- Leave out the replaced copies of entities and layouts in such drawings, so `DwgDocument.Entities`,
+  `DwgDocument.Layouts` and the JSON, scene, SVG and DXF exports no longer show outdated geometry beside the
+  current one.
 - Read external references completely; in AutoCAD 2004 drawings such a block could be missing from
   `DwgDocument.Blocks`.
 - List the entities of a block correctly in `DwgBlockInfo.OwnedEntityHandles` for AutoCAD 2010 and later
@@ -63,8 +66,10 @@ API between minor releases.
   drawings; previously it pointed to another object, so scenes left the block out. The attribute and
   vertex lists of such entities are read correctly too, so a polyline keeps its stored vertex order.
 
-- Preserve R2007 MTEXT indexed colour changes in DXF; malformed commands and true-colour
-  formatting remain unsupported.
+- Preserve R2007 MTEXT indexed colour changes in DXF; malformed commands remain unsupported.
+
+- Preserve complete 24-bit MTEXT true-colour changes in R2007 DXF without rewriting the stored text.
+  Out-of-range and incomplete colour commands remain unsupported.
 
 - Take the entity flag of every fixed object type from one table instead of a code range.
   Reserved codes are now named `RESERVED_XX` (code 0 is `UNUSED`), a class entry numbered

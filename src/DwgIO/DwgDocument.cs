@@ -94,6 +94,7 @@ public sealed partial class DwgDocument
                 HandleMap = ReadOptionalHandleMap(options.MaxObjectCount);
                 options.Progress?.Report(new DwgReadProgress("objects"));
                 Objects = ReadOptionalObjects(options.MaxObjectCount, classesByCode);
+                var current = new CurrentRecords(Objects, HandleMap); // without replaced copies
                 if (fileHeader.Version.Year >= 2000)
                 {
                     var layers = options.ReadLayers ? ReadOptionalLayers() : [];
@@ -101,9 +102,9 @@ public sealed partial class DwgDocument
                     Layers = SymbolTables.Layers.All; // without the copies of a layer that an incremental save has replaced
                     Linetypes = SymbolTables.Linetypes.All;
                     TextStyles = SymbolTables.TextStyles.All;
-                    BlockTable = ReadOptionalBlockTable();
+                    BlockTable = ReadOptionalBlockTable(current);
                     Blocks = [.. BlockTable.Records.Select(r => r.Info)];
-                    Layouts = ReadOptionalLayouts(Blocks, Objects);
+                    Layouts = ReadOptionalLayouts(Blocks, current.Values);
                 }
                 else if (Objects.Any(o => o.TypeCode is LayerParser.LayerTypeCode or SymbolTableParser.LinetypeTypeCode
                     or SymbolTableParser.StyleTypeCode or BlockRecordParser.BlockRecordTypeCode))
@@ -116,7 +117,7 @@ public sealed partial class DwgDocument
                 if (options.ReadEntities)
                 {
                     options.Progress?.Report(new DwgReadProgress("entities", 0, Objects.Count));
-                    Entities = ReadOptionalEntities(classesByCode, layersByHandle);
+                    Entities = ReadOptionalEntities(current.Values, classesByCode, layersByHandle);
                     if (_container is R13R15Container && Entities.Count > 0)
                     {
                         AddDiagnostic("R13-R2000 entity decoding is incomplete: entity layers, block references and geometry may be missing or wrong.");
@@ -220,7 +221,10 @@ public sealed partial class DwgDocument
     /// <summary>Handle→offset index from <c>AcDb:Handles</c> (ReadObjects on).</summary>
     public DwgHandleMap? HandleMap { get; }
 
-    /// <summary>Object inventory from <c>AcDb:AcDbObjects</c> (framing + identity, bodies decode later).</summary>
+    /// <summary>
+    /// Object inventory from <c>AcDb:AcDbObjects</c> (framing + identity, bodies decode later), including the copies
+    /// that an incremental save has replaced.
+    /// </summary>
     public IReadOnlyList<DwgObjectInfo> Objects { get; } = [];
 
     /// <summary>Layer table records decoded from <c>LAYER</c> objects in <c>AcDb:AcDbObjects</c>.</summary>
@@ -247,10 +251,16 @@ public sealed partial class DwgDocument
     /// <summary>The records behind <see cref="Blocks"/> with all their references, and which of them are model and paper space.</summary>
     internal BlockTable BlockTable { get; } = BlockTable.Empty;
 
-    /// <summary>Layouts decoded from <c>LAYOUT</c> objects in <c>AcDb:AcDbObjects</c>.</summary>
+    /// <summary>
+    /// Layouts decoded from <c>LAYOUT</c> objects in <c>AcDb:AcDbObjects</c>, without the copies that an incremental
+    /// save has replaced.
+    /// </summary>
     public IReadOnlyList<DwgLayoutInfo> Layouts { get; } = [];
 
-    /// <summary>Decoded entities with geometry — requires ReadObjects.</summary>
+    /// <summary>
+    /// Decoded entities with geometry — requires ReadObjects. There is one per handle, in the order of the object
+    /// stream; copies that an incremental save has replaced are left out.
+    /// </summary>
     public IReadOnlyList<DwgEntity> Entities { get; } = [];
 
     /// <summary>Read diagnostics from opening the document and from explicit calls to <see cref="ReadSection(string)"/>.</summary>
@@ -1066,7 +1076,7 @@ public sealed partial class DwgDocument
         return map;
     }
 
-    private BlockTable ReadOptionalBlockTable()
+    private BlockTable ReadOptionalBlockTable(CurrentRecords current)
     {
         if (_objectStreamBytes is null)
         {
@@ -1075,7 +1085,6 @@ public sealed partial class DwgDocument
 
         int year = FileHeader.Version.Year;
         ushort codepage = FileHeader.Codepage;
-        var current = new CurrentRecords(Objects, HandleMap);
         var layoutHandles = new HashSet<ulong>();
         foreach (var obj in Objects)
         {
@@ -1186,6 +1195,7 @@ public sealed partial class DwgDocument
     }
 
     private List<DwgEntity> ReadOptionalEntities(
+        IReadOnlyList<DwgObjectInfo> objects,
         Dictionary<ushort, DwgClassInfo>? classesByCode,
         Dictionary<ulong, DwgLayerInfo>? layersByHandle)
     {
@@ -1203,7 +1213,7 @@ public sealed partial class DwgDocument
         var seqEndsByHandle = new Dictionary<ulong, ulong?>();
         ulong? activePolylineHandle = null;
 
-        foreach (var info in Objects)
+        foreach (var info in objects)
         {
             bool isEntity = DwgObjectTypes.IsEntityInDrawing(info.TypeCode, classesByCode);
             if (!isEntity)
