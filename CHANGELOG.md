@@ -8,6 +8,9 @@ API between minor releases.
 
 ### Fixed
 
+- Retain stored orthogonal input, fill, quick-text and paper-space linetype-scaling flags in the API,
+  native JSON and DXF header without changing geometry or preview rendering.
+
 - Preserve angular direction, text mirroring and default continuous polyline linetype
   settings in the API, native JSON and DXF without changing existing entities.
 
