@@ -119,7 +119,9 @@ internal static class HeaderParser
         }
 
         // DIMASO, DIMSHO, PLINEGEN, ORTHOMODE, REGENMODE, FILLMODE, QTEXTMODE, PSLTSCALE.
-        f.SkipB(8);
+        f.SkipB(2); // DIMASO, DIMSHO
+        bool plineGen = f.B();
+        f.SkipB(5); // ORTHOMODE .. PSLTSCALE
         bool limCheck = f.B();
         if (r2004Plus)
         {
@@ -127,7 +129,11 @@ internal static class HeaderParser
         }
 
         // USRTIMER, SKPOLY, ANGDIR, SPLFRAME, MIRRTEXT, WORLDVIEW, TILEMODE.
-        f.SkipB(7);
+        f.SkipB(2); // USRTIMER, SKPOLY
+        bool angDir = f.B();
+        f.SkipB(1); // SPLFRAME
+        bool mirrText = f.B();
+        f.SkipB(2); // WORLDVIEW, TILEMODE
         bool pLimCheck = f.B();
         f.SkipB(3); // VISRETAIN, DISPSILH, PELLIPSE
 
@@ -344,6 +350,9 @@ internal static class HeaderParser
             LUprec = lUprec,
             AUnits = aUnits,
             AUprec = aUprec,
+            AngDir = angDir,
+            MirrText = mirrText,
+            PlineGen = plineGen,
             PdMode = pdMode,
             PdSize = pdSize,
             LtScale = ltScale,

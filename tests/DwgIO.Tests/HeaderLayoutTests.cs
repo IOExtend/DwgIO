@@ -45,6 +45,35 @@ public class HeaderLayoutTests
     }
 
     [Theory]
+    [InlineData(2004, false, false, false)]
+    [InlineData(2007, false, false, true)]
+    [InlineData(2010, false, true, false)]
+    [InlineData(2013, false, true, true)]
+    [InlineData(2018, true, false, false)]
+    [InlineData(2004, true, false, true)]
+    [InlineData(2010, true, true, false)]
+    [InlineData(2018, true, true, true)]
+    public void SyntheticHeader_ReadsEditingFlagsIndependently(int year, bool direction, bool mirror, bool generation)
+    {
+        var sample = Sample with
+        {
+            AngDir = direction,
+            MirrText = mirror,
+            PlineGen = generation,
+            LimCheck = !generation,
+            PLimCheck = !direction,
+        };
+        var parsed = HeaderParser.Parse(BuildHeader(year, sample), year, codepage: 30, maintenanceVersion: 6);
+        Assert.Equal(direction, parsed.AngDir);
+        Assert.Equal(mirror, parsed.MirrText);
+        Assert.Equal(generation, parsed.PlineGen);
+        Assert.Equal(!generation, parsed.LimCheck);
+        Assert.Equal(!direction, parsed.PLimCheck);
+        Assert.Equal((short)35, parsed.PdMode);
+        Assert.Equal(0.625, parsed.PlineWid);
+    }
+
+    [Theory]
     [InlineData(2004, true, false)]
     [InlineData(2007, false, true)]
     [InlineData(2010, true, true)]
@@ -260,6 +289,9 @@ public class HeaderLayoutTests
         public DwgPoint2D LimMin { get; init; } = new(-5, -6);
         public DwgPoint2D LimMax { get; init; } = new(420, 297);
         public bool LimCheck { get; init; }
+        public bool AngDir { get; init; }
+        public bool MirrText { get; init; }
+        public bool PlineGen { get; init; }
         public DwgPoint3D PInsBase { get; init; } = new(0.25, 0.5, 7);
         public DwgPoint3D PExtMin { get; init; } = new(1.125, 0.75, 0);
         public DwgPoint3D PExtMax { get; init; } = new(10.25, 7.125, 0);
@@ -285,9 +317,9 @@ public class HeaderLayoutTests
         w.Bd(412148564080.0, 1, 1, 1);
         w.Tv("m", "", "", "");
         w.Bl(24, 0);
-        w.B(false, true, false, false, true, true, false, true, sample.LimCheck); // DIMASO .. LIMCHECK
+        w.B(false, true, sample.PlineGen, false, true, true, false, true, sample.LimCheck); // DIMASO .. LIMCHECK
         w.B(false); // undocumented, R2004+
-        w.B(true, false, false, false, false, true, true, sample.PLimCheck, true, true, false); // USRTIMER .. PELLIPSE
+        w.B(true, false, sample.AngDir, false, sample.MirrText, true, true, sample.PLimCheck, true, true, false); // USRTIMER .. PELLIPSE
         w.Bs(1, 3); // PROXYGRAPHICS, TREEDEPTH
         w.Bs(2, 3, 1, 2); // LUNITS, LUPREC, AUNITS, AUPREC
         w.Bs(1, 35); // ATTMODE, PDMODE

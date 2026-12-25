@@ -157,6 +157,15 @@ public sealed class DwgHeaderVariables
     /// <summary>Angular display decimal precision (<c>$AUPREC</c>).</summary>
     public short AUprec { get; init; }
 
+    /// <summary>Clockwise angle input/display direction (<c>$ANGDIR</c>); false is counterclockwise.</summary>
+    public bool AngDir { get; init; }
+
+    /// <summary>Whether the mirror command mirrors text (<c>$MIRRTEXT</c>).</summary>
+    public bool MirrText { get; init; }
+
+    /// <summary>Whether newly created polylines generate linetypes continuously (<c>$PLINEGEN</c>).</summary>
+    public bool PlineGen { get; init; }
+
     /// <summary>Point display style (<c>$PDMODE</c>).</summary>
     public short PdMode { get; init; }
 

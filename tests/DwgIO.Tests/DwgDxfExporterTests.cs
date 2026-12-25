@@ -15,6 +15,57 @@ public class DwgDxfExporterTests
     private static readonly int[] PolylineDxfCoordinateCodes = [10, 20, 30];
 
     [Theory]
+    [InlineData("editing-flags-ac1024.dwg", true, false, true)]
+    [InlineData("editing-flags-ac1032.dwg", false, true, false)]
+    public void Write_PublicEditingFlagsDoNotOverrideExistingEntities(string file, bool direction, bool mirror, bool generation)
+    {
+        var document = DwgDocument.Open(TestFiles.PublicDrawing(file));
+        var header = Assert.IsType<DwgHeaderVariables>(document.HeaderVariables);
+        Assert.Equal(direction, header.AngDir);
+        Assert.Equal(mirror, header.MirrText);
+        Assert.Equal(generation, header.PlineGen);
+        using var stream = new MemoryStream();
+        Assert.Equal(4, DwgDxfExporter.Write(document, stream).Written);
+        string text = Encoding.UTF8.GetString(stream.ToArray());
+        using var json = JsonDocument.Parse(document.ToJson());
+        var written = json.RootElement.GetProperty("headerVariables");
+        foreach (var (variable, property, expected) in new[]
+        {
+            ("$ANGDIR", "angDir", direction),
+            ("$MIRRTEXT", "mirrText", mirror),
+            ("$PLINEGEN", "plineGen", generation),
+        })
+        {
+            Assert.Contains($"9\r\n{variable}\r\n70\r\n{(expected ? 1 : 0)}\r\n", text, StringComparison.Ordinal);
+            Assert.Equal(expected, written.TryGetProperty(property, out var flag));
+            if (expected) Assert.True(flag.GetBoolean());
+        }
+
+        var entities = Entities(text);
+        var arc = Assert.Single(entities, e => e[0].Single() == "ARC");
+        Assert.Equal(17, double.Parse(arc[50].Single(), CultureInfo.InvariantCulture), 10);
+        Assert.Equal(98, double.Parse(arc[51].Single(), CultureInfo.InvariantCulture), 10);
+        var label = Assert.Single(entities, e => e[0].Single() == "TEXT");
+        Assert.Equal("Existing text", label[1].Single());
+        Assert.Equal(25, double.Parse(label[50].Single(), CultureInfo.InvariantCulture), 10);
+        Assert.Equal("1.5", label[40].Single());
+        var polyline = Assert.Single(entities, e => e[0].Single() == "LWPOLYLINE");
+        int flags = polyline.Contains(70) ? int.Parse(polyline[70].Single(), CultureInfo.InvariantCulture) : 0;
+        Assert.Equal(generation ? 0 : 128, flags & 128);
+    }
+
+    [Fact]
+    public void Write_WithoutHeaderDoesNotInventEditingFlags()
+    {
+        using var stream = new MemoryStream();
+        DwgDxfExporter.Write(CreateDrawing([]), stream);
+        string text = Encoding.UTF8.GetString(stream.ToArray());
+        Assert.DoesNotContain("$ANGDIR", text, StringComparison.Ordinal);
+        Assert.DoesNotContain("$MIRRTEXT", text, StringComparison.Ordinal);
+        Assert.DoesNotContain("$PLINEGEN", text, StringComparison.Ordinal);
+    }
+
+    [Theory]
     [InlineData("polyline-edit-defaults-ac1024.dwg", "3.25", "5.5")]
     [InlineData("polyline-edit-defaults-ac1032.dwg", "-2.75", "4.125")]
     public void Write_PublicPolylineEditingDefaultsDoNotOverrideEntityGeometry(string file, string thickness, string width)
