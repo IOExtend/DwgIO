@@ -26,7 +26,7 @@ public class ObjectStreamGapTests
     }
 
     [Fact]
-    public void Walk_WithMap_ResumesAtTheNextMapOffsetAndReportsTheGap()
+    public void Walk_WithMap_ReadsTheRecordBehindAGapAndReportsTheGap()
     {
         var stream = new RecordBitWriter();
         stream.WriteRawByte(0xCA);
@@ -39,9 +39,9 @@ public class ObjectStreamGapTests
         int recordBStart = stream.BytesUsed;
         stream.WriteRecord(r => r.WriteLineRecord());
 
-        var mapOffsets = new List<ulong> { (ulong)recordAStart, (ulong)recordBStart };
+        DwgHandleMapEntry[] mapEntries = [new(0, (ulong)recordAStart), new(0, (ulong)recordBStart)];
         var diagnostics = new List<string>();
-        var objects = ObjectStreamWalker.Walk(stream.ToArray(), r2010Plus: true, mapOffsets, diagnostics.Add);
+        var objects = ObjectStreamWalker.Walk(stream.ToArray(), r2010Plus: true, mapEntries, diagnostics.Add);
 
         Assert.Equal(2, objects.Count);
         Assert.Equal(recordAStart, objects[0].StreamOffset);
@@ -64,7 +64,7 @@ public class ObjectStreamGapTests
         stream.WriteRecord(r => r.WriteLineRecord());
 
         var diagnostics = new List<string>();
-        var objects = ObjectStreamWalker.Walk(stream.ToArray(), r2010Plus: true, mapOffsets: [], diagnostics.Add);
+        var objects = ObjectStreamWalker.Walk(stream.ToArray(), r2010Plus: true, mapEntries: [], diagnostics.Add);
 
         Assert.Single(objects);
         Assert.Empty(diagnostics);
@@ -100,7 +100,7 @@ public class ObjectStreamGapTests
         stream.WriteZeros(4);
 
         var diagnostics = new List<string>();
-        var objects = ObjectStreamWalker.Walk(stream.ToArray(), r2010Plus: true, mapOffsets: [], diagnostics.Add);
+        var objects = ObjectStreamWalker.Walk(stream.ToArray(), r2010Plus: true, mapEntries: [], diagnostics.Add);
 
         Assert.Single(objects);
         var stop = Assert.Single(diagnostics);
@@ -120,7 +120,7 @@ public class ObjectStreamGapTests
         stream.WriteRecord(r => r.WriteLineRecord());
 
         var diagnostics = new List<string>();
-        var objects = ObjectStreamWalker.Walk(stream.ToArray(), r2010Plus: true, mapOffsets: [], diagnostics.Add);
+        var objects = ObjectStreamWalker.Walk(stream.ToArray(), r2010Plus: true, mapEntries: [], diagnostics.Add);
 
         Assert.Equal(2, objects.Count);
         Assert.Empty(diagnostics);

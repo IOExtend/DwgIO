@@ -33,6 +33,13 @@ API between minor releases.
 
 ### Fixed
 
+- Every record that the handle map lists and whose checksum is valid is now in `DwgDocument.Objects`. Leftover
+  bytes of earlier saves could look like a record, hide listed records behind them and appear as objects or
+  entities that do not exist. Records that the map does not list are now kept only with a valid checksum, a
+  handle other than 0 and no overlap with a listed record. A listed record with a wrong checksum is kept and
+  reported; without a handle map every readable record is. These new diagnostics make `Strict` opening fail
+  for such drawings.
+
 - **Behavior change:** `DwgBlockInfo.IsLoaded` was inverted for external references, because the drawing stores
   whether a reference is unloaded. It is now true for a reference that is not marked unloaded and false for an
   unloaded one, so code that negated the old value must stop doing so. Other blocks still report false.

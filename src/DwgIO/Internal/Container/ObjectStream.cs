@@ -1,191 +1,431 @@
+using System.Buffers.Binary;
 using DwgIO.Model;
 
 namespace DwgIO.Internal.Container;
 
 /// <summary>
 /// Enumerates the object records of a decompressed <c>AcDb:AcDbObjects</c> stream.
-/// The stream starts with a 4-byte <c>0x0DCA</c> prefix; after it the records are
-/// sequential: size prefix, handle-stream size in bits (R2010+ only, not counted by the
-/// size prefix), type, handle, payload and a 16-bit CRC tile the whole stream exactly,
-/// with no gaps between records. The <see cref="DwgHandleMap"/> stays useful as a
-/// handle → offset lookup.
+/// The stream starts with a 4-byte <c>0x0DCA</c> prefix. A record is a size prefix, the handle-stream
+/// size in bits (R2010+ only, not counted by the size prefix), type, handle, payload and a 16-bit CRC.
+/// Records usually follow each other, but leftover bytes of earlier saves can lie between them and can
+/// even look like a record. So the records the <see cref="DwgHandleMap"/> lists are read at their mapped
+/// offsets first, and only the bytes between them are read in sequence.
 /// </summary>
-internal static class ObjectStreamWalker
+internal sealed class ObjectStreamWalker
 {
     private const int DefaultMaxRecords = 1 << 21;
+    private const ushort RecordCrcSeed = 0xC0C1;
+
+    /// <summary>Covers the longest record header: handle-stream size (10 bytes), type (18 bits),
+    /// object size (4 bytes) and handle (9 bytes).</summary>
+    private const int MaxHeaderBytes = 32;
+
+    /// <summary>A sound stream needs one CRC pass; nested records of a crafted map would need quadratic work.</summary>
+    private const int MaxCrcPasses = 4;
+
+    private readonly byte[] _data;
+    private readonly bool _r2010Plus;
+    private readonly bool _hasObjectSize;
+    private readonly IReadOnlyDictionary<ushort, DwgClassInfo>? _classesByCode;
+    private readonly Action<string>? _diagnostic;
+    private readonly List<DwgObjectInfo> _objects = [];
+
+    private int _uncheckedRecords;
+    private int _firstUnchecked;
+    private int _wrongCrcRecords;
+    private DwgObjectInfo? _firstWrongCrc;
+
+    // The unread range that is open, if any, and the first place in it that holds more than zeros.
+    private int _gapStart = -1;
+    private string _gapReason = string.Empty;
+    private int _brokenAt;
+    private string? _brokenReason;
+
+    /// <param name="data">The decompressed AcDb:AcDbObjects stream.</param>
+    /// <param name="r2010Plus">R2010 and later carry the handle-stream size in bits.</param>
+    /// <param name="diagnostic">Receives the messages about gaps, early stops, limits and damaged records.</param>
+    /// <param name="classesByCode">Optional class table keyed by class number (500+) to resolve class names.</param>
+    /// <param name="hasObjectSize">R2000–R2007 records store a 32-bit object size between the type and the handle.</param>
+    internal ObjectStreamWalker(
+        byte[] data,
+        bool r2010Plus,
+        Action<string>? diagnostic = null,
+        IReadOnlyDictionary<ushort, DwgClassInfo>? classesByCode = null,
+        bool hasObjectSize = false)
+    {
+        _data = data;
+        _r2010Plus = r2010Plus;
+        _diagnostic = diagnostic;
+        _classesByCode = classesByCode;
+        _hasObjectSize = hasObjectSize;
+    }
+
+    /// <summary>Record bytes that went through the CRC check so far; at most four times the stream length.</summary>
+    internal long CrcBytesRead { get; private set; }
 
     /// <summary>
-    /// Walks the object records sequentially and returns their inventory. The walk assumes records follow each
-    /// other without gaps; when it stops at a broken record and <paramref name="mapOffsets"/> names an offset
-    /// further on, it reports the gap and resumes at the next handle-map offset, so records after the gap are
-    /// still inventoried.
+    /// Returns the inventory of the object records in stream order.
+    /// <para>With a map, a listed record (its handle matches the map entry for its offset) with a valid CRC is
+    /// always kept. A listed record with a wrong CRC is kept and reported, unless a sound record contradicts it.
+    /// Between the listed records, a record is kept only if its CRC is valid, its handle is not 0 and it does not
+    /// run into a listed one; the rest is reported as a gap.</para>
+    /// <para>Without a map the records are read in sequence up to the first unreadable one, and records with
+    /// a wrong CRC are kept and reported.</para>
     /// </summary>
     /// <param name="data">The decompressed AcDb:AcDbObjects stream.</param>
     /// <param name="r2010Plus">R2010 and later carry the handle-stream size in bits.</param>
-    /// <param name="mapOffsets">Handle-map offsets into the stream, ascending, or null when the map is absent.</param>
-    /// <param name="diagnostic">Receives one message per early stop or gap that was skipped.</param>
-    /// <param name="maxRecords">Maximum number of object records to collect before stopping with a diagnostic.</param>
+    /// <param name="mapEntries">Handle-map entries in any order, or null when the map is absent.</param>
+    /// <param name="diagnostic">Receives the messages about gaps, early stops, limits and damaged records.</param>
+    /// <param name="maxRecords">Maximum number of records to collect. It never removes a listed record.</param>
     /// <param name="classesByCode">Optional class table keyed by class number (500+) to resolve class names.</param>
     /// <param name="hasObjectSize">R2000–R2007 records store a 32-bit object size between the type and the handle.</param>
     public static IReadOnlyList<DwgObjectInfo> Walk(
         byte[] data,
         bool r2010Plus,
-        IReadOnlyList<ulong>? mapOffsets = null,
+        IReadOnlyList<DwgHandleMapEntry>? mapEntries = null,
         Action<string>? diagnostic = null,
         int maxRecords = DefaultMaxRecords,
         IReadOnlyDictionary<ushort, DwgClassInfo>? classesByCode = null,
-        bool hasObjectSize = false)
+        bool hasObjectSize = false) =>
+        new ObjectStreamWalker(data, r2010Plus, diagnostic, classesByCode, hasObjectSize).Run(mapEntries, maxRecords);
+
+    /// <summary>Runs the walk described at <see cref="Walk"/>, once per instance.</summary>
+    internal IReadOnlyList<DwgObjectInfo> Run(IReadOnlyList<DwgHandleMapEntry>? mapEntries, int maxRecords = DefaultMaxRecords)
     {
-        var objects = new List<DwgObjectInfo>();
-        int pos = StartOffset(data);
-        while (pos + 2 < data.Length)
+        int start = StartOffset(_data);
+        if (mapEntries is { Count: > 0 })
         {
-            if (objects.Count >= maxRecords)
-            {
-                Report(diagnostic, $"object stream: stopped after reaching MaxObjectCount ({maxRecords})");
-                break;
-            }
-
-            var (end, failure, nextPos) = TryReadRecord(data, pos, r2010Plus, hasObjectSize, objects, classesByCode);
-            if (!end && failure is null)
-            {
-                pos = nextPos;
-                continue;
-            }
-
-            // A zero run (padding, or bytes erased in the file) and a broken record both end the sequential
-            // walk; a handle-map offset beyond the stop point resynchronises it.
-            int stop = pos;
-            string reason = end ? "zero run (padding or erased bytes)" : failure!;
-            int resumed = ResumeAfterGap(data, mapOffsets, stop);
-            if (resumed > stop)
-            {
-                Report(diagnostic, $"object stream: gap at {stop}: {reason}; skipped {resumed - stop} bytes to the next handle-map offset and resumed");
-                pos = resumed;
-                continue;
-            }
-
-            if (end)
-            {
-                break; // trailing padding: the stream ends here
-            }
-
-            Report(diagnostic, $"object stream: stopped at {stop}: {reason}");
-            break;
+            var (offsets, handles) = SortByOffset(mapEntries, start);
+            var listed = ReadListedRecords(offsets, handles);
+            ReadAroundListedRecords(listed, offsets, start, maxRecords);
+        }
+        else
+        {
+            ReadInSequence(start, maxRecords);
         }
 
-        return objects;
+        if (_uncheckedRecords > 0)
+        {
+            Report($"object stream: the CRC check stopped at its limit after {CrcBytesRead} bytes; {_uncheckedRecords} records were not checked and count as having a wrong CRC; first at {_firstUnchecked}");
+        }
+
+        if (_firstWrongCrc is { } first)
+        {
+            Report($"object stream: {_wrongCrcRecords} records have a wrong CRC and are kept; first: handle {first.Handle:X} at {first.StreamOffset}");
+        }
+
+        return _objects;
+    }
+
+    /// <summary>The map entries whose offset can hold a record, ascending by offset.</summary>
+    private (int[] Offsets, ulong[] Handles) SortByOffset(IReadOnlyList<DwgHandleMapEntry> mapEntries, int start)
+    {
+        var offsets = new List<int>(mapEntries.Count);
+        var handles = new List<ulong>(mapEntries.Count);
+        ulong end = (ulong)Math.Max(0, _data.Length - 2);
+        foreach (var entry in mapEntries)
+        {
+            if (entry.Offset >= (ulong)start && entry.Offset < end)
+            {
+                offsets.Add((int)entry.Offset);
+                handles.Add(entry.Handle);
+            }
+        }
+
+        int[] sortedOffsets = [.. offsets];
+        ulong[] sortedHandles = [.. handles];
+        Array.Sort(sortedOffsets, sortedHandles);
+        return (sortedOffsets, sortedHandles);
     }
 
     /// <summary>
-    /// Tries to decode the record at <paramref name="pos"/>; on success appends it to <paramref name="objects"/>.
-    /// Returns <c>End</c> true for a clean stream end (zero-length record) and <c>Failure</c> naming a broken
-    /// record that a gap resync may recover from.
+    /// Reads every mapped offset, whatever the bytes before it hold, and returns the listed records to keep.
+    /// Those with a valid CRC ("confirmed") are all returned.
     /// </summary>
-    private static (bool End, string? Failure, int NextPos) TryReadRecord(
-        byte[] data,
-        int pos,
-        bool r2010Plus,
-        bool hasObjectSize,
-        List<DwgObjectInfo> objects,
-        IReadOnlyDictionary<ushort, DwgClassInfo>? classesByCode)
+    private List<(Record Record, bool Confirmed)> ReadListedRecords(int[] offsets, ulong[] handles)
     {
-        int nextPos = pos;
-        var (sizeBytes, prefixLength) = ReadSizePrefix(data, pos);
-        if (sizeBytes == 0)
+        var matching = new List<(Record Record, bool Confirmed)>(offsets.Length);
+        var confirmedHandles = new HashSet<ulong>();
+        for (int i = 0; i < offsets.Length;)
         {
-            return (End: true, Failure: null, NextPos: nextPos); // zero-length record: trailing padding — stream end
+            int offset = offsets[i];
+            bool framed = TryFrame(offset, out var record, out _);
+            bool matches = false;
+            for (; i < offsets.Length && offsets[i] == offset; i++)
+            {
+                matches |= framed && handles[i] == record.Handle.Value;
+            }
+
+            if (!matches)
+            {
+                continue;
+            }
+
+            bool confirmed = IsCrcValid(record);
+            matching.Add((record, confirmed));
+            if (confirmed)
+            {
+                confirmedHandles.Add(record.Handle.Value);
+            }
         }
 
-        int payloadStart = pos + prefixLength;
-        int handleBitsWidth = 0;
-        if (r2010Plus)
+        // The size of a damaged record cannot be trusted, so the record gives way to any other evidence.
+        var kept = new List<(Record Record, bool Confirmed)>(matching.Count);
+        int confirmedEnd = 0;
+        for (int i = 0; i < matching.Count; i++)
         {
-            int? width = VarUIntWidth(data, payloadStart);
+            var (record, confirmed) = matching[i];
+            if (confirmed)
+            {
+                confirmedEnd = Math.Max(confirmedEnd, record.End);
+            }
+            else if (record.Offset < confirmedEnd
+                || (i + 1 < matching.Count && matching[i + 1].Record.Offset < record.End)
+                || confirmedHandles.Contains(record.Handle.Value))
+            {
+                continue;
+            }
+
+            kept.Add((record, confirmed));
+        }
+
+        return kept;
+    }
+
+    /// <summary>
+    /// Adds the listed records and the sound unlisted ones between them. A rejected record is skipped up to its
+    /// declared end or the next mapped offset, whichever comes first. There is no byte-by-byte search: a 16-bit
+    /// CRC passes by chance too often for that.
+    /// </summary>
+    private void ReadAroundListedRecords(List<(Record Record, bool Confirmed)> listed, int[] offsets, int start, int maxRecords)
+    {
+        int room = Math.Max(0, maxRecords - listed.Count);
+        bool full = false;
+        int pos = start;
+        int nextOffset = 0;
+        for (int i = 0; i <= listed.Count; i++)
+        {
+            bool tail = i == listed.Count;
+            int limit = tail ? _data.Length : listed[i].Record.Offset;
+            int lastStart = tail ? limit - 2 : limit; // one or two bytes at the stream end hold no record
+            while (pos < lastStart && !full)
+            {
+                while (nextOffset < offsets.Length && offsets[nextOffset] <= pos)
+                {
+                    nextOffset++;
+                }
+
+                int resume = nextOffset < offsets.Length ? offsets[nextOffset] : limit;
+                if (!TryFrame(pos, out var record, out string? failure))
+                {
+                    Skip(pos, failure);
+                    pos = resume;
+                }
+                else if (record.End > limit)
+                {
+                    Skip(pos, $"record of {record.SizeBytes} bytes runs into a record of the handle map");
+                    pos = resume;
+                }
+                else if (!IsCrcValid(record))
+                {
+                    Skip(pos, "record with a wrong CRC");
+                    pos = Math.Min(record.End, resume);
+                }
+                else if (record.Handle.Value == 0)
+                {
+                    Skip(pos, "record with handle 0");
+                    pos = Math.Min(record.End, resume);
+                }
+                else
+                {
+                    CloseGap(pos);
+                    if (room == 0)
+                    {
+                        ReportMaxRecords(maxRecords);
+                        full = true;
+                        break;
+                    }
+
+                    room--;
+                    Add(record, crcValid: true);
+                    pos = record.End;
+                }
+            }
+
+            if (!tail)
+            {
+                CloseGap(limit);
+                Add(listed[i].Record, listed[i].Confirmed);
+                pos = Math.Max(pos, listed[i].Record.End);
+            }
+        }
+
+        if (_gapStart >= 0 && _brokenReason is not null) // zeros up to the stream end are padding
+        {
+            Report($"object stream: stopped at {_brokenAt}: {_brokenReason}");
+        }
+    }
+
+    /// <summary>Without a map nothing tells a damaged record from leftover bytes, so every readable one is kept.</summary>
+    private void ReadInSequence(int start, int maxRecords)
+    {
+        int pos = start;
+        while (pos + 2 < _data.Length)
+        {
+            if (_objects.Count >= maxRecords)
+            {
+                ReportMaxRecords(maxRecords);
+                return;
+            }
+
+            if (!TryFrame(pos, out var record, out string? failure))
+            {
+                if (failure is not null)
+                {
+                    Report($"object stream: stopped at {pos}: {failure}");
+                }
+
+                return;
+            }
+
+            Add(record, IsCrcValid(record));
+            pos = record.End;
+        }
+    }
+
+    /// <summary>Opens a gap at <paramref name="pos"/> or extends the open one. No failure means a zero size.</summary>
+    private void Skip(int pos, string? failure)
+    {
+        if (_gapStart < 0)
+        {
+            _gapStart = pos;
+            _gapReason = failure ?? "zero run (padding or erased bytes)";
+            _brokenReason = null;
+        }
+
+        if (_brokenReason is null && failure is not null)
+        {
+            _brokenAt = pos;
+            _brokenReason = failure;
+        }
+    }
+
+    private void CloseGap(int end)
+    {
+        if (_gapStart >= 0)
+        {
+            Report($"object stream: gap at {_gapStart}: {_gapReason}; skipped {end - _gapStart} bytes to the next record and resumed");
+            _gapStart = -1;
+        }
+    }
+
+    private void Add(Record record, bool crcValid)
+    {
+        string? className = record.TypeCode >= 500 && _classesByCode is not null && _classesByCode.TryGetValue(record.TypeCode, out var cls)
+            ? cls.DisplayName
+            : null;
+        var info = new DwgObjectInfo
+        {
+            StreamOffset = record.Offset,
+            SizeBytes = record.SizeBytes,
+            TypeCode = record.TypeCode,
+            ClassName = className,
+            Handle = record.Handle.Value,
+            StreamHandle = record.Handle,
+            BitsStart = record.BitsStart,
+            BitsLength = record.CrcOffset - record.BitsStart,
+        };
+        _objects.Add(info);
+        if (!crcValid)
+        {
+            _wrongCrcRecords++;
+            _firstWrongCrc ??= info;
+        }
+    }
+
+    /// <summary>Checks the CRC over the record from its size prefix. Past the work limit it returns false.</summary>
+    private bool IsCrcValid(Record record)
+    {
+        int length = record.CrcOffset - record.Offset;
+        if (CrcBytesRead + length > (long)MaxCrcPasses * _data.Length)
+        {
+            if (_uncheckedRecords++ == 0)
+            {
+                _firstUnchecked = record.Offset;
+            }
+
+            return false;
+        }
+
+        CrcBytesRead += length;
+        return DwgCrc.Crc16(RecordCrcSeed, _data.AsSpan(record.Offset, length))
+            == BinaryPrimitives.ReadUInt16LittleEndian(_data.AsSpan(record.CrcOffset));
+    }
+
+    /// <summary>
+    /// Reads the size, type and handle of the record at <paramref name="pos"/>. When there is none,
+    /// <paramref name="failure"/> says why, or is null for a zero size (padding or the stream end).
+    /// </summary>
+    private bool TryFrame(int pos, out Record record, out string? failure)
+    {
+        record = default;
+        failure = null;
+        var (sizeBytes, prefixLength) = ReadSizePrefix(_data, pos);
+        if (sizeBytes == 0)
+        {
+            return false;
+        }
+
+        int bitsStart = pos + prefixLength; // the bit-level payload starts right after the size prefix
+        int handleBitsWidth = 0;
+        if (_r2010Plus)
+        {
+            int? width = VarUIntWidth(_data, bitsStart);
             if (width is null)
             {
-                return (End: false, Failure: "no terminating byte in the handle-stream size", NextPos: nextPos);
+                failure = "no terminating byte in the handle-stream size";
+                return false;
             }
 
             handleBitsWidth = width.Value;
         }
 
-        long payloadEndLong = (long)payloadStart + sizeBytes + handleBitsWidth;
-        if (payloadEndLong + 2 > data.Length)
+        long payloadEnd = (long)bitsStart + sizeBytes + handleBitsWidth;
+        if (payloadEnd + 2 > _data.Length)
         {
-            return (End: false, Failure: $"record of {sizeBytes} bytes runs past the stream end", NextPos: nextPos);
+            failure = $"record of {sizeBytes} bytes runs past the stream end";
+            return false;
         }
 
-        int payloadEnd = (int)payloadEndLong;
         try
         {
-            // The bit-level payload starts right after the size prefix.
-            int bitsStart = payloadStart;
-            var reader = new BitReaderMsb(data[bitsStart..payloadEnd]);
-            if (r2010Plus)
+            int headerLength = (int)Math.Min(payloadEnd - bitsStart, MaxHeaderBytes);
+            var reader = new BitReaderMsb(_data.AsSpan(bitsStart, headerLength).ToArray());
+            if (_r2010Plus)
             {
                 reader.ReadVarUInt(); // handle-stream size in bits
             }
 
-            ushort typeCode = reader.ReadObjectType(r2010Plus);
-            if (hasObjectSize)
+            ushort typeCode = reader.ReadObjectType(_r2010Plus);
+            if (_hasObjectSize)
             {
                 reader.ReadRawUInt32(); // R2000–R2007 object size in bits (ODA 20.1)
             }
 
-            var handle = reader.ReadHandle();
-            string? className = typeCode >= 500 && classesByCode is not null && classesByCode.TryGetValue(typeCode, out var cls)
-                ? cls.DisplayName
-                : null;
-            objects.Add(new DwgObjectInfo
-            {
-                StreamOffset = pos,
-                SizeBytes = sizeBytes,
-                TypeCode = typeCode,
-                ClassName = className,
-                Handle = handle.Value,
-                StreamHandle = handle,
-                BitsStart = bitsStart,
-                BitsLength = payloadEnd - bitsStart,
-            });
+            record = new Record(pos, sizeBytes, bitsStart, (int)payloadEnd, typeCode, reader.ReadHandle());
+            return true;
         }
         catch (DwgException ex)
         {
-            return (End: false, Failure: $"torn record body ({ex.Message})", NextPos: nextPos);
+            failure = $"torn record body ({ex.Message})";
+            return false;
         }
-
-        return (End: false, Failure: null, NextPos: payloadEnd + 2);
     }
 
-    /// <summary>The first handle-map offset strictly after <paramref name="stop"/>, or 0 when there is none.</summary>
-    private static int ResumeAfterGap(byte[] data, IReadOnlyList<ulong>? mapOffsets, int stop)
-    {
-        if (mapOffsets is null)
-        {
-            return 0;
-        }
+    private void ReportMaxRecords(int maxRecords) =>
+        Report($"object stream: stopped after reaching MaxObjectCount ({maxRecords})");
 
-        int low = 0;
-        int high = mapOffsets.Count;
-        while (low < high)
-        {
-            int mid = low + (high - low) / 2;
-            if (mapOffsets[mid] <= (ulong)stop)
-            {
-                low = mid + 1;
-            }
-            else
-            {
-                high = mid;
-            }
-        }
-
-        return low < mapOffsets.Count && mapOffsets[low] < (ulong)(data.Length - 2)
-            ? (int)mapOffsets[low]
-            : 0;
-    }
-
-    private static void Report(Action<string>? diagnostic, string message) => diagnostic?.Invoke(message);
+    private void Report(string message) => _diagnostic?.Invoke(message);
 
     /// <summary>The 0x0DCA stream prefix occupies 4 bytes; otherwise the stream starts at 0.</summary>
     private static int StartOffset(byte[] data) =>
@@ -233,5 +473,12 @@ internal static class ObjectStreamWalker
         }
 
         return null;
+    }
+
+    /// <summary>The framing of one record; the CRC takes the two bytes at <paramref name="CrcOffset"/>.</summary>
+    private readonly record struct Record(
+        int Offset, uint SizeBytes, int BitsStart, int CrcOffset, ushort TypeCode, DwgHandle Handle)
+    {
+        public int End => CrcOffset + 2;
     }
 }

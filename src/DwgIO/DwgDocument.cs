@@ -927,25 +927,20 @@ public sealed partial class DwgDocument
         try
         {
             _objectStreamBytes = ReadSectionCore(entry);
-            // Drive the walk by the handle map: after a gap it resumes at the next map offset, so records
-            // beyond the gap are still inventoried instead of silently lost.
-            var mapOffsets = HandleMap is null
-                ? null
-                : HandleMap.Entries.Select(e => e.Offset).Distinct().OrderBy(o => o).ToList();
             var objects = ObjectStreamWalker.Walk(
                 _objectStreamBytes,
                 r2010Plus: FileHeader.Version.Year >= 2010,
-                mapOffsets,
+                HandleMap?.Entries,
                 AddDiagnostic,
                 maxObjectCount,
                 classesByCode,
                 hasObjectSize: FileHeader.Version.Year is >= 2000 and < 2010);
             if (HandleMap is { Count: > 0 } map)
             {
-                int missing = CountUnreachedObjects(objects, map);
-                if (missing > 0)
+                var missing = FindUnreachedEntries(objects, map);
+                if (missing.Count > 0)
                 {
-                    AddDiagnostic($"AcDb:AcDbObjects: inventory holds {objects.Count} records; {missing} of {map.Count} handle-map entries were unreached");
+                    AddDiagnostic($"AcDb:AcDbObjects: inventory holds {objects.Count} records; {missing.Count} of {map.Count} handle-map entries were unreached; first: handle {missing[0].Handle:X} at {missing[0].Offset}");
                 }
             }
 
@@ -958,10 +953,14 @@ public sealed partial class DwgDocument
         }
     }
 
-    internal static int CountUnreachedObjects(IReadOnlyList<DwgObjectInfo> objects, DwgHandleMap map)
+    internal static int CountUnreachedObjects(IReadOnlyList<DwgObjectInfo> objects, DwgHandleMap map) =>
+        FindUnreachedEntries(objects, map).Count;
+
+    /// <summary>The map entries, in map order, without a record of that handle at that offset.</summary>
+    private static List<DwgHandleMapEntry> FindUnreachedEntries(IReadOnlyList<DwgObjectInfo> objects, DwgHandleMap map)
     {
         var reached = objects.Select(o => (o.Handle, (ulong)o.StreamOffset)).ToHashSet();
-        return map.Entries.Count(e => !reached.Contains((e.Handle, e.Offset)));
+        return [.. map.Entries.Where(e => !reached.Contains((e.Handle, e.Offset)))];
     }
 
     private List<DwgLayerInfo> ReadOptionalLayers()
