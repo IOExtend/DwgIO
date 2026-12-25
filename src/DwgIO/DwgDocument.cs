@@ -350,8 +350,11 @@ public sealed partial class DwgDocument
     /// <summary>Options that parse the container and leave every section unread.</summary>
     private static DwgReaderOptions SectionsOnly() => new()
     {
-        ReadHeader = false, ReadClasses = false, ReadObjects = false,
-        ReadMetadata = false, ReadSummaryInfo = false,
+        ReadHeader = false,
+        ReadClasses = false,
+        ReadObjects = false,
+        ReadMetadata = false,
+        ReadSummaryInfo = false,
     };
 
     private static BufferedInput ReadFile(string path, DwgReaderOptions options)
