@@ -8,14 +8,14 @@ API between minor releases.
 
 ### Added
 
+- Decode polyface meshes and polygon meshes (`POLYLINE_PFACE`, `POLYLINE_MESH`) with their vertices and faces.
+  `DwgEntity.PolyfaceMesh` and `DwgEntity.PolygonMesh` hold the data; the JSON export writes it to `polyfaceMesh`
+  and `polygonMesh`. Scenes and the other exports do not draw these meshes yet.
 - `DwgDocument.Linetypes` and `DwgDocument.TextStyles` list the linetypes with their patterns and the text styles.
 - `DwgEntity.Layer`, `Linetype`, `EffectiveLinetype` and `LinetypeSource` give the layer and linetype of an entity,
   including ByLayer and ByBlock assignments.
 - `DwgBlockInfo.Space` and `DwgEntity.Space` tell model space, paper space and block definitions apart.
 - The JSON export lists the block records in `blocks`.
-- Decode polyface meshes and polygon meshes (`POLYLINE_PFACE`, `POLYLINE_MESH`) with their vertices and faces.
-  `DwgEntity.PolyfaceMesh` and `DwgEntity.PolygonMesh` hold the data; the JSON export writes it to `polyfaceMesh`
-  and `polygonMesh`. Scenes and the other exports do not draw these meshes yet.
 
 ### Changed
 

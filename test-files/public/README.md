@@ -1219,6 +1219,51 @@ The writer stores the STYLE control object where other writers store the null ex
 record, does not set the shape-file flag, and like the R2004 primitives gives a malformed `AcDb:AppInfo`
 string in the AC1018 file.
 
+### Indexed colour MTEXT DXF
+
+`mtext-indexed-colours-ac1032.dwg` (SHA-256 `4ae217f824cbb57f2f0e61eacfc6b823dfda3556b71503f8a08c64c787566481`) is an original MIT-licensed drawing
+generated with ezdxf 1.4.5 and ACadSharp 3.8.35. It covers indexed colours 0–256,
+mixed line decorations, Unicode, and commands spanning DXF chunk and DWG object-length boundaries.
+The malformed or unsupported controls remain excluded. Reproduce the source DXF:
+
+```python
+import ezdxf
+cases=[
+ ('palette',r'\C0;block \C256;layer \C1;red \C255;white'),
+ ('leading-zero',r'Before \C007;white \C42;next'),
+ ('mixed',r'\L\C3;green\l\P\O\C5;blue\o'),
+ ('literal',r'\{literal \\C257;\} \C2;Кириллица'),
+ ('adjacent',r'\C1;\C2;yellow'),
+ ('chunk-start','A'*249+r'\C4;cyan'),
+ ('chunk-end',r'\C2;'+'Б'*244+r'\C255;🙂'),
+ ('length-2047',r'\C1;'+'A'*2043),
+ ('length-2048',r'\C2;'+'Б'*2042+'🙂'),
+ ('long-unicode',r'\C255;'+'Ж'*2046+'🙂'+r'\C0;end'),
+ ('plain','plain'),
+ ('range',r'\C257;bad'),
+ ('missing-semicolon',r'\C1missing'),
+ ('empty',r'\C;bad'),
+ ('negative',r'\C-1;bad'),
+ ('signed',r'\C+1;bad'),
+ ('long-number',r'\C0001;bad'),
+ ('non-digit',r'\C1x;bad'),
+ ('rgb',r'\c255;rgb'),
+ ('group',r'{\C1;red}'),
+ ('other-command',r'\C1;red\H2x;size'),
+ ('late-invalid','A'*600+r'\C256;ok\C257;bad'),
+]
+d=ezdxf.new("R2018")
+d.header['$DIMSTYLE']='Standard'
+m=d.modelspace()
+for i,(name,text) in enumerate(cases):
+ m.add_mtext(text,dxfattribs={'insert':(100*i,10,0),'char_height':2,'width':35,'line_spacing_style':2,'line_spacing_factor':1})
+m.add_line((0,0,0),(4,6,8))
+d.saveas('source.dxf')
+```
+
+Then use `DwgWriter.Write(path, DxfReader.Read(source))`. The 22 source strings
+were independently read back; 11 supported labels and one line are retained.
+
 ### Polylines and polyline meshes
 
 The `polylines-*` drawings are original MIT-licensed drawings generated with ACadSharp 3.8.35.
@@ -1284,48 +1329,3 @@ foreach (var version in new[] { ACadVersion.AC1018, ACadVersion.AC1032 })
 ```
 
 The AC1018 file has the malformed `AcDb:AppInfo` string of the other R2004 fixtures.
-
-### Indexed colour MTEXT DXF
-
-`mtext-indexed-colours-ac1032.dwg` (SHA-256 `4ae217f824cbb57f2f0e61eacfc6b823dfda3556b71503f8a08c64c787566481`) is an original MIT-licensed drawing
-generated with ezdxf 1.4.5 and ACadSharp 3.8.35. It covers indexed colours 0–256,
-mixed line decorations, Unicode, and commands spanning DXF chunk and DWG object-length boundaries.
-The malformed or unsupported controls remain excluded. Reproduce the source DXF:
-
-```python
-import ezdxf
-cases=[
- ('palette',r'\C0;block \C256;layer \C1;red \C255;white'),
- ('leading-zero',r'Before \C007;white \C42;next'),
- ('mixed',r'\L\C3;green\l\P\O\C5;blue\o'),
- ('literal',r'\{literal \\C257;\} \C2;Кириллица'),
- ('adjacent',r'\C1;\C2;yellow'),
- ('chunk-start','A'*249+r'\C4;cyan'),
- ('chunk-end',r'\C2;'+'Б'*244+r'\C255;🙂'),
- ('length-2047',r'\C1;'+'A'*2043),
- ('length-2048',r'\C2;'+'Б'*2042+'🙂'),
- ('long-unicode',r'\C255;'+'Ж'*2046+'🙂'+r'\C0;end'),
- ('plain','plain'),
- ('range',r'\C257;bad'),
- ('missing-semicolon',r'\C1missing'),
- ('empty',r'\C;bad'),
- ('negative',r'\C-1;bad'),
- ('signed',r'\C+1;bad'),
- ('long-number',r'\C0001;bad'),
- ('non-digit',r'\C1x;bad'),
- ('rgb',r'\c255;rgb'),
- ('group',r'{\C1;red}'),
- ('other-command',r'\C1;red\H2x;size'),
- ('late-invalid','A'*600+r'\C256;ok\C257;bad'),
-]
-d=ezdxf.new("R2018")
-d.header['$DIMSTYLE']='Standard'
-m=d.modelspace()
-for i,(name,text) in enumerate(cases):
- m.add_mtext(text,dxfattribs={'insert':(100*i,10,0),'char_height':2,'width':35,'line_spacing_style':2,'line_spacing_factor':1})
-m.add_line((0,0,0),(4,6,8))
-d.saveas('source.dxf')
-```
-
-Then use `DwgWriter.Write(path, DxfReader.Read(source))`. The 22 source strings
-were independently read back; 11 supported labels and one line are retained.
