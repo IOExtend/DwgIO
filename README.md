@@ -13,7 +13,8 @@ DwgIO is a .NET library and command line tool that reads Autodesk AutoCAD drawin
 - Reads named sections (`AcDb:Header`, `AcDb:AcDbObjects`, ...) as decompressed bytes.
 - Parses drawing metadata: summary information with custom properties and dates, application information, file dependencies and the embedded thumbnail preview.
 - Lists drawing objects through the handle map, resolves class-defined type names and decodes supported entity geometry, text, block references and hatch metadata.
-- Writes a JSON export of the metadata, the section catalog and the decoded entities, including known per-entity lineweights and inheritance values.
+- Lists layers, linetypes, text styles and block definitions, and gives the layer, linetype, owner and space (model, paper or block definition) of each entity.
+- Writes a JSON export of the metadata, the section catalog, layers, blocks and the decoded entities, including known per-entity lineweights and inheritance values.
 - Converts a drawing into a neutral [IOScene](https://www.nuget.org/packages/IOScene) scene document (`DwgIO.Scene.Adapter` package): geometry in metres, ACI and supported true colours, entity handles as source IDs.
 - Exports the scene to Wavefront OBJ (with an MTL colour library) and binary glTF (GLB) through the CLI.
 - Draws supported model-space geometry and text to SVG (`dwgio svg`) in the top view, honoring hidden 3DFACE edges.
@@ -218,7 +219,7 @@ The JSON export also writes to standard output when the target is `-`:
 dwgio drawing.dwg - | jq .summaryInfo
 ```
 
-The JSON writer emits the layer table and entity data incrementally, including on standard output.
+The JSON writer emits the layer and block tables and entity data incrementally, including on standard output.
 Each INSERT and MINSERT entry names its `block`, holds its placement and array layout in `insert` and
 lists its `attributes` with tags and values; see [Public API](docs/public-api.md).
 2D polyline geometry is stored in object coordinates: native JSON includes `polylineExtrusion`
@@ -232,7 +233,7 @@ flags other than closure are set, nonzero stored curve type (`polyline2dCurveTyp
 vertex-role arrays (`polyline2dVertexFlags`) when any role is nonzero, in assembled vertex order.
 These are stored flags, not a reconstruction
 of curve-fit or spline-fit geometry. DXF exports plain legacy 2D polylines with complete stored sequences; fitted or unverified sequences remain unsupported.
-The drawing itself is still read into memory before export.
+The decoded drawing is still held in memory during export.
 
 `dwgio --version` prints the package version, `dwgio --help` the usage. Errors go to standard error.
 
@@ -249,7 +250,7 @@ The drawing itself is still read into memory before export.
 
 ## Library
 
-Open a drawing (from a path or from a stream — a network handle, an archive entry, an already-open file; the stream is read to the end once and `Open(Stream)` gives the same results as `Open(path)`; set `ReadSectionMap = false` to inspect only the shared file header without buffering the full input), list its sections and read one of them:
+Open a drawing (from a path or from a stream — a network handle, an archive entry, an already-open file; `Open(Stream)` gives the same results as `Open(path)`; set `ReadSectionMap = false` to inspect only the shared file header), list its sections and read one of them:
 
 ```csharp
 using System;
@@ -274,6 +275,11 @@ foreach (var entity in doc.Entities)
     Console.WriteLine(entity);
 }
 ```
+
+`Open` reads only the pages it needs. `ReadSection` reads further pages from the same file or stream later, so keep a
+seekable stream open, and the file in place and unchanged, until the last call. The caller always owns the stream.
+A stream that cannot seek, such as a network response, is buffered in memory, and so is the input of `OpenAsync`. For
+metadata only, set `ReadObjects = false`: the object data is then not read at all.
 
 `DwgDocument.Open` throws `FileNotFoundException` for a missing file, `DwgUnsupportedVersionException` for a version whose container is not implemented yet, and `DwgException` for a damaged or truncated file. The library writes nothing to the console: parts of a drawing that could not be decoded are listed in `DwgDocument.Diagnostics`. `DwgReaderOptions` selects what is read and turns on checksum verification (`VerifyChecksums`).
 

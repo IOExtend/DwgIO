@@ -53,13 +53,13 @@ internal sealed class R2004Container
 
     /// <summary>Parses the header, page map and section map of an R2004-family file.</summary>
     public static R2004Container Parse(
-        byte[] fileBytes,
+        ByteSource source,
         long maxDecompressedBytes = DwgReaderOptions.DefaultMaxDecompressedBytes,
         long maxSectionBytes = DwgReaderOptions.DefaultMaxSectionBytes)
     {
-        var header = DwgContainerHeader.Parse(fileBytes);
-        var pageMap = PageMap.Parse(fileBytes, header);
-        var sectionMap = SectionMap.Parse(fileBytes, header, pageMap);
+        var header = DwgContainerHeader.Parse(source.ReadBytes(0, (int)Math.Min(source.Length, 0x100)));
+        var pageMap = PageMap.Parse(source, header);
+        var sectionMap = SectionMap.Parse(source, header, pageMap);
         return new R2004Container
         {
             Header = header,
@@ -71,7 +71,7 @@ internal sealed class R2004Container
     }
 
     /// <summary>
-    /// Assembles one named section's decompressed bytes from its pages.
+    /// Assembles one named section's decompressed bytes, reading only its own pages from the source.
     /// Pages starting past the section end are zero pages and skipped;
     /// gaps between page start offsets are filled with zeroes.
     /// A declared size up to <see cref="MaxSizeOvershoot"/> bytes beyond what the pages
@@ -80,7 +80,7 @@ internal sealed class R2004Container
     /// When <paramref name="pageLayout"/> is passed, it receives each page's section and file placement.
     /// </summary>
     public byte[] ReadSection(
-        byte[] fileBytes,
+        ByteSource source,
         SectionEntry entry,
         bool verifyChecksums = false,
         Action<string>? reportDiagnostic = null,
@@ -122,7 +122,7 @@ internal sealed class R2004Container
             var page = PageMap.Find((int)pageRef.PageNumber)
                 ?? throw new DwgException($"Section '{entry.Name}' references page {pageRef.PageNumber} missing from the page map.");
 
-            var pageHeader = DataPageHeader.Parse(fileBytes, page.FileOffset, verifyChecksums);
+            var pageHeader = DataPageHeader.Parse(source, page.FileOffset, verifyChecksums);
             if (pageHeader.PageType != DataPageHeader.ExpectedPageType)
             {
                 throw new DwgException(
@@ -138,7 +138,7 @@ internal sealed class R2004Container
 
             long payloadStart = (long)page.FileOffset + 0x20;
             long payloadEnd = payloadStart + pageHeader.DataSize;
-            if (payloadEnd > fileBytes.Length)
+            if (payloadEnd > source.Length)
             {
                 throw new DwgException($"Section '{entry.Name}' page {pageRef.PageNumber} payload is truncated.");
             }
@@ -148,8 +148,7 @@ internal sealed class R2004Container
                 continue; // zero page beyond the section end
             }
 
-            var payload = new byte[pageHeader.DataSize];
-            Buffer.BlockCopy(fileBytes, (int)payloadStart, payload, 0, (int)pageHeader.DataSize);
+            byte[] payload = source.ReadBytes(payloadStart, checked((int)pageHeader.DataSize));
 
             byte[] decompressed = entry.Compression switch
             {

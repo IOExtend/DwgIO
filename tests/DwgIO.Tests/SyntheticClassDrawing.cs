@@ -227,13 +227,17 @@ internal static class SyntheticClassDrawing
 
     private static byte[] MapPage(uint pageType, byte[] payload, int expectedSize)
     {
+        byte[] page = MapPage(pageType, payload);
+        return page.Length == expectedSize
+            ? page
+            : throw new InvalidOperationException("Synthetic map page length mismatch.");
+    }
+
+    /// <summary>Builds a page map or section map page around <paramref name="payload"/>.</summary>
+    public static byte[] MapPage(uint pageType, byte[] payload)
+    {
         byte[] compressed = Lz77Literals(payload);
         var page = new byte[0x14 + compressed.Length];
-        if (page.Length != expectedSize)
-        {
-            throw new InvalidOperationException("Synthetic map page length mismatch.");
-        }
-
         WriteUInt32(page, 0, pageType);
         WriteUInt32(page, 4, (uint)payload.Length);
         WriteUInt32(page, 8, (uint)compressed.Length);

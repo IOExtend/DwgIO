@@ -167,6 +167,25 @@ public class EntityTypeTests
     }
 
     [Fact]
+    public void ANamedEntityClass_IsAnEntityWhateverItsItemClassId()
+    {
+        var classes = new Dictionary<ushort, DwgClassInfo>
+        {
+            [0x2A] = Class(0x2A, "NAMED", entity: false),
+            [500] = Class(500, "NAMED", entity: false),
+            [501] = Class(501, "NAMED", entity: true),
+            [502] = Class(502, "OTHER", entity: false),
+            [503] = Class(503, "OTHER", entity: true),
+        };
+        HashSet<string> named = ["NAMED"];
+
+        bool[] flags = [.. new ushort[] { 0x2A, 500, 501, 502, 503, 504 }
+            .Select(code => DwgObjectTypes.IsEntityInDrawing(code, classes, named))];
+
+        Assert.Equal([false, true, true, false, true, false], flags);
+    }
+
+    [Fact]
     public void ClassEntries_DoNotOverrideFixedCodes()
     {
         // A damaged class list can carry any number.
