@@ -17,7 +17,7 @@ public class DwgFixtureTests
     /// <summary>Runs <paramref name="check"/> on every fixture and fails with one line per failing file (name only,
     /// never the full path). The check returns false when a file legitimately lacks what it needs (an optional
     /// section); when no file had it, the test is skipped rather than passed. Drawings of an unsupported version
-    /// are ignored and counted in the skip reason, so one AC1021 file in the folder does not fail every test.</summary>
+    /// are ignored and counted in the skip reason, so one R2000 file in the folder does not fail every test.</summary>
     internal static void CheckAll(Func<string, bool> check, string requirement)
     {
         var failures = new List<string>();
@@ -143,8 +143,15 @@ public class DwgFixtureTests
         Assert.True(doc.FileSize > 0);
         Assert.NotEqual(DwgContainerFamily.R13R15, doc.Version.Family);
         Assert.NotEmpty(doc.Sections);
-        Assert.NotNull(doc.ContainerHeader);
-        Assert.Equal("AcFssFcAJMB", doc.ContainerHeader!.FileId);
+        if (doc.Version.Family == DwgContainerFamily.R2007)
+        {
+            Assert.Null(doc.ContainerHeader); // its header has another layout
+        }
+        else
+        {
+            Assert.Equal("AcFssFcAJMB", doc.ContainerHeader?.FileId);
+        }
+
         Assert.True(doc.PageCount > 0);
     });
 
@@ -164,7 +171,8 @@ public class DwgFixtureTests
     {
         var doc = DwgDocument.Open(path, new DwgReaderOptions { VerifyChecksums = true });
 
-        Assert.True(doc.ContainerHeader!.HeaderCrcValid, "header CRC mismatch");
+        // The R2007 container throws on a header CRC mismatch when checksums are verified.
+        Assert.True(doc.Version.Family == DwgContainerFamily.R2007 || doc.ContainerHeader!.HeaderCrcValid, "header CRC mismatch");
         doc.ReadSection("AcDb:Header");
         doc.ReadSection("AcDb:Classes");
     });

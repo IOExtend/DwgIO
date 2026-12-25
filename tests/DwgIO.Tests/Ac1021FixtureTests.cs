@@ -12,17 +12,13 @@ namespace DwgIO.Tests;
 /// </summary>
 public class Ac1021FixtureTests
 {
-    /// <summary>Delete <c>Skip = Pending</c> from the tests below once <see cref="DwgDocument.Open(string)"/>
-    /// reads AC1021 (#29).</summary>
-    private const string Pending = "Pending AC1021 decoding (#29).";
-
     private const string BasicEntities = "ac1021/basic-entities-ac1021.dwg";
     private const string FloorPlan = "ac1021/floor-plan-ac1021.dwg";
     private const string BlocksAndHatches = "ac1021/blocks-hatches-ac1021.dwg";
 
-    /// <summary>Sections of all three drawings that the reader can already extract (page encoding 4).
+    /// <summary>Sections of all three drawings with interleaved pages (page encoding 4).
     /// The floor plan and block drawings also have <c>AcDb:XrefManifest</c>.</summary>
-    private static readonly string[] ExtractableSections =
+    private static readonly string[] InterleavedSections =
     [
         "AcDb:RevHistory", "AcDb:AcDbObjects", "AcDb:ObjFreeSpace", "AcDb:Template", "AcDb:Handles",
         "AcDb:Classes", "AcDb:AuxHeader", "AcDb:Header",
@@ -40,7 +36,7 @@ public class Ac1021FixtureTests
         Assert.Equal(sha256, Convert.ToHexString(SHA256.HashData(bytes)), ignoreCase: true);
     }
 
-    // Sizes in the order of ExtractableSections. AcDb:AcDbObjects spans 3 or 4 pages of 63,488 bytes.
+    // Sizes in the order of InterleavedSections. AcDb:AcDbObjects spans 3 or 4 pages of 63,488 bytes.
     [Theory]
     [InlineData(BasicEntities, new[] { 16, 192041, 53, 6, 725, 1136, 123, 832 })]
     [InlineData(FloorPlan, new[] { 16, 226061, 53, 6, 1058, 2256, 123, 825 })]
@@ -49,7 +45,7 @@ public class Ac1021FixtureTests
     {
         string path = TestFiles.PublicDrawing(fileName);
 
-        Assert.Equal(sizes, ExtractableSections.Select(name => DwgDocument.ReadRawSection(path, name).Length));
+        Assert.Equal(sizes, InterleavedSections.Select(name => DwgDocument.ReadRawSection(path, name).Length));
     }
 
     [Theory]
@@ -100,7 +96,7 @@ public class Ac1021FixtureTests
         Assert.Equal(Enumerable.Range(500, classes.Count), classes.Select(entry => (int)entry.ClassNumber));
     }
 
-    [Theory(Skip = Pending)]
+    [Theory]
     [InlineData(BasicEntities,
         "AcDb:AppInfoHistory=1582/1 AcDb:AppInfo=780/1 AcDb:Preview=38319/1 AcDb:SummaryInfo=86/1 " +
         "AcDb:RevHistory=16/1 AcDb:AcDbObjects=192041/3 AcDb:ObjFreeSpace=53/1 AcDb:Template=6/1 " +
@@ -126,7 +122,7 @@ public class Ac1021FixtureTests
                 .Order(StringComparer.Ordinal));
     }
 
-    [Theory(Skip = Pending)]
+    [Theory]
     [InlineData(BasicEntities, "tecnigrafo", "2026-11-12T17:43:24Z", "2026-11-29T21:51:10Z", "R.47.0.0(x64)", 10)]
     [InlineData(FloorPlan, "raidott", "2026-11-20T06:31:19Z", "2026-11-25T20:11:12Z", "X.60.M.171(x64)", 19)]
     [InlineData(BlocksAndHatches, "raidott", "2026-11-29T17:40:36Z", "2026-11-29T17:43:36Z", "X.60.M.171(x64)", 18)]
@@ -152,7 +148,7 @@ public class Ac1021FixtureTests
         Assert.Equal(classCount, doc.Classes.Count);
     }
 
-    [Fact(Skip = Pending)]
+    [Fact]
     public void Open_DecodesBasicEntitiesAndStrings()
     {
         var doc = Open(BasicEntities);
@@ -181,7 +177,7 @@ public class Ac1021FixtureTests
         Assert.Equal("Entita base M1", mtext.Text);
     }
 
-    [Fact(Skip = Pending)]
+    [Fact]
     public void Open_DecodesFloorPlanDimensionsAndNonAsciiStrings()
     {
         var doc = Open(FloorPlan);
@@ -231,7 +227,7 @@ public class Ac1021FixtureTests
             doc.Entities.Where(entity => entity.Kind == DwgEntityKind.Viewport).Select(entity => entity.Handle).Order());
     }
 
-    [Fact(Skip = Pending)]
+    [Fact]
     public void Open_DecodesBlocksAttributesAndHatches()
     {
         var doc = Open(BlocksAndHatches);

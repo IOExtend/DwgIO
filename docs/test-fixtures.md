@@ -3,8 +3,8 @@
 Most tests build their input in the test itself (cipher, decompression, checksums, bit reading, version detection,
 handle map, object stream and metadata parsing) and run everywhere. The fixture tests in `DwgFixtureTests` need real
 drawings. The committed [public primitives](https://github.com/IOExtend/DwgIO/blob/main/test-files/public/README.md) cover R2004, R2010, R2013 and R2018
-in CI on Windows, Linux and macOS. `test-files/public/ac1021` holds AutoCAD 2007 drawings for the parts of
-AC1021 the reader supports. Private fixtures still belong in the ignored test folder or outside the
+in CI on Windows, Linux and macOS. `test-files/public/ac1021` holds drawings
+saved by AutoCAD in the AutoCAD 2007 format (R2007). Private fixtures still belong in the ignored test folder or outside the
 repository.
 
 ## Where the drawings are looked for
@@ -21,11 +21,11 @@ The optional fixture checks take drawings from all of these folders together:
 - a folder `test_files` in the repository root (or in any parent of the test binary folder).
 
 Every `*.dwg` file directly in such a folder or in one level of subfolders is used, whatever its name. Drawings of the
-supported releases (AC1018, AC1024, AC1027, AC1032) are the useful ones. The AC1018 primitives, symbol table and
+supported releases (AC1018, AC1021, AC1024, AC1027, AC1032) are the useful ones. The AC1018 primitives, symbol table and
 block-reference fixtures contain a malformed `AcDb:AppInfo` string from the pinned writer. The producer smoke test
 checks the expected diagnostic for those fixtures.
 Drawings of an unsupported version
-(AC1012 to AC1015, AC1021) are ignored by the fixture tests and counted in the skip reason, so one file of a
+(AC1012 to AC1015) are ignored by the fixture tests and counted in the skip reason, so one file of a
 planned release does not fail every test.
 
 ## Without drawings

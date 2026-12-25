@@ -1331,8 +1331,8 @@ were independently read back; 11 supported labels and one line are retained.
 
 ## AutoCAD 2007 drawings (`ac1021/`)
 
-Three AC1021 drawings for #29. They have a folder of their own because `DwgDocument.Open` refuses AC1021
-for now, while some tests open every drawing directly in `test-files/public`.
+Three AC1021 drawings for #29. They have a folder of their own because they come from AutoCAD,
+while the drawings directly in `test-files/public` are written for the tests.
 
 **Origin and licence:** unchanged copies of drawings that their authors released under CC0 1.0 (public domain).
 
@@ -1386,7 +1386,7 @@ are no custom properties, and the template description is empty with `$MEASUREME
 | Version GUID | `{85C5ED5F-B20B-E043-BC9A-B36E433E808A}` | `{3CBCFA1B-3881-BC41-ACF8-0DA241E55A79}` | `{5C6CD26A-74D0-F74A-90E2-D3BE11F72C9A}` |
 
 **Sections**, as data size in bytes / number of pages. `AcDb:AcDbObjects` uses pages of at most 63,488 bytes,
-so it spans several. The page encoding is 1 or 4; the current reader extracts only encoding 4.
+so it spans several. The page encoding is 1 (sequential) or 4 (interleaved).
 
 | Section | Encoding | `basic-entities` | `floor-plan` | `blocks-hatches` |
 | --- | --- | --- | --- | --- |
@@ -1407,5 +1407,4 @@ so it spans several. The page encoding is 1 or 4; the current reader extracts on
 **Not covered:** non-empty summary strings or custom properties, and text outside ASCII other than U+2205
 (no Cyrillic or CJK, no non-ASCII layer or block names).
 
-`Ac1021FixtureTests` holds these values. Its tests of the stored header, class table and raw sections run now;
-those that need `DwgDocument.Open` are skipped until AC1021 is supported.
+`Ac1021FixtureTests` holds these values; `Ac1021EndToEndTests` runs the exports and damages copies of the drawings.

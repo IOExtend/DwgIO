@@ -28,12 +28,11 @@ public sealed class DwgClassTableTests
     }
     // LibreDWG test/test-data/example_2007.dwg; kept external to the repository.
     [AutoCad2007ClassFixture]
-    public void Public2007ClassTableDoesNotEnableDrawingOpen()
+    public void Public2007ClassTableMatchesNormalOpenAndCliJson()
     {
         string path = Environment.GetEnvironmentVariable(AutoCad2007ClassFixtureAttribute.Variable)!;
-        Assert.Throws<DwgUnsupportedVersionException>(() => DwgDocument.Open(path));
-
         var classes = DwgDocument.ReadClassTable(path);
+        Assert.Equal(DwgDocument.Open(path).Classes.Select(Values), classes.Select(Values));
         Assert.Equal(35, classes.Count);
         Assert.Equal(("ACDBDICTIONARYWDFLT", "AcDbDictionaryWithDefault", "ObjectDBX Classes"),
             (classes[0].DxfName, classes[0].CppClassName, classes[0].AppName));
@@ -127,15 +126,13 @@ public sealed class DwgClassTableTests
     }
 
     [Fact]
-    public void Synthetic2007ClassTableDecodesValuesAndCliJsonWithoutOpeningTheDrawing()
+    public void Synthetic2007ClassTableDecodesValuesAndCliJson()
     {
         byte[] section = SyntheticClassDrawing.ClassSection(2007,
             ("ObjectDBX Classes", "AcDbScale", "SCALE"));
         byte[] file = SyntheticClassDrawing.R2007File(section);
         SyntheticClassDrawing.WithFile(file, path =>
         {
-            Assert.Throws<DwgUnsupportedVersionException>(() => DwgDocument.Open(path));
-
             var classes = DwgDocument.ReadClassTable(path);
             var cls = Assert.Single(classes);
             Assert.Equal(500, cls.ClassNumber);

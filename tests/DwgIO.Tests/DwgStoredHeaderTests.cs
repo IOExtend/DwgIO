@@ -59,7 +59,6 @@ public sealed class DwgStoredHeaderTests
         {
             string path = WriteSynthetic(Synthetic2007, folder.FullName, "header-only.dwg");
 
-            Assert.Throws<DwgUnsupportedVersionException>(() => DwgDocument.Open(path));
             var header = DwgDocument.ReadStoredHeaderVariables(path);
             Assert.Equal(DwgInsUnits.Millimeters, header.InsUnits);
             Assert.Equal(new DwgPoint3D(-10, -20, -1), header.ExtMin);
@@ -119,11 +118,10 @@ public sealed class DwgStoredHeaderTests
     }
 
     [Public2007HeaderFixture]
-    public void StoredHeaderInspectionDoesNotEnableNormalOpenFor2007()
+    public void StoredHeaderInspectionReadsPublic2007Drawing()
     {
         string path = Environment.GetEnvironmentVariable(Public2007HeaderFixtureAttribute.Variable)!;
         // LibreDWG example_2007.dwg; values independently read from its DWG header.
-        Assert.Throws<DwgUnsupportedVersionException>(() => DwgDocument.Open(path));
         var header = DwgDocument.ReadStoredHeaderVariables(path);
         Assert.Equal(DwgInsUnits.Millimeters, header.InsUnits);
         Assert.Equal(new DwgPoint3D(-2680430.068109198, -1672547.1795475574, -299.28904508201015), header.ExtMin);
