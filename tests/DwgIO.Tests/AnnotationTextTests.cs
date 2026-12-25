@@ -148,8 +148,10 @@ public class AnnotationTextTests
         }
     }
 
-    [SkippableFact]
-    public void EveryAnnotationRecord_DecodesWithoutDiagnostics() => DwgFixtureTests.CheckAll(path =>
+    [Theory]
+    [MemberData(nameof(DwgFixtureTests.Releases), MemberType = typeof(DwgFixtureTests))]
+    [Trait("Category", "Fixtures")]
+    public void EveryAnnotationRecord_DecodesWithoutDiagnostics(string release) => DwgFixtureTests.CheckAll(release, path =>
     {
         var document = DwgDocument.Open(path);
         var records = document.Objects.Where(o => o.TypeCode is TextCode or AttribCode or AttDefCode or MTextCode).ToArray();

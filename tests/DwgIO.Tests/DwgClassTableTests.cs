@@ -7,6 +7,13 @@ namespace DwgIO.Tests;
 
 public sealed class DwgClassTableTests
 {
+    private static readonly string[] AutoCad2007DxfClasses =
+    [
+        "ACDBDICTIONARYWDFLT", "DICTIONARYVAR", "TABLESTYLE", "MATERIAL", "VISUALSTYLE", "SCALE", "MLEADERSTYLE",
+        "CELLSTYLEMAP", "EXACXREFPANELOBJECT", "NPOCOLLECTION", "LAYER_INDEX", "SPATIAL_INDEX", "IDBUFFER",
+        "ACDBSECTIONVIEWSTYLE", "ACDBDETAILVIEWSTYLE", "SORTENTSTABLE",
+    ];
+
     [Theory]
     [InlineData("primitives-ac1024.dwg")]
     [InlineData("primitives-ac1027.dwg")]
@@ -26,15 +33,27 @@ public sealed class DwgClassTableTests
             result.RootElement.EnumerateArray().Select(c => c.GetProperty("dxfName").GetString()));
         Assert.Equal(500, result.RootElement[0].GetProperty("classNumber").GetInt32());
     }
-    // LibreDWG test/test-data/example_2007.dwg; kept external to the repository.
-    [AutoCad2007ClassFixture]
+
+    [Fact]
+    [Trait("Category", "Fixtures")]
     public void Public2007ClassTableDoesNotEnableDrawingOpen()
     {
-        string path = Environment.GetEnvironmentVariable(AutoCad2007ClassFixtureAttribute.Variable)!;
+        var classes = AssertClassTableOnly(TestFiles.PublicDrawing("autocad-basics-ac1021.dwg"), 18);
+        // AutoCAD's own DXF of this drawing lists these classes in this order, without ACDBPLACEHOLDER and LAYOUT.
+        Assert.Equal(AutoCad2007DxfClasses,
+            classes.Select(c => c.DxfName).Where(name => name is not ("ACDBPLACEHOLDER" or "LAYOUT")));
+
+        // LibreDWG test/test-data/example_2007.dwg stays outside the repository; it is checked too when configured.
+        if (Environment.GetEnvironmentVariable("DWGIO_AC1021_CLASS_FIXTURE") is { Length: > 0 } external)
+            AssertClassTableOnly(external, 35);
+    }
+
+    private static IReadOnlyList<DwgIO.Model.DwgClassInfo> AssertClassTableOnly(string path, int count)
+    {
         Assert.Throws<DwgUnsupportedVersionException>(() => DwgDocument.Open(path));
 
         var classes = DwgDocument.ReadClassTable(path);
-        Assert.Equal(35, classes.Count);
+        Assert.Equal(count, classes.Count);
         Assert.Equal(("ACDBDICTIONARYWDFLT", "AcDbDictionaryWithDefault", "ObjectDBX Classes"),
             (classes[0].DxfName, classes[0].CppClassName, classes[0].AppName));
 
@@ -43,7 +62,8 @@ public sealed class DwgClassTableTests
         Assert.Equal(DwgExitCodes.Ok, Program.Run(["classes", path], output, error));
         Assert.Empty(error.ToString());
         using var result = JsonDocument.Parse(output.ToString());
-        Assert.Equal(35, result.RootElement.GetArrayLength());
+        Assert.Equal(count, result.RootElement.GetArrayLength());
+        return classes;
     }
 
     [Theory]
@@ -207,17 +227,6 @@ public sealed class DwgClassTableTests
             var entry = Assert.Single(result.RootElement.EnumerateArray());
             Assert.Equal("SCALE", entry.GetProperty("dxfName").GetString());
         });
-    }
-
-    private sealed class AutoCad2007ClassFixtureAttribute : FactAttribute
-    {
-        public const string Variable = "DWGIO_AC1021_CLASS_FIXTURE";
-
-        public AutoCad2007ClassFixtureAttribute()
-        {
-            if (string.IsNullOrEmpty(Environment.GetEnvironmentVariable(Variable)))
-                Skip = $"Set {Variable} to the LibreDWG example_2007.dwg path to run this test.";
-        }
     }
 
     private static object Values(DwgIO.Model.DwgClassInfo item) => new

@@ -1,6 +1,51 @@
 # Redistributable test drawings (#33)
 
-These small DWG drawings exercise R2004, R2010, R2013 and R2018 in CI on Windows, Linux and macOS.
+These small DWG drawings exercise R2004, R2007, R2010, R2013 and R2018 in CI on Windows, Linux and macOS.
+
+## AutoCAD-saved drawings
+
+| Drawing | DWG release | File in the source repository | SHA-256 of the committed file |
+| --- | --- | --- | --- |
+| `autocad-basics-ac1018.dwg` | AC1018 (2004) | `basics-2004.dwg` | `7fb895fd22d058a2376805bf6cb05ca0519f9747f2ff86a1a112b1c559b8dca6` |
+| `autocad-basics-ac1021.dwg` | AC1021 (2007) | `basics-2007.dwg` | `dfbd0dbde722925f7cc138cdad8fab5f8c136afd50a94f04b100a4c7d6e8cc1e` |
+| `autocad-basics-ac1024.dwg` | AC1024 (2010) | `basics-2010.dwg` | `73e298a5a0fbc77b8f00df3ba29c5f21356b51835e836176c4ecc7e896172b63` |
+| `autocad-basics-ac1027.dwg` | AC1027 (2013) | `basics-2013.dwg` | `e35e557e1cd407133031aa1afb3c879fd93465b01aaff785e76b4101907a30bf` |
+| `autocad-basics-ac1032.dwg` | AC1032 (2018) | `basics-2018.dwg` | `b5671676f7669d6f8352915ebbc8452d760da453a80fc96afd4a277b12e3d4c5` |
+
+**Origin:** modified copies of the drawings in
+[005SNN/omd-test-drawings at `5f87134`](https://github.com/005SNN/omd-test-drawings/tree/5f87134a0989ece1da587f134b53192d146ed7b1),
+drawn on purpose as test data in AutoCAD LT 2027 for Mac on 2026-11-29. The repository states that nothing in it
+comes from a real job. **Author:** GitHub user [005SNN](https://github.com/005SNN).
+
+**Licence:** [CC0 1.0](https://creativecommons.org/publicdomain/zero/1.0/legalcode), public domain, no attribution
+required. The source README says: "Released into the public domain under **CC0 1.0** (`LICENSE`): use them for
+anything, no attribution needed."
+
+**Contents:** one drawing saved in five releases, in millimetres, layers `0` and `Defpoints`. Model space holds:
+
+- three INSERTs: block `PLAIN` at (20, 20) and at (50, 20) with scale 2 and rotation 30°, block `TAGGED` at (90, 20)
+  with attribute `MARK` = `B7` at (97, 18.5);
+- five LWPOLYLINEs, the last one from (120, 100) to (160, 100) widening from 1 to 3;
+- two HATCHes (`ANSI31` and `SOLID`) and two DIMENSIONs (linear 60, aligned about 67.082);
+- TEXT `BASIC TEXT 2004` at (0, 190) and MTEXT `BASIC MTEXT` at (80, 195), both of height 5 (the text is the same
+  in every release).
+
+The source repository holds AutoCAD's own DXF of each drawing (`basics-<year>.dxf`), an independent reference for
+expected values. Each DXF was saved after its DWG, so `$HANDSEED` differs.
+
+**Changes to the source files:** the personal metadata that AutoCAD had stored is overwritten with neutral text of
+the same length. The "last saved by" name is `fixture`, the drawing's save path is under `/fixtures/`, and the plot
+configuration path in the layout plot settings is under `C:\fixtures\plotters\`. The checksums covering these bytes
+are recomputed, and in every release but R2004 the changed page of the object section is compressed again. Entities,
+tables, layouts, header variables and the preview image read the same as in the source files. The changed copies have
+not been opened in AutoCAD.
+
+`DwgDocument.Open` refuses the R2007 file; its class table, stored header and raw sections can be read.
+
+## Drawings written for DwgIO
+
+**Author:** for the drawings written for DwgIO, the contributor whose commit added the file
+(`git log -- test-files/public/<name>`).
 
 | Drawing | DWG release | SHA-256 of the committed file |
 | --- | --- | --- |
@@ -491,10 +536,9 @@ The model contains two lines, two points, and a solid hatch.
 
 ## The fixture search
 
-For optional fixture checks, `TestFiles` looks in `DWGIO_TEST_FILES`, ancestor `test_files` and
-`test-files/public` folders, and one level of subfolders. Unsupported versions are skipped and counted;
-checks with no eligible drawing are skipped. The required public fixture tests read the files copied into
-the test output at build time. A missing copy fails its test even when no private drawings are configured.
+The fixture checks read the copies of these drawings made in the test output, plus any private drawings; see
+[test fixtures](../../docs/test-fixtures.md). A missing drawing fails its test even when no private folder is
+configured.
 
 ### Owned INSERT attributes
 
