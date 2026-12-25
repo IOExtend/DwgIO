@@ -702,6 +702,9 @@ public sealed partial class DwgDocument
         DiagnosticSink.WriteLine(message);
     }
 
+    private void AddEntityDiagnostic(DwgObjectInfo info, string message) =>
+        AddDiagnostic($"entity {info.Handle:X} @{info.StreamOffset} ({info.TypeName}, type 0x{info.TypeCode:X}): {message}");
+
     // Malformed data can surface as these runtime exceptions before a parser check rejects it.
     internal static bool IsParseFailure(Exception ex) =>
         ex is DwgException or ArgumentException or OverflowException or IndexOutOfRangeException or InvalidOperationException;
@@ -1069,7 +1072,7 @@ public sealed partial class DwgDocument
             try
             {
                 if (EntityDecoder.Decode(info, _objectStreamBytes, year, out var ownedVertexList, out bool ownerReadFailed,
-                    isEntity, layersByHandle, FileHeader.Codepage) is { } entity)
+                    isEntity, layersByHandle, FileHeader.Codepage, message => AddEntityDiagnostic(info, message)) is { } entity)
                 {
                     if (entity.TypeCode is 0x0F or 0x10)
                     {
@@ -1122,7 +1125,7 @@ public sealed partial class DwgDocument
             }
             catch (Exception ex) when (IsParseFailure(ex))
             {
-                AddDiagnostic($"entity {info.Handle:X} @{info.StreamOffset} ({info.TypeName}, type 0x{info.TypeCode:X}): {ex.Message}");
+                AddEntityDiagnostic(info, ex.Message);
             }
         }
 

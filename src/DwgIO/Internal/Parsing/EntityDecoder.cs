@@ -8,7 +8,7 @@ namespace DwgIO.Internal.Parsing;
 /// type-specific body for LINE, CIRCLE, ARC, POINT, LWPOLYLINE, ELLIPSE, SOLID, TRACE, 3DFACE, RAY and XLINE;
 /// other entity codes are reported by name only.
 /// </summary>
-internal static class EntityDecoder
+internal static partial class EntityDecoder
 {
     private const int MaxPolylineVertices = 1_000_000;
 
@@ -64,6 +64,21 @@ internal static class EntityDecoder
         ushort codepage = 30)
         => Decode(info, stream, year, out _, out _, forceEntity, layersByHandle, codepage);
 
+    /// <summary>
+    /// Decodes an entity and also returns what the document needs to assemble polylines.
+    /// </summary>
+    /// <param name="info">Inventory entry of the record.</param>
+    /// <param name="stream">The decompressed <c>AcDb:AcDbObjects</c> section.</param>
+    /// <param name="year">Release year of the drawing.</param>
+    /// <param name="ownedVertexList">Vertex references of a POLYLINE.</param>
+    /// <param name="ownerReadFailed">Whether the owner reference could not be read.</param>
+    /// <param name="forceEntity">Decode the record even when its type code is not a fixed entity code.</param>
+    /// <param name="layersByHandle">Layers for resolving the layer reference.</param>
+    /// <param name="codepage">Codepage of the inline strings (before R2007).</param>
+    /// <param name="report">
+    /// Receives a message when optional data could not be read and the entity is returned without it.
+    /// Unreadable required data throws <see cref="DwgException"/> instead.
+    /// </param>
     internal static DwgEntity? Decode(
         DwgObjectInfo info,
         byte[] stream,
@@ -72,7 +87,8 @@ internal static class EntityDecoder
         out bool ownerReadFailed,
         bool forceEntity = false,
         IReadOnlyDictionary<ulong, DwgLayerInfo>? layersByHandle = null,
-        ushort codepage = 30)
+        ushort codepage = 30,
+        Action<string>? report = null)
     {
         ownedVertexList = default;
         ownerReadFailed = false;
@@ -198,8 +214,8 @@ internal static class EntityDecoder
         ownerReadFailed = !commonHandles.IsOwnerKnown;
         ulong? layerHandle = commonHandles.Layer?.TargetOrNull;
         ulong? blockHeaderHandle = ReadTypeSpecificHandles(
-            handles, commonHandles.IsComplete, info.TypeCode, year, viewportData, frozenViewportLayerCount, ownedAttributeCount,
-            ownedVertexCount, ownedVertexCountComplete, out var ownedAttributeHandles, out ownedVertexList);
+            handles, commonHandles.IsComplete, info.TypeCode, year, viewportData, frozenViewportLayerCount,
+            dimensionData, hatchData, ownedAttributeCount, ownedVertexCount, ownedVertexCountComplete, out var ownedAttributeHandles, out ownedVertexList);
         DwgLayerInfo? layer = layerHandle is ulong lh && layersByHandle is not null && layersByHandle.TryGetValue(lh, out var resolved)
             ? resolved
             : null;
@@ -264,6 +280,7 @@ internal static class EntityDecoder
 
     /// <summary>
     /// Reads the references that follow the common ones and returns the BLOCK_RECORD of an INSERT, MINSERT or dimension.
+    /// Each entity group reads its own references; what was read before a damaged one is kept.
     /// </summary>
     private static ulong? ReadTypeSpecificHandles(
         HandleStreamReader handles,
@@ -272,6 +289,8 @@ internal static class EntityDecoder
         int year,
         DwgViewportData? viewport,
         uint frozenViewportLayerCount,
+        DwgDimensionData? dimension,
+        DwgHatchData? hatch,
         uint ownedAttributeCount,
         uint ownedVertexCount,
         bool ownedVertexCountComplete,
@@ -292,47 +311,27 @@ internal static class EntityDecoder
         {
             if (typeCode is 0x07 or 0x08)
             {
-                blockHeaderHandle = handles.Read(HandleReferenceKind.HardPointer).TargetOrNull;
-
-                // ODA INSERT/MINSERT (R2004+): the BLOCK_RECORD reference is
-                // followed by one handle per owned ATTRIB, then SEQEND.
-                if (ownedAttributeCount > 0 && ownedAttributeCount < handles.MaxRemaining)
-                {
-                    ulong[] attributes = ReadTargets(ownedAttributeCount);
-                    _ = handles.Read(); // SEQEND; don't publish a truncated list.
-                    ownedAttributeHandles = attributes;
-                }
+                ReadInsertHandles(handles, ownedAttributeCount, ref blockHeaderHandle, ref ownedAttributeHandles);
             }
             else if (typeCode is 0x0F or 0x10 && year >= 2004)
             {
-                // DWG R2004+: vertex ownership references are in drawing order, then SEQEND.
-                // Read and validate them even below the two-vertex rendering minimum.
-                if (ownedVertexCountComplete && ownedVertexCount <= MaxPolylineVertices && ownedVertexCount < handles.MaxRemaining)
-                {
-                    ulong[] vertices = ReadTargets(ownedVertexCount);
-                    ulong terminator = handles.Read().Target;
-                    if (terminator != 0)
-                    {
-                        ownedVertexList = new(vertices, terminator, Failed: false);
-                    }
-                }
+                ReadPolylineHandles(handles, ownedVertexCount, ownedVertexCountComplete, ref ownedVertexList);
             }
-            else if (typeCode is >= 0x14 and <= 0x1A)
+            else if (dimension is not null)
             {
-                _ = handles.Read(HandleReferenceKind.HardPointer); // dimstyle handle
-                blockHeaderHandle = handles.Read(HandleReferenceKind.HardPointer).TargetOrNull;
+                ReadDimensionHandles(handles, dimension, ref blockHeaderHandle);
             }
-
-            if (viewport is not null && ObjectRecordPreamble.HasHandleStreamPosition(year)
-                && frozenViewportLayerCount <= handles.MaxRemaining)
+            else if (typeCode == 0x2D)
             {
-                // ODA VIEWPORT: the frozen-layer references immediately follow the common entity handles.
-                ulong[] layers = Array.FindAll(ReadTargets(frozenViewportLayerCount), h => h != 0);
-                if (layers.Length > 0) viewport.FrozenLayerHandles = Array.AsReadOnly(layers);
-                if (viewport.HasNonRectangularClip && handles.MaxRemaining > 0)
-                {
-                    viewport.ClipBoundaryHandle = handles.Read().TargetOrNull;
-                }
+                ReadLeaderHandles(handles);
+            }
+            else if (hatch is not null)
+            {
+                ReadHatchHandles(handles, hatch);
+            }
+            else if (viewport is not null && ObjectRecordPreamble.HasHandleStreamPosition(year))
+            {
+                ReadViewportHandles(handles, viewport, frozenViewportLayerCount);
             }
         }
         catch (DwgException)
@@ -341,9 +340,41 @@ internal static class EntityDecoder
         }
 
         return blockHeaderHandle;
-
-        ulong[] ReadTargets(uint count) => Array.ConvertAll(handles.ReadMany(count), r => r.Target);
     }
+
+    private static void ReadInsertHandles(HandleStreamReader handles, uint ownedAttributeCount,
+        ref ulong? blockHeaderHandle, ref ulong[]? ownedAttributeHandles)
+    {
+        blockHeaderHandle = handles.Read(HandleReferenceKind.HardPointer).TargetOrNull;
+
+        // ODA INSERT/MINSERT (R2004+): the BLOCK_RECORD reference is
+        // followed by one handle per owned ATTRIB, then SEQEND.
+        if (ownedAttributeCount > 0 && ownedAttributeCount < handles.MaxRemaining)
+        {
+            ulong[] attributes = ReadTargets(handles, ownedAttributeCount);
+            _ = handles.Read(); // SEQEND; don't publish a truncated list.
+            ownedAttributeHandles = attributes;
+        }
+    }
+
+    private static void ReadViewportHandles(HandleStreamReader handles, DwgViewportData viewport, uint frozenLayerCount)
+    {
+        if (frozenLayerCount > handles.MaxRemaining)
+        {
+            return;
+        }
+
+        // ODA VIEWPORT: the frozen-layer references immediately follow the common entity handles.
+        ulong[] layers = Array.FindAll(ReadTargets(handles, frozenLayerCount), h => h != 0);
+        if (layers.Length > 0) viewport.FrozenLayerHandles = Array.AsReadOnly(layers);
+        if (viewport.HasNonRectangularClip && handles.MaxRemaining > 0)
+        {
+            viewport.ClipBoundaryHandle = handles.Read().TargetOrNull;
+        }
+    }
+
+    private static ulong[] ReadTargets(HandleStreamReader handles, uint count) =>
+        Array.ConvertAll(handles.ReadMany(count), r => r.Target);
 
     /// <summary>
     /// Reads from the extended data through the lineweight, leaving the reader at the first entity-specific
@@ -614,23 +645,6 @@ internal static class EntityDecoder
         return (DwgEntityKind.Point, [x, y, z]);
     }
 
-    private static (DwgEntityKind, double[]) DecodeEllipse(BitReaderMsb reader)
-    {
-        double cx = reader.ReadPackedDouble();
-        double cy = reader.ReadPackedDouble();
-        double cz = reader.ReadPackedDouble();
-        double mx = reader.ReadPackedDouble();
-        double my = reader.ReadPackedDouble();
-        double mz = reader.ReadPackedDouble();
-        double nx = reader.ReadPackedDouble();
-        double ny = reader.ReadPackedDouble();
-        double nz = reader.ReadPackedDouble();
-        double ratio = reader.ReadPackedDouble();
-        double startAngle = reader.ReadPackedDouble();
-        double endAngle = reader.ReadPackedDouble();
-        return (DwgEntityKind.Ellipse, [cx, cy, cz, mx, my, mz, ratio, startAngle, endAngle, nx, ny, nz]);
-    }
-
     private static (DwgEntityKind, double[]) DecodeRayOrXLine(BitReaderMsb reader, DwgEntityKind kind)
     {
         double x = reader.ReadPackedDouble();
@@ -682,124 +696,6 @@ internal static class EntityDecoder
         return (DwgEntityKind.Face3d, [x1, y1, z1, x2, y2, z2, x3, y3, z3, x4, y4, z4]);
     }
 
-    private static (DwgEntityKind, double[]) DecodeLwPolyline(BitReaderMsb reader, int year, int dataEndBit,
-        out DwgPoint3D? extrusion, out DwgLwPolylineAppearance? appearance)
-    {
-        uint flags = reader.ReadPackedShort();
-        double constantWidth = (flags & 0x04) != 0 ? reader.ReadPackedDouble() : 0;
-        double elevation = (flags & 0x08) != 0 ? reader.ReadPackedDouble() : 0.0;
-        double thickness = (flags & 0x02) != 0 ? reader.ReadPackedDouble() : 0;
-
-        extrusion = (flags & 0x01) != 0 ? ReadPackedPoint3d(reader) : null;
-
-        uint pointCount = reader.ReadPackedInt();
-        uint bulgeCount = (flags & 0x10) != 0 ? reader.ReadPackedInt() : 0;
-        uint vertexIdCount = (flags & 0x400) != 0 && year >= 2010 ? reader.ReadPackedInt() : 0;
-        uint widthCount = (flags & 0x20) != 0 ? reader.ReadPackedInt() : 0;
-
-        if (pointCount > MaxPolylineVertices || bulgeCount > MaxPolylineVertices ||
-            vertexIdCount > MaxPolylineVertices || widthCount > MaxPolylineVertices)
-        {
-            throw new DwgException($"LWPOLYLINE vertex count ({pointCount}) exceeds safety cap.");
-        }
-
-        var xs = new double[pointCount];
-        var ys = new double[pointCount];
-        for (int i = 0; i < (int)pointCount; i++)
-        {
-            if (i == 0)
-            {
-                xs[0] = reader.ReadRawDouble();
-                ys[0] = reader.ReadRawDouble();
-            }
-            else
-            {
-                xs[i] = reader.ReadDoubleWithDefault(xs[i - 1]);
-                ys[i] = reader.ReadDoubleWithDefault(ys[i - 1]);
-            }
-        }
-
-        var bulges = new double[pointCount];
-        for (int i = 0; i < (int)bulgeCount; i++)
-        {
-            double bulge = reader.ReadPackedDouble();
-            if (i < bulges.Length)
-            {
-                bulges[i] = bulge;
-            }
-        }
-
-        // Vertex identifiers follow the bulges, then come start/end width pairs. The DXF
-        // writer needs the full width array to keep each pair attached to its own vertex.
-        DwgPoint2D[]? widths = null;
-        if (widthCount != 0 && widthCount == pointCount)
-        {
-            widths = TryReadLwPolylineWidths(reader, (int)vertexIdCount, (int)pointCount, dataEndBit);
-        }
-
-        // Do not substitute a constant width for a width array that was not decoded.
-        if (widthCount != 0 && widths is null)
-            constantWidth = 0;
-        bool linetypeGeneration = (flags & 0x100) != 0;
-        appearance = constantWidth != 0 || thickness != 0 || widths is not null || linetypeGeneration
-            ? new(constantWidth, thickness, widths, linetypeGeneration) : null;
-
-        bool isClosed = (flags & 0x200) != 0;
-        var payload = new double[2 + (int)pointCount * 3];
-        payload[0] = isClosed ? 1.0 : 0.0;
-        payload[1] = elevation;
-        for (int i = 0; i < (int)pointCount; i++)
-        {
-            int offset = 2 + i * 3;
-            payload[offset] = xs[i];
-            payload[offset + 1] = ys[i];
-            payload[offset + 2] = bulges[i];
-        }
-
-        return (DwgEntityKind.Polyline, payload);
-    }
-
-    private static DwgPoint2D[]? TryReadLwPolylineWidths(BitReaderMsb reader, int vertexIdCount, int pointCount,
-        int dataEndBit)
-    {
-        try
-        {
-            if (reader.PositionBit > dataEndBit)
-            {
-                return null;
-            }
-
-            for (int i = 0; i < vertexIdCount; i++)
-            {
-                _ = reader.ReadPackedInt();
-                if (reader.PositionBit > dataEndBit)
-                {
-                    return null;
-                }
-            }
-
-            var widths = new DwgPoint2D[pointCount];
-            for (int i = 0; i < widths.Length; i++)
-            {
-                double startWidth = reader.ReadPackedDouble();
-                double endWidth = reader.ReadPackedDouble();
-                if (reader.PositionBit > dataEndBit)
-                {
-                    return null;
-                }
-
-                widths[i] = new(startWidth, endWidth);
-            }
-
-            return widths;
-        }
-        catch (DwgException)
-        {
-            // A truncated vertex-ID or width array must not discard the already decoded centerline.
-            return null;
-        }
-    }
-
     private static (DwgEntityKind, double[]) DecodeInsert(BitReaderMsb reader, int year, bool isMInsert, out uint ownedAttributeCount)
     {
         double x = reader.ReadPackedDouble();
@@ -845,114 +741,6 @@ internal static class EntityDecoder
         }
 
         return (DwgEntityKind.Insert, [x, y, z, sx, sy, sz, rotation, nx, ny, nz, colCount, rowCount, colSpacing, rowSpacing]);
-    }
-
-    private static (DwgEntityKind, double[]) DecodePolyline2d(BitReaderMsb reader, int year, int dataEndBit,
-        out DwgPoint3D? extrusion, out double thickness, out DwgPoint2D? defaultWidths,
-        out uint? storedFlags, out uint? curveType, out uint ownedVertexCount, out bool ownedVertexCountComplete)
-    {
-        uint flags = reader.ReadPackedShort();
-        storedFlags = flags;
-        curveType = reader.ReadPackedShort();
-        double startWidth = reader.ReadPackedDouble();
-        double endWidth = reader.ReadPackedDouble();
-        defaultWidths = startWidth == 0 && endWidth == 0 ? null : new DwgPoint2D(startWidth, endWidth);
-        thickness = ReadThickness(reader);
-        double elevation = reader.ReadPackedDouble();
-        var normal = ReadExtrusion(reader);
-        extrusion = normal[0] == 0 && normal[1] == 0 && normal[2] == 1
-            ? null : new DwgPoint3D(normal[0], normal[1], normal[2]);
-        ownedVertexCount = 0;
-        ownedVertexCountComplete = true;
-        if (year >= 2004)
-        {
-            ownedVertexCount = reader.ReadPackedInt();
-            if (reader.PositionBit > dataEndBit)
-            {
-                // An incomplete count can borrow bits from the handle stream; keep record order as the fallback.
-                ownedVertexCount = 0;
-                ownedVertexCountComplete = false;
-            }
-        }
-
-        return (DwgEntityKind.Polyline, [(flags & 1) != 0 ? 1.0 : 0.0, elevation]);
-    }
-
-    private static (DwgEntityKind, double[]) DecodeVertex2d(BitReaderMsb reader, int year, int dataEndBit,
-        out DwgPoint2D? widths, out byte? flags)
-    {
-        void EnsureWithinBody()
-        {
-            if (reader.PositionBit > dataEndBit)
-            {
-                throw new DwgException("VERTEX_2D body crosses the handle stream boundary.");
-            }
-        }
-
-        flags = reader.ReadRawByte();
-        EnsureWithinBody();
-        double x = reader.ReadPackedDouble();
-        EnsureWithinBody();
-        double y = reader.ReadPackedDouble();
-        EnsureWithinBody();
-        double z = reader.ReadPackedDouble();
-        EnsureWithinBody();
-        double startWidth = reader.ReadPackedDouble();
-        EnsureWithinBody();
-        // A negative first width encodes the same positive value at both ends.
-        double endWidth = startWidth < 0 ? -startWidth : reader.ReadPackedDouble();
-        EnsureWithinBody();
-        widths = new DwgPoint2D(Math.Abs(startWidth), endWidth);
-
-        double bulge = reader.ReadPackedDouble();
-        EnsureWithinBody();
-        if (year >= 2010)
-        {
-            _ = reader.ReadPackedInt(); // vertex id
-            EnsureWithinBody();
-        }
-
-        _ = reader.ReadPackedDouble(); // tangent dir
-        EnsureWithinBody();
-        return (DwgEntityKind.Unknown, [x, y, z, bulge]);
-    }
-
-    private static (DwgEntityKind, double[]) DecodePolyline3d(BitReaderMsb reader, int year, int dataEndBit,
-        out uint ownedVertexCount, out bool fitted)
-    {
-        byte splineFlags = reader.ReadRawByte();
-        byte flags = reader.ReadRawByte();
-        // The stored curve type bits mark curve-fit (5) and spline-fit (6) paths.
-        fitted = (splineFlags & 0x03) != 0;
-        ownedVertexCount = year >= 2004 ? reader.ReadPackedInt() : 0;
-        if (year >= 2004 && reader.PositionBit > dataEndBit)
-        {
-            throw new DwgException("POLYLINE_3D owned vertex count crosses the handle stream boundary.");
-        }
-
-        return (DwgEntityKind.Polyline3d, [(flags & 1) != 0 ? 1.0 : 0.0]);
-    }
-
-    private static (DwgEntityKind, double[]) DecodeVertex3d(BitReaderMsb reader, int dataEndBit,
-        bool handleStreamUnreadable, out byte roleFlags)
-    {
-        roleFlags = 0;
-        if (handleStreamUnreadable)
-        {
-            // Without the record's own handle-stream size there is no way to tell where the position ends.
-            throw new DwgException("VERTEX_3D handle stream size is missing or larger than the record.");
-        }
-
-        roleFlags = reader.ReadRawByte(); // DXF 70 vertex role flags.
-        double x = reader.ReadPackedDouble();
-        double y = reader.ReadPackedDouble();
-        double z = reader.ReadPackedDouble();
-        if (reader.PositionBit > dataEndBit)
-        {
-            throw new DwgException("VERTEX_3D position crosses the handle stream boundary.");
-        }
-
-        return (DwgEntityKind.Unknown, [x, y, z, 0.0]);
     }
 
     private static (DwgEntityKind kind, double[]? geometry, string? text) DecodeViewport(
@@ -1012,87 +800,11 @@ internal static class EntityDecoder
         return (DwgEntityKind.Viewport, null, null);
     }
 
-    private static (DwgEntityKind, double[]) DecodeSpline(BitReaderMsb reader, int year, out DwgSplineDefinition? definition)
-    {
-        definition = null;
-        uint scenario = reader.ReadPackedInt();
-        if (year >= 2013)
-        {
-            _ = reader.ReadPackedInt(); // spline flags 1
-            _ = reader.ReadPackedInt(); // knot parameterization
-        }
+    internal static DwgPoint2D ReadRawPoint2d(BitReaderMsb reader) =>
+        new(reader.ReadRawDouble(), reader.ReadRawDouble());
 
-        bool closed = false;
-        var pts = new List<(double X, double Y, double Z)>();
-
-        if (scenario == 1)
-        {
-            int degree = (int)reader.ReadPackedInt();
-            bool rational = reader.ReadBit();
-            closed = reader.ReadBit();
-            bool periodic = reader.ReadBit();
-            double knotTolerance = reader.ReadPackedDouble();
-            double controlTolerance = reader.ReadPackedDouble();
-            uint numKnots = reader.ReadPackedInt();
-            uint numCtrl = reader.ReadPackedInt();
-            bool weighted = reader.ReadBit();
-
-            if (numKnots > MaxPolylineVertices || numCtrl > MaxPolylineVertices)
-            {
-                throw new DwgException($"SPLINE element count ({numCtrl}) exceeds safety cap.");
-            }
-
-            var knots = new double[numKnots];
-            for (int i = 0; i < (int)numKnots; i++)
-            {
-                knots[i] = reader.ReadPackedDouble();
-            }
-
-            var ctrls = new (double X, double Y, double Z, double W)[numCtrl];
-            for (int i = 0; i < (int)numCtrl; i++)
-            {
-                double x = reader.ReadPackedDouble();
-                double y = reader.ReadPackedDouble();
-                double z = reader.ReadPackedDouble();
-                double w = weighted ? reader.ReadPackedDouble() : 1.0;
-                ctrls[i] = (x, y, z, w);
-            }
-
-            definition = new DwgSplineDefinition(degree, rational, closed, periodic, knotTolerance, controlTolerance, knots, ctrls);
-            pts = SplineEvaluator.Evaluate(degree, knots, ctrls, closed);
-        }
-        else if (scenario == 2)
-        {
-            _ = reader.ReadPackedDouble(); // fit tolerance
-            for (int i = 0; i < 6; i++)
-            {
-                _ = reader.ReadPackedDouble(); // start + end tangents
-            }
-
-            uint numFit = reader.ReadPackedInt();
-            if (numFit > MaxPolylineVertices)
-            {
-                throw new DwgException($"SPLINE fit point count ({numFit}) exceeds safety cap.");
-            }
-
-            for (int i = 0; i < (int)numFit; i++)
-            {
-                pts.Add((reader.ReadPackedDouble(), reader.ReadPackedDouble(), reader.ReadPackedDouble()));
-            }
-        }
-
-        var payload = new double[1 + pts.Count * 3];
-        payload[0] = closed ? 1.0 : 0.0;
-        for (int i = 0; i < pts.Count; i++)
-        {
-            int o = 1 + i * 3;
-            payload[o] = pts[i].X;
-            payload[o + 1] = pts[i].Y;
-            payload[o + 2] = pts[i].Z;
-        }
-
-        return (DwgEntityKind.Spline, payload);
-    }
+    internal static DwgPoint2D ReadPackedPoint2d(BitReaderMsb reader) =>
+        new(reader.ReadPackedDouble(), reader.ReadPackedDouble());
 
     private static DwgPoint3D ReadPackedPoint3d(BitReaderMsb reader) =>
         new(reader.ReadPackedDouble(), reader.ReadPackedDouble(), reader.ReadPackedDouble());
@@ -1140,435 +852,5 @@ internal static class EntityDecoder
             Flags = flags,
         };
         return (isAttDef ? DwgEntityKind.AttDef : DwgEntityKind.Attrib, geometry, text);
-    }
-
-    private static (DwgEntityKind, double[]?, string?) DecodeDimension(
-        BitReaderMsb reader,
-        RecordStringStream strings,
-        ushort typeCode,
-        int year,
-        out DwgDimensionData data)
-    {
-        if (year >= 2010)
-        {
-            _ = reader.ReadRawByte(); // class_version
-        }
-
-        var extrusion = ReadPackedPoint3d(reader);
-        double textMidX = reader.ReadRawDouble();
-        double textMidY = reader.ReadRawDouble();
-        double elevation = reader.ReadPackedDouble();
-        byte flags = reader.ReadRawByte();
-        string userText = strings.Read(reader, "DIMENSION.userText", year);
-        _ = reader.ReadPackedDouble(); // text_rotation
-        _ = reader.ReadPackedDouble(); // horiz_dir
-        _ = ReadPackedPoint3d(reader); // ins_scale
-        _ = reader.ReadPackedDouble(); // ins_rotation
-
-        double measurement = 0;
-        if (year >= 2000)
-        {
-            _ = reader.ReadPackedShort(); // attachment
-            _ = reader.ReadPackedShort(); // lspace_style
-            _ = reader.ReadPackedDouble(); // lspace_factor
-            measurement = reader.ReadPackedDouble(); // actual_measurement
-        }
-
-        if (year >= 2007)
-        {
-            _ = reader.ReadBit(); // unknown
-            _ = reader.ReadBit(); // flip_arrow1
-            _ = reader.ReadBit(); // flip_arrow2
-        }
-
-        _ = reader.ReadRawDouble();
-        _ = reader.ReadRawDouble(); // clone_ins_pt
-
-        var defPt = default(DwgPoint3D);
-        DwgPoint3D? xline1 = null;
-        DwgPoint3D? xline2 = null;
-        switch (typeCode)
-        {
-            case 0x14: // DIMENSION_ORDINATE
-                defPt = ReadPackedPoint3d(reader);
-                xline1 = ReadPackedPoint3d(reader);
-                xline2 = ReadPackedPoint3d(reader);
-                _ = reader.ReadRawByte();
-                break;
-            case 0x15: // DIMENSION_LINEAR
-                xline1 = ReadPackedPoint3d(reader);
-                xline2 = ReadPackedPoint3d(reader);
-                defPt = ReadPackedPoint3d(reader);
-                _ = reader.ReadPackedDouble(); // oblique_angle
-                _ = reader.ReadPackedDouble(); // dim_rotation
-                break;
-            case 0x16: // DIMENSION_ALIGNED
-                xline1 = ReadPackedPoint3d(reader);
-                xline2 = ReadPackedPoint3d(reader);
-                defPt = ReadPackedPoint3d(reader);
-                _ = reader.ReadPackedDouble(); // oblique_angle
-                break;
-            case 0x17: // DIMENSION_ANG3PT
-                defPt = ReadPackedPoint3d(reader);
-                xline1 = ReadPackedPoint3d(reader);
-                xline2 = ReadPackedPoint3d(reader);
-                _ = ReadPackedPoint3d(reader); // center_pt
-                break;
-            case 0x18: // DIMENSION_ANG2LN
-                _ = reader.ReadRawDouble();
-                _ = reader.ReadRawDouble(); // xline2end
-                xline1 = ReadPackedPoint3d(reader);
-                xline2 = ReadPackedPoint3d(reader);
-                _ = ReadPackedPoint3d(reader); // xline2start
-                defPt = ReadPackedPoint3d(reader);
-                break;
-            case 0x19: // DIMENSION_RADIUS
-                defPt = ReadPackedPoint3d(reader);
-                xline1 = ReadPackedPoint3d(reader);
-                _ = reader.ReadPackedDouble(); // leader_len
-                break;
-            case 0x1A: // DIMENSION_DIAMETER
-                xline1 = ReadPackedPoint3d(reader);
-                defPt = ReadPackedPoint3d(reader);
-                _ = reader.ReadPackedDouble(); // leader_len
-                break;
-        }
-
-        data = new DwgDimensionData
-        {
-            UserText = userText,
-            ActualMeasurement = measurement,
-            TextMidPoint = new DwgPoint2D(textMidX, textMidY),
-            Elevation = elevation,
-            Extrusion = extrusion,
-            DefinitionPoint = defPt,
-            XLine1Point = xline1,
-            XLine2Point = xline2,
-            Flags = flags,
-        };
-        return (DwgEntityKind.Dimension, null, string.IsNullOrEmpty(userText) ? null : userText);
-    }
-
-    private static (DwgEntityKind, double[]) DecodeLeader(BitReaderMsb reader)
-    {
-        _ = reader.ReadBit(); // unknown_bit_1
-        _ = reader.ReadPackedShort(); // annot_type
-        uint pathType = reader.ReadPackedShort();
-        uint numPoints = reader.ReadPackedInt();
-        if (numPoints > MaxPolylineVertices)
-        {
-            throw new DwgException($"LEADER vertex count ({numPoints}) exceeds safety cap.");
-        }
-
-        var payload = new double[1 + (int)numPoints * 3];
-        payload[0] = pathType;
-        for (int i = 0; i < (int)numPoints; i++)
-        {
-            int o = 1 + i * 3;
-            payload[o] = reader.ReadPackedDouble();
-            payload[o + 1] = reader.ReadPackedDouble();
-            payload[o + 2] = reader.ReadPackedDouble();
-        }
-
-        return (DwgEntityKind.Leader, payload);
-    }
-
-    private static (DwgEntityKind, double[]?, string?) DecodeHatch(
-        BitReaderMsb reader,
-        RecordStringStream strings,
-        int year,
-        out DwgHatchData hatch)
-    {
-        bool isGradient = false;
-        DwgHatchGradient? gradient = null;
-        if (year >= 2004)
-        {
-            isGradient = reader.ReadPackedInt() != 0;
-            _ = reader.ReadPackedInt(); // reserved
-            double gradientAngle = reader.ReadPackedDouble();
-            double gradientShift = reader.ReadPackedDouble();
-            bool singleColor = reader.ReadPackedInt() != 0;
-            double tint = reader.ReadPackedDouble();
-            uint numColors = reader.ReadPackedInt();
-            if (isGradient && numColors > 1000)
-            {
-                throw new DwgException($"HATCH gradient color count ({numColors}) exceeds safety cap.");
-            }
-
-            List<DwgHatchGradientStop>? stops = isGradient ? [] : null;
-            for (uint c = 0; c < numColors && c <= 1000; c++)
-            {
-                double position = reader.ReadPackedDouble();
-                // ODA 20.4.75: the gradient stop uses a CMC-style colour,
-                // not the common entity ENC flags. RGB and the colour byte
-                // are present even when the index is zero.
-                ushort index = (ushort)reader.ReadPackedShort();
-                uint rgb = reader.ReadPackedInt();
-                byte colorByte = reader.ReadRawByte();
-                stops?.Add(new(position, index, rgb, colorByte));
-            }
-
-            string gradientName = strings.Read(reader, "HATCH.gradientName", year);
-            if (isGradient)
-            {
-                gradient = new DwgHatchGradient
-                {
-                    Name = gradientName,
-                    AngleRadians = gradientAngle,
-                    Shift = gradientShift,
-                    IsSingleColor = singleColor,
-                    Tint = tint,
-                    Stops = stops!,
-                };
-            }
-        }
-
-        double elevation = reader.ReadPackedDouble();
-        var extrusion = ReadPackedPoint3d(reader);
-        string patternName = strings.Read(reader, "HATCH.name", year);
-        bool isSolidFill = reader.ReadBit();
-        bool isAssociative = reader.ReadBit();
-        uint numPaths = reader.ReadPackedInt();
-        if (numPaths > 10_000)
-        {
-            throw new DwgException($"HATCH path count ({numPaths}) exceeds safety cap.");
-        }
-
-        var loops = new List<DwgHatchLoop>((int)numPaths);
-        for (uint p = 0; p < numPaths; p++)
-        {
-            uint pathFlag = reader.ReadPackedInt();
-            var pts = new List<DwgPoint2D>();
-            bool isClosed = true;
-
-            if ((pathFlag & 2) == 0)
-            {
-                uint numEdges = reader.ReadPackedInt();
-                if (numEdges > 100_000)
-                {
-                    throw new DwgException($"HATCH boundary edge count ({numEdges}) exceeds safety cap.");
-                }
-
-                for (uint e = 0; e < numEdges; e++)
-                {
-                    byte curveType = reader.ReadRawByte();
-                    switch (curveType)
-                    {
-                        case 1: // LINE
-                            AddEdgePoint(pts, new DwgPoint2D(reader.ReadRawDouble(), reader.ReadRawDouble()));
-                            AddEdgePoint(pts, new DwgPoint2D(reader.ReadRawDouble(), reader.ReadRawDouble()));
-                            break;
-                        case 2: // CIRCULAR ARC
-                        {
-                            double cx = reader.ReadRawDouble();
-                            double cy = reader.ReadRawDouble();
-                            double r = reader.ReadPackedDouble();
-                            double start = reader.ReadPackedDouble();
-                            double end = reader.ReadPackedDouble();
-                            bool ccw = reader.ReadBit();
-                            AppendHatchCircularArc(pts, cx, cy, r, start, end, ccw);
-                            break;
-                        }
-                        case 3: // ELLIPTICAL ARC
-                        {
-                            double cx = reader.ReadRawDouble();
-                            double cy = reader.ReadRawDouble();
-                            double mx = reader.ReadRawDouble();
-                            double my = reader.ReadRawDouble();
-                            double ratio = reader.ReadPackedDouble();
-                            double start = reader.ReadPackedDouble();
-                            double end = reader.ReadPackedDouble();
-                            bool ccw = reader.ReadBit();
-                            AppendHatchEllipticArc(pts, cx, cy, mx, my, ratio, start, end, ccw);
-                            break;
-                        }
-                        case 4: // SPLINE
-                        {
-                            int degree = (int)reader.ReadPackedInt();
-                            bool isRational = reader.ReadBit();
-                            _ = reader.ReadBit(); // periodic
-                            uint numKnots = reader.ReadPackedInt();
-                            uint numCtrl = reader.ReadPackedInt();
-                            if (numKnots > MaxPolylineVertices || numCtrl > MaxPolylineVertices)
-                            {
-                                throw new DwgException($"HATCH spline count ({numCtrl}) exceeds safety cap.");
-                            }
-
-                            var knots = new double[numKnots];
-                            for (uint k = 0; k < numKnots; k++)
-                            {
-                                knots[k] = reader.ReadPackedDouble();
-                            }
-
-                            var ctrls = new (double X, double Y, double Z, double W)[numCtrl];
-                            for (uint c = 0; c < numCtrl; c++)
-                            {
-                                double x = reader.ReadRawDouble();
-                                double y = reader.ReadRawDouble();
-                                double w = isRational ? reader.ReadPackedDouble() : 1.0;
-                                ctrls[c] = (x, y, 0, w);
-                            }
-
-                            if (year >= 2010)
-                            {
-                                uint numFit = reader.ReadPackedInt();
-                                for (uint f = 0; f < numFit && f < MaxPolylineVertices; f++)
-                                {
-                                    _ = reader.ReadRawDouble();
-                                    _ = reader.ReadRawDouble();
-                                }
-
-                                if (numFit > 0)
-                                {
-                                    for (int t = 0; t < 4; t++)
-                                    {
-                                        _ = reader.ReadRawDouble();
-                                    }
-                                }
-                            }
-
-                            foreach (var sp in SplineEvaluator.Evaluate(degree, knots, ctrls, closed: false))
-                            {
-                                AddEdgePoint(pts, new DwgPoint2D(sp.X, sp.Y));
-                            }
-
-                            break;
-                        }
-                    }
-                }
-            }
-            else
-            {
-                bool hasBulges = reader.ReadBit();
-                isClosed = reader.ReadBit();
-                uint numVerts = reader.ReadPackedInt();
-                if (numVerts > MaxPolylineVertices)
-                {
-                    throw new DwgException($"HATCH polyline vertex count ({numVerts}) exceeds safety cap.");
-                }
-
-                var raw = new (double X, double Y, double Bulge)[numVerts];
-                for (uint v = 0; v < numVerts; v++)
-                {
-                    double x = reader.ReadRawDouble();
-                    double y = reader.ReadRawDouble();
-                    double b = hasBulges ? reader.ReadPackedDouble() : 0.0;
-                    raw[v] = (x, y, b);
-                }
-
-                int segs = isClosed ? (int)numVerts : Math.Max(0, (int)numVerts - 1);
-                for (int i = 0; i < segs; i++)
-                {
-                    var a = raw[i];
-                    var b = raw[(i + 1) % (int)numVerts];
-                    AddEdgePoint(pts, new DwgPoint2D(a.X, a.Y));
-                    if (Math.Abs(a.Bulge) >= BulgeArc.MinimumSampledBulge)
-                    {
-                        foreach (var point in BulgeArc.SampleInterior(new(a.X, a.Y), new(b.X, b.Y), a.Bulge))
-                        {
-                            AddEdgePoint(pts, point);
-                        }
-                    }
-                }
-
-                if (!isClosed && raw.Length > 0)
-                {
-                    AddEdgePoint(pts, new DwgPoint2D(raw[^1].X, raw[^1].Y));
-                }
-            }
-
-            _ = reader.ReadPackedInt(); // num_boundary_handles (in handle stream)
-            if (pts.Count >= 2)
-            {
-                loops.Add(new DwgHatchLoop { Flags = pathFlag, IsClosed = isClosed, Points = pts });
-            }
-        }
-
-        int style = (int)reader.ReadPackedShort();
-        _ = reader.ReadPackedShort(); // pattern_type
-        double angle = 0;
-        double scaleSpacing = 1.0;
-        if (!isSolidFill)
-        {
-            angle = reader.ReadPackedDouble();
-            scaleSpacing = reader.ReadPackedDouble();
-        }
-
-        hatch = new DwgHatchData
-        {
-            PatternName = string.IsNullOrEmpty(patternName) && isSolidFill ? "SOLID" : patternName,
-            IsSolidFill = isSolidFill,
-            IsGradient = isGradient,
-            Gradient = gradient,
-            IsAssociative = isAssociative,
-            Style = style,
-            Elevation = elevation,
-            Extrusion = extrusion,
-            AngleRadians = angle,
-            ScaleSpacing = scaleSpacing,
-            Loops = loops,
-        };
-        return (DwgEntityKind.Hatch, null, null);
-    }
-
-    private static void AddEdgePoint(List<DwgPoint2D> pts, DwgPoint2D pt)
-    {
-        if (pts.Count == 0 || Math.Abs(pts[^1].X - pt.X) > 1e-9 || Math.Abs(pts[^1].Y - pt.Y) > 1e-9)
-        {
-            pts.Add(pt);
-        }
-    }
-
-    private static void AppendHatchCircularArc(
-        List<DwgPoint2D> pts,
-        double cx,
-        double cy,
-        double radius,
-        double start,
-        double end,
-        bool ccw)
-    {
-        var (a0, span) = NormalizeHatchArc(ccw ? start : -start, ccw ? end : -end, ccw);
-        int steps = Math.Clamp((int)Math.Ceiling(span / (Math.PI / 18)), 4, 128);
-        for (int i = 0; i <= steps; i++)
-        {
-            double a = ccw ? a0 + span * i / steps : a0 - span * i / steps;
-            AddEdgePoint(pts, new DwgPoint2D(cx + radius * Math.Cos(a), cy + radius * Math.Sin(a)));
-        }
-    }
-
-    private static void AppendHatchEllipticArc(
-        List<DwgPoint2D> pts,
-        double cx,
-        double cy,
-        double mx,
-        double my,
-        double ratio,
-        double start,
-        double end,
-        bool ccw)
-    {
-        double nx = -my * ratio, ny = mx * ratio;
-        var (a0, span) = NormalizeHatchArc(start, end, ccw);
-        int steps = Math.Clamp((int)Math.Ceiling(span / (Math.PI / 18)), 6, 128);
-        for (int i = 0; i <= steps; i++)
-        {
-            double t = a0 + (ccw ? span : -span) * i / steps;
-            double c = Math.Cos(t), s = Math.Sin(t);
-            AddEdgePoint(pts, new DwgPoint2D(cx + mx * c + nx * s, cy + my * c + ny * s));
-        }
-    }
-
-    private static (double Start, double Span) NormalizeHatchArc(double start, double end, bool ccw)
-    {
-        if (!double.IsFinite(start) || !double.IsFinite(end))
-        {
-            throw new DwgException("HATCH arc angles must be finite.");
-        }
-
-        start %= Math.Tau;
-        end %= Math.Tau;
-        double span = (ccw ? end - start : start - end) % Math.Tau;
-        return (start, span <= 0 ? span + Math.Tau : span);
     }
 }
