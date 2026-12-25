@@ -28,6 +28,15 @@ internal sealed class R2007Container : ISectionContainer
     /// </summary>
     private const ulong MaxUncoveredBytes = 16 * 1024 * 1024;
 
+    /// <summary>
+    /// A page may declare far more bytes than it stores, and a section is allocated before its pages are
+    /// decoded. All sections together may declare this much plus a multiple of the file length.
+    /// </summary>
+    private const ulong MaxDeclaredBytesBase = 16 * 1024 * 1024;
+
+    /// <inheritdoc cref="MaxDeclaredBytesBase"/>
+    private const ulong MaxDeclaredBytesPerFileByte = 64;
+
     private readonly Dictionary<SectionEntry, Section> _sections;
     private readonly long _maxSectionBytes;
     private readonly long _maxDecompressedBytes;
@@ -135,7 +144,7 @@ internal sealed class R2007Container : ISectionContainer
             out _);
         return new R2007Container(
             pageMap,
-            ReadSectionMap(sectionBytes, pageMap),
+            ReadSectionMap(sectionBytes, pageMap, file.Length),
             header,
             maxSectionBytes,
             maxDecompressedBytes,
@@ -400,12 +409,15 @@ internal sealed class R2007Container : ISectionContainer
         return new PageMap { Entries = entries };
     }
 
-    private static List<KeyValuePair<SectionEntry, Section>> ReadSectionMap(ReadOnlySpan<byte> bytes, PageMap pages)
+    private static List<KeyValuePair<SectionEntry, Section>> ReadSectionMap(
+        ReadOnlySpan<byte> bytes, PageMap pages, int fileLength)
     {
         const int descriptorSize = 64;
         var sections = new List<KeyValuePair<SectionEntry, Section>>();
         var names = new HashSet<string>(StringComparer.Ordinal);
         ulong uncovered = 0;
+        ulong declared = 0;
+        ulong maxDeclared = MaxDeclaredBytesBase + (MaxDeclaredBytesPerFileByte * (ulong)fileLength);
         while (!bytes.IsEmpty)
         {
             if (sections.Count == MaxSections)
@@ -453,6 +465,13 @@ internal sealed class R2007Container : ISectionContainer
                 }),
             };
             references.Sort((a, b) => a.Offset.CompareTo(b.Offset));
+            if (entry.Size > maxDeclared - declared)
+            {
+                throw new DwgException(
+                    $"R2007 sections declare more than {maxDeclared} bytes, the limit for a file of {fileLength} bytes.");
+            }
+
+            declared += entry.Size;
             ulong sectionUncovered = UncoveredBytes(entry.Size, references);
             if (sectionUncovered > MaxUncoveredBytes - uncovered)
             {

@@ -241,15 +241,44 @@ public class Ac1021EndToEndTests
         Assert.Throws<DwgException>(() => Open(builder.Build()));
     }
 
+    /// <summary>A page that declares the whole section leaves no uncovered bytes, however little it stores,
+    /// so only the file length bounds the allocation.</summary>
+    [Theory]
+    [InlineData(1)]
+    [InlineData(6)]
+    public void SectionsFarLargerThanTheFileAreAParseError(int count)
+    {
+        const ulong size = 300 * 1024 * 1024;
+        string[] names =
+            ["AcDb:SummaryInfo", "AcDb:AppInfo", "AcDb:Header", "AcDb:Classes", "AcDb:Handles", "AcDb:AcDbObjects"];
+        var builder = new R2007FileBuilder();
+        foreach (string name in names.Take(count))
+        {
+            var page = new R2007FileBuilder.Page(0, new byte[16]) { DeclaredSize = size };
+            builder.Add(new(name, size, R2007FileBuilder.InterleavedEncoding, page));
+        }
+
+        var error = Assert.Throws<DwgException>(() => Open(builder.Build()));
+        Assert.Contains("the limit for a file of", error.Message, StringComparison.Ordinal);
+    }
+
+    // Open refuses such an AC1021 file, but the catalog is shared with the other releases.
     [Fact]
     public void ASectionSizeBeyondTheSignedRangeIsClamped()
     {
-        var page = new R2007FileBuilder.Page(0, new byte[16]) { DeclaredSize = ulong.MaxValue };
-        byte[] file = new R2007FileBuilder()
-            .Add(new("AcDb:Test", ulong.MaxValue, R2007FileBuilder.InterleavedEncoding, page))
-            .Build();
+        var entry = new SectionEntry
+        {
+            Name = "AcDb:Test",
+            Size = ulong.MaxValue,
+            PageCount = 0,
+            MaxPageSize = 0,
+            Compression = 1,
+            SectionId = 0,
+            Encryption = 0,
+            Pages = [],
+        };
 
-        Assert.Equal(long.MaxValue, Assert.Single(Open(file).Sections).Size);
+        Assert.Equal(long.MaxValue, DwgDocument.ToSectionInfo(entry).Size);
     }
 
     /// <summary>The sections are damaged before they are encoded, so the parsers get wrong bytes under valid

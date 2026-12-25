@@ -1612,7 +1612,7 @@ public sealed partial class DwgDocument
     private byte[] ReadSectionCore(SectionEntry entry, List<SectionPageLayout>? pageLayout = null) =>
         _container!.ReadSection(_fileBytes, entry, _verifyChecksums, AddDiagnostic, pageLayout);
 
-    private static DwgSectionInfo ToSectionInfo(SectionEntry entry) => new()
+    internal static DwgSectionInfo ToSectionInfo(SectionEntry entry) => new()
     {
         Name = entry.Name,
         Size = (long)Math.Min(entry.Size, long.MaxValue),

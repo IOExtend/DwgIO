@@ -263,6 +263,41 @@ public sealed class R2007ContainerTests
         }
     }
 
+    [Theory]
+    [InlineData(0UL, false)]
+    [InlineData(1UL, true)]
+    public void LimitsTheDeclaredBytesOfAllSectionsByTheFileLength(ulong excess, bool rejected)
+    {
+        // The fields have a fixed width, so the declared sizes do not change the file length.
+        ulong limit = (16 * 1024 * 1024) + (64 * (ulong)Declaring(0, 0).Length);
+        byte[] file = Declaring(limit / 2, limit - (limit / 2) + excess);
+
+        if (rejected)
+        {
+            var error = Assert.Throws<DwgException>(() => Parse(file));
+            Assert.Contains("the limit for a file of", error.Message, StringComparison.Ordinal);
+        }
+        else
+        {
+            Assert.Equal(2, Parse(file).SectionMap.Sections.Count);
+        }
+    }
+
+    [Fact]
+    public void RejectsDeclaredSizesWhoseSumOverflows()
+    {
+        byte[] file = Declaring(1000, ulong.MaxValue - 500);
+
+        var error = Assert.Throws<DwgException>(() => Parse(file));
+        Assert.Contains("the limit for a file of", error.Message, StringComparison.Ordinal);
+    }
+
+    // Two sections, each covered by one page that declares all of it.
+    private static byte[] Declaring(ulong first, ulong second) => new R2007FileBuilder()
+        .Add(new Section("AcDb:First", first, Interleaved, new Page(0, Sample(100)) { DeclaredSize = first }))
+        .Add(new Section("AcDb:Second", second, Interleaved, new Page(0, Sample(100)) { DeclaredSize = second }))
+        .Build();
+
     [Fact]
     public void LimitsTheNumberOfSections()
     {
