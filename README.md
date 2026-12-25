@@ -129,6 +129,9 @@ The angular direction, mirrored-text and default continuous polyline linetype se
 The stored orthogonal input, fill, quick-text and paper-space linetype-scaling flags
 (`$ORTHOMODE`, `$FILLMODE`, `$QTEXTMODE`, `$PSLTSCALE`) are retained as DXF header settings only;
 geometry, preview rendering and per-layout scaling are unchanged.
+Finite positive trace width and sketch increment (`$TRACEWID`, `$SKETCHINC`) and finite nonnegative
+fillet/chamfer lengths (`$FILLETRAD`, `$CHAMFERA`, `$CHAMFERB`, `$CHAMFERC`) are preserved as
+editing defaults, including zero fillet/chamfer distances. No existing entity is changed; the chamfer angle is not exported.
 SOLID and TRACE keep their original object-coordinate corners, elevation, extrusion direction,
 and signed thickness. The extrusion is written as a unit direction. Near the arbitrary OCS axis cutoff,
 the direction moves by about 1e-14 and the corners are re-expressed to preserve their world positions.

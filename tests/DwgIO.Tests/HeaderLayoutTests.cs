@@ -142,6 +142,12 @@ public class HeaderLayoutTests
         Assert.Equal(1.5, parsed.PdSize);
         Assert.Equal(2.5, parsed.LtScale);
         Assert.Equal(3.5, parsed.TextSize);
+        Assert.Equal(0.05, parsed.TraceWid);
+        Assert.Equal(0.1, parsed.SketchInc);
+        Assert.Equal(0.25, parsed.FilletRad);
+        Assert.Equal(0.75, parsed.ChamferA);
+        Assert.Equal(1.125, parsed.ChamferB);
+        Assert.Equal(2.25, parsed.ChamferC);
         Assert.Equal(-3.75, parsed.Thickness);
         Assert.Equal(0.625, parsed.PlineWid);
         Assert.Equal(0.5, parsed.CeLtScale);
@@ -363,10 +369,10 @@ public class HeaderLayoutTests
         w.Bl(0, 0, 0); // unknown longs, R2004+
         w.Bs(0, 0, 0, 0, 0); // USERI1..5
         w.Bs(8, 6, 6, 6, 6, 6, 6, 3, 70, 0, 64, 4, 0, 50);
-        w.Bd(2.5, 3.5, 0.05, 0.1, 0, -3.75, 0); // LTSCALE, TEXTSIZE, TRACEWID, SKETCHINC, FILLETRAD, THICKNESS, ANGBASE
+        w.Bd(2.5, 3.5, 0.05, 0.1, 0.25, -3.75, 0); // LTSCALE, TEXTSIZE, TRACEWID, SKETCHINC, FILLETRAD, THICKNESS, ANGBASE
         w.Bd(1.5, 0.625); // PDSIZE, PLINEWID
         w.Bd(0, 0, 0, 0, 0); // USERR1..5
-        w.Bd(0, 0, 0, 0); // CHAMFERA..D
+        w.Bd(0.75, 1.125, 2.25, 0.4); // CHAMFERA..D
         w.Bd(0.5, 1, 0.5); // FACETRES, CMLSCALE, CELTSCALE
         w.Tv("acad"); // MENUNAME
         w.Bl(2460311, 43_200_000, 2460312, 0); // TDCREATE, TDUPDATE

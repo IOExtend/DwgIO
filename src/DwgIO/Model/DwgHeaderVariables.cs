@@ -190,6 +190,24 @@ public sealed class DwgHeaderVariables
     /// <summary>Default text height (<c>$TEXTSIZE</c>).</summary>
     public double TextSize { get; init; }
 
+    /// <summary>Default TRACE width (<c>$TRACEWID</c>), in drawing units, or null when not supplied.</summary>
+    public double? TraceWid { get; init; }
+
+    /// <summary>Sketch record increment (<c>$SKETCHINC</c>), in drawing units, or null when not supplied.</summary>
+    public double? SketchInc { get; init; }
+
+    /// <summary>Current fillet radius (<c>$FILLETRAD</c>), in drawing units, or null when not supplied.</summary>
+    public double? FilletRad { get; init; }
+
+    /// <summary>First chamfer distance (<c>$CHAMFERA</c>), in drawing units, or null when not supplied.</summary>
+    public double? ChamferA { get; init; }
+
+    /// <summary>Second chamfer distance (<c>$CHAMFERB</c>), in drawing units, or null when not supplied.</summary>
+    public double? ChamferB { get; init; }
+
+    /// <summary>Chamfer length for the angle method (<c>$CHAMFERC</c>), in drawing units, or null when not supplied.</summary>
+    public double? ChamferC { get; init; }
+
     /// <summary>Signed current drawing thickness (<c>$THICKNESS</c>), in drawing units.</summary>
     public double Thickness { get; init; }
 

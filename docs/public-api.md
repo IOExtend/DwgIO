@@ -176,6 +176,11 @@ The API exposes `OrthoMode`, `FillMode`, `QTextMode` and `PsLtScale`; native JSO
 `orthoMode`, `fillMode`, `qTextMode` and `psLtScale` only when true. DXF preserves the stored
 `$ORTHOMODE`, `$FILLMODE`, `$QTEXTMODE` and `$PSLTSCALE` header flags as zero or one.
 These values do not change existing entity geometry, preview rendering or per-layout scaling.
+`TraceWid`, `SketchInc`, `FilletRad` and `ChamferA`/`ChamferB`/`ChamferC` are stored
+length settings in drawing units. Native JSON writes their camel-case names when supplied (including
+zero; non-finite values are null). DXF emits finite positive trace/sketch lengths and finite nonnegative
+fillet/chamfer lengths using group 40, without applying them to geometry. Null (not supplied) values
+are omitted; the chamfer angle and method are not reconstructed.
 `$CELTYPE` is kept only when its nonzero handle uniquely identifies an exported built-in linetype
 (BYLAYER, BYBLOCK or CONTINUOUS). Unresolved or custom current linetypes are omitted.
 SOLID and TRACE keep their original object-coordinate corners, elevation, extrusion direction,

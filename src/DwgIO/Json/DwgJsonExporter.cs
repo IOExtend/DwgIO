@@ -167,6 +167,18 @@ public static partial class DwgJsonExporter
             nonFiniteHeaderValues += WriteNumberOrNull(writer, "pdSize", headerVariables.PdSize);
             nonFiniteHeaderValues += WriteNumberOrNull(writer, "ltScale", headerVariables.LtScale);
             nonFiniteHeaderValues += WriteNumberOrNull(writer, "textSize", headerVariables.TextSize);
+            if (headerVariables.TraceWid is double traceWid)
+                nonFiniteHeaderValues += WriteNumberOrNull(writer, "traceWid", traceWid);
+            if (headerVariables.SketchInc is double sketchInc)
+                nonFiniteHeaderValues += WriteNumberOrNull(writer, "sketchInc", sketchInc);
+            if (headerVariables.FilletRad is double filletRad)
+                nonFiniteHeaderValues += WriteNumberOrNull(writer, "filletRad", filletRad);
+            if (headerVariables.ChamferA is double chamferA)
+                nonFiniteHeaderValues += WriteNumberOrNull(writer, "chamferA", chamferA);
+            if (headerVariables.ChamferB is double chamferB)
+                nonFiniteHeaderValues += WriteNumberOrNull(writer, "chamferB", chamferB);
+            if (headerVariables.ChamferC is double chamferC)
+                nonFiniteHeaderValues += WriteNumberOrNull(writer, "chamferC", chamferC);
             if (headerVariables.Thickness != 0)
             {
                 nonFiniteHeaderValues += WriteNumberOrNull(writer, "thickness", headerVariables.Thickness);

@@ -188,6 +188,101 @@ public class DwgDxfExporterTests
     }
 
     [Theory]
+    [InlineData("length-defaults-ac1024.dwg", 1.25, 0.125, 2.5, 3.75, 4.125, 5.5)]
+    [InlineData("length-defaults-ac1032.dwg", 2.25, 0.75, 0, 0, 1.5, 0)]
+    public void Write_PublicLengthDefaultsDoNotChangeExistingGeometry(string file, double trace, double sketch,
+        double fillet, double chamferA, double chamferB, double chamferC)
+    {
+        var document = DwgDocument.Open(TestFiles.PublicDrawing(file));
+        var header = Assert.IsType<DwgHeaderVariables>(document.HeaderVariables);
+        Assert.Equal(trace, header.TraceWid);
+        Assert.Equal(sketch, header.SketchInc);
+        Assert.Equal(fillet, header.FilletRad);
+        Assert.Equal(chamferA, header.ChamferA);
+        Assert.Equal(chamferB, header.ChamferB);
+        Assert.Equal(chamferC, header.ChamferC);
+        using var stream = new MemoryStream();
+        Assert.Equal(4, DwgDxfExporter.Write(document, stream).Written);
+        string text = Encoding.UTF8.GetString(stream.ToArray());
+        using var json = JsonDocument.Parse(document.ToJson());
+        var written = json.RootElement.GetProperty("headerVariables");
+        foreach (var (variable, property, expected) in new[]
+        {
+            ("$TRACEWID", "traceWid", trace),
+            ("$SKETCHINC", "sketchInc", sketch),
+            ("$FILLETRAD", "filletRad", fillet),
+            ("$CHAMFERA", "chamferA", chamferA),
+            ("$CHAMFERB", "chamferB", chamferB),
+            ("$CHAMFERC", "chamferC", chamferC),
+        })
+        {
+            Assert.Contains($"9\r\n{variable}\r\n40\r\n{expected.ToString("R", CultureInfo.InvariantCulture)}\r\n", text, StringComparison.Ordinal);
+            Assert.Equal(expected, written.GetProperty(property).GetDouble());
+        }
+        Assert.DoesNotContain("$CHAMFERD", text, StringComparison.Ordinal);
+        var entities = Entities(text);
+        var line = Assert.Single(entities, e => e[0].Single() == "LINE");
+        Assert.Equal(("1", "2", "3", "4", "6", "8"), (line[10].Single(), line[20].Single(), line[30].Single(),
+            line[11].Single(), line[21].Single(), line[31].Single()));
+        var arc = Assert.Single(entities, e => e[0].Single() == "ARC");
+        Assert.Equal("1.5", arc[40].Single());
+        Assert.Equal(15, double.Parse(arc[50].Single(), CultureInfo.InvariantCulture), 9);
+        Assert.Equal(100, double.Parse(arc[51].Single(), CultureInfo.InvariantCulture), 9);
+        var solid = Assert.Single(entities, e => e[0].Single() == "SOLID");
+        Assert.Equal("0", solid[10].Single());
+        Assert.Equal("1", solid[13].Single());
+        Assert.Equal("2", solid[23].Single());
+        var poly = Assert.Single(entities, e => e[0].Single() == "LWPOLYLINE");
+        Assert.Contains("0.25", poly[42]);
+    }
+
+    [Theory]
+    [InlineData(null)]
+    [InlineData(0.0)]
+    [InlineData(2.5)]
+    [InlineData(-1.0)]
+    [InlineData(double.NaN)]
+    [InlineData(double.PositiveInfinity)]
+    [InlineData(double.NegativeInfinity)]
+    public void Write_LengthDefaultsOnlyEmitValidDxfValues(double? value)
+    {
+        var document = CreateDrawing([], new DwgHeaderVariables
+        {
+            TraceWid = value,
+            SketchInc = value,
+            FilletRad = value,
+            ChamferA = value,
+            ChamferB = value,
+            ChamferC = value,
+        });
+        using var stream = new MemoryStream();
+        DwgDxfExporter.Write(document, stream);
+        string text = Encoding.UTF8.GetString(stream.ToArray());
+        using var json = JsonDocument.Parse(document.ToJson());
+        var written = json.RootElement.GetProperty("headerVariables");
+        foreach (var (variable, property, positiveOnly) in new[]
+        {
+            ("$TRACEWID", "traceWid", true), ("$SKETCHINC", "sketchInc", true),
+            ("$FILLETRAD", "filletRad", false), ("$CHAMFERA", "chamferA", false),
+            ("$CHAMFERB", "chamferB", false), ("$CHAMFERC", "chamferC", false),
+        })
+        {
+            bool emit = value is double number && double.IsFinite(number) &&
+                (positiveOnly ? number > 0 : number >= 0);
+            if (emit)
+                Assert.Contains($"9\r\n{variable}\r\n40\r\n{value!.Value.ToString("R", CultureInfo.InvariantCulture)}\r\n", text, StringComparison.Ordinal);
+            else
+                Assert.DoesNotContain(variable, text, StringComparison.Ordinal);
+            Assert.Equal(value.HasValue, written.TryGetProperty(property, out var raw));
+            if (value is double actual)
+            {
+                if (double.IsFinite(actual)) Assert.Equal(actual, raw.GetDouble());
+                else Assert.Equal(JsonValueKind.Null, raw.ValueKind);
+            }
+        }
+    }
+
+    [Theory]
     [InlineData("model-limits-ac1032.dwg", true)]
     [InlineData("model-limits-ac1024.dwg", false)]
     public void Write_PublicModelLimitsKeepGridAndExistingOutsideGeometry(string file, bool check)

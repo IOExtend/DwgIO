@@ -8,6 +8,9 @@ API between minor releases.
 
 ### Fixed
 
+- Preserve stored trace width, sketch increment, fillet radius and chamfer distances/length in
+  the API, native JSON and DXF without changing existing geometry.
+
 - Retain stored orthogonal input, fill, quick-text and paper-space linetype-scaling flags in the API,
   native JSON and DXF header without changing geometry or preview rendering.
 
