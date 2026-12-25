@@ -3574,6 +3574,9 @@ public class DwgDxfExporterTests
 
     [Theory]
     [InlineData("bad\\H2x;format")]
+    [InlineData(@"\\H\H2x;format")]
+    [InlineData(@"\{raw}")]
+    [InlineData(@"column\Xnext")]
     [InlineData("bad\nline")]
     [InlineData("bad\u2028line")]
     [InlineData("bad^I")]
@@ -3589,6 +3592,61 @@ public class DwgDxfExporterTests
         Assert.Equal(0, result.Written);
         Assert.Equal(0, result.Invalid);
         Assert.Equal(1, result.UnsupportedByKind[DwgEntityKind.MText]);
+    }
+
+    [Theory]
+    [InlineData(@"C:\\work\\model")]
+    [InlineData(@"\{Кириллица\}")]
+    [InlineData(@"A\~B")]
+    [InlineData(@"\\P\Pnext")]
+    [InlineData(@"\\H2x;word")]
+    [InlineData(@"end\\")]
+    public void Write_MTextKeepsLiteralEscapesWithoutReinterpretingThem(string text)
+    {
+        using var output = new MemoryStream();
+        var result = DwgDxfExporter.Write(CreateDrawing([PlainMText(text)]), output);
+        Assert.Equal(1, result.Written);
+        Assert.Equal(0, result.Invalid);
+        Assert.Equal(0, result.UnsupportedByKind.GetValueOrDefault(DwgEntityKind.MText));
+        Assert.Equal(text, Assert.Single(Entities(Encoding.UTF8.GetString(output.ToArray())))[1].Single());
+    }
+
+    [Fact]
+    public void Write_PublicMTextLiteralEscapesPreserveTextAndRejectOtherCommands()
+    {
+        var document = DwgDocument.Open(TestFiles.PublicDrawing("mtext-literal-escapes-ac1032.dwg"));
+        string[] expected = [
+            @"C:\\work\\model", @"\{Кириллица\}", @"A\~B", @"\\P\Pnext",
+            new string('A', 249) + @"\{B\}", new string('Б', 249) + @"\\P",
+            new string('Я', 249) + @"\~🙂", new string('Ж', 2046) + @"\\" + "🙂",
+            @"end\\", "plain",
+        ];
+        var source = document.Entities.Where(e => e.Kind == DwgEntityKind.MText).ToArray();
+        Assert.Equal(16, source.Length);
+        Assert.Equal(expected, source.Take(expected.Length).Select(e => e.Text));
+        using var output = new MemoryStream();
+        var result = DwgDxfExporter.Write(document, output);
+        Assert.Equal(11, result.Written);
+        Assert.Equal(0, result.Invalid);
+        Assert.Equal(6, result.UnsupportedByKind[DwgEntityKind.MText]);
+        var entities = Entities(Encoding.UTF8.GetString(output.ToArray()));
+        Assert.Single(entities, e => e[0].Single() == "LINE");
+        var labels = entities.Where(e => e[0].Single() == "MTEXT").ToArray();
+        Assert.Equal(expected.Length, labels.Length);
+        for (int i = 0; i < labels.Length; i++)
+        {
+            var label = labels[i];
+            Assert.All(label[3], chunk => Assert.Equal(250, chunk.EnumerateRunes().Count()));
+            Assert.InRange(label[1].Single().EnumerateRunes().Count(), 0, 249);
+            Assert.Equal(expected[i], string.Concat(label[3]) + label[1].Single());
+            Assert.Equal(expected[i].EnumerateRunes().Count() / 250, label[3].Count());
+            Assert.Equal(i * 100, double.Parse(label[10].Single(), CultureInfo.InvariantCulture));
+            Assert.Equal(10, double.Parse(label[20].Single(), CultureInfo.InvariantCulture));
+            Assert.Equal(2, double.Parse(label[40].Single(), CultureInfo.InvariantCulture));
+            Assert.Equal(35, double.Parse(label[41].Single(), CultureInfo.InvariantCulture));
+            Assert.Equal("2", label[73].Single());
+            Assert.Equal("1", label[44].Single());
+        }
     }
 
     [Fact]

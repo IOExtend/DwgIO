@@ -1069,3 +1069,40 @@ d.saveas("source.dxf")
 
 Then use `DwgWriter.Write(path, DxfReader.Read(source))`.
 All nine paragraphs were independently read back from DWG and the exported DXF.
+
+### Literal MTEXT DXF escapes
+
+`mtext-literal-escapes-ac1032.dwg` (SHA-256
+`756f999f2039969f04fabf19672ce4fdf35236c18117780939028ae17db6a462`)
+is an original MIT-licensed drawing generated with ezdxf 1.4.5 and ACadSharp 3.8.35.
+It includes literal escapes spanning chunk boundaries, a 2,049-scalar string with a
+supplementary character, and unsupported formatting controls as negative cases.
+Reproduce its source DXF:
+
+```python
+import ezdxf
+cases=[
+ ('path',r'C:\\work\\model'),
+ ('braces',r'\{Кириллица\}'),
+ ('nbsp',r'A\~B'),
+ ('literal-paragraph',r'\\P\Pnext'),
+ ('brace-chunk','A'*249+r'\{B\}'),
+ ('slash-chunk','Б'*249+r'\\P'),
+ ('nbsp-chunk','Я'*249+r'\~🙂'),
+ ('long-string','Ж'*2046+r'\\'+'🙂'),
+ ('terminal-slash',r'end\\'),
+ ('control-plain','plain'),
+ ('rich',r'Formatted\H2x;word'),
+ ('group','{group}'),
+ ('unsupported-break',r'column\Xnext'),
+ ('field',r'%<field>%'),
+ ('percent',r'%%d'),
+ ('dangling','end\\'),
+]
+d=ezdxf.new('R2018');d.header['$DIMSTYLE']='Standard';m=d.modelspace()
+for i,(name,text) in enumerate(cases):m.add_mtext(text,dxfattribs={'insert':(100*i,10,0),'char_height':2,'width':35,'line_spacing_style':2,'line_spacing_factor':1})
+m.add_line((0,0,0),(4,6,8));d.saveas('source.dxf')
+```
+
+Then use `DwgWriter.Write(path, DxfReader.Read(source))`. Six unsupported strings remain
+excluded; the other ten paragraphs and the line are independently verified after DXF readback.
