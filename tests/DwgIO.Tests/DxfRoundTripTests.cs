@@ -134,6 +134,30 @@ public class DxfRoundTripTests
             blocks: [DxfDrawingExportTests.Block(model, "*Model_Space", DwgSpace.Model)]), expectedEntities: 1);
     }
 
+    [Theory]
+    [InlineData(-0.125, 5e-9, 2)] // a roughly 2.56-unit opening on this ellipse
+    [InlineData(0.125, 5e-10, 2)] // end outside the first turn; still trimmed
+    [InlineData(-0.125, 5e-12, 2)]
+    [InlineData(-0.125, 5e-7, 1)]
+    [InlineData(-0.125, 0, 1)]
+    public void EllipticalTrim_ReadsBackWithItsOpening(double start, double gap, int pieces)
+    {
+        var source = new DwgEntity
+        {
+            Handle = 0x100, TypeCode = 0x23, TypeName = "ELLIPSE", Kind = DwgEntityKind.Ellipse,
+            Geometry = [0, 0, 0, 1e9, 0, 0, 0.5, start, start + Math.Tau - gap, 0, 0, 1], ColorIndex = 256,
+        };
+        var document = DxfDrawingExportTests.Drawing([source]);
+        using var stream = new MemoryStream();
+        var result = DwgDxfExporter.WriteDrawing(document, stream);
+        Assert.Empty(result.Skipped);
+        Assert.Equal(1, result.Written);
+        stream.Position = 0;
+        var dxf = DxfReader.Read(stream);
+        Assert.Equal(pieces, dxf.Entities.Count(e => e.Type == "ELLIPSE"));
+        new RoundTrip(document, result, dxf).Compare();
+    }
+
     private static void Compare(DwgDocument document, int? expectedEntities = null)
     {
         using var stream = new MemoryStream();
@@ -189,8 +213,6 @@ public class DxfRoundTripTests
             int undecoded = _document.Objects.Where(o => DwgObjectTypes.IsEntityInDrawing(o.TypeCode, classes))
                 .Select(o => o.Handle).Distinct().Count(h => !decoded.Contains(h));
             Assert.Equal(_document.Entities.Count + undecoded, _result.Written + _result.Merged + _result.Skipped.Count);
-            Assert.Equal(_result.Written, _written.Count);
-
             var expected = new Dictionary<string, int>();
             // Of the copies of a record that an incremental save leaves, the last one is current.
             var current = _document.Entities.ToLookup(e => e.Handle).Select(copies => copies.Last()).ToList();
@@ -211,7 +233,10 @@ public class DxfRoundTripTests
                 try
                 {
                     CompareCommon(entity, written);
-                    CompareGeometry(entity, written);
+                    if (entity.Kind == DwgEntityKind.Ellipse)
+                        expected[type] += CompareEllipse(entity, written, decoded);
+                    else
+                        CompareGeometry(entity, written);
                     if (Extrusion(entity) is { } extrusion)
                         Near(Unit(Point(extrusion)), written.Has(210) ? written.Point(210) : new DxfPoint(0, 0, 1));
                 }
@@ -287,6 +312,55 @@ public class DxfRoundTripTests
             Assert.Equal(spaceKind == DwgSpace.Paper, written.IsPaperSpace);
         }
 
+        // Returns the number of additional records for this source entity.
+        private int CompareEllipse(DwgEntity entity, DxfEntity first, HashSet<ulong> sourceHandles)
+        {
+            double[] g = entity.Geometry!;
+            CompareShape(first);
+            double start = first.Double(41), end = first.Double(42), sourceSweep = g[8] - g[7];
+            bool outsideTurn = Math.Abs(g[7]) > Math.Tau || Math.Abs(g[8]) > Math.Tau;
+            const double parameterRoundoff = 4e-15;
+            if (Math.Abs(Math.IEEERemainder(sourceSweep, Math.Tau)) <= parameterRoundoff
+                && (sourceSweep == 0 || Math.Abs(sourceSweep) > Math.PI) || outsideTurn && sourceSweep >= Math.Tau)
+            {
+                Near(Math.Tau, end - start);
+                return 0;
+            }
+
+            Assert.InRange(Math.Abs(Math.IEEERemainder(start - g[7], Math.Tau)), 0, parameterRoundoff);
+            if (Math.Abs(Math.IEEERemainder(end - g[8], Math.Tau)) <= parameterRoundoff)
+                return 0;
+
+            // The second piece immediately follows the first and has a generated handle. Check the common
+            // ellipse, the join and the outer endpoint, then make sure the pieces trace the source only once.
+            int next = _written.IndexOf(first) + 1;
+            Assert.InRange(next, 1, _written.Count - 1);
+            var second = _written[next];
+            Assert.Equal("ELLIPSE", second.Type);
+            Assert.DoesNotContain(second.Handle!.Value, sourceHandles);
+            CompareCommon(entity, second);
+            CompareShape(second);
+            Assert.InRange(Math.Abs(Math.IEEERemainder(second.Double(41) - end, Math.Tau)), 0, parameterRoundoff);
+            Assert.InRange(Math.Abs(Math.IEEERemainder(second.Double(42) - g[8], Math.Tau)), 0, parameterRoundoff);
+            Assert.InRange(Math.Abs(Sweep(start, end) + Sweep(second.Double(41), second.Double(42))
+                - Sweep(g[7], g[8])), 0, parameterRoundoff);
+            return 1;
+
+            void CompareShape(DxfEntity piece)
+            {
+                Near(Point(g, 0), piece.Point(10));
+                Near(Point(g, 3), piece.Point(11));
+                Near(g[6], piece.Double(40));
+                Near(Unit(Point(g, 9)), piece.Point(210));
+            }
+
+            static double Sweep(double from, double to)
+            {
+                double span = (to - from) % Math.Tau;
+                return span < 0 ? span + Math.Tau : span;
+            }
+        }
+
         private void CompareGeometry(DwgEntity entity, DxfEntity written)
         {
             double[] g = entity.Geometry ?? [];
@@ -311,20 +385,6 @@ public class DxfRoundTripTests
                         NearAngle(g[4], written.Double(50));
                         NearAngle(g[5], written.Double(51));
                     }
-                    break;
-                case DwgEntityKind.Ellipse:
-                    Near(Point(g, 0), written.Point(10));
-                    Near(Point(g, 3), written.Point(11));
-                    Near(g[6], written.Double(40));
-                    if (IsWholeTurns(g[8] - g[7]))
-                        Near(Math.Tau, written.Double(42) - written.Double(41)); // a whole ellipse may start anywhere
-                    else
-                    {
-                        Near(0, Math.IEEERemainder(g[7] - written.Double(41), Math.Tau));
-                        Near(0, Math.IEEERemainder(g[8] - written.Double(42), Math.Tau));
-                    }
-
-                    Near(Unit(Point(g, 9)), written.Point(210));
                     break;
                 case DwgEntityKind.Ray or DwgEntityKind.XLine:
                     Near(Point(g, 0), written.Point(10));

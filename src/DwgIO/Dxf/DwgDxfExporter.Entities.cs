@@ -158,25 +158,19 @@ public static partial class DwgDxfExporter
         /// <summary>The entities that the partial export writes too, with its checks.</summary>
         private void WriteShared(DwgEntity entity)
         {
-            // A whole ellipse stays one record. The partial export writes it as two halves, or leaves it out, when
-            // rounding leaves its ends a hair short of a turn apart or past it.
-            if (entity is { Kind: DwgEntityKind.Ellipse, Geometry: { Length: >= 12 } whole }
-                && Math.Abs(Math.Abs(whole[8] - whole[7]) - Math.Tau) <= 1e-8)
+            if (entity is { Kind: DwgEntityKind.Ellipse, Geometry: { Length: >= 12 } ellipse })
             {
-                entity = WithParameters(entity, whole, 0, Math.Tau);
-            }
-
-            if (entity is { Kind: DwgEntityKind.Ellipse, Geometry: { Length: >= 12 } ellipse }
-                && (Math.Abs(ellipse[7]) > Math.Tau || Math.Abs(ellipse[8]) > Math.Tau))
-            {
-                // A remainder of the sum would turn a whole ellipse into an arc of almost no length. An end below
-                // the start is a whole ellipse only when the two differ by full turns.
+                double start = ellipse[7], end = ellipse[8];
                 double sweep = ellipse[8] - ellipse[7];
-                bool isWhole = sweep >= Math.Tau - 1e-9
-                    || (sweep < 0 && Math.Abs(Math.IEEERemainder(sweep, Math.Tau)) <= 1e-9);
-                entity = isWhole
-                    ? WithParameters(entity, ellipse, 0, Math.Tau)
-                    : WithParameters(entity, ellipse, ellipse[7] % Math.Tau, ellipse[8] % Math.Tau);
+                bool outsideTurn = Math.Abs(start) > Math.Tau || Math.Abs(end) > Math.Tau;
+                if (IsRoundedEllipseTurn(start, end, sweep) || (outsideTurn && double.IsFinite(sweep) && sweep >= Math.Tau))
+                {
+                    entity = WithParameters(entity, ellipse, 0, Math.Tau);
+                }
+                else if (outsideTurn)
+                {
+                    entity = WithParameters(entity, ellipse, start % Math.Tau, end % Math.Tau);
+                }
             }
 
             if (!IsValidGeometry(entity, out string? text)
@@ -184,6 +178,16 @@ public static partial class DwgDxfExporter
             {
                 throw Invalid("The geometry is incomplete, degenerate or outside the range that DXF readers can restore.");
             }
+        }
+
+        private static bool IsRoundedEllipseTurn(double start, double end, double sweep)
+        {
+            // Allow rounding of the stored endpoints and their difference, not the reader's much wider
+            // coincidence tolerance: even a very small angular gap can be a visible opening.
+            double scale = Math.Max(Math.Abs(sweep), Math.Max(Math.Abs(start), Math.Abs(end)));
+            double next = Math.BitIncrement(scale);
+            return Math.Abs(sweep) > Math.PI && double.IsFinite(next)
+                && Math.Abs(Math.IEEERemainder(sweep, Math.Tau)) <= next - scale;
         }
 
         /// <summary>
