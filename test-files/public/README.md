@@ -1326,4 +1326,5 @@ d.saveas('source.dxf')
 ```
 
 Then use `DwgWriter.Write(path, DxfReader.Read(source))`. The 22 source strings
-were independently read back; 11 supported labels and one line are retained.
+were independently read back; 12 supported labels (including the `rgb` case with a true-colour command)
+and one line are retained.
