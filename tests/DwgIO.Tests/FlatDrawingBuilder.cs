@@ -134,6 +134,74 @@ internal sealed class FlatDrawingBuilder
     }
 
     /// <summary>
+    /// Appends an R2000 block record named <paramref name="name"/> that names its first and last entities.
+    /// </summary>
+    public void AddBlockRecord(ulong handle, string name, ulong firstEntity = 0, ulong lastEntity = 0)
+    {
+        AddObjectRecord(handle, 0x31, data =>
+        {
+            WriteFlatText(data, name);
+            data.WriteBit(false);               // 64-flag
+            data.WriteTwoBits(2);               // xref index
+            data.WriteBit(false);               // xref dependent
+            data.WriteBits(0b00000, 5);         // not anonymous, no attributes, not an xref, loaded, not unloaded
+            data.WriteBits(0b010101, 6);        // base point (1, 1, 1)
+            WriteFlatText(data, "");            // path
+            data.WriteRawByte(0);               // no INSERTs
+        }, 0x01, 0, 0, 0x60, firstEntity, lastEntity, 0x61, 0);
+    }
+
+    private static void WriteFlatText(RecordBitWriter record, string text)
+    {
+        record.WritePackedShortRaw((ushort)text.Length);
+        foreach (char c in text)
+        {
+            record.WriteRawByte((byte)c);
+        }
+    }
+
+    /// <summary>
+    /// Appends an R2000 LINE record with a stored owner and the previous and next entity links of its block.
+    /// </summary>
+    public void AddOwnedLineRecord(ulong handle, ulong owner, ulong? previous = null, ulong? next = null)
+    {
+        Map.Add((handle, Position));
+        var body = new RecordBitWriter();
+        body.WritePackedShortRaw(0x13);
+        int sizeBit = body.BitsUsed;
+        body.WriteRawUInt32(0); // object size in bits
+        body.WriteHandle(0, 1, handle);
+        body.WriteTwoBits(2);   // no extended data
+        body.WriteBit(false);   // no graphics preview
+        body.WriteTwoBits(0);   // entity mode: explicit owner
+        body.WriteTwoBits(2);   // no reactors
+        body.WriteBit(false);   // previous and next entity links are stored
+        body.WriteTwoBits(2);   // colour BYBLOCK
+        body.WriteTwoBits(1);   // linetype scale 1.0
+        body.WriteTwoBits(0);   // linetype flags
+        body.WriteTwoBits(0);   // plot-style flags
+        body.WriteTwoBits(2);   // not invisible
+        body.WriteRawByte(0);   // lineweight
+        body.WriteBit(true);    // z is zero
+        body.WriteRawDouble(1.0);
+        body.WriteTwoBits(0);   // end x = start x
+        body.WriteRawDouble(2.0);
+        body.WriteTwoBits(0);   // end y = start y
+        body.WriteBit(true);    // thickness 0
+        body.WriteBit(true);    // extrusion default
+        body.PatchRawUInt32(sizeBit, (uint)body.BitsUsed);
+        body.WriteHandle(4, 1, owner);            // owner
+        body.WriteHandle(3, 1, 0);                // extension dictionary
+        body.WriteHandle(4, 1, previous ?? 0);    // previous entity
+        body.WriteHandle(4, 1, next ?? 0);        // next entity
+        body.WriteHandle(5, 1, 0);                // layer
+        byte[] payload = body.ToArray();
+        byte[] record = [(byte)payload.Length, 0, .. payload];
+        AddBytes(record);
+        AddBytes(BitConverter.GetBytes(DwgCrc.Crc16(0xC0C1, record)));
+    }
+
+    /// <summary>
     /// Appends a non-entity record without reactors: <paramref name="writeData"/> writes the type's own
     /// fields, then come the references. The record has no extension dictionary flag, so the first reference is
     /// the owner and the second the dictionary. R13 and R14 store the object size after the extended data.

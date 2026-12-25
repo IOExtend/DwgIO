@@ -1,4 +1,5 @@
 using System.Buffers.Binary;
+using System.Text.Json;
 using DwgIO.Internal.Container;
 using DwgIO.Internal.Parsing;
 using DwgIO.Model;
@@ -366,7 +367,7 @@ public class R13R15ContainerTests
             WriteText(data, "");                // xref path
             data.WriteRawByte(1);               // one INSERT
             data.WriteRawByte(0);
-        }, 0x01, 0, 0, 0x44, 0x45, 0x46, 0x47, 0x48, 0x50); // ..., BLOCK, first, last, ENDBLK, insert, layout
+        }, 0x01, 0, 0, 0x44, 0, 0, 0x47, 0x48, 0x50); // ..., BLOCK, no first or last entity, ENDBLK, insert, layout
         builder.AddObjectRecord(0x43, BlockRecordParser.BlockRecordTypeCode, data =>
         {
             WriteEntryName(data, "Ref");
@@ -400,6 +401,51 @@ public class R13R15ContainerTests
         Assert.Equal(0x50ul, model.Layout!.Value.Target);
         var external = doc.BlockTable.Records[1];
         Assert.Equal((0x49ul, 0x4Aul), (external.BeginBlock!.Value.Target, external.EndBlock!.Value.Target));
+        Assert.Empty(model.Info.OwnedEntityHandles);
+    }
+
+    [Fact]
+    public void Open_R2000_ResolvesBlockMembershipFromTheStoredSequence()
+    {
+        var options = new DwgReaderOptions { ReadHeader = false, ReadMetadata = false, ReadClasses = false };
+        var doc = Open(TwoModelSpaceLines(), options);
+
+        var block = Assert.Single(doc.Blocks);
+        Assert.Equal(0x41ul, block.Handle);
+        Assert.Equal([0x30ul, 0x31ul], block.OwnedEntityHandles);
+        Assert.Equal([0x30ul, 0x31ul], doc.Entities.Select(e => e.Handle));
+        Assert.All(doc.Entities, e => Assert.Equal(0x41ul, e.OwnerHandle));
+        Assert.Contains("incomplete", Assert.Single(doc.Diagnostics), StringComparison.Ordinal);
+
+        using var json = JsonDocument.Parse(doc.ToJson());
+        Assert.Equal(2, json.RootElement.GetProperty("blocks")[0].GetProperty("entityCount").GetInt32());
+    }
+
+    [Fact]
+    public void Open_R2000_WithoutEntities_ReportsUnreadBlockMembership()
+    {
+        var options = new DwgReaderOptions
+        {
+            ReadHeader = false, ReadMetadata = false, ReadClasses = false, ReadEntities = false,
+        };
+        var doc = Open(TwoModelSpaceLines(), options);
+
+        Assert.Empty(doc.Entities);
+        Assert.Empty(Assert.Single(doc.Blocks).OwnedEntityHandles);
+        Assert.Contains("block membership is not read", Assert.Single(doc.Diagnostics), StringComparison.Ordinal);
+    }
+
+    /// <summary>An R2000 model-space block whose stored sequence links the two LINEs as its members.</summary>
+    private static byte[] TwoModelSpaceLines()
+    {
+        var builder = new FlatDrawingBuilder("AC1015", 3);
+        builder.AddSection(0, new byte[4]);
+        builder.AddSection(1, new byte[4]);
+        builder.AddOwnedLineRecord(0x30, owner: 0x41, next: 0x31);
+        builder.AddOwnedLineRecord(0x31, owner: 0x41, previous: 0x30);
+        builder.AddBlockRecord(0x41, "*Model_Space", firstEntity: 0x30, lastEntity: 0x31);
+        builder.AddMap();
+        return builder.Build();
     }
 
     [Theory]

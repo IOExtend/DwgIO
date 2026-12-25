@@ -18,6 +18,15 @@ internal sealed class BlockRecord
     /// <summary>The <c>BLOCK</c> entity.</summary>
     public HandleReference? BeginBlock { get; init; }
 
+    /// <summary>The first entity of the block, stored before R2004; null when the release lists every owner.</summary>
+    public HandleReference? FirstEntity { get; init; }
+
+    /// <summary>The last entity of the block, stored before R2004; null when the release lists every owner.</summary>
+    public HandleReference? LastEntity { get; init; }
+
+    /// <summary>Whether the record names first and last entities instead of listing every owned one.</summary>
+    public bool NamesOwnedEntities => FirstEntity is { IsNull: false } || LastEntity is { IsNull: false };
+
     /// <summary>The entities between <c>BLOCK</c> and <c>ENDBLK</c>, in drawing order.</summary>
     public IReadOnlyList<HandleReference> OwnedEntities { get; init; } = [];
 
@@ -117,6 +126,101 @@ internal sealed class BlockTable
     public ulong? PaperSpaceHandle { get; }
 
     public BlockRecord? Find(ulong handle) => _byHandle.GetValueOrDefault(handle);
+
+    /// <summary>
+    /// Fills in the owned entities of blocks whose release names only their first and last entities, by following
+    /// the stored links between the decoded entities.
+    /// </summary>
+    /// <param name="entities">Decoded entities of the drawing.</param>
+    /// <param name="report">Receives a message for a block whose stored sequence cannot be followed.</param>
+    public void ResolveOwnedEntities(IReadOnlyList<DwgEntity> entities, Action<string> report)
+    {
+        var byHandle = new Dictionary<ulong, DwgEntity>(entities.Count);
+        foreach (var entity in entities)
+        {
+            byHandle[entity.Handle] = entity;
+        }
+
+        foreach (var record in Records)
+        {
+            if (record.Info.OwnedEntityHandles.Count > 0 || !record.NamesOwnedEntities)
+            {
+                continue;
+            }
+
+            if (TryResolveOwnedEntities(record, byHandle, out var handles)
+                || (handles = ResolveOwnedByOwner(record, entities)).Count > 0)
+            {
+                record.Info.SetOwnedEntityHandles(handles);
+            }
+            else
+            {
+                report($"block {record.Info.Handle:X}: entity membership could not be resolved from the stored first and last entities.");
+            }
+        }
+    }
+
+    private static List<ulong> ResolveOwnedByOwner(BlockRecord record, IReadOnlyList<DwgEntity> entities)
+    {
+        var handles = new List<ulong>();
+        foreach (var entity in entities)
+        {
+            if (entity.OwnerHandle == record.Info.Handle && entity.Kind is not (DwgEntityKind.Block or DwgEntityKind.EndBlk))
+            {
+                handles.Add(entity.Handle);
+            }
+        }
+
+        return handles;
+    }
+
+    private static bool TryResolveOwnedEntities(BlockRecord record, Dictionary<ulong, DwgEntity> byHandle, out IReadOnlyList<ulong> handles)
+    {
+        handles = [];
+        if (record.FirstEntity is not { IsNull: false } first || record.LastEntity is not { IsNull: false } last)
+        {
+            return false;
+        }
+
+        var resolved = new List<ulong>();
+        var seen = new HashSet<ulong>();
+        ulong current = first.Target;
+        while (seen.Add(current))
+        {
+            resolved.Add(current);
+            if (current == last.Target)
+            {
+                handles = resolved;
+                return true;
+            }
+
+            if (!byHandle.TryGetValue(current, out var entity) || entity.CommonHandles is not { } common)
+            {
+                return false;
+            }
+
+            if (common.NextEntity is { } next)
+            {
+                if (next.IsNull)
+                {
+                    return false;
+                }
+
+                current = next.Target;
+                continue;
+            }
+
+            // Earlier releases omit the links only when the next entity has the handle right after this one.
+            if (common.Flags.Links != EntityLinkPlacement.None || current == ulong.MaxValue)
+            {
+                return false;
+            }
+
+            current++;
+        }
+
+        return false;
+    }
 
     /// <summary><see cref="DwgSpace.Unknown"/> when there is no such record.</summary>
     public DwgSpace SpaceOf(ulong handle)

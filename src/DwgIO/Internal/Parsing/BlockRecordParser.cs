@@ -38,6 +38,8 @@ internal static class BlockRecordParser
 
         var handles = record.Handles;
         HandleReference? beginBlock = null;
+        HandleReference? firstEntity = null;
+        HandleReference? lastEntity = null;
         HandleReference[] owned = [];
         HandleReference? endBlock = null;
         HandleReference[] inserts = [];
@@ -49,8 +51,8 @@ internal static class BlockRecordParser
             if (year < 2004 && !isExternal)
             {
                 // Before R2004 the record names the first and the last entity, not every owned one.
-                _ = handles.Read(HandleReferenceKind.SoftPointer);
-                _ = handles.Read(HandleReferenceKind.SoftPointer);
+                firstEntity = handles.Read(HandleReferenceKind.SoftPointer);
+                lastEntity = handles.Read(HandleReferenceKind.SoftPointer);
             }
 
             owned = handles.ReadMany(ownedCount, HandleReferenceKind.HardOwner);
@@ -88,6 +90,8 @@ internal static class BlockRecordParser
             CommonHandles = record.CommonHandles,
             IsXrefDependent = isXrefDependent,
             BeginBlock = beginBlock,
+            FirstEntity = firstEntity,
+            LastEntity = lastEntity,
             OwnedEntities = owned,
             EndBlock = endBlock,
             Inserts = inserts,

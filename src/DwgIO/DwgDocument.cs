@@ -104,6 +104,11 @@ public sealed partial class DwgDocument
                     TextStyles = SymbolTables.TextStyles.All;
                     BlockTable = ReadOptionalBlockTable(current);
                     Blocks = [.. BlockTable.Records.Select(r => r.Info)];
+                    if (!options.ReadEntities && FileHeader.Version.Year < 2004 && BlockTable.Records.Any(r => r.NamesOwnedEntities))
+                    {
+                        AddDiagnostic("R13-R2000 block membership is not read with entity decoding off: block entity lists are incomplete.");
+                    }
+
                     Layouts = ReadOptionalLayouts(Blocks, current.Values);
                 }
                 else if (Objects.Any(o => o.TypeCode is LayerParser.LayerTypeCode or SymbolTableParser.LinetypeTypeCode
@@ -1428,6 +1433,11 @@ public sealed partial class DwgDocument
         }
 
         LinkOwnedAttributes(entities);
+        if (FileHeader.Version.Year < 2004)
+        {
+            BlockTable.ResolveOwnedEntities(entities, AddDiagnostic);
+        }
+
         EntityLinker.Link(entities, SymbolTables, BlockTable, HeaderVariables?.Handles);
         LinkBlockReferences(entities, Blocks, AddDiagnostic);
         return entities;
