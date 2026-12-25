@@ -12,6 +12,10 @@ API between minor releases.
   JSON export writes it as `headerVariables.variables`. The reader now also decodes the camera, loft,
   geographic location, frame, interference and shadow variables that R2007 and later store after the
   standard linetypes. `CeTrueColorRgb` / `ceTrueColorRgb` holds a true current colour (#27).
+- Raw section extraction from AutoCAD 2007 (AC1021) drawings now repairs damaged bytes in the file header,
+  page map, section map and section data, reads the uncompressed `AcDb:Preview`, `AcDb:AppInfo` and
+  `AcDb:AppInfoHistory` sections, and restores zero pages that the writer left out. Normal open still
+  refuses these drawings (#29).
 
 ### Fixed
 
