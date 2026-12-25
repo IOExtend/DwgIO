@@ -99,6 +99,40 @@ internal sealed class FlatDrawingBuilder
         AddBytes(BitConverter.GetBytes(DwgCrc.Crc16(0xC0C1, record)));
     }
 
+    /// <summary>Appends an R2000 LINE record with default common entity data and a line from (1, 0) to (2, 0).</summary>
+    public void AddLineRecord(ulong handle)
+    {
+        Map.Add((handle, Position));
+        var body = new RecordBitWriter();
+        body.WritePackedShortRaw(0x13);
+        int sizeBit = body.BitsUsed;
+        body.WriteRawUInt32(0); // object size in bits
+        body.WriteHandle(0, 1, handle);
+        body.WriteTwoBits(2);   // no extended data
+        body.WriteBit(false);   // no graphics preview
+        body.WriteTwoBits(0);   // entity mode
+        body.WriteTwoBits(2);   // no reactors
+        body.WriteBit(true);    // no extension dictionary
+        body.WriteTwoBits(2);   // colour BYBLOCK
+        body.WriteTwoBits(1);   // linetype scale 1.0
+        body.WriteTwoBits(0);   // linetype flags
+        body.WriteTwoBits(0);   // plot-style flags
+        body.WriteTwoBits(2);   // not invisible
+        body.WriteRawByte(0);   // lineweight
+        body.WriteBit(true);    // z is zero
+        body.WriteRawDouble(1.0);
+        body.WriteTwoBits(0);   // end x = start x
+        body.WriteRawDouble(2.0);
+        body.WriteTwoBits(0);   // end y = start y
+        body.WriteBit(true);    // thickness 0
+        body.WriteBit(true);    // extrusion default
+        body.PatchRawUInt32(sizeBit, (uint)((body.BitsUsed + 7) / 8 * 8));
+        byte[] payload = body.ToArray();
+        byte[] record = [(byte)payload.Length, 0, .. payload];
+        AddBytes(record);
+        AddBytes(BitConverter.GetBytes(DwgCrc.Crc16(0xC0C1, record)));
+    }
+
     /// <summary>Stores <see cref="Map"/> as locator record 2: one block of pairs and the empty end block.</summary>
     public void AddMap()
     {

@@ -102,6 +102,11 @@ public sealed partial class DwgDocument
                 {
                     options.Progress?.Report(new DwgReadProgress("entities", 0, Objects.Count));
                     Entities = ReadOptionalEntities(classesByCode, layersByHandle);
+                    if (_container is R13R15Container && Entities.Count > 0)
+                    {
+                        AddDiagnostic("R13-R2000 entity decoding is incomplete: entity layers, block references and geometry may be missing or wrong.");
+                    }
+
                     options.Progress?.Report(new DwgReadProgress("entities", Entities.Count, Objects.Count));
                 }
                 else

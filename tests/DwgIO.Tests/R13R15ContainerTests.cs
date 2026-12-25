@@ -190,6 +190,30 @@ public class R13R15ContainerTests
     }
 
     [Fact]
+    public void Open_R2000Entities_ReportsIncompleteEntityDecoding()
+    {
+        var builder = new FlatDrawingBuilder("AC1015", 3);
+        builder.AddSection(0, new byte[4]);
+        builder.AddSection(1, new byte[4]);
+        builder.AddLineRecord(0x30);
+        builder.AddMap();
+        byte[] file = builder.Build();
+        var readEntities = new DwgReaderOptions { ReadHeader = false, ReadMetadata = false, ReadClasses = false };
+
+        var inventory = Open(file, new DwgReaderOptions { ReadHeader = false, ReadMetadata = false, ReadClasses = false, ReadEntities = false });
+        Assert.Empty(inventory.Entities);
+        Assert.Empty(inventory.Diagnostics);
+
+        var doc = Open(file, readEntities);
+        var entity = Assert.Single(doc.Entities);
+        Assert.Equal((DwgEntityKind.Line, 0x30ul), (entity.Kind, entity.Handle));
+        Assert.Contains("incomplete", Assert.Single(doc.Diagnostics), StringComparison.Ordinal);
+
+        var strict = new DwgReaderOptions { ReadHeader = false, ReadMetadata = false, ReadClasses = false, Strict = true };
+        Assert.Contains("incomplete", Assert.Throws<DwgException>(() => Open(file, strict)).Message, StringComparison.Ordinal);
+    }
+
+    [Fact]
     public void Preview_OutsideTheFile_IsReportedAndLeftOut()
     {
         byte[] file = FlatDrawingBuilder.Complete("AC1015").Build();
