@@ -94,9 +94,10 @@ internal sealed class BlockTable
             _byHandle.TryAdd(record.Info.Handle, record);
         }
 
-        // Names are only a fallback: AutoCAD stores "*Paper_Space" for every sheet, so a name cannot tell them apart.
-        ModelSpaceHandle = Existing(control?.ModelSpace) ?? FindByName(ModelSpaceName);
-        PaperSpaceHandle = Existing(control?.PaperSpace) ?? FindByName(PaperSpaceName);
+        // Names are only a fallback: AutoCAD stores "*Paper_Space" for every sheet, so that name must be unique to count.
+        ModelSpaceHandle = Existing(control?.ModelSpace) ?? FindByName(ModelSpaceName).FirstOrDefault()?.Info.Handle;
+        PaperSpaceHandle = Existing(control?.PaperSpace)
+            ?? (FindByName(PaperSpaceName).Take(2).ToList() is [var only] ? only.Info.Handle : null);
         foreach (var record in records)
         {
             record.Info.Space = SpaceOf(record.Info.Handle);
@@ -112,7 +113,7 @@ internal sealed class BlockTable
     /// <summary>Handle of the model space record, or null when there is none.</summary>
     public ulong? ModelSpaceHandle { get; }
 
-    /// <summary>Handle of the active paper space record, or null when there is none.</summary>
+    /// <summary>Handle of the active paper space record, or null when there is none or it cannot be told.</summary>
     public ulong? PaperSpaceHandle { get; }
 
     public BlockRecord? Find(ulong handle) => _byHandle.GetValueOrDefault(handle);
@@ -139,6 +140,6 @@ internal sealed class BlockTable
     private ulong? Existing(HandleReference? reference) =>
         reference is { } r && _byHandle.ContainsKey(r.Target) ? r.Target : null;
 
-    private ulong? FindByName(string name) =>
-        Records.FirstOrDefault(r => r.Info.Name.Equals(name, StringComparison.OrdinalIgnoreCase))?.Info.Handle;
+    private IEnumerable<BlockRecord> FindByName(string name) =>
+        Records.Where(r => r.Info.Name.Equals(name, StringComparison.OrdinalIgnoreCase));
 }

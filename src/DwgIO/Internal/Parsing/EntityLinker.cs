@@ -19,6 +19,15 @@ internal static class EntityLinker
             byHandle[entity.Handle] = entity; // of copies left by an incremental save, the last is the current one
         }
 
+        var sheetByEntity = new Dictionary<ulong, ulong>();
+        foreach (var block in blocks.Records.Select(r => r.Info).Where(b => b.Space == DwgSpace.Paper))
+        {
+            foreach (ulong owned in block.OwnedEntityHandles)
+            {
+                sheetByEntity.TryAdd(owned, block.Handle);
+            }
+        }
+
         foreach (var entity in entities)
         {
             if (entity.CommonHandles is not { } common)
@@ -30,7 +39,8 @@ internal static class EntityLinker
             entity.Space = SpaceOf(entity);
             entity.SpaceOwnerHandle = common.Flags.EntityMode switch
             {
-                1 => blocks.PaperSpaceHandle,
+                // The mode does not name the sheet, so the sheet that lists the entity goes first.
+                1 => sheetByEntity.TryGetValue(entity.Handle, out ulong sheet) ? sheet : blocks.PaperSpaceHandle,
                 2 => blocks.ModelSpaceHandle,
                 _ => null,
             };
