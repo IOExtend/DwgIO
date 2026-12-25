@@ -88,7 +88,8 @@ public sealed partial class DwgDocument
                 Objects = ReadOptionalObjects(options.MaxObjectCount, classesByCode);
                 Layers = options.ReadLayers ? ReadOptionalLayers() : [];
                 var layersByHandle = BuildLayerLookup(Layers);
-                Blocks = ReadOptionalBlocks();
+                BlockTable = ReadOptionalBlockTable();
+                Blocks = [.. BlockTable.Records.Select(r => r.Info)];
                 Layouts = ReadOptionalLayouts(Blocks, Objects);
                 if (options.ReadEntities)
                 {
@@ -187,6 +188,9 @@ public sealed partial class DwgDocument
 
     /// <summary>Block records decoded from <c>BLOCK_RECORD</c> objects in <c>AcDb:AcDbObjects</c>.</summary>
     public IReadOnlyList<DwgBlockInfo> Blocks { get; } = [];
+
+    /// <summary>The records behind <see cref="Blocks"/> with all their references, and which of them are model and paper space.</summary>
+    internal BlockTable BlockTable { get; } = BlockTable.Empty;
 
     /// <summary>Layouts decoded from <c>LAYOUT</c> objects in <c>AcDb:AcDbObjects</c>.</summary>
     public IReadOnlyList<DwgLayoutInfo> Layouts { get; } = [];
@@ -888,11 +892,11 @@ public sealed partial class DwgDocument
         return map;
     }
 
-    private List<DwgBlockInfo> ReadOptionalBlocks()
+    private BlockTable ReadOptionalBlockTable()
     {
         if (_objectStreamBytes is null)
         {
-            return [];
+            return BlockTable.Empty;
         }
 
         int year = FileHeader.Version.Year;
@@ -906,7 +910,7 @@ public sealed partial class DwgDocument
             }
         }
 
-        var blocks = new List<DwgBlockInfo>();
+        var records = new List<BlockRecord>();
         foreach (var info in Objects)
         {
             if (info.TypeCode != BlockRecordParser.BlockRecordTypeCode)
@@ -916,7 +920,12 @@ public sealed partial class DwgDocument
 
             try
             {
-                blocks.Add(BlockRecordParser.Parse(info, _objectStreamBytes, year, codepage, layoutHandles));
+                var record = BlockRecordParser.Parse(info, _objectStreamBytes, year, codepage, layoutHandles);
+                records.Add(record);
+                if (!record.IsComplete)
+                {
+                    AddDiagnostic($"block {info.Handle:X} @{info.StreamOffset}: not all handle references could be read.");
+                }
             }
             catch (Exception ex) when (IsParseFailure(ex))
             {
@@ -924,7 +933,34 @@ public sealed partial class DwgDocument
             }
         }
 
-        return blocks;
+        return new BlockTable(ReadOptionalBlockControl(_objectStreamBytes, year, codepage), records);
+    }
+
+    private BlockControl? ReadOptionalBlockControl(byte[] stream, int year, ushort codepage)
+    {
+        // The header names the control object; without a usable header the drawing's only one is taken.
+        var controls = Objects.Where(o => o.TypeCode == BlockControl.TypeCode).ToList();
+        var info = controls.Find(o => o.Handle == HeaderVariables?.Handles.BlockControl) ?? controls.FirstOrDefault();
+        if (info is null)
+        {
+            return null;
+        }
+
+        try
+        {
+            var control = BlockControl.Parse(info, stream, year, codepage);
+            if (!control.IsComplete)
+            {
+                AddDiagnostic($"block control {info.Handle:X} @{info.StreamOffset}: not all handle references could be read.");
+            }
+
+            return control;
+        }
+        catch (Exception ex) when (IsParseFailure(ex))
+        {
+            AddDiagnostic($"block control {info.Handle:X} @{info.StreamOffset}: {ex.Message}");
+            return null;
+        }
     }
 
     private List<DwgLayoutInfo> ReadOptionalLayouts(

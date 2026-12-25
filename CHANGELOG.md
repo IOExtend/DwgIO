@@ -8,6 +8,9 @@ API between minor releases.
 
 ### Fixed
 
+- List the entities of a block correctly in `DwgBlockInfo.OwnedEntityHandles` for AutoCAD 2010 and later
+  drawings; the list started with the BLOCK entity and missed the last two entities.
+
 - Preserve MTEXT underline and overline commands in DXF without changing paragraph layout;
   strike-through and other rich formatting remain unsupported.
 
