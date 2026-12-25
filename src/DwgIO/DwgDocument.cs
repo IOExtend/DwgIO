@@ -1229,7 +1229,13 @@ public sealed partial class DwgDocument
                 {
                     // No geometry is assembled below two vertices. That is an error unless the stored list says the same.
                     if (entity.TypeCode == 0x0F && !(vertexLists2d.TryGetValue(entity.Handle, out var shortList)
-                        && shortList.Handles is { } declared && declared.Length == (verts?.Count ?? 0)))
+                        && !shortList.Failed
+                        && shortList.Handles is { } declared
+                        && declared.Length == (verts?.Count ?? 0)
+                        && IsPolyline2dTerminatorValid(entity.Handle, shortList.Terminator, seqEndsByHandle,
+                            twoDimensionalTerminatorClaims, seqEndClaimOwners)
+                        && (verts is null || !verts.Exists(v => v.OwnerReadFailed))
+                        && AreStoredVertexHandlesComplete(declared, verts)))
                     {
                         AddDiagnostic($"entity {entity.Handle:X}: incomplete or inconsistent 2D polyline vertices");
                     }
@@ -1246,12 +1252,8 @@ public sealed partial class DwgDocument
                     if (vertexLists2d.TryGetValue(entity.Handle, out var referenceList)
                         && !referenceList.Failed
                         && referenceList.Handles is { } orderedHandles && orderedHandles.Length == verts.Count
-                        && referenceList.Terminator != 0
-                        && seqEndsByHandle.TryGetValue(referenceList.Terminator, out var terminatorOwner)
-                        && (terminatorOwner == entity.Handle
-                            || (terminatorOwner is null
-                                && twoDimensionalTerminatorClaims.GetValueOrDefault(referenceList.Terminator) == 1
-                                && !seqEndClaimOwners.ContainsKey(referenceList.Terminator)))
+                        && IsPolyline2dTerminatorValid(entity.Handle, referenceList.Terminator, seqEndsByHandle,
+                            twoDimensionalTerminatorClaims, seqEndClaimOwners)
                         && !verts.Exists(v => v.OwnerReadFailed))
                     {
                         // Require a complete, distinct stored vertex sequence, rather than
@@ -1397,6 +1399,52 @@ public sealed partial class DwgDocument
         ulong terminator, IReadOnlyDictionary<ulong, EntityDecoder.Vertex3d> vertices,
         IReadOnlyDictionary<ulong, ulong?> seqEndsByHandle) =>
         AreOwnedReferencesConsistent(owner, handles, terminator, vertices, vertex => vertex.Owner, seqEndsByHandle);
+
+    private static bool IsPolyline2dTerminatorValid(ulong owner, ulong terminator,
+        Dictionary<ulong, ulong?> seqEndsByHandle,
+        Dictionary<ulong, int> twoDimensionalTerminatorClaims,
+        Dictionary<ulong, ulong> seqEndClaimOwners) =>
+        terminator != 0
+        && seqEndsByHandle.TryGetValue(terminator, out ulong? terminatorOwner)
+        && (terminatorOwner == owner
+            || (terminatorOwner is null
+                && twoDimensionalTerminatorClaims.GetValueOrDefault(terminator) == 1
+                && !seqEndClaimOwners.ContainsKey(terminator)));
+
+    /// <summary>
+    /// Whether a 2D polyline's stored references name its owned vertices once each, in any order.
+    /// </summary>
+    private static bool AreStoredVertexHandlesComplete(ReadOnlySpan<ulong> handles,
+        List<(double X, double Y, double Z, double Bulge, ulong Handle, bool OwnerReadFailed, DwgPoint2D? Widths, byte? Flags)>? vertices)
+    {
+        if (handles.Length != (vertices?.Count ?? 0))
+        {
+            return false;
+        }
+
+        if (handles.Length == 0)
+        {
+            return true;
+        }
+
+        var stored = new HashSet<ulong>(vertices!.Count);
+        foreach (var vertex in vertices)
+        {
+            stored.Add(vertex.Handle);
+        }
+
+        var seen = new HashSet<ulong>(handles.Length);
+        foreach (ulong handle in handles)
+        {
+            if (handle == 0 || !seen.Add(handle) || !stored.Contains(handle))
+            {
+                return false;
+            }
+        }
+
+        // Equal lengths and distinct references mean every stored vertex is named once.
+        return true;
+    }
 
     /// <summary>
     /// Whether every reference of a POLYLINE leads to a different record that belongs to it, and the last one to its SEQEND.

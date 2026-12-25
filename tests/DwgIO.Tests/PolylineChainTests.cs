@@ -162,6 +162,59 @@ public class PolylineChainTests
         }
     }
 
+    public enum ShortDamage
+    {
+        OneVertexMissingSeqEnd,
+        OneVertexForeignSeqEnd,
+        OneVertexForeignReference,
+        EmptyMissingSeqEnd,
+    }
+
+    [Theory]
+    [InlineData(2004, false)]
+    [InlineData(2004, true)]
+    [InlineData(2010, false)]
+    [InlineData(2010, true)]
+    [InlineData(2013, false)]
+    [InlineData(2013, true)]
+    [InlineData(2018, false)]
+    [InlineData(2018, true)]
+    public void AOneVertexPolyline2dChainIsNotAnError(int year, bool ownerlessSeqEnd)
+    {
+        var records = new List<EntityRecord>
+        {
+            Header(year, Polyline2d, 1, [0x51, SeqEnd]),
+            Vertex(year, 0x0A, 0x51, Parent, 0),
+            End(year, ownerlessSeqEnd ? 0 : Parent),
+        };
+
+        var doc = Open(year, records, strict: true);
+
+        Assert.Empty(doc.Diagnostics);
+        var entity = Assert.Single(doc.Entities, e => e.Handle == Parent);
+        Assert.Equal([1, 5], entity.Geometry!);
+    }
+
+    [Theory]
+    [InlineData(2004, ShortDamage.OneVertexMissingSeqEnd)]
+    [InlineData(2004, ShortDamage.OneVertexForeignSeqEnd)]
+    [InlineData(2004, ShortDamage.OneVertexForeignReference)]
+    [InlineData(2004, ShortDamage.EmptyMissingSeqEnd)]
+    [InlineData(2018, ShortDamage.OneVertexMissingSeqEnd)]
+    [InlineData(2018, ShortDamage.OneVertexForeignSeqEnd)]
+    [InlineData(2018, ShortDamage.OneVertexForeignReference)]
+    [InlineData(2018, ShortDamage.EmptyMissingSeqEnd)]
+    public void ADamagedShortPolyline2dChainIsReported(int year, ShortDamage damage)
+    {
+        var records = ShortChain(year, damage);
+
+        var doc = Open(year, records);
+
+        Assert.Equal("entity 50: incomplete or inconsistent 2D polyline vertices", Assert.Single(doc.Diagnostics));
+        Assert.Equal([1, 5], Assert.Single(doc.Entities, e => e.Handle == Parent).Geometry!);
+        Assert.Throws<DwgException>(() => Open(year, records, strict: true));
+    }
+
     [Theory]
     [MemberData(nameof(DamagedChains))]
     public void ADamagedChainKeepsThePolylineAndIsReportedOnce(int year, ushort type, Damage damage)
@@ -410,6 +463,31 @@ public class PolylineChainTests
         Assert.Equal(Enumerable.Repeat((byte)64, 6), polygon.VertexFlags);
 
         DwgEntity Entity(ushort typeCode) => Assert.Single(doc.Entities, e => e.TypeCode == typeCode);
+    }
+
+    // Short 2D chains below the two-vertex rendering minimum.
+    private static List<EntityRecord> ShortChain(int year, ShortDamage damage)
+    {
+        uint count = damage == ShortDamage.EmptyMissingSeqEnd ? 0u : 1u;
+        List<ulong> references = damage == ShortDamage.OneVertexForeignReference
+            ? [0x99, SeqEnd]
+            : count == 0 ? [SeqEnd] : [0x51, SeqEnd];
+        List<EntityRecord> records = [Header(year, Polyline2d, count, references)];
+        if (count == 1)
+        {
+            records.Add(Vertex(year, 0x0A, 0x51, Parent, 0));
+        }
+
+        if (damage == ShortDamage.OneVertexForeignSeqEnd)
+        {
+            records.Add(End(year, 0x60));
+        }
+        else if (damage is not (ShortDamage.OneVertexMissingSeqEnd or ShortDamage.EmptyMissingSeqEnd))
+        {
+            records.Add(End(year, Parent));
+        }
+
+        return records;
     }
 
     // The header, three vertices 51 to 53, the face 54 of a polyface mesh, then SEQEND.
