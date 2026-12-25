@@ -168,6 +168,48 @@ public class HeaderLayoutTests
     [InlineData(2010)]
     [InlineData(2013)]
     [InlineData(2018)]
+    public void SyntheticHeader_ReadsExplicitAndByBlockLineWeight(int year)
+    {
+        var explicitWeight = HeaderParser.Parse(
+            BuildHeader(year, Sample with { CeLWeight = 7 }), year, codepage: 30, maintenanceVersion: 6);
+        Assert.Equal((short)25, explicitWeight.CeLWeight);
+        Assert.Equal((short)25, explicitWeight.Variables["$CELWEIGHT"]);
+
+        var byBlock = HeaderParser.Parse(
+            BuildHeader(year, Sample with { CeLWeight = 30 }), year, codepage: 30, maintenanceVersion: 6);
+        Assert.Equal((short)-2, byBlock.CeLWeight);
+        Assert.Equal((short)-2, byBlock.Variables["$CELWEIGHT"]);
+    }
+
+    [Theory]
+    [InlineData(2004)]
+    [InlineData(2007)]
+    [InlineData(2010)]
+    [InlineData(2013)]
+    [InlineData(2018)]
+    public void SyntheticHeader_ReadsIndexedAndByBlockCurrentColor(int year)
+    {
+        // The top byte of the RGB word overrides the stored index; a non-zero stored index shows the override.
+        var indexed = HeaderParser.Parse(
+            BuildHeader(year, Sample with { CeColor = 0xC3000001 }), year, codepage: 30, maintenanceVersion: 6);
+        Assert.Equal((short)1, indexed.CeColorIndex);
+        Assert.Null(indexed.CeTrueColorRgb);
+        Assert.Equal((short)1, indexed.Variables["$CECOLOR"]);
+
+        var byBlock = HeaderParser.Parse(
+            BuildHeader(year, Sample with { CeColor = 0xC1000000, CeColorIndex = 5 }),
+            year, codepage: 30, maintenanceVersion: 6);
+        Assert.Equal((short)0, byBlock.CeColorIndex);
+        Assert.Null(byBlock.CeTrueColorRgb);
+        Assert.Equal((short)0, byBlock.Variables["$CECOLOR"]);
+    }
+
+    [Theory]
+    [InlineData(2004)]
+    [InlineData(2007)]
+    [InlineData(2010)]
+    [InlineData(2013)]
+    [InlineData(2018)]
     public void SyntheticHeader_ReadsHandleReferences(int year)
     {
         var parsed = HeaderParser.Parse(BuildHeader(year, Sample), year, codepage: 30, maintenanceVersion: 6);
@@ -345,6 +387,8 @@ public class HeaderLayoutTests
         public bool WriteStrings { get; init; } = true;
         public bool TruncatedProjectName { get; init; }
         public uint CeColor { get; init; } = 0xC3000001;
+        public short CeColorIndex { get; init; }
+        public byte CeLWeight { get; init; } = 29;
         public double Latitude { get; init; } = 37.795;
         public int StringLimit { get; init; } = int.MaxValue;
     }
@@ -381,7 +425,7 @@ public class HeaderLayoutTests
         w.Bl(2460311, 43_200_000, 2460312, 0); // TDCREATE, TDUPDATE
         w.Bl(0, 0, 0); // unknown longs, R2004+
         w.Bl(0, 1000, 0, 0); // TDINDWG, TDUSRTIMER
-        w.Cmc(sample.CeColor, "Red"); // CECOLOR, with a colour name to exercise the string routing
+        w.Cmc(sample.CeColor, "Red", sample.CeColorIndex); // CECOLOR, with a colour name to exercise the string routing
         w.HandleInData(0x1234); // HANDSEED
         w.H(0x10, 0x11, 0x15); // CLAYER, TEXTSTYLE, CELTYPE
         if (separate)
@@ -469,7 +513,7 @@ public class HeaderLayoutTests
             w.H(0x9A); // undocumented
         }
 
-        w.Bl(0x2A1D); // flags: CELWEIGHT 29 (BYLAYER)
+        w.Bl(0x2A00u | sample.CeLWeight); // flags: CELWEIGHT in the low five bits
         w.Bs((ushort)DwgInsUnits.Millimeters);
         w.Bs((ushort)sample.CePsnType);
         if (sample.CePsnType == 3)
@@ -655,9 +699,9 @@ public class HeaderLayoutTests
 
         public void HandleInData(ulong value) => WriteHandle(_data, value);
 
-        public void Cmc(uint rgb, string? name)
+        public void Cmc(uint rgb, string? name, short index = 0)
         {
-            Bs(0);
+            Bs((ushort)index);
             Bl(rgb);
             _data.WriteRawByte(name is null ? (byte)0 : (byte)1);
             if (name is not null)
