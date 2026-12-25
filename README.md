@@ -237,6 +237,7 @@ of curve-fit or spline-fit geometry. DXF exports plain legacy 2D polylines with 
 The decoded drawing is still held in memory during export.
 
 `dwgio --version` prints the package version, `dwgio --help` the usage. Errors go to standard error.
+For R13-R2000 drawings, commands that open the drawing also write its diagnostics to standard error as warnings.
 
 ### Exit codes
 

@@ -1,4 +1,5 @@
 using System.Globalization;
+using System.Text.Json;
 using DwgIO.Cli;
 using DwgIO.Model;
 using Xunit;
@@ -217,5 +218,60 @@ public class CliOutputTests
         Program.InspectDocument(document, output);
 
         Assert.DoesNotContain("Diagnostics:", output.ToString(), StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void Run_R2000Exports_ReportIncompleteDecodingOnStandardError()
+    {
+        var builder = new FlatDrawingBuilder("AC1015", 3);
+        builder.AddSection(0, new byte[4]);
+        builder.AddSection(1, new byte[4]);
+        builder.AddOwnedLineRecord(0x30, owner: 0x41, next: 0x31);
+        builder.AddOwnedLineRecord(0x31, owner: 0x41, previous: 0x30);
+        builder.AddBlockRecord(0x41, "*Model_Space", firstEntity: 0x30, lastEntity: 0x31);
+        builder.AddMap();
+        string folder = Path.Combine(Path.GetTempPath(), "dwgio-r2000-cli-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(folder);
+        try
+        {
+            string path = Path.Combine(folder, "lines.dwg");
+            File.WriteAllBytes(path, builder.Build());
+            const string warning = "R13-R2000 entity decoding is incomplete";
+
+            string dxf = Path.Combine(folder, "lines.dxf");
+            using (var output = new StringWriter())
+            using (var error = new StringWriter())
+            {
+                Assert.Equal(0, Program.Run(["dxf", path, dxf], output, error));
+                Assert.Contains(warning, error.ToString(), StringComparison.Ordinal);
+                Assert.True(File.Exists(dxf));
+            }
+
+            using (var text = new StringWriter())
+            using (var error = new StringWriter())
+            using (var bytes = new MemoryStream())
+            {
+                Assert.Equal(0, Program.Run([path, "-"], text, error, bytes));
+                Assert.Empty(text.ToString());
+                Assert.Contains(warning, error.ToString(), StringComparison.Ordinal);
+                using var json = JsonDocument.Parse(bytes.ToArray());
+                Assert.Equal(2, json.RootElement.GetProperty("entityCount").GetInt32());
+            }
+
+            using (var text = new StringWriter())
+            using (var error = new StringWriter())
+            using (var bytes = new MemoryStream())
+            {
+                Assert.Equal(0, Program.Run(["entities", path, "--json"], text, error, bytes));
+                Assert.Empty(text.ToString());
+                Assert.Contains(warning, error.ToString(), StringComparison.Ordinal);
+                using var json = JsonDocument.Parse(bytes.ToArray());
+                Assert.Equal(2, json.RootElement.GetArrayLength());
+            }
+        }
+        finally
+        {
+            Directory.Delete(folder, recursive: true);
+        }
     }
 }
