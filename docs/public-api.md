@@ -297,8 +297,12 @@ spline-fit 3D polylines, references to missing blocks, references that make a bl
 by incremental saves, and deleted entities whose records the file still holds.
 
 Not kept, because the reader does not decode it: dimension styles and multileader styles (dimensions and leaders refer to
-a style `Standard`, which has the current dimension variables of the drawing), plot settings, transparency, MTEXT
-backgrounds and columns, colour book names, groups and extended data. A multiline attribute value is written on one line.
+a style `Standard`, which has the current dimension variables of the drawing, the current arrowhead blocks and the
+dimension text fill colour), multiline styles (so `$CMLSTYLE` is left out), plot settings and plot style objects (so
+`$CEPSNTYPE` is left out when it names a plot style by object), transparency, MTEXT backgrounds and columns, colour
+book names, groups and extended data. A multiline attribute value is written on one line.
+Also not kept, although the reader decodes them: the dimension linetypes `$DIMLTYPE`, `$DIMLTEX1` and `$DIMLTEX2` (in the
+header and in the style `Standard`), and `$DIMJOGANG` in that style.
 
 A spline that has only fit points is written as fit points and tangents. AC1021 has no place for the knot
 parameterization that AutoCAD 2013 and later store, and a reader assumes chord length, so a spline with uniform or

@@ -20,7 +20,7 @@ public static partial class DwgDxfExporter
                 "$PUCSORTHOVIEW", "$USERI1", "$USERI2", "$USERI3", "$USERI4", "$USERI5", "$WORLDVIEW", "$SHADEDGE", "$SHADEDIF",
                 "$TILEMODE", "$MAXACTVP", "$PLIMCHECK", "$UNITMODE", "$VISRETAIN", "$PLINEGEN", "$PSLTSCALE", "$TREEDEPTH",
                 "$CMLJUST", "$PROXYGRAPHICS", "$MEASUREMENT", "$INSUNITS", "$INTERSECTIONCOLOR", "$LOFTPARAM", "$TIMEZONE",
-                "$DIMASO", "$DIMSHO"]),
+                "$DIMASO", "$DIMSHO", "$DIMTFILLCLR"]),
             (40, ["$ELEVATION", "$PELEVATION", "$SKETCHINC", "$FILLETRAD", "$THICKNESS", "$CHAMFERA", "$CHAMFERB", "$CHAMFERC",
                 "$CHAMFERD", "$PDSIZE", "$PLINEWID", "$USERR1", "$USERR2", "$USERR3", "$USERR4", "$USERR5", "$CMLSCALE",
                 "$PSVPSCALE", "$LENSLENGTH", "$CAMERAHEIGHT", "$STEPSPERSEC", "$STEPSIZE", "$3DDWFPREC", "$PSOLWIDTH",
@@ -31,9 +31,8 @@ public static partial class DwgDxfExporter
                 "$SHOWHIST", "$DWFFRAME", "$DGNFRAME", "$CSHADOW"]),
             (290, ["$LWDISPLAY", "$XEDIT", "$PSTYLEMODE", "$EXTNAMES", "$OLESTARTUP", "$CAMERADISPLAY"]),
             (370, ["$CELWEIGHT"]),
-            (380, ["$CEPSNTYPE"]),
             (62, ["$CECOLOR", "$INTERFERECOLOR"]),
-            (1, ["$HYPERLINKBASE", "$PROJECTNAME"]),
+            (1, ["$HYPERLINKBASE", "$PROJECTNAME", "$STYLESHEET"]),
             (2, ["$FINGERPRINTGUID", "$VERSIONGUID"]),
         ];
 
@@ -104,7 +103,6 @@ public static partial class DwgDxfExporter
             }
 
             WriteVariable("$DIMJOGANG", "$DIMJOGANG", 40);
-            WriteVariable("$DIMTFILLCLR", "$DIMTFILLCLR", 70);
             // The drawing stores universal time only, so it also stands in for the local time.
             WriteTime("$TDCREATE", header.CreatedUtc);
             WriteTime("$TDUCREATE", header.CreatedUtc);
@@ -123,7 +121,26 @@ public static partial class DwgDxfExporter
             WriteName("$CELTYPE", 6, header.Handles.CurrentLinetype == 0 ? BuiltInLinetype(ByLayer)
                 : _linetypesByHandle.GetValueOrDefault(header.Handles.CurrentLinetype, BuiltInLinetype(ByLayer)));
             WriteName("$TEXTSTYLE", 7, StyleOf(header.Handles.CurrentTextStyle).Name);
+            WriteName("$DIMTXSTY", 7, StyleOf(header.Variables.GetValueOrDefault("$DIMTXSTY") is ulong dimTextStyle ? dimTextStyle : 0).Name);
             WriteName("$DIMSTYLE", 2, Standard);
+            // The arrowhead blocks are written by name. A handle that is not a block in the file is left out.
+            foreach ((string name, string source) in (ReadOnlySpan<(string, string)>)
+                [("$DIMLDRBLK", "$DIMLDRBLK"), ("$DIMBLK", "$DIMBLK"), ("$DIMBLK1", "$DIMBLK1"), ("$DIMBLK2", "$DIMBLK2")])
+            {
+                if (header.Variables.GetValueOrDefault(source) is ulong blockHandle
+                    && _blocksByHandle.TryGetValue(blockHandle, out var block))
+                {
+                    WriteName(name, 1, block.Name);
+                }
+            }
+
+            // A plot style set by object needs $CEPSNID, which the reader does not decode.
+            if (header.Variables.GetValueOrDefault("$CEPSNTYPE") is short plotStyleType and >= 0 and <= 2)
+            {
+                _dxf.Pair(9, "$CEPSNTYPE");
+                _dxf.Pair(380, (int)plotStyleType);
+            }
+
             _dxf.EndSection();
 
             void WriteName(string name, int code, string value)
@@ -152,9 +169,14 @@ public static partial class DwgDxfExporter
             }
         }
 
+        // An angle in degrees must stay finite after conversion, or DXF readers cannot store it.
+        private static bool IsFiniteAngle(double radians) => double.IsFinite(radians * (180 / Math.PI));
+
+        private static double WritableAngle(double radians) => IsFiniteAngle(radians) ? radians : 0;
+
         private static bool IsWritable(object value, int code) => value switch
         {
-            double number => double.IsFinite(number) && code is 40 or 50,
+            double number => double.IsFinite(number) && (code == 40 || (code == 50 && IsFiniteAngle(number))),
             DwgPoint2D point => double.IsFinite(point.X) && double.IsFinite(point.Y) && code == 10,
             DwgPoint3D point => double.IsFinite(point.X) && double.IsFinite(point.Y) && double.IsFinite(point.Z) && code == 10,
             string => code is 1 or 2,
@@ -197,6 +219,22 @@ public static partial class DwgDxfExporter
 
             ulong textStyle = _header?.Variables.GetValueOrDefault("$DIMTXSTY") is ulong handle ? handle : 0;
             _dxf.Handle(340, StyleOf(textStyle).Handle);
+            // Arrowhead block references, as the handles of the BLOCK_RECORD entries in the file.
+            foreach ((int code, string name) in (ReadOnlySpan<(int, string)>)
+                [(341, "$DIMLDRBLK"), (342, "$DIMBLK"), (343, "$DIMBLK1"), (344, "$DIMBLK2")])
+            {
+                if (_header?.Variables.GetValueOrDefault(name) is ulong blockHandle
+                    && _blocksByHandle.TryGetValue(blockHandle, out var block))
+                {
+                    _dxf.Handle(code, block.Record);
+                }
+            }
+
+            // DXF stores the fill colour as group 70 after the style flags, which also use group 70.
+            if (_header?.Variables.GetValueOrDefault("$DIMTFILLCLR") is short fillColor)
+            {
+                _dxf.Pair(70, (int)fillColor);
+            }
         }
 
         // Class-defined entities that this export writes, with the names a reader needs to recognize them.

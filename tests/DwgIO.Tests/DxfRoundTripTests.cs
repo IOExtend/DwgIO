@@ -498,6 +498,8 @@ public class DxfRoundTripTests
                 .Where(v => !compared.Contains(v.Key) && v.Value is not ulong && !v.Key.EndsWith("_RGB", StringComparison.Ordinal))
                 // AutoCAD refuses zero for these scales and sizes.
                 .Where(v => !(v.Value is <= 0.0 && v.Key is "$LTSCALE" or "$CELTSCALE" or "$TEXTSIZE" or "$TRACEWID"))
+                // A plot style set by object (3) needs a variable that the reader does not decode.
+                .Where(v => !(v.Key == "$CEPSNTYPE" && v.Value is (short)3))
                 .Select(v => v.Key).Order(StringComparer.Ordinal);
             string unexpected = string.Join(' ', missing.Except(NotWritten, StringComparer.OrdinalIgnoreCase));
             Assert.True(unexpected.Length == 0, $"Header variables of the drawing that the file lacks: {unexpected}");
@@ -528,6 +530,13 @@ public class DxfRoundTripTests
                     return source;
                 case "$DIMSTYLE":
                     Assert.Equal("Standard", record.Value(2)); // dimension styles are not decoded
+                    return source;
+                case "$DIMTXSTY":
+                    Assert.Equal(_document.TextStyles.FirstOrDefault(s => s.Handle == header.Variables[source] as ulong?)?.Name ?? "Standard",
+                        Decode(record.Value(7)), StringComparer.OrdinalIgnoreCase);
+                    return source;
+                case "$DIMLDRBLK" or "$DIMBLK" or "$DIMBLK1" or "$DIMBLK2":
+                    Assert.Equal(BlockName((ulong)header.Variables[source]), record.Value(1)); // an arrowhead block, by name
                     return source;
                 case "$TDCREATE" or "$TDUCREATE" or "$TDUPDATE" or "$TDUUPDATE":
                     bool isCreation = name.EndsWith("CREATE", StringComparison.Ordinal);
@@ -788,7 +797,7 @@ public class DxfRoundTripTests
     // not have, and those of later releases.
     private static readonly string[] NotWritten =
     [
-        "$MENUNAME", "$STYLESHEET",
+        "$MENUNAME", "$CMLSTYLE",
         "$FACETRES", "$ISOLINES", "$PELLIPSE", "$TEXTQLTY", "$TSTACKALIGN", "$TSTACKSIZE",
         "$DIMTXTDIRECTION", "$DIMMZF", "$DIMMZS", "$DIMALTMZF", "$DIMALTMZS", "$REQUIREDVERSIONS",
     ];

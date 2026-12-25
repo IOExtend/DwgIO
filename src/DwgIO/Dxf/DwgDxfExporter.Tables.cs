@@ -469,7 +469,7 @@ public static partial class DwgDxfExporter
                 _dxf.Pair(75, dash.ShapeNumber ?? 0);
                 _dxf.Handle(340, style.Handle);
                 _dxf.Pair(46, dash.Scale);
-                _dxf.Angle(50, dash.RotationRadians);
+                _dxf.Angle(50, WritableAngle(dash.RotationRadians));
                 _dxf.Pair(44, dash.Offset.X);
                 _dxf.Pair(45, dash.Offset.Y);
                 if (dash.HasText)
@@ -511,7 +511,7 @@ public static partial class DwgDxfExporter
             _dxf.Pair(70, (style.IsShapeFile ? 1 : 0) | (style.IsVertical ? 4 : 0) | (style.IsXrefDependent ? 48 : 0));
             _dxf.Pair(40, style.FixedHeight >= 0 && double.IsFinite(style.FixedHeight) ? style.FixedHeight : 0.0);
             _dxf.Pair(41, style.WidthFactor > 0 && double.IsFinite(style.WidthFactor) ? style.WidthFactor : 1.0);
-            _dxf.Angle(50, double.IsFinite(style.ObliqueAngleRadians) ? style.ObliqueAngleRadians : 0);
+            _dxf.Angle(50, WritableAngle(style.ObliqueAngleRadians));
             _dxf.Pair(71, (style.IsBackward ? 2 : 0) | (style.IsUpsideDown ? 4 : 0));
             _dxf.Pair(42, style.LastHeight > 0 && double.IsFinite(style.LastHeight) ? style.LastHeight : 2.5);
             _dxf.Text(3, style.FontFile);

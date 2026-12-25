@@ -169,8 +169,12 @@ public static partial class DwgDxfExporter
             if (entity is { Kind: DwgEntityKind.Ellipse, Geometry: { Length: >= 12 } ellipse }
                 && (Math.Abs(ellipse[7]) > Math.Tau || Math.Abs(ellipse[8]) > Math.Tau))
             {
-                // A remainder of the sum would turn a whole ellipse into an arc of almost no length.
-                entity = Math.Abs(ellipse[8] - ellipse[7]) >= Math.Tau - 1e-9
+                // A remainder of the sum would turn a whole ellipse into an arc of almost no length. An end below
+                // the start is a whole ellipse only when the two differ by full turns.
+                double sweep = ellipse[8] - ellipse[7];
+                bool isWhole = sweep >= Math.Tau - 1e-9
+                    || (sweep < 0 && Math.Abs(Math.IEEERemainder(sweep, Math.Tau)) <= 1e-9);
+                entity = isWhole
                     ? WithParameters(entity, ellipse, 0, Math.Tau)
                     : WithParameters(entity, ellipse, ellipse[7] % Math.Tau, ellipse[8] % Math.Tau);
             }

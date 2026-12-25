@@ -1,6 +1,7 @@
 using System.Globalization;
 using System.Text;
 using DwgIO.Dxf;
+using DwgIO.Internal.Parsing;
 using DwgIO.Model;
 using Xunit;
 
@@ -296,6 +297,498 @@ public class DxfDrawingExportTests
     }
 
     [Fact]
+    public void WriteDrawing_WritesDimensionReferencesFillColorAndHeaderVariables()
+    {
+        const ulong TextStyle = 0x16, LeaderArrow = 0x64, Arrow1 = 0x61, Arrow2 = 0x62, Arrow3 = 0x63;
+        var (dxf, _) = Export(Drawing(
+            [],
+            blocks:
+            [
+                Block(LeaderArrow, "Dot", DwgSpace.BlockDefinition), Block(Arrow1, "Arrow1", DwgSpace.BlockDefinition),
+                Block(Arrow2, "Arrow2", DwgSpace.BlockDefinition), Block(Arrow3, "Arrow3", DwgSpace.BlockDefinition),
+            ],
+            styles: [new DwgTextStyleInfo { Handle = TextStyle, Name = "DimText", FontFile = "txt", WidthFactor = 1 }],
+            header: new DwgHeaderVariables
+            {
+                DecodedVariables = new Dictionary<string, object>
+                {
+                    ["$DIMTXSTY"] = TextStyle,
+                    ["$DIMLDRBLK"] = LeaderArrow,
+                    ["$DIMBLK"] = Arrow1,
+                    ["$DIMBLK1"] = Arrow2,
+                    ["$DIMBLK2"] = Arrow3,
+                    ["$DIMTFILL"] = (short)2,
+                    ["$DIMTFILLCLR"] = (short)3,
+                    ["$CEPSNTYPE"] = (short)2,
+                    ["$INTERFERECOLOR"] = (short)4,
+                    ["$STYLESHEET"] = "sheet.css",
+                },
+                Handles = new DwgHeaderHandles { CurrentTextStyle = TextStyle },
+            }));
+
+        AssertStructure(dxf);
+        Assert.Equal("DimText", dxf.Header("$DIMTXSTY"));
+        Assert.Equal("Dot", dxf.Header("$DIMLDRBLK"));
+        Assert.Equal("Arrow1", dxf.Header("$DIMBLK"));
+        Assert.Equal("Arrow2", dxf.Header("$DIMBLK1"));
+        Assert.Equal("Arrow3", dxf.Header("$DIMBLK2"));
+        Assert.Equal("2", dxf.Header("$DIMTFILL"));
+        Assert.Equal("3", dxf.Header("$DIMTFILLCLR"));
+        Assert.Equal("2", dxf.Header("$CEPSNTYPE"));
+        Assert.Equal("4", dxf.Header("$INTERFERECOLOR"));
+        Assert.Equal("sheet.css", dxf.Header("$STYLESHEET"));
+
+        var dimStyle = dxf.Single("DIMSTYLE");
+        Assert.Equal("16", dimStyle[340]);
+        Assert.Equal("64", dimStyle[341]);
+        Assert.Equal("61", dimStyle[342]);
+        Assert.Equal("62", dimStyle[343]);
+        Assert.Equal("63", dimStyle[344]);
+        Assert.Equal(["0", "3"], dimStyle.Values(70)); // style flags, then the text fill colour
+    }
+
+    [Fact]
+    public void WriteDrawing_OmitsDamagedHeaderAngleAndUsesZeroForTableAngles()
+    {
+        const ulong TextStyle = 0x16;
+        var dash = new DwgLinetypeDash
+        {
+            Length = 2, Flags = 4, ShapeCode = 1, Scale = 1, RotationRadians = 1e308,
+            Style = new HandleReference(5, TextStyle, HandleReferenceKind.HardPointer),
+        };
+        var (dxf, result) = Export(Drawing(
+            [Line(0x100, 0, 0)],
+            linetypes: [new DwgLinetypeInfo { Handle = 0x15, Name = "Dash", PatternLength = 2, Dashes = [dash] }],
+            styles: [new DwgTextStyleInfo { Handle = TextStyle, Name = "Slanted", FontFile = "txt", WidthFactor = 1, ObliqueAngleRadians = 1e308 }],
+            header: new DwgHeaderVariables { DecodedVariables = new Dictionary<string, object> { ["$ANGBASE"] = 1e308 } }));
+
+        AssertStructure(dxf);
+        Assert.Equal(1, result.Written);
+        Assert.Null(dxf.Header("$ANGBASE"));
+        Assert.Equal("0", dxf.Records.Single(r => r.Type == "STYLE" && r[2] == "Slanted")[50]);
+        var dashRecord = dxf.Records.Single(r => r.Type == "LTYPE" && r[2] == "Dash");
+        Assert.Equal(["2"], dashRecord.Values(49));
+        Assert.Equal("0", dashRecord[50]);
+    }
+
+    [Fact]
+    public void WriteDrawing_WritesInsertAndMInsertWithAttributes()
+    {
+        const ulong Door = 0x60, InsertHandle = 0x100, AttribHandle = 0x101, MInsertHandle = 0x103;
+        var attribute = new DwgEntity
+        {
+            Handle = AttribHandle,
+            TypeCode = 0x02,
+            TypeName = "ATTRIB",
+            Kind = DwgEntityKind.Attrib,
+            Geometry = [3, 4, 5, 2.5, Math.PI / 2, 0.8, Math.PI / 4, 0, 0],
+            TextPlacement = new(new DwgPoint3D(3, 4, 5), null, 0, 0),
+            Text = "D-101",
+            Attrib = new DwgAttribData { Tag = "MARK", Flags = 5 },
+            TextStyleHandle = NotesStyle.Handle,
+            ColorIndex = 256,
+            OwnerHandle = InsertHandle,
+        };
+        var insert = new DwgEntity
+        {
+            Handle = InsertHandle,
+            TypeCode = 0x07,
+            TypeName = "INSERT",
+            Kind = DwgEntityKind.Insert,
+            BlockHeaderHandle = Door,
+            ColorIndex = 256,
+            Insert = new DwgInsertData
+            {
+                InsertionPoint = new(1, 2, 3), Scale = new(2, 3, 4), Rotation = Math.PI / 2, Extrusion = new(0, 0, 1),
+                HasAttributes = true,
+            },
+        };
+        var minsert = new DwgEntity
+        {
+            Handle = MInsertHandle,
+            TypeCode = 0x08,
+            TypeName = "MINSERT",
+            Kind = DwgEntityKind.Insert,
+            BlockHeaderHandle = Door,
+            ColorIndex = 256,
+            Insert = new DwgInsertData
+            {
+                InsertionPoint = new(5, 6, 0), Scale = new(1, 1, 1), Rotation = 0, Extrusion = new(0, 0, 1),
+                HasAttributes = false, ColumnCount = 3, RowCount = 2, ColumnSpacing = 10, RowSpacing = 20,
+            },
+        };
+        var (dxf, result) = Export(Drawing(
+            [insert, attribute, minsert],
+            blocks:
+            [
+                Block(Model, "*Model_Space", DwgSpace.Model, InsertHandle, AttribHandle, MInsertHandle),
+                Block(Door, "Door", DwgSpace.BlockDefinition),
+            ],
+            styles: [NotesStyle]));
+
+        AssertStructure(dxf);
+        Assert.Equal(3, result.Written);
+        Assert.Empty(result.Skipped);
+        var records = dxf.In("ENTITIES").ToList();
+        var insertRecord = records.Single(r => r.Type == "INSERT" && r.Handle == InsertHandle);
+        Assert.Equal(["AcDbEntity", "AcDbBlockReference"], insertRecord.Values(100));
+        Assert.Equal("1", insertRecord[66]);
+        Assert.Equal("Door", insertRecord[2]);
+        Assert.Equal((1, 2, 3), (insertRecord.Number(10), insertRecord.Number(20), insertRecord.Number(30)));
+        Assert.Equal((2, 3, 4), (insertRecord.Number(41), insertRecord.Number(42), insertRecord.Number(43)));
+        Assert.Equal(90, insertRecord.Number(50));
+
+        var attribRecord = records.Single(r => r.Type == "ATTRIB");
+        Assert.Equal(["AcDbEntity", "AcDbText", "AcDbAttribute"], attribRecord.Values(100));
+        Assert.Equal(InsertHandle.ToString("X", CultureInfo.InvariantCulture), attribRecord[330]);
+        Assert.Equal("D-101", attribRecord[1]);
+        Assert.Equal("MARK", attribRecord[2]);
+        Assert.Equal("Notes", attribRecord[7]);
+        Assert.Equal("5", attribRecord[70]);
+        Assert.Equal((3, 4, 5), (attribRecord.Number(10), attribRecord.Number(20), attribRecord.Number(30)));
+        Assert.Equal(2.5, attribRecord.Number(40));
+        Assert.Equal(90, attribRecord.Number(50));
+        Assert.Equal(0.8, attribRecord.Number(41));
+        Assert.Equal(45, attribRecord.Number(51));
+
+        var seqEnd = records.Single(r => r.Type == "SEQEND");
+        Assert.Equal(InsertHandle.ToString("X", CultureInfo.InvariantCulture), seqEnd[330]);
+
+        var minsertRecord = records.Single(r => r.Type == "INSERT" && r.Handle == MInsertHandle);
+        Assert.Equal(["AcDbEntity", "AcDbMInsertBlock"], minsertRecord.Values(100));
+        Assert.Equal("Door", minsertRecord[2]);
+        Assert.Equal(("3", "2", "10", "20"), (minsertRecord[70], minsertRecord[71], minsertRecord[44], minsertRecord[45]));
+        Assert.Equal((5, 6, 0), (minsertRecord.Number(10), minsertRecord.Number(20), minsertRecord.Number(30)));
+    }
+
+    [Fact]
+    public void WriteDrawing_WritesTheTextStyleOfTextAndMText()
+    {
+        var (dxf, _) = Export(Drawing(
+            [Text(0x100, "a", NotesStyle.Handle), MText(0x101, "b", NotesStyle.Handle)], styles: [NotesStyle]));
+
+        Assert.Equal("Notes", dxf.Single("TEXT")[7]);
+        Assert.Equal("Notes", dxf.Single("MTEXT")[7]);
+    }
+
+    [Fact]
+    public void WriteDrawing_WritesAttDefWithPromptTagAndAngle()
+    {
+        const ulong Door = 0x60, AttDefHandle = 0x101;
+        var attDef = new DwgEntity
+        {
+            Handle = AttDefHandle,
+            TypeCode = 0x03,
+            TypeName = "ATTDEF",
+            Kind = DwgEntityKind.AttDef,
+            Geometry = [1, 2, 3, 2.5, Math.PI / 6, 1, Math.PI / 4, 0, 0],
+            TextPlacement = new(new DwgPoint3D(1, 2, 3), null, 0, 0),
+            Text = "default value",
+            Attrib = new DwgAttribData { Tag = "TAG", Prompt = "Enter value", Flags = 4 },
+            TextStyleHandle = NotesStyle.Handle,
+            ColorIndex = 256,
+            OwnerHandle = Door,
+            IsModelSpace = false,
+        };
+        var (dxf, result) = Export(Drawing(
+            [attDef],
+            blocks:
+            [
+                Block(Model, "*Model_Space", DwgSpace.Model), Block(Paper, "*Paper_Space", DwgSpace.Paper),
+                Block(Door, "Door", DwgSpace.BlockDefinition, AttDefHandle),
+            ],
+            styles: [NotesStyle]));
+
+        AssertStructure(dxf);
+        Assert.Equal(1, result.Written);
+        Assert.Empty(result.Skipped);
+        var record = dxf.In("BLOCKS").Single(r => r.Type == "ATTDEF");
+        Assert.Equal("Notes", record[7]);
+        Assert.Equal(["AcDbEntity", "AcDbText", "AcDbAttributeDefinition"], record.Values(100));
+        Assert.Equal("default value", record[1]);
+        Assert.Equal("TAG", record[2]);
+        Assert.Equal("Enter value", record[3]);
+        Assert.Equal("4", record[70]);
+        Assert.Equal((1, 2, 3), (record.Number(10), record.Number(20), record.Number(30)));
+        Assert.Equal(2.5, record.Number(40));
+        Assert.Equal(30, record.Number(50), 9);
+        Assert.Equal(45, record.Number(51), 9);
+        Assert.Equal("0", record[74]);
+    }
+
+    [Fact]
+    public void WriteDrawing_WritesLeaderPathPointsAndAnnotation()
+    {
+        const ulong TextHandle = 0x110, LeaderHandle = 0x120;
+        var text = new DwgEntity
+        {
+            Handle = TextHandle, TypeCode = 1, TypeName = "TEXT", Kind = DwgEntityKind.Text,
+            Geometry = [8, 5, 0, 2.5, 0, 1, 0, 0, 0],
+            TextPlacement = new(new DwgPoint3D(8, 5, 0), null, 0, 0), Text = "note", ColorIndex = 256,
+        };
+        var leader = new DwgEntity
+        {
+            Handle = LeaderHandle, TypeCode = 0x2D, TypeName = "LEADER", Kind = DwgEntityKind.Leader, ColorIndex = 256,
+            Leader = new DwgLeaderData
+            {
+                Points = [new(0, 0, 0), new(5, 5, 0), new(10, 5, 0)],
+                PathType = 1, AnnotationType = 0, AnnotationHandle = TextHandle, HasArrowhead = true,
+                IsHookLineOnXDirection = true, TextBoxHeight = 2.5, TextBoxWidth = 4,
+                XDirection = new(1, 0, 0), Extrusion = new(0, 0, 1), BlockOffset = new(0, 0, 0),
+                AnnotationOffset = new(2, 3, 0),
+            },
+        };
+        var (dxf, result) = Export(Drawing(
+            [text, leader],
+            blocks: [Block(Model, "*Model_Space", DwgSpace.Model, TextHandle, LeaderHandle)]));
+
+        AssertStructure(dxf);
+        Assert.Equal(2, result.Written);
+        Assert.Empty(result.Skipped);
+        var record = dxf.Single("LEADER");
+        Assert.Equal(["AcDbEntity", "AcDbLeader"], record.Values(100));
+        Assert.Equal("Standard", record[3]);
+        Assert.Equal(("1", "1", "0", "1"), (record[71], record[72], record[73], record[74]));
+        Assert.Equal((2.5, 4), (record.Number(40), record.Number(41)));
+        Assert.Equal("3", record[76]);
+        Assert.Equal(["0", "5", "10"], record.Values(10));
+        Assert.Equal(["0", "5", "5"], record.Values(20));
+        Assert.Equal(["0", "0", "0"], record.Values(30));
+        Assert.Equal("110", record[340]);
+        Assert.Equal((1, 0), (record.Number(211), record.Number(221)));
+        Assert.Equal((2, 3), (record.Number(213), record.Number(223)));
+    }
+
+    [Fact]
+    public void WriteDrawing_WritesMultiLeaderContextAndLeaderLines()
+    {
+        const ulong TextStyle = 0x16, DashHandle = 0x15, ArrowHandle = 0x61;
+        var leader = new DwgEntity
+        {
+            Handle = 0x130, TypeCode = 0x77, TypeName = "MULTILEADER", Kind = DwgEntityKind.MultiLeader, ColorIndex = 256,
+            MultiLeader = new DwgMultiLeaderData
+            {
+                Roots =
+                [
+                    new DwgMultiLeaderRoot
+                    {
+                        IsContentValid = true, ConnectionPoint = new(1, 1, 0), Direction = new(1, 0, 0), LeaderIndex = 0,
+                        LandingDistance = 3,
+                        Lines = [new DwgMultiLeaderLine { Points = [new(0, 0, 0), new(1, 1, 0)], LineIndex = 0 }],
+                    },
+                ],
+                ContextScale = 2, ContentBasePoint = new(1, 2, 0), TextHeight = 3.5, ContextArrowheadSize = 2.5,
+                LandingGap = 1.25, ContextLeftAttachment = 1, ContextRightAttachment = 2, ContextTextAlignment = 0,
+                ContextBlockConnectionType = 1,
+                Text = new DwgMultiLeaderText
+                {
+                    Label = "Note", Normal = new(0, 0, 1), StyleHandle = TextStyle, Location = new(10, 20, 0),
+                    Direction = new(1, 0, 0), RotationRadians = 0.5, Width = 30, Height = 8, LineSpacingFactor = 1,
+                    LineSpacingStyle = 1, Color = new(7, 0xC3000007, 0), Alignment = 1, FlowDirection = 1,
+                    BackgroundColor = new(0, 0, 0), BackgroundScale = 1,
+                },
+                BasePoint = new(0, 0, 0), BaseDirection = new(1, 0, 0), BaseVertical = new(0, 1, 0),
+                OverrideFlags = 0x400, LeaderType = 1, LineColor = new(7, 0xC3000007, 0), LinetypeHandle = DashHandle,
+                LineWeight = 25, HasLanding = true, HasDogleg = true, LandingDistance = 4.5,
+                ArrowheadHandle = ArrowHandle, ArrowheadSize = 2.5, ContentType = 2, TextStyleHandle = TextStyle,
+                LeftAttachment = 1, RightAttachment = 2, TextAngleType = 1, TextAlignmentType = 0,
+                TextColor = new(7, 0xC3000007, 0), HasTextFrame = true, BlockScale = new(1, 1, 1),
+                BlockConnectionType = 1, IsAnnotative = true, TextAttachmentPoint = 1, Scale = 1.5,
+            },
+        };
+        var (dxf, result) = Export(Drawing(
+            [leader],
+            blocks: [Block(Model, "*Model_Space", DwgSpace.Model, 0x130), Block(ArrowHandle, "Arrow", DwgSpace.BlockDefinition)],
+            linetypes: [new DwgLinetypeInfo { Handle = DashHandle, Name = "Dash" }],
+            styles: [new DwgTextStyleInfo { Handle = TextStyle, Name = "Standard", FontFile = "txt", WidthFactor = 1 }]));
+
+        AssertStructure(dxf);
+        Assert.Equal(1, result.Written);
+        Assert.Empty(result.Skipped);
+        var record = dxf.Single("MULTILEADER");
+        Assert.Contains("AcDbMLeader", record.Values(100));
+        Assert.Equal("CONTEXT_DATA{", record.Values(300)[0]);
+        Assert.Equal(["Note", "LEADER_LINE{"], record.Values(304));
+        Assert.Equal(["LEADER{"], record.Values(302));
+        Assert.Equal(["}"], record.Values(301));
+        Assert.Equal(["}"], record.Values(303));
+        Assert.Equal(["}"], record.Values(305));
+        Assert.Equal(2, record.Values(340).Count);
+        Assert.Equal("16", record.Values(340)[0]);
+        Assert.Equal("61", record[342]);
+        Assert.Equal("16", record[343]);
+        Assert.Equal("15", record[341]);
+        Assert.Equal("1024", record.Values(90).Last());
+        Assert.Equal(["1", "1"], record.Values(170));
+        Assert.Equal(["1", "25"], record.Values(171));
+        Assert.Equal(["3.5", "4.5"], record.Values(41));
+        Assert.Equal(["0.5", "2.5"], record.Values(42));
+        Assert.Equal(["1", "1", "1"], record.Values(290));
+        Assert.Equal(["0", "1", "1"], record.Values(291));
+        Assert.Equal(["1", "2"], record.Values(172));
+        Assert.Equal(["0", "1"], record.Values(173));
+        Assert.Equal(["1", "1"], record.Values(174));
+        Assert.Equal(["2", "0"], record.Values(175));
+        Assert.Equal("2", record[95]);
+        Assert.Equal(["1", "1.5"], record.Values(45));
+        Assert.Equal(["1", "1", "0", "1", "1"], record.Values(10));
+        Assert.Equal(["2", "1", "0", "1", "1"], record.Values(20));
+    }
+
+    [Fact]
+    public void WriteDrawing_WritesViewportGeometryTwistAndFrozenLayer()
+    {
+        const ulong FrozenLayer = 0x12, ViewportHandle = 0x130;
+        var viewport = new DwgEntity
+        {
+            Handle = ViewportHandle, TypeCode = 0x22, TypeName = "VIEWPORT", Kind = DwgEntityKind.Viewport,
+            ColorIndex = 256, OwnerHandle = Paper, IsModelSpace = false,
+            Viewport = new DwgViewportData
+            {
+                Center = new(5, 6, 0), Width = 10, Height = 8, ViewTarget = new(1, 2, 3), ViewDirection = new(0, 0, 1),
+                ViewCenter = new(2, 3), ViewHeight = 20, TwistAngleRadians = Math.PI / 2, LensLength = 0, StatusFlags = 0,
+                FrozenLayerHandles = [FrozenLayer],
+            },
+        };
+        var (dxf, result) = Export(Drawing(
+            [viewport],
+            blocks:
+            [
+                Block(Model, "*Model_Space", DwgSpace.Model),
+                Block(Paper, "*Paper_Space", DwgSpace.Paper, ViewportHandle),
+            ],
+            layers: [new DwgLayerInfo { Handle = FrozenLayer, Name = "Frozen" }]));
+
+        AssertStructure(dxf);
+        Assert.Equal(1, result.Written);
+        Assert.Empty(result.Skipped);
+        var record = dxf.In("ENTITIES").Single(r => r.Type == "VIEWPORT");
+        Assert.Equal(["AcDbEntity", "AcDbViewport"], record.Values(100));
+        Assert.Equal("1", record[67]);
+        Assert.Equal((5, 6, 0), (record.Number(10), record.Number(20), record.Number(30)));
+        Assert.Equal((10, 8), (record.Number(40), record.Number(41)));
+        Assert.Equal(("1", "1"), (record[68], record[69]));
+        Assert.Equal((2, 3), (record.Number(12), record.Number(22)));
+        Assert.Equal((0, 0, 1), (record.Number(16), record.Number(26), record.Number(36)));
+        Assert.Equal((1, 2, 3), (record.Number(17), record.Number(27), record.Number(37)));
+        Assert.Equal(50, record.Number(42));
+        Assert.Equal(20, record.Number(45));
+        Assert.Equal(90, record.Number(51));
+        Assert.Equal("12", record[331]);
+    }
+
+    [Fact]
+    public void WriteDrawing_WritesPolyfaceMeshVerticesAndFaces()
+    {
+        const ulong MeshHandle = 0x140;
+        var mesh = new DwgEntity
+        {
+            Handle = MeshHandle, TypeCode = 0x1D, TypeName = "POLYLINE_PFACE", Kind = DwgEntityKind.PolyfaceMesh,
+            ColorIndex = 256,
+            PolyfaceMesh = new DwgPolyfaceMeshData
+            {
+                Vertices = [new(1, 2, 3), new(4, 5, 6), new(7, 8, 9), new(10, 11, 12)],
+                Faces = [new(1, 2, 3, 4), new(1, -2, 3, 0)],
+            },
+        };
+        var (dxf, result) = Export(Drawing([mesh], blocks: [Block(Model, "*Model_Space", DwgSpace.Model, MeshHandle)]));
+
+        AssertStructure(dxf);
+        Assert.Equal(1, result.Written);
+        Assert.Empty(result.Skipped);
+        var polyline = dxf.Single("POLYLINE");
+        Assert.Equal(["AcDbEntity", "AcDbPolyFaceMesh"], polyline.Values(100));
+        Assert.Equal("1", polyline[66]);
+        Assert.Equal(("64", "4", "2"), (polyline[70], polyline[71], polyline[72]));
+        var vertices = dxf.Records.Where(r => r.Type == "VERTEX" && r.Values(100).Contains("AcDbPolyFaceMeshVertex")).ToList();
+        var faces = dxf.Records.Where(r => r.Type == "VERTEX" && r.Values(100).Contains("AcDbFaceRecord")).ToList();
+        Assert.Equal(4, vertices.Count);
+        Assert.All(vertices, v =>
+        {
+            Assert.Equal("192", v[70]);
+            Assert.Equal("140", v[330]); // owner is the mesh handle
+        });
+        Assert.Equal(["1", "4", "7", "10"], vertices.Select(v => v[10]));
+        Assert.Equal(["2", "5", "8", "11"], vertices.Select(v => v[20]));
+        Assert.Equal(["3", "6", "9", "12"], vertices.Select(v => v[30]));
+        Assert.Equal(2, faces.Count);
+        Assert.All(faces, f =>
+        {
+            Assert.Equal("128", f[70]);
+            Assert.Equal("140", f[330]);
+        });
+        Assert.Equal(["1", "2", "3", "4"], new[] { faces[0][71], faces[0][72], faces[0][73], faces[0][74] });
+        Assert.Equal(["1", "-2", "3", "0"], new[] { faces[1][71], faces[1][72], faces[1][73], faces[1][74] });
+        Assert.Equal("140", dxf.Single("SEQEND")[330]);
+    }
+
+    [Fact]
+    public void WriteDrawing_WritesPolygonMeshGridAndVertexFlags()
+    {
+        const ulong MeshHandle = 0x141;
+        var mesh = new DwgEntity
+        {
+            Handle = MeshHandle, TypeCode = 0x1E, TypeName = "POLYLINE_MESH", Kind = DwgEntityKind.PolygonMesh,
+            ColorIndex = 256,
+            PolygonMesh = new DwgPolygonMeshData
+            {
+                Flags = 1, CurveType = 6, MVertexCount = 2, NVertexCount = 2, MDensity = 3, NDensity = 4,
+                Vertices = [new(1, 1, 0), new(2, 1, 0), new(1, 2, 0), new(2, 2, 0)],
+                VertexFlags = [0, 1, 2, 8],
+            },
+        };
+        var (dxf, result) = Export(Drawing([mesh], blocks: [Block(Model, "*Model_Space", DwgSpace.Model, MeshHandle)]));
+
+        AssertStructure(dxf);
+        Assert.Equal(1, result.Written);
+        Assert.Empty(result.Skipped);
+        var polyline = dxf.Single("POLYLINE");
+        Assert.Equal(["AcDbEntity", "AcDbPolygonMesh"], polyline.Values(100));
+        Assert.Equal(("17", "2", "2", "3", "4", "6"), (polyline[70], polyline[71], polyline[72], polyline[73], polyline[74], polyline[75]));
+        var vertices = dxf.Records.Where(r => r.Type == "VERTEX").ToList();
+        Assert.Equal(4, vertices.Count);
+        Assert.All(vertices, v => Assert.Equal(["AcDbEntity", "AcDbVertex", "AcDbPolygonMeshVertex"], v.Values(100)));
+        Assert.Equal(["64", "65", "66", "72"], vertices.Select(v => v[70]));
+        Assert.Equal(["1", "2", "1", "2"], vertices.Select(v => v[10]));
+        Assert.Equal(["1", "1", "2", "2"], vertices.Select(v => v[20]));
+        Assert.All(vertices, v => Assert.Equal("141", v[330]));
+        Assert.Equal("141", dxf.Single("SEQEND")[330]);
+    }
+
+    [Fact]
+    public void WriteDrawing_WritesFitPointSpline()
+    {
+        const ulong SplineHandle = 0x150;
+        var spline = new DwgEntity
+        {
+            Handle = SplineHandle, TypeCode = 0x24, TypeName = "SPLINE", Kind = DwgEntityKind.Spline,
+            Geometry = [1, 0, 0, 0, 1, 2, 0, 3, 1, 0], ColorIndex = 256,
+            Spline = new DwgSplineData
+            {
+                Degree = 3, IsClosed = true, FitPoints = [new(0, 0, 0), new(1, 2, 0), new(3, 1, 0)],
+                FitTolerance = 0.25, StartTangent = new(1, 0, 0), EndTangent = new(0, 1, 0),
+            },
+        };
+        var (dxf, result) = Export(Drawing([spline], blocks: [Block(Model, "*Model_Space", DwgSpace.Model, SplineHandle)]));
+
+        AssertStructure(dxf);
+        Assert.Equal(1, result.Written);
+        Assert.Empty(result.Skipped);
+        var record = dxf.Single("SPLINE");
+        Assert.Equal(["AcDbEntity", "AcDbSpline"], record.Values(100));
+        Assert.Equal(("1", "3", "0", "0", "3"), (record[70], record[71], record[72], record[73], record[74]));
+        Assert.Equal(0.25, record.Number(44));
+        Assert.False(record.Has(40));
+        Assert.False(record.Has(41));
+        Assert.False(record.Has(10));
+        Assert.Equal(["0", "1", "3"], record.Values(11).Select(v => double.Parse(v, CultureInfo.InvariantCulture).ToString(CultureInfo.InvariantCulture)));
+        Assert.Equal(["0", "2", "1"], record.Values(21));
+        Assert.Equal(["0", "0", "0"], record.Values(31));
+        Assert.Equal((1, 0, 0), (record.Number(12), record.Number(22), record.Number(32)));
+        Assert.Equal((0, 1, 0), (record.Number(13), record.Number(23), record.Number(33)));
+    }
+
+    [Fact]
     public void WriteDrawing_WritesHatchEdgesAsStored()
     {
         var loop = new DwgHatchLoop
@@ -334,6 +827,9 @@ public class DxfDrawingExportTests
     [InlineData(1, 2, 1, 2)]
     [InlineData(-0.7, -0.7 + Math.Tau - 1e-12, 0, Math.Tau)] // a whole turn that rounding left short
     [InlineData(-0.7, -0.7 + Math.Tau + 1e-12, 0, Math.Tau)] // and past
+    [InlineData(7, 0.5, 7 - Math.Tau, 0.5)] // the end is more than a turn below the start
+    [InlineData(-7, -14, Math.Tau - 7, 2 * Math.Tau - 14)]
+    [InlineData(0.3, 0.3 - 2 * Math.Tau, 0, Math.Tau)]
     public void WriteDrawing_KeepsEllipticalArcsStoredBeyondOneTurn(double start, double end, double expectedStart, double expectedEnd)
     {
         var (dxf, result) = Export(Drawing(
@@ -493,8 +989,11 @@ public class DxfDrawingExportTests
             IsModelSpace = isModelSpace,
         };
 
-    private static DwgEntity Text(ulong handle, string text) => new()
+    private static DwgTextStyleInfo NotesStyle => new() { Handle = 0x17, Name = "Notes", FontFile = "txt", WidthFactor = 1 };
+
+    private static DwgEntity Text(ulong handle, string text, ulong? style = null) => new()
     {
+        TextStyleHandle = style,
         Handle = handle,
         TypeCode = 1,
         TypeName = "TEXT",
@@ -505,8 +1004,9 @@ public class DxfDrawingExportTests
         ColorIndex = 256,
     };
 
-    private static DwgEntity MText(ulong handle, string text) => new()
+    private static DwgEntity MText(ulong handle, string text, ulong? style = null) => new()
     {
+        TextStyleHandle = style,
         Handle = handle,
         TypeCode = 0x2C,
         TypeName = "MTEXT",
