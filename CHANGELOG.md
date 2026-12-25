@@ -21,6 +21,8 @@ API between minor releases.
 - MULTILEADER entities are decoded: `DwgEntity.MultiLeader` and the JSON member `multiLeader` give the leader lines,
   the text or block content with its attribute values, and the style values. `Text` holds the text content. They are
   not drawn in the exports yet.
+- `DwgEntity.Spline` and the JSON member `spline` give the stored definition of a SPLINE: degree, flags, knots,
+  control points, weights, fit points, tolerances and end tangents (#28).
 - `DwgDimensionData` gives every stored field of ordinate, linear, aligned, angular, radius and diameter dimensions:
    the points and angles of each variant, the text and block placement, the arrow flips and the dimension style handle.
    The `dimension` object of the JSON export contains them too.
@@ -39,6 +41,12 @@ API between minor releases.
   wrong coordinates.
 
 ### Fixed
+
+- Decode SPLINEs defined by fit points. They were left out of `DwgDocument.Entities` with a diagnostic, or in
+  older drawings listed with an empty curve. Scenes and SVG show them as straight segments through the fit
+  points, and DXF export reports them as unsupported (#28).
+- Leave out an ELLIPSE or SPLINE whose data runs past its record or has implausible counts, or a SPLINE of an
+  unknown form, with a diagnostic, instead of decoding unrelated bytes or an empty curve.
 
 - Decode the `AcDb:Template` description as UTF-16 in R2007 and later drawings so `$MEASUREMENT`
   reads the stored unit system instead of bytes from the description.

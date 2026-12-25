@@ -51,7 +51,7 @@ public enum DwgEntityKind
     /// <summary>POLYLINE_3D: 3D polyline with vertices and closed flag.</summary>
     Polyline3d,
 
-    /// <summary>SPLINE: evaluated B-spline / NURBS curve as sampled 3D vertices.</summary>
+    /// <summary>SPLINE: evaluated B-spline / NURBS curve as sampled 3D vertices, or the points it is fitted to.</summary>
     Spline,
 
     /// <summary>VIEWPORT: Paper Space viewport window into Model Space.</summary>
@@ -121,6 +121,7 @@ public sealed class DwgEntity
     /// <item><description><see cref="DwgEntityKind.Point"/>: <c>[x, y, z]</c></description></item>
     /// <item><description><see cref="DwgEntityKind.Polyline"/>: <c>[isClosed (0|1), elevation, x0, y0, bulge0, ...]</c></description></item>
     /// <item><description><see cref="DwgEntityKind.Ellipse"/>: <c>[cx, cy, cz, mx, my, mz, ratio, startRad, endRad, nx, ny, nz]</c></description></item>
+    /// <item><description><see cref="DwgEntityKind.Spline"/>: <c>[isClosed (0|1), x0, y0, z0, ...]</c>, the sampled curve or the fit points; see <see cref="Spline"/></description></item>
     /// <item><description><see cref="DwgEntityKind.Solid"/> / <see cref="DwgEntityKind.Face3d"/>: <c>[x1, y1, z1, x2, y2, z2, x3, y3, z3, x4, y4, z4]</c></description></item>
     /// <item><description><see cref="DwgEntityKind.Ray"/> / <see cref="DwgEntityKind.XLine"/>: <c>[x, y, z, dx, dy, dz]</c></description></item>
     /// <item><description><see cref="DwgEntityKind.Text"/>: <c>[x, y, elevation, height, rotationRad, widthFactor, obliqueRad, horizontalAlignment, verticalAlignment]</c></description></item>
@@ -212,9 +213,6 @@ public sealed class DwgEntity
     // Retain lightweight polyline width and thickness separately from the centerline geometry.
     internal DwgLwPolylineAppearance? LwPolylineAppearance { get; init; }
 
-    // Keep the exact spline definition separate from the sampled display Geometry.
-    internal DwgSplineDefinition? SplineDefinition { get; init; }
-
     // Keep the raw positions separate from the display anchor in Geometry.
     // Only TEXT entities allocate the raw placement.
     internal DwgTextPlacement? TextPlacement { get; init; }
@@ -287,6 +285,9 @@ public sealed class DwgEntity
 
     /// <summary>Decoded attribute metadata when the entity is an <c>ATTRIB</c> or <c>ATTDEF</c>.</summary>
     public DwgAttribData? Attrib { get; init; }
+
+    /// <summary>Stored control points and knots, or fit points, when the entity is a <c>SPLINE</c>.</summary>
+    public DwgSplineData? Spline { get; init; }
 
     /// <summary>Decoded dimension data when the entity is a <c>DIMENSION_*</c> or <c>ARC_DIMENSION</c>.</summary>
     public DwgDimensionData? Dimension { get; init; }
@@ -637,9 +638,6 @@ public sealed class DwgEntity
 /// <param name="LineSpacingStyle">Stored line spacing mode (1: at least; 2: exact).</param>
 /// <param name="LineSpacingFactor">Multiplier of the default line spacing, not a distance in drawing units.</param>
 public readonly record struct DwgMTextLayout(uint DrawingDirection, uint LineSpacingStyle, double LineSpacingFactor);
-
-internal sealed record DwgSplineDefinition(int Degree, bool Rational, bool Closed, bool Periodic,
-    double KnotTolerance, double ControlTolerance, double[] Knots, (double X, double Y, double Z, double W)[] Controls);
 
 internal sealed record DwgTextPlacement(DwgPoint3D Insert, DwgPoint3D? Alignment, double Thickness, int GenerationFlags);
 

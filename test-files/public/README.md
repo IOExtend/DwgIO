@@ -287,6 +287,60 @@ d.Entities.Add(circle);
 DwgWriter.Write("closed-clamped-splines-ac1032.dwg", d);
 ```
 
+### Ellipses and splines
+
+| Drawing | SHA-256 |
+| --- | --- |
+| `curves-ac1018.dwg` | `0f7c61a8b9902444876990984209d0559ea58a27489161315e9a0524f28600c2` |
+| `curves-ac1024.dwg` | `b010735cbb5aeeb6e0b07628714409abc202c5d74bcf76c6375d5edac187b935` |
+| `curves-ac1027.dwg` | `cf4c86682b9c8e310f0573fe40c665ee58bcac1a1b113305a5f37c93e8e7cd24` |
+| `curves-ac1032.dwg` | `4c134aea92b801ea10b81862d84cca4ca248131975b1d5a1736ff02a30c1f0b5` |
+
+These original MIT-licensed drawings were created from scratch with ACadSharp 3.8.35. Each holds a partial
+ellipse in the default plane, a partial ellipse with normal (0, 0.6, 0.8), a rational quadratic spline on four
+control points and a cubic spline on four fit points with both tangents. Like the R2004 primitives, the AC1018
+file has a malformed `AcDb:AppInfo` string. To regenerate using the same console project:
+
+```csharp
+using ACadSharp;
+using ACadSharp.Entities;
+using ACadSharp.IO;
+using CSMath;
+
+foreach (var version in new[] { ACadVersion.AC1018, ACadVersion.AC1024, ACadVersion.AC1027, ACadVersion.AC1032 })
+{
+    var drawing = new CadDocument(version);
+    drawing.Entities.Add(new Ellipse
+    {
+        Center = new XYZ(1, 2, 3), MajorAxisEndPoint = new XYZ(4, 3, 0), RadiusRatio = 0.5,
+        StartParameter = 0.25, EndParameter = 2.5,
+    });
+    drawing.Entities.Add(new Ellipse
+    {
+        Center = new XYZ(11, 12, 13), MajorAxisEndPoint = new XYZ(7, 0, 0), Normal = new XYZ(0, 0.6, 0.8),
+        RadiusRatio = 0.25, StartParameter = 3.5, EndParameter = 5.5,
+    });
+
+    var control = new Spline { Degree = 2 };
+    control.ControlPoints.AddRange(new[] { new XYZ(20, 1, 2), new XYZ(23, 7, 3), new XYZ(29, 1, 4), new XYZ(31, 5, 6) });
+    control.Knots.AddRange(new[] { 0d, 0, 0, 0.4, 1, 1, 1 });
+    control.Weights.AddRange(new[] { 1d, 0.75, 1.25, 2 });
+    control.Flags |= SplineFlags.Rational;
+    control.KnotTolerance = 1e-7;
+    control.ControlPointTolerance = 2e-7;
+    drawing.Entities.Add(control);
+
+    var fit = new Spline { Degree = 3 };
+    fit.FitPoints.AddRange(new[] { new XYZ(40, 1, 2), new XYZ(43, 8, 3), new XYZ(47, 2, 4), new XYZ(52, 6, 5) });
+    fit.FitTolerance = 0.125;
+    fit.StartTangent = new XYZ(1, 2, 0.5);
+    fit.EndTangent = new XYZ(3, -1, 0.25);
+    drawing.Entities.Add(fit);
+
+    DwgWriter.Write($"curves-{version.ToString().ToLowerInvariant()}.dwg", drawing);
+}
+```
+
 ### Global layer visibility
 
 `global-layer-visibility-ac1032.dwg` is an original MIT-licensed drawing

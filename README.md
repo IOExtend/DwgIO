@@ -214,6 +214,9 @@ dwgio drawing.dwg - | jq .summaryInfo
 ```
 
 The JSON writer emits the layer and block tables and entity data incrementally, including on standard output.
+A SPLINE carries its stored definition in `spline`: degree and flags with either knots, control points and weights,
+or fit points, their tolerance and end tangents. The `geometry` of a fit-point spline is the fit points; the curve
+through them is not rebuilt.
 2D polyline geometry is stored in object coordinates: native JSON includes `polylineExtrusion`
 for a finite non-default plane and `polylineThickness` for finite nonzero signed thickness.
 LWPOLYLINE also includes finite nonzero `polylineConstantWidth` and complete finite

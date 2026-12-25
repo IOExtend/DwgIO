@@ -42,6 +42,7 @@ change in any release and is visible only to the test project through `Internals
 | `DwgTextStyleInfo` | One text style record (`0x35`): `Handle`, `Name`, `FontFile`, `BigFontFile`, `FixedHeight`, `WidthFactor`, `ObliqueAngleRadians` and orientation flags. `IsShapeFile` marks a shape file loaded for linetypes. |
 | `DwgBlockInfo`, `DwgSpace` | One block record (`0x31`): `Handle`, `Name`, base point, external reference data, `LayoutHandle`, `OwnedEntityHandles` and `Space` (`Model`, `Paper`, `BlockDefinition` or `Unknown`). |
 | `DwgEntity`, `DwgEntityKind` | A decoded entity with its handle, type, colour (`ColorIndex`, `TrueColorRgb`, optional `ColorBookHandle` identifying a referenced DBCOLOR object without resolving its RGB, and BYLAYER-resolved `EffectiveColorIndex`/`EffectiveTrueColorRgb`), layer (`Layer`, `LayerHandle`, `LayerName`), linetype (`Linetype`, `EffectiveLinetype`, `LinetypeSource`), owner and space (`OwnerHandle`, `Space`), linetype scale (`LineTypeScale`; finite positive non-default values also in native JSON and DXF), decoded lineweight (`LineWeight`, nullable), LINE/POINT signed thickness and extrusion direction (`LinePointThickness`, `LinePointExtrusion`), POINT display rotation in radians (`PointRotation`), `IsModelSpace` and stored `IsInvisible` flags, `Text`/`PlainText` and decoded `Geometry` for LINE, CIRCLE, ARC, POINT, LWPOLYLINE, ELLIPSE, SOLID/TRACE, 3DFACE, RAY, XLINE, TEXT and MTEXT. |
+| `DwgSplineData` | The stored definition of a SPLINE (`DwgEntity.Spline`): degree, the rational, closed and periodic flags, and either knots, control points, optional weights and two tolerances, or fit points with their tolerance and end tangents. AutoCAD 2013 and later drawings also give the raw spline flags and knot parameterization code. Points and tangents are in world coordinates. |
 | `DwgDocument.AppInfoHistory` | Decompressed bytes of `AcDb:AppInfoHistory` when available. May contain personal data. |
 | `DwgDocument.AppInfoHistoryInfo` | Entry count and recorded application version for the recognized UTF-16 AppInfoDataList variant. It is null, with a diagnostic, when the stored pages do not cover the declared section size. Embedded history properties are not included in JSON or CLI summaries. |
 | `DwgRevHistory` | The save references of `AcDb:RevHistory`: layout version pair and one value per recorded save. |
@@ -59,6 +60,13 @@ For MTEXT, `PlainText` turns `\P` into a line break, strips recognized paragraph
 
 For a SPLINE defined by control points, the reader adds interior knots that can form corners to the uniform
 sample grid. If the combined sample set would exceed the point budget, the reader keeps the uniform grid.
+A degree above 100 is not sampled; `Geometry` then holds the control points.
+
+For a SPLINE defined by fit points, `Geometry` holds the fit points themselves. The reader does not rebuild the
+curve through them, so scene and SVG output show straight segments from point to point. Only AutoCAD 2013 and
+later drawings store whether such a spline is closed; for older ones `DwgSplineData.IsClosed` is false.
+A list of `DwgSplineData` that does not belong to the stored form is empty. `Weights` is null when the record
+stores no weights, whatever `IsRational` says.
 
 ### Layer, linetype, owner and space of an entity
 
@@ -121,7 +129,7 @@ array offsets. For example:
 - Use `Hatch.Loops` for hatch boundaries and `Viewport` for decoded paper-space viewport data.
   The existing polyline arrays are still used where documented on `DwgEntity.Geometry`; do not
   append unrelated fields or use spare numeric slots for future structured data. A sampled SPLINE
-  `Geometry` is not its knot vector or original control points.
+  `Geometry` is not its knot vector or original control points; `Spline` holds those.
 
 The four original `Geometry` layouts are kept unchanged, in drawing units:
 
@@ -138,13 +146,17 @@ Do not infer that every `DwgEntity` has a usable array: geometry can be absent e
 
 The decoded-document JSON keeps the `geometry` member in the same order when present
 (with existing number rounding to six decimal places, and `null` for non-finite values).
-Use separate named members for type-specific data, for example `text`, `attrib`, `dimension`,
+Use separate named members for type-specific data, for example `text`, `attrib`, `spline`, `dimension`,
 `hatch`, `leader` and `multiLeader`. Add new data through optional fields rather than changing the shape of an existing
 field. Both native drawing JSON and `dwgio entities --json` write `isInvisible: true` when
 the common entity visibility flag is set; otherwise this field is omitted. This is the
 stored flag, not effective visibility inherited from a layer, insert, or viewport.
 Hidden entities remain in the JSON inventory. This JSON is a projection, not a complete serialization of the public model: for example,
 `hatch.loopCount` is present, but boundary loops are currently available only through the API.
+
+The `spline` object has the members of `DwgSplineData` in camel case. Points and tangents are `[x,y,z]` arrays,
+numbers are not rounded, a non-finite number is written as null and reported once per entity, and a member whose
+value is null is left out. ELLIPSE has no such object: `geometry` holds all its stored fields.
 
 ### Leaders
 
