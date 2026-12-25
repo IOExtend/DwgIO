@@ -287,6 +287,18 @@ VERTEX_2D role flags in the same assembled order as coordinates and bulges, incl
 null means unavailable. Native JSON emits the raw header flags when bits other than closure are set,
 the curve type when nonzero, and the complete vertex-role list when at least one flag is nonzero.
 Fitted geometry is not reconstructed by this metadata.
+When the stored vertex list of a POLYLINE_2D is incomplete or inconsistent, the vertices are returned in record order
+and `DwgDocument.Diagnostics` reports it.
+
+`DwgEntity.PolyfaceMesh` (`DwgPolyfaceMeshData`) holds the vertices and faces of a POLYLINE_PFACE, and
+`DwgEntity.PolygonMesh` (`DwgPolygonMeshData`) the grid settings, vertices and vertex flags of a POLYLINE_MESH.
+Vertices are in world coordinates. The indices of a `DwgPolyfaceFace` start at 1; 0 is unused, and a negative index
+marks the edge that starts at that vertex as invisible. A smoothed polygon mesh stores control points and surface
+points in one list; use `VertexFlags` to tell them apart. Both properties are null, with a diagnostic, when a vertex or
+the SEQEND is missing or belongs to another entity. `Geometry` stays null. Native JSON has the same data, unrounded, in
+`polyfaceMesh` and `polygonMesh`. The polygon mesh layout follows the format specification and was checked with
+drawings from one independent writer only. Meshes are not drawn or exported to DXF.
+The vertex records are listed with the kind `Vertex` and without geometry of their own.
 
 For LWPOLYLINE and legacy POLYLINE_2D, `DwgEntity.PolylineExtrusion` exposes the stored extrusion
 normal when present. Their `Geometry` arrays retain the OCS vertices, bulges and elevation, and
