@@ -29,6 +29,11 @@ API between minor releases.
 
 ### Fixed
 
+- The handle map now ends at its empty end block. Bytes that an earlier, longer map left behind it no longer
+  cause false `handle map:` diagnostics (which made `Strict` opening fail), add rows that are not in the map or
+  make `DwgHandleMap.Find` throw on a duplicate handle. Block checksums are now verified, and a map without
+  an end block is reported.
+
 - **Behavior change:** `DwgBlockInfo.IsLoaded` was inverted for external references, because the drawing stores
   whether a reference is unloaded. It is now true for a reference that is not marked unloaded and false for an
   unloaded one, so code that negated the old value must stop doing so. Other blocks still report false.
