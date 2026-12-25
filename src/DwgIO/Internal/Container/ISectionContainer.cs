@@ -18,7 +18,7 @@ internal interface ISectionContainer
     /// and file placement of each page.
     /// </summary>
     byte[] ReadSection(
-        byte[] fileBytes,
+        ByteSource source,
         SectionEntry entry,
         bool verifyChecksums = false,
         Action<string>? reportDiagnostic = null,
