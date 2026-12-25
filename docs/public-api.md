@@ -76,6 +76,35 @@ A reference that leads to no decoded record does not throw: `Layer`, `Linetype` 
 then null and `Space` is `Unknown`, while `LayerHandle` and `OwnerHandle` keep the stored handle. With
 `ReadLayers` off, `Layer` is null, as is the effective linetype of entities that inherit it from the layer.
 
+### Dimensions
+
+`Dimension` (`DwgDimensionData`) holds the stored fields of a dimension; `TypeName` tells the variant. Text and block
+placement, flags and `StyleHandle` are common to all variants. The points depend on the variant (DXF group in
+brackets), and a property that a variant does not store is null:
+
+| `TypeName` | `DefinitionPoint` (10) | `XLine1Point`, `XLine2Point` | Further properties |
+|---|---|---|---|
+| `DIMENSION_ORDINATE` | origin | feature location (13), leader end (14) | `IsOrdinateX` |
+| `DIMENSION_LINEAR` | on the dimension line | extension line origins (13, 14) | `ExtensionLineAngleRadians`, `RotationRadians` |
+| `DIMENSION_ALIGNED` | on the dimension line | extension line origins (13, 14) | `ExtensionLineAngleRadians` |
+| `DIMENSION_ANG3PT` | on the dimension arc | extension line origins (13, 14) | `VertexPoint` (15) |
+| `DIMENSION_ANG2LN` | end of the second line | first line (13, 14) | `SecondLineStartPoint` (15), `DimensionArcPoint` (16) |
+| `DIMENSION_RADIUS` | centre | `CurvePoint` repeated, null | `CurvePoint` (15), `LeaderLength` |
+| `DIMENSION_DIAMETER` | opposite point on the curve | `CurvePoint` repeated, null | `CurvePoint` (15), `LeaderLength` |
+| `ARC_DIMENSION` | on the dimension arc | extension line origins (13, 14) | `VertexPoint` (15), `IsPartialArc`, `ArcStartAngleRadians`, `ArcEndAngleRadians`, `HasArcLeader`, `ArcLeaderPoint1`, `ArcLeaderPoint2` |
+
+3D points are in world coordinates. `TextMidPoint`, `BlockInsertionPoint` and `DimensionArcPoint` are 2D points in the
+object coordinate system of `Extrusion` at `Elevation`. Angles are in radians, including `ActualMeasurement` of the two
+angular variants. `FlipArrow1` and `FlipArrow2` are null in AutoCAD 2004 drawings, which do not store them. `Flags` is
+the stored byte, not DXF group 70.
+
+In JSON the `dimension` object has the same names in camelCase, plus `blockHandle`; points are `[x,y]` or `[x,y,z]`
+arrays. `actualMeasurement`, `textMidPoint` and `definitionPoint` are rounded to six decimals, the other numbers are not.
+Null properties are left out.
+
+Jogged radius dimensions (`LARGE_RADIAL_DIMENSION`) are not decoded, because no drawing was available to check their
+layout. They stay in `Entities` with the kind `Unknown` and without `Dimension`.
+
 ### Entity payloads and compatibility
 
 Keep a single `DwgEntity` with a `Kind` discriminator and named, optional properties for
@@ -86,7 +115,8 @@ array offsets. For example:
 
 - Use `Text` for the stored string and `PlainText` for its display form. `Attrib` and
   `Dimension` hold their own metadata rather than encoding it in numeric slots.
-- Use `BlockHeaderHandle` to resolve an INSERT or MINSERT against `DwgDocument.Blocks`;
+- Use `Leader` and `MultiLeader` for leaders, see [Leaders](#leaders).
+- Use `BlockHeaderHandle` to resolve an INSERT, MINSERT or dimension against `DwgDocument.Blocks`;
   the block name belongs to the referenced record, not in the INSERT geometry array.
 - Use `Hatch.Loops` for hatch boundaries and `Viewport` for decoded paper-space viewport data.
   The existing polyline arrays are still used where documented on `DwgEntity.Geometry`; do not
@@ -108,13 +138,38 @@ Do not infer that every `DwgEntity` has a usable array: geometry can be absent e
 
 The decoded-document JSON keeps the `geometry` member in the same order when present
 (with existing number rounding to six decimal places, and `null` for non-finite values).
-Use separate named members for type-specific data, for example `text`, `attrib`, `dimension`
-and `hatch`. Add new data through optional fields rather than changing the shape of an existing
+Use separate named members for type-specific data, for example `text`, `attrib`, `dimension`,
+`hatch`, `leader` and `multiLeader`. Add new data through optional fields rather than changing the shape of an existing
 field. Both native drawing JSON and `dwgio entities --json` write `isInvisible: true` when
 the common entity visibility flag is set; otherwise this field is omitted. This is the
 stored flag, not effective visibility inherited from a layer, insert, or viewport.
 Hidden entities remain in the JSON inventory. This JSON is a projection, not a complete serialization of the public model: for example,
 `hatch.loopCount` is present, but boundary loops are currently available only through the API.
+
+### Leaders
+
+`Leader` (`DwgLeaderData`) holds the path of a LEADER, its plane and offsets, and the handles of its annotation and
+dimension style. The text box size is stored only in AutoCAD 2004 drawings and is null for later ones. When the
+fields after the path cannot be read, they are null, the path is kept and `DwgDocument.Diagnostics` has a message.
+
+`MultiLeader` (`DwgMultiLeaderData`) holds a MULTILEADER:
+
+- `Roots` with their `Lines`. A line does not repeat the `ConnectionPoint` of its root, where it ends.
+- `Text` or `Block`, or neither for a leader without content. `DwgEntity.Text` and `PlainText` give the text too.
+- `BlockLabels`, the values of the attributes in the content block.
+- The style values of the entity. `OverrideFlags` tells which of them override the style in `StyleHandle`. Values whose
+  name starts with `Context` are the ones stored with the drawn leader.
+
+`Geometry` is null for a MULTILEADER. A record that does not match the expected layout is left out of `Entities` and
+reported in `Diagnostics`. Text content was checked on drawings saved by AutoCAD in all supported releases. Block content,
+block labels and leaders on two sides were checked only on drawings from another writer, and gaps in leader lines only
+on synthetic records.
+
+Not supported: the values of the MLEADERSTYLE object, drawing a MULTILEADER in the scene, SVG and DXF exports, and
+leaders stored as proxy entities.
+
+In JSON the members `leader` and `multiLeader` have the same names and nesting. Points are arrays, numbers are not
+rounded, and values that the release does not store are omitted.
 
 ## JSON export (`DwgIO.Json`)
 

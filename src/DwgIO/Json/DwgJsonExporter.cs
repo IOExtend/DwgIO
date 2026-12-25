@@ -563,6 +563,8 @@ public static partial class DwgJsonExporter
 
         WriteDimension(writer, entity, options);
         WriteHatch(writer, entity, options);
+        WriteLeader(writer, entity, options);
+        WriteMultiLeader(writer, entity, options);
 
         writer.WriteEndObject();
         FlushWhenReady(writer);

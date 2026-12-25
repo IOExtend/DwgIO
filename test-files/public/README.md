@@ -1219,6 +1219,194 @@ The writer stores the STYLE control object where other writers store the null ex
 record, does not set the shape-file flag, and like the R2004 primitives gives a malformed `AcDb:AppInfo`
 string in the AC1018 file.
 
+### Leaders and multileaders
+
+| Drawing | SHA-256 |
+| --- | --- |
+| `leaders-ac1018.dwg` | `1743244ec78388f5b74c90e795149069bc7035522c2f8d39761502fe470f8ade` |
+| `leaders-ac1024.dwg` | `f296e12b1dcb8ea2724e83b25d2575a14fdf1626c82ac1fa374df88fce47fee0` |
+| `leaders-ac1027.dwg` | `9172a5f0c9bf903de522fe44466ec90ba35a4a8945f87299d952334a3321ff07` |
+| `leaders-ac1032.dwg` | `484a2b295d75640fe85aca3137e1d38c5670f3405d4c0b82ec9205c3202a6c26` |
+
+These original MIT-licensed drawings were created from scratch with ACadSharp 3.8.35. Each has a LEADER without
+annotation, a MULTILEADER with text and leaders on two sides, and a MULTILEADER with a block and one attribute value.
+The writer stores the MULTILEADER class with the item class ID of an object (499), and the AC1018 file has the
+malformed `AcDb:AppInfo` string described for the primitives. The project setup is the one described there; the
+recipe is:
+
+```csharp
+using ACadSharp;
+using ACadSharp.Entities;
+using ACadSharp.IO;
+using ACadSharp.Objects;
+using ACadSharp.Tables;
+using CSMath;
+using Context = ACadSharp.Objects.MultiLeaderObjectContextData;
+
+foreach (var version in new[] { ACadVersion.AC1018, ACadVersion.AC1024, ACadVersion.AC1027, ACadVersion.AC1032 })
+{
+    var drawing = new CadDocument(version);
+    var leader = new Leader
+    {
+        CreationType = LeaderCreationType.CreatedWithoutAnnotation,
+        PathType = LeaderPathType.Spline, ArrowHeadEnabled = true, HookLineDirection = HookLineDirection.Same,
+        HorizontalDirection = new XYZ(0, 1, 0), BlockOffset = new XYZ(0.5, 0.25, 0),
+        AnnotationOffset = new XYZ(1.5, -0.5, 0), TextHeight = 2.75, TextWidth = 18.5,
+    };
+    leader.Vertices.Add(new XYZ(10, 20, 0));
+    leader.Vertices.Add(new XYZ(20, 40, 0));
+    leader.Vertices.Add(new XYZ(29, 40, 0));
+    drawing.Entities.Add(leader);
+
+    var marker = new BlockRecord("Marker");
+    marker.Entities.Add(new Circle(new XYZ(0, 0, 0), 2));
+    var number = new AttributeDefinition { Tag = "NUMBER", Prompt = "Number", Value = "0", Height = 1.5 };
+    marker.Entities.Add(number);
+    drawing.BlockRecords.Add(marker);
+
+    var text = new MultiLeader
+    {
+        ContentType = LeaderContentType.MText, PathType = MultiLeaderPathType.StraightLineSegments,
+        PropertyOverrideFlags = MultiLeaderPropertyOverrideFlags.LineColor | MultiLeaderPropertyOverrideFlags.TextHeight,
+        LineColor = new Color(3), LeaderLineWeight = LineWeightType.W35, EnableLanding = true, EnableDogleg = true,
+        LandingDistance = 4.5, ArrowheadSize = 1.25, ScaleFactor = 2, TextFrame = true,
+    };
+    var content = text.ContextData;
+    content.ScaleFactor = 2;
+    content.ContentBasePoint = new XYZ(60, 50, 0);
+    content.TextHeight = 3.5;
+    content.ArrowheadSize = 2.5;
+    content.LandingGap = 0.75;
+    content.BaseDirection = new XYZ(1, 0, 0);
+    content.BaseVertical = new XYZ(0, 1, 0);
+    content.HasTextContents = true;
+    content.TextLabel = "Pump {\\C1;P-1}\\PDN 50";
+    content.TextNormal = new XYZ(0, 0, 1);
+    content.TextLocation = new XYZ(61, 52, 0);
+    content.Direction = new XYZ(1, 0, 0);
+    content.TextRotation = 0.125;
+    content.BoundaryWidth = 24;
+    content.BoundaryHeight = 8;
+    content.LineSpacingFactor = 1.1;
+    content.LineSpacing = LineSpacingStyle.Exactly;
+    var left = new Context.LeaderRoot
+    {
+        ContentValid = true, ConnectionPoint = new XYZ(55, 50, 0), Direction = new XYZ(1, 0, 0), LandingDistance = 9,
+    };
+    left.Lines.Add(Line(0, new XYZ(40, 10, 0), new XYZ(45, 30, 0)));
+    left.Lines.Add(Line(1, new XYZ(35, 60, 0)));
+    var right = new Context.LeaderRoot
+    {
+        ContentValid = true, ConnectionPoint = new XYZ(90, 50, 0), Direction = new XYZ(-1, 0, 0), LeaderIndex = 1, LandingDistance = 7,
+    };
+    right.Lines.Add(Line(2, new XYZ(110, 20, 0)));
+    content.LeaderRoots.Add(left);
+    content.LeaderRoots.Add(right);
+    drawing.Entities.Add(text);
+
+    var block = new MultiLeader
+    {
+        ContentType = LeaderContentType.Block, PathType = MultiLeaderPathType.Spline, BlockContent = marker,
+        BlockContentScale = new XYZ(2, 3, 4), BlockContentRotation = 0.5, ArrowheadSize = 1.75,
+    };
+    block.BlockAttributes.Add(new MultiLeader.BlockAttribute { AttributeDefinition = number, Text = "17", Index = 1, Width = 6.5 });
+    content = block.ContextData;
+    content.HasContentsBlock = true;
+    content.BlockContent = marker;
+    content.BlockContentNormal = new XYZ(0, 0, 1);
+    content.BlockContentLocation = new XYZ(150, 50, 0);
+    content.BlockContentScale = new XYZ(2, 3, 4);
+    content.BlockContentRotation = 0.5;
+    var root = new Context.LeaderRoot
+    {
+        ContentValid = true, ConnectionPoint = new XYZ(140, 50, 0), Direction = new XYZ(1, 0, 0), LandingDistance = 5,
+    };
+    root.Lines.Add(Line(0, new XYZ(120, 10, 0), new XYZ(130, 30, 0)));
+    content.LeaderRoots.Add(root);
+    drawing.Entities.Add(block);
+    DwgWriter.Write($"leaders-{version.ToString().ToLowerInvariant()}.dwg", drawing);
+}
+
+static Context.LeaderLine Line(int index, params XYZ[] points)
+{
+    var line = new Context.LeaderLine { Index = index };
+    foreach (var point in points)
+    {
+        line.Points.Add(point);
+    }
+
+    return line;
+}
+```
+
+### Dimension variants
+
+| Drawing | SHA-256 |
+| --- | --- |
+| `dimensions-ac1018.dwg` | `a0dbfcff26c740b2b93254a84f8db257808d20721c8d6b1eeabd0d9cc2d445b9` |
+| `dimensions-ac1024.dwg` | `3851c3f5bdce465cd12555989db7f817ff43afb00f6b09164cbad90d65204253` |
+| `dimensions-ac1027.dwg` | `119859dd1df3dd78d61be79a91b0a16a5d1814b07725bb7d1759522b2d9adcdc` |
+| `dimensions-ac1032.dwg` | `3baf40f1321346cb761626b08594f790a26335e083ddeb8f229dd626b34b450e` |
+
+These original MIT-licensed drawings were created from scratch with ACadSharp 3.8.35. Each holds one dimension of
+every decoded variant: ordinate, linear, aligned, 3-point angular, 2-line angular, radius, diameter and arc length.
+The authored values differ per field and per dimension, and the block of dimension n holds one line at x = n.
+The dimensions are not geometrically meaningful; the writer computes the stored measurement. The project setup is
+the one described for the primitives; the recipe is:
+
+```csharp
+using ACadSharp;
+using ACadSharp.Entities;
+using ACadSharp.IO;
+using ACadSharp.Tables;
+using CSMath;
+
+foreach (var version in new[] { ACadVersion.AC1018, ACadVersion.AC1024, ACadVersion.AC1027, ACadVersion.AC1032 })
+{
+    var drawing = new CadDocument(version);
+    var style = new DimensionStyle("Sizes");
+    drawing.DimensionStyles.Add(style);
+    int n = 0;
+
+    void Add(Dimension dimension)
+    {
+        n++;
+        var block = new BlockRecord($"*D{n}");
+        block.Entities.Add(new Line(new XYZ(n, 0, 0), new XYZ(n, n, 0)));
+        drawing.BlockRecords.Add(block);
+        dimension.Block = block;
+        dimension.Style = style;
+        dimension.Text = $"size {n}";
+        dimension.TextMiddlePoint = new XYZ(100 + n, 200 + n, 0.5);
+        dimension.InsertionPoint = new XYZ(300 + n, 400 + n, 0.5);
+        dimension.TextRotation = 0.125 * n;
+        dimension.HorizontalDirection = 0.0625 * n;
+        dimension.AttachmentPoint = (AttachmentPointType)n;
+        dimension.LineSpacingStyle = LineSpacingStyleType.Exact;
+        dimension.LineSpacingFactor = 1 + 0.25 * n;
+        dimension.FlipArrow1 = n % 2 == 1;
+        dimension.FlipArrow2 = n % 2 == 0;
+        drawing.Entities.Add(dimension);
+    }
+
+    Add(new DimensionOrdinate { DefinitionPoint = new(1, 2, 3), FeatureLocation = new(4, 5, 6), LeaderEndpoint = new(7, 8, 9), IsOrdinateTypeX = true });
+    Add(new DimensionLinear { FirstPoint = new(11, 12, 13), SecondPoint = new(14, 15, 16), DefinitionPoint = new(17, 18, 19), ExtLineRotation = 0.5, Rotation = 0.75 });
+    Add(new DimensionAligned { FirstPoint = new(21, 22, 23), SecondPoint = new(24, 25, 26), DefinitionPoint = new(27, 28, 29), ExtLineRotation = 0.625 });
+    Add(new DimensionAngular3Pt { DefinitionPoint = new(31, 32, 33), FirstPoint = new(34, 35, 36), SecondPoint = new(37, 38, 39), AngleVertex = new(30, 31, 30) });
+    Add(new DimensionAngular2Line { DimensionArc = new(41, 42, 0.5), FirstPoint = new(43, 44, 45), SecondPoint = new(46, 47, 48), AngleVertex = new(49, 50, 51), DefinitionPoint = new(52, 54, 53) });
+    Add(new DimensionRadius { DefinitionPoint = new(61, 62, 63), AngleVertex = new(64, 65, 66), LeaderLength = 2.5 });
+    Add(new DimensionDiameter { AngleVertex = new(71, 72, 73), DefinitionPoint = new(74, 75, 76), LeaderLength = 3.5 });
+    Add(new DimensionArc
+    {
+        DefinitionPoint = new(81, 82, 83), FirstPoint = new(84, 85, 86), SecondPoint = new(87, 88, 89), Center = new(90, 91, 92),
+        IsPartial = true, StartAngle = 0.375, EndAngle = 1.375, HasLeader = true, LeaderPoint1 = new(93, 94, 95), LeaderPoint2 = new(96, 97, 98),
+    });
+    DwgWriter.Write($"dimensions-{version.ToString().ToLowerInvariant()}.dwg", drawing);
+}
+```
+
+Like the other R2004 drawings of this writer, the AC1018 file has a malformed `AcDb:AppInfo` string.
+
 ### Indexed colour MTEXT DXF
 
 `mtext-indexed-colours-ac1032.dwg` (SHA-256 `4ae217f824cbb57f2f0e61eacfc6b823dfda3556b71503f8a08c64c787566481`) is an original MIT-licensed drawing

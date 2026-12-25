@@ -89,6 +89,9 @@ public enum DwgEntityKind
 
     /// <summary>POLYLINE_MESH: polygon mesh, see <see cref="DwgEntity.PolygonMesh"/>.</summary>
     PolygonMesh,
+
+    /// <summary>MULTILEADER: leader lines with text or block content, see <see cref="DwgEntity.MultiLeader"/>.</summary>
+    MultiLeader,
 }
 
 /// <summary>
@@ -276,7 +279,7 @@ public sealed class DwgEntity
     /// Null when geometry is only assembled from record order or widths are unknown.</summary>
     internal ulong[]? Polyline2dChildHandles { get; init; }
 
-    /// <summary>Referenced <c>BLOCK_RECORD</c> handle when the entity is an <c>INSERT</c> or <c>MINSERT</c>.</summary>
+    /// <summary>Referenced <c>BLOCK_RECORD</c> handle when the entity is an <c>INSERT</c>, <c>MINSERT</c> or dimension.</summary>
     public ulong? BlockHeaderHandle { get; init; }
 
     /// <summary>Decoded Paper Space viewport portal data when the entity is a <c>VIEWPORT</c>.</summary>
@@ -285,11 +288,17 @@ public sealed class DwgEntity
     /// <summary>Decoded attribute metadata when the entity is an <c>ATTRIB</c> or <c>ATTDEF</c>.</summary>
     public DwgAttribData? Attrib { get; init; }
 
-    /// <summary>Decoded dimension definition points and measurement when the entity is a <c>DIMENSION_*</c>.</summary>
+    /// <summary>Decoded dimension data when the entity is a <c>DIMENSION_*</c> or <c>ARC_DIMENSION</c>.</summary>
     public DwgDimensionData? Dimension { get; init; }
 
     /// <summary>Decoded boundary paths and fill metadata when the entity is a <c>HATCH</c>.</summary>
     public DwgHatchData? Hatch { get; init; }
+
+    /// <summary>Decoded path, annotation reference and style when the entity is a <c>LEADER</c>.</summary>
+    public DwgLeaderData? Leader { get; init; }
+
+    /// <summary>Decoded leader lines, content and style values when the entity is a <c>MULTILEADER</c>.</summary>
+    public DwgMultiLeaderData? MultiLeader { get; init; }
 
     /// <summary>DXF 62 colour index from the common preamble: the low 9 bits of the stored colour value,
     /// so 0 is BYBLOCK, 1 to 255 are indexed colours and 256 is BYLAYER.</summary>
@@ -345,15 +354,16 @@ public sealed class DwgEntity
     /// <summary>Effective 24-bit true colour: uses entity true colour, else resolves BYLAYER (256) to <see cref="LayerTrueColorRgb"/>.</summary>
     public uint? EffectiveTrueColorRgb => TrueColorRgb ?? (ColorIndex == 256 ? LayerTrueColorRgb : null);
 
-    /// <summary>Raw text payload for <see cref="DwgEntityKind.Text"/> and <see cref="DwgEntityKind.MText"/> entities.</summary>
+    /// <summary>Raw text payload for <see cref="DwgEntityKind.Text"/> and <see cref="DwgEntityKind.MText"/> entities,
+    /// and the text content of a <see cref="DwgEntityKind.MultiLeader"/>.</summary>
     public string? Text { get; init; }
 
     /// <summary>Human-readable text for <see cref="DwgEntityKind.Text"/>, <see cref="DwgEntityKind.MText"/>,
-    /// <see cref="DwgEntityKind.Attrib"/>, <see cref="DwgEntityKind.AttDef"/> and <see cref="DwgEntityKind.Dimension"/>
-    /// with MTEXT formatting and CAD Unicode/special escapes decoded.</summary>
+    /// <see cref="DwgEntityKind.Attrib"/>, <see cref="DwgEntityKind.AttDef"/>, <see cref="DwgEntityKind.Dimension"/>
+    /// and <see cref="DwgEntityKind.MultiLeader"/> with MTEXT formatting and CAD Unicode/special escapes decoded.</summary>
     public string? PlainText => Text is null ? null : Kind switch
     {
-        DwgEntityKind.MText or DwgEntityKind.Dimension => StripMTextFormatting(Text),
+        DwgEntityKind.MText or DwgEntityKind.Dimension or DwgEntityKind.MultiLeader => StripMTextFormatting(Text),
         _ => DecodeCadEscapes(Text),
     };
 
@@ -389,6 +399,8 @@ public sealed class DwgEntity
                 string.Create(CultureInfo.InvariantCulture, $"{TypeName} {Handle:X}: {mesh.Vertices.Count} vertices, {mesh.Faces.Count} faces"),
             DwgEntityKind.PolygonMesh when PolygonMesh is { } mesh =>
                 string.Create(CultureInfo.InvariantCulture, $"{TypeName} {Handle:X}: {mesh.MVertexCount} x {mesh.NVertexCount}, {mesh.Vertices.Count} vertices"),
+            DwgEntityKind.MultiLeader when MultiLeader is { } leader =>
+                string.Create(CultureInfo.InvariantCulture, $"{TypeName} {Handle:X}: {leader.Roots.Sum(root => root.Lines.Count)} leader lines{(Text is null ? "" : $" \"{PlainText}\"")}"),
             DwgEntityKind.Hatch when Hatch is { } hatch =>
                 string.Create(CultureInfo.InvariantCulture, $"HATCH {Handle:X}: {(hatch.IsGradient ? "GRADIENT" : hatch.IsSolidFill ? "SOLID" : hatch.PatternName)} ({hatch.Loops.Count} loops)"),
             _ => $"{TypeName} {Handle:X}",

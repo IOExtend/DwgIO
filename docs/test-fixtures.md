@@ -20,8 +20,8 @@ The optional fixture checks take drawings from all of these folders together:
 - a folder `test_files` in the repository root (or in any parent of the test binary folder).
 
 Every `*.dwg` file directly in such a folder or in one level of subfolders is used, whatever its name. Drawings of the
-supported releases (AC1018, AC1024, AC1027, AC1032) are the useful ones. The AC1018 primitives and symbol table
-fixtures contain a malformed `AcDb:AppInfo` string from the pinned writer. The producer smoke test checks the
+supported releases (AC1018, AC1024, AC1027, AC1032) are the useful ones. The AC1018 primitives, symbol table, leader
+and dimension fixtures contain a malformed `AcDb:AppInfo` string from the pinned writer. The producer smoke test checks the
 expected diagnostic for those fixtures.
 The AC1018 polyline fixture has the same string and gets the same check.
 Drawings of an unsupported version
