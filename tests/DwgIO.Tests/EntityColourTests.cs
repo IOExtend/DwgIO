@@ -126,8 +126,8 @@ public class EntityColourTests
         writer.WriteTwoBits(1);                 // linetype scale: packed double tag 01 → 1.0
         writer.WriteTwoBits(0);                 // linetype flags
         writer.WriteTwoBits(0);                 // plot-style flags
-        writer.WriteTwoBits(0);                 // material flag (read for every release today, see #23)
-        writer.WriteRawByte(0);                 // shadow flags
+        writer.WriteTwoBits(0);                 // material flag (R2007+)
+        writer.WriteRawByte(0);                 // shadow flags (R2007+)
         writer.WriteBit(false);                 // full visual style (R2010+)
         writer.WriteBit(false);                 // face visual style
         writer.WriteBit(false);                 // edge visual style

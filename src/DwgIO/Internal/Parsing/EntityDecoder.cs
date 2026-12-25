@@ -24,6 +24,27 @@ internal static class EntityDecoder
         public bool IsFittedRole => (RoleFlags & FitRoleMask) != 0;
     }
 
+    /// <summary>
+    /// The fields every entity record stores ahead of its own data (ODA 20.4.1).
+    /// A field that the drawing's release does not store keeps its default.
+    /// </summary>
+    internal readonly record struct CommonEntityData(
+        uint EntityMode,
+        uint ReactorCount,
+        bool NoXDictionary,
+        int ColorIndex,
+        bool HasBookColor,
+        uint? TrueColorRgb,
+        double LineTypeScale,
+        uint LineTypeFlags,
+        uint PlotStyleFlags,
+        uint MaterialFlags,
+        bool HasFullVisualStyle,
+        bool HasFaceVisualStyle,
+        bool HasEdgeVisualStyle,
+        bool IsInvisible,
+        short? LineWeight);
+
     /// <summary>Name for a fixed type code, via <see cref="DwgObjectTypes.Name"/>.</summary>
     public static string TypeName(ushort typeCode) => DwgObjectTypes.Name(typeCode);
 
@@ -76,70 +97,10 @@ internal static class EntityDecoder
             }
         }
 
-        SkipExtendedData(reader);
-        if (reader.ReadBit())
-        {
-            ulong graphicsSize = year >= 2010 ? reader.ReadPackedLong() : reader.ReadRawUInt32();
-            if (graphicsSize > 64 * 1024 * 1024)
-            {
-                throw new DwgException($"Entity {info.Handle:X}: graphics block of {graphicsSize} bytes exceeds the sanity cap.");
-            }
-
-            reader.SkipBytes((int)graphicsSize);
-        }
-
-        uint entityMode = reader.ReadTwoBits();
-        bool isModelSpace = entityMode == 2;
-        uint reactorCount = reader.ReadPackedInt(); // reactor count
-        bool noXdic = reader.ReadBit(); // no extension dictionary flag (R2004+)
-        if (year >= 2013)
-        {
-            reader.ReadBit(); // has AcDs binary data
-        }
-
-        uint colorValue = reader.ReadPackedShort();
-        int colorIndex = (int)(colorValue & 0x1FF);
-        // ODA 2.11: ENC flags are independent of the nine-bit ACI. A book colour uses
-        // a handle instead of inline RGB, even though the complex-colour bit is also set.
-        bool hasBookColor = (colorValue & 0x4000) != 0;
-        uint? trueColorRgb = null;
-        if (!hasBookColor && (colorValue & 0x8000) != 0)
-        {
-            trueColorRgb = reader.ReadPackedInt() & 0x00FFFFFF;
-        }
-
-        if ((colorValue & 0x2000) != 0)
-        {
-            reader.ReadPackedInt(); // transparency
-        }
-
+        CommonEntityData common = ReadCommonEntityData(reader, year, info.Handle);
         RecordStringStream? strings = null;
         RecordStringStream GetStrings() =>
             strings ??= RecordStringStream.Open(info, stream, year, codepage, handleStreamBits, reader.PositionBit, info.TypeName);
-
-        // ENC has no inline colour-name strings; those belong to CMC.
-        double lineTypeScale = reader.ReadPackedDouble();
-        uint ltypeFlags = reader.ReadTwoBits(); // linetype flags
-        uint plotFlags = reader.ReadTwoBits(); // plot-style flags (R2000+)
-        uint materialFlags = 0;
-        if (year >= 2007)
-        {
-            materialFlags = reader.ReadTwoBits(); // material flags (R2007+)
-            reader.ReadRawByte(); // shadow flags (R2007+)
-        }
-
-        bool hasFullVisualStyle = false;
-        bool hasFaceVisualStyle = false;
-        bool hasEdgeVisualStyle = false;
-        if (year >= 2010)
-        {
-            hasFullVisualStyle = reader.ReadBit();
-            hasFaceVisualStyle = reader.ReadBit();
-            hasEdgeVisualStyle = reader.ReadBit();
-        }
-
-        bool isInvisible = (reader.ReadPackedShort() & 1) != 0;
-        short? lineWeight = LayerParser.DecodeEntityLineWeight(reader.ReadRawByte()); // R2000+
 
         DwgViewportData? viewportData = null;
         uint frozenViewportLayerCount = 0;
@@ -211,16 +172,16 @@ internal static class EntityDecoder
             info,
             year,
             handleStreamBits,
-            entityMode,
-            reactorCount,
-            noXdic,
-            hasBookColor,
-            ltypeFlags,
-            plotFlags,
-            materialFlags,
-            hasFullVisualStyle,
-            hasFaceVisualStyle,
-            hasEdgeVisualStyle,
+            common.EntityMode,
+            common.ReactorCount,
+            common.NoXDictionary,
+            common.HasBookColor,
+            common.LineTypeFlags,
+            common.PlotStyleFlags,
+            common.MaterialFlags,
+            common.HasFullVisualStyle,
+            common.HasFaceVisualStyle,
+            common.HasEdgeVisualStyle,
             bodyDecoded: body is not null, viewportData, frozenViewportLayerCount, ownedAttributeCount,
             ownedVertexCount, ownedVertexCountComplete, out var ownedAttributeHandles, out ownedVertexList, out ownerReadFailed);
         DwgLayerInfo? layer = layerHandle is ulong lh && layersByHandle is not null && layersByHandle.TryGetValue(lh, out var resolved)
@@ -259,13 +220,13 @@ internal static class EntityDecoder
             FaceInvisibleEdges = faceInvisibleEdges,
             Vertex3dFlags = vertex3dFlags,
             Text = body?.text,
-            ColorIndex = colorIndex,
-            TrueColorRgb = trueColorRgb,
+            ColorIndex = common.ColorIndex,
+            TrueColorRgb = common.TrueColorRgb,
             ColorBookHandle = bookColorHandle,
-            LineTypeScale = lineTypeScale,
-            LineWeight = lineWeight,
-            IsInvisible = isInvisible,
-            IsModelSpace = isModelSpace,
+            LineTypeScale = common.LineTypeScale,
+            LineWeight = common.LineWeight,
+            IsInvisible = common.IsInvisible,
+            IsModelSpace = common.EntityMode == 2,
             OwnerHandle = ownerHandle,
             BlockHeaderHandle = blockHeaderHandle,
             OwnedAttributeHandles = ownedAttributeHandles,
@@ -499,6 +460,78 @@ internal static class EntityDecoder
         {
             return (ownerHandle, layerHandle, blockHeaderHandle, bookColorHandle);
         }
+    }
+
+    /// <summary>
+    /// Reads from the extended data through the lineweight, leaving the reader at the first entity-specific
+    /// field. The releases that added each field are those of ODA 20.2 and 20.4.1. Releases older than R2004
+    /// are not opened, so the fields that R2000 and R2004 introduced are read unconditionally.
+    /// </summary>
+    internal static CommonEntityData ReadCommonEntityData(BitReaderMsb reader, int year, ulong handle)
+    {
+        SkipExtendedData(reader);
+        if (reader.ReadBit())
+        {
+            ulong graphicsSize = year >= 2010 ? reader.ReadPackedLong() : reader.ReadRawUInt32();
+            if (graphicsSize > 64 * 1024 * 1024)
+            {
+                throw new DwgException($"Entity {handle:X}: graphics block of {graphicsSize} bytes exceeds the sanity cap.");
+            }
+
+            reader.SkipBytes((int)graphicsSize);
+        }
+
+        uint entityMode = reader.ReadTwoBits();
+        uint reactorCount = reader.ReadPackedInt();
+        bool noXdic = reader.ReadBit(); // no extension dictionary flag (R2004+)
+        if (year >= 2013)
+        {
+            reader.ReadBit(); // has AcDs binary data
+        }
+
+        uint colorValue = reader.ReadPackedShort();
+        int colorIndex = (int)(colorValue & 0x1FF);
+        // ODA 2.11: ENC flags are independent of the nine-bit ACI. A book colour uses
+        // a handle instead of inline RGB, even though the complex-colour bit is also set.
+        bool hasBookColor = (colorValue & 0x4000) != 0;
+        uint? trueColorRgb = null;
+        if (!hasBookColor && (colorValue & 0x8000) != 0)
+        {
+            trueColorRgb = reader.ReadPackedInt() & 0x00FFFFFF;
+        }
+
+        if ((colorValue & 0x2000) != 0)
+        {
+            reader.ReadPackedInt(); // transparency
+        }
+
+        // ENC has no inline colour-name strings; those belong to CMC.
+        double lineTypeScale = reader.ReadPackedDouble();
+        uint ltypeFlags = reader.ReadTwoBits(); // linetype flags
+        uint plotFlags = reader.ReadTwoBits(); // plot-style flags (R2000+)
+        uint materialFlags = 0;
+        if (year >= 2007)
+        {
+            materialFlags = reader.ReadTwoBits(); // material flags (R2007+)
+            reader.ReadRawByte(); // shadow flags (R2007+)
+        }
+
+        bool hasFullVisualStyle = false;
+        bool hasFaceVisualStyle = false;
+        bool hasEdgeVisualStyle = false;
+        if (year >= 2010)
+        {
+            hasFullVisualStyle = reader.ReadBit();
+            hasFaceVisualStyle = reader.ReadBit();
+            hasEdgeVisualStyle = reader.ReadBit();
+        }
+
+        bool isInvisible = (reader.ReadPackedShort() & 1) != 0;
+        short? lineWeight = LayerParser.DecodeEntityLineWeight(reader.ReadRawByte()); // R2000+
+
+        return new CommonEntityData(entityMode, reactorCount, noXdic, colorIndex, hasBookColor, trueColorRgb,
+            lineTypeScale, ltypeFlags, plotFlags, materialFlags, hasFullVisualStyle, hasFaceVisualStyle,
+            hasEdgeVisualStyle, isInvisible, lineWeight);
     }
 
     internal static void SkipExtendedData(BitReaderMsb reader)
