@@ -646,22 +646,100 @@ internal static class EntityDecoder
         _ = reader.ReadBit(); // Unknown
         if (year >= 2004)
         {
+            // Bit 1 is a background fill; bit 16 is a text frame (R2018+), which stores the same fields.
             uint bgFlags = reader.ReadPackedInt();
-            if ((bgFlags & 0x01) != 0)
+            if ((bgFlags & 0x01) != 0 || (year >= 2018 && (bgFlags & 0x10) != 0))
             {
                 _ = reader.ReadPackedDouble(); // BackgroundScaleFactor
-                _ = reader.ReadPackedShort();
-                _ = reader.ReadPackedInt();
-                _ = reader.ReadRawByte();
-                if ((bgFlags & 0x02) == 0)
+                _ = reader.ReadPackedShort(); // fill colour index
+                _ = reader.ReadPackedInt(); // fill colour RGB
+                byte colorNames = reader.ReadRawByte();
+                if ((colorNames & 0x01) != 0)
                 {
-                    _ = reader.ReadPackedInt();
+                    _ = strings.Read(reader, "MTEXT.fillColorName", year);
                 }
+
+                if ((colorNames & 0x02) != 0)
+                {
+                    _ = strings.Read(reader, "MTEXT.fillColorBook", year);
+                }
+
+                _ = reader.ReadPackedInt(); // fill transparency, also stored for the drawing window colour
             }
         }
 
         double rotation = Math.Atan2(xAxisY, xAxisX);
         return (DwgEntityKind.MText, [x, y, z, textHeight, rotation, rectWidth, attachment], text);
+    }
+
+    /// <summary>
+    /// Reads the MTEXT stored inside a multiline R2018+ ATTRIB or ATTDEF and returns its text.
+    /// </summary>
+    /// <remarks>
+    /// The embedded object has no size, type or handle of its own. It starts at the entity mode of the common
+    /// entity data, continues with the MTEXT body, and ends with the annotation fields that R2018 appends to MTEXT.
+    /// Its handles follow those of the attribute in the handle stream.
+    /// </remarks>
+    private static string ReadEmbeddedMText(BitReaderMsb reader, RecordStringStream strings, int year)
+    {
+        _ = reader.ReadTwoBits(); // entity mode
+        _ = reader.ReadPackedInt(); // reactor count
+        _ = reader.ReadBit(); // no extension dictionary
+        _ = reader.ReadBit(); // has AcDs binary data
+        uint color = reader.ReadPackedShort();
+        if ((color & 0xC000) == 0x8000)
+        {
+            _ = reader.ReadPackedInt(); // RGB; a book colour is a handle instead
+        }
+
+        if ((color & 0x2000) != 0)
+        {
+            _ = reader.ReadPackedInt(); // transparency
+        }
+
+        _ = reader.ReadPackedDouble(); // linetype scale
+        _ = reader.ReadBits(2 + 2 + 8 + 2); // linetype, material, shadow and plot style flags
+        _ = reader.ReadBits(3); // visual style flags
+        _ = reader.ReadPackedShort(); // invisibility
+        _ = reader.ReadRawByte(); // lineweight
+
+        (_, _, string text) = DecodeMText(reader, strings, year, out _, out _, out _);
+
+        bool isNotAnnotative = reader.ReadBit();
+        if (!isNotAnnotative)
+        {
+            return text;
+        }
+
+        _ = reader.ReadPackedShort(); // class version
+        _ = reader.ReadBit(); // default flag
+        _ = reader.ReadPackedInt(); // attachment
+        _ = ReadPackedPoint3d(reader); // X axis direction
+        _ = ReadPackedPoint3d(reader); // insertion point
+        for (int i = 0; i < 4; i++)
+        {
+            _ = reader.ReadPackedDouble(); // rectangle width and height, extents width and height
+        }
+
+        uint columnType = reader.ReadPackedShort();
+        if (columnType != 0)
+        {
+            uint columnCount = reader.ReadPackedInt();
+            _ = reader.ReadPackedDouble(); // column width
+            _ = reader.ReadPackedDouble(); // gutter
+            bool autoHeight = reader.ReadBit();
+            _ = reader.ReadBit(); // flow reversed
+            if (!autoHeight && columnType == 2)
+            {
+                // Each height takes at least two bits, so a damaged count ends at the record's last bit.
+                for (uint i = 0; i < columnCount; i++)
+                {
+                    _ = reader.ReadPackedDouble();
+                }
+            }
+        }
+
+        return text;
     }
 
     private static double ReadThickness(BitReaderMsb reader) => reader.ReadBit() ? 0.0 : reader.ReadPackedDouble();
@@ -1263,15 +1341,26 @@ internal static class EntityDecoder
             _ = reader.ReadRawByte(); // version / is_locked_in_block
         }
 
+        bool hasMTextValue = false;
         if (year >= 2018)
         {
-            byte mtextType = reader.ReadRawByte();
-            if (mtextType > 1 && reader.RemainingBits > 64)
+            // 1 = single line, 2 = multiline ATTRIB, 4 = multiline ATTDEF.
+            byte attributeType = reader.ReadRawByte();
+            if (attributeType > 1)
             {
-                (_, _, string embedded) = DecodeMText(reader, strings, year, out _, out _, out _);
-                if (string.IsNullOrEmpty(text))
+                // The single-line string is a plain copy that can be out of date, so the MTEXT value wins.
+                string embedded = ReadEmbeddedMText(reader, strings, year);
+                if (embedded.Length > 0)
                 {
                     text = embedded;
+                    hasMTextValue = true;
+                }
+
+                uint annotationBytes = reader.ReadPackedShort();
+                if (annotationBytes > 0)
+                {
+                    reader.SkipBytes((int)annotationBytes);
+                    _ = reader.ReadPackedShort(); // the registered application is in the handle stream
                 }
             }
         }
@@ -1290,6 +1379,7 @@ internal static class EntityDecoder
             Tag = tag,
             Prompt = prompt,
             Flags = flags,
+            HasMTextValue = hasMTextValue,
         };
         return (isAttDef ? DwgEntityKind.AttDef : DwgEntityKind.Attrib, geometry, text);
     }
