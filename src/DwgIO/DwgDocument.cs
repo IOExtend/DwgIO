@@ -994,8 +994,7 @@ public sealed partial class DwgDocument
 
         foreach (var info in Objects)
         {
-            bool isEntity = EntityDecoder.IsEntityCode(info.TypeCode)
-                || (classesByCode is not null && classesByCode.TryGetValue(info.TypeCode, out var cls) && cls.IsEntity);
+            bool isEntity = DwgObjectTypes.IsEntityInDrawing(info.TypeCode, classesByCode);
             if (!isEntity)
             {
                 continue;
@@ -1057,7 +1056,7 @@ public sealed partial class DwgDocument
             }
             catch (Exception ex) when (IsParseFailure(ex))
             {
-                AddDiagnostic($"entity {info.Handle:X} @{info.StreamOffset} (type 0x{info.TypeCode:X}): {ex.Message}");
+                AddDiagnostic($"entity {info.Handle:X} @{info.StreamOffset} ({info.TypeName}, type 0x{info.TypeCode:X}): {ex.Message}");
             }
         }
 
