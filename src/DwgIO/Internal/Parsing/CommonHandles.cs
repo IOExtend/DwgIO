@@ -93,7 +93,9 @@ internal sealed class EntityHandles
     /// <summary>The explicit owner. Null for entities directly in model or paper space, see <see cref="EntityHandleFlags.EntityMode"/>.</summary>
     public HandleReference? Owner { get; private set; }
 
-    /// <summary>Whether <see cref="Owner"/> can be relied on: it was read, or the entity mode says there is none.</summary>
+    /// <summary>
+    /// Whether <see cref="Owner"/> can be relied on: a valid reference was read, or the entity mode says there is none.
+    /// </summary>
     public bool IsOwnerKnown { get; private set; }
 
     public IReadOnlyList<HandleReference> Reactors { get; private set; } = [];
@@ -135,7 +137,7 @@ internal sealed class EntityHandles
         try
         {
             result.Owner = ReadIf(flags.EntityMode == 0, HandleReferenceKind.SoftPointer);
-            result.IsOwnerKnown = true;
+            result.IsOwnerKnown = result.Owner is not { IsInvalid: true };
             result.Reactors = handles.ReadMany(flags.ReactorCount, HandleReferenceKind.SoftPointer);
             result.ExtensionDictionary = ReadIf(flags.HasExtensionDictionary, HandleReferenceKind.HardOwner);
             result.BookColor = ReadIf(flags.HasBookColor, HandleReferenceKind.HardPointer);

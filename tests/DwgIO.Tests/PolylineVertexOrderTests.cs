@@ -353,6 +353,30 @@ public class PolylineVertexOrderTests
         Assert.Throws<DwgException>(() => OpenSyntheticObjectStream(stream, strict: true));
     }
 
+    [Theory]
+    [InlineData(true, 7)] // unassigned code
+    [InlineData(false, 7)]
+    [InlineData(true, 12)] // relative reference before the first handle
+    [InlineData(false, 12)]
+    public void AnInvalidChildOwnerIsNotTreatedAsAbsent(bool corruptSeqEnd, byte code)
+    {
+        const ulong value = 0x7F;
+        var stream = NewObjectStream();
+        WritePolyline3d(stream, 2, [0x31, 0x32, 0x34]);
+        WriteVertex3d(stream, 0x31, 1, 2, 3);
+        WriteVertex3d(stream, 0x32, 4, 5, 6,
+            owner: corruptSeqEnd ? 0x30UL : value, ownerCode: corruptSeqEnd ? (byte)4 : code);
+        WriteEntityRecord(stream, 0x06, 0x34, corruptSeqEnd ? value : 0x30UL, 0x22, _ => { }, [],
+            ownerCode: corruptSeqEnd ? code : (byte)4);
+
+        var doc = OpenSyntheticObjectStream(stream);
+
+        var diagnostic = Assert.Single(doc.Diagnostics);
+        Assert.Contains("incomplete or inconsistent 3D polyline vertices", diagnostic, StringComparison.Ordinal);
+        Assert.Equal([1.0], Assert.Single(doc.Entities, e => e.Handle == 0x30).Geometry!);
+        Assert.Throws<DwgException>(() => OpenSyntheticObjectStream(stream, strict: true));
+    }
+
     [Fact]
     public void MissingSeqEndOwnerIsRecoveredFromUniqueReferenceInAnyStreamOrder()
     {
@@ -1213,7 +1237,7 @@ public class PolylineVertexOrderTests
         return (payload, info);
     }
 
-    private static RecordBitWriter NewObjectStream()
+    internal static RecordBitWriter NewObjectStream()
     {
         var stream = new RecordBitWriter();
         stream.WriteRawByte(0xCA);
@@ -1235,7 +1259,8 @@ public class PolylineVertexOrderTests
         bool badOwnerLength = false,
         bool omitOwner = false,
         byte layerCode = 5,
-        byte lineWeight = 0)
+        byte lineWeight = 0,
+        byte ownerCode = 4)
     {
         int handleCount = (omitOwner ? 0 : 1) + 1 + extraHandles.Length;
         int handleSizeBytes = handleCount * 16 < 0x80 ? 1 : 2;
@@ -1270,7 +1295,7 @@ public class PolylineVertexOrderTests
             int handleStart = p.BitsUsed;
             if (!omitOwner)
             {
-                p.WriteHandle(4, 1, ownerHandle);
+                p.WriteHandle(ownerCode, 1, ownerHandle);
                 if (badOwnerLength)
                 {
                     p.PatchBits(handleStart + 4, 9, 4);
@@ -1321,7 +1346,7 @@ public class PolylineVertexOrderTests
 
     private static void WriteVertex3d(RecordBitWriter stream, ulong handle, double x, double y, double z,
         ulong owner = 0x30, bool omitLastZBit = false, bool zeroHandleStream = false,
-        bool badOwnerLength = false, bool omitOwner = false, byte flags = 0)
+        bool badOwnerLength = false, bool omitOwner = false, byte flags = 0, byte ownerCode = 4)
     {
         WriteEntityRecord(stream, 0x0B, handle, owner, 0x22, p =>
         {
@@ -1345,13 +1370,13 @@ public class PolylineVertexOrderTests
             {
                 p.WriteRawDouble(z);
             }
-        }, [], zeroHandleStream, badOwnerLength, omitOwner);
+        }, [], zeroHandleStream, badOwnerLength, omitOwner, ownerCode: ownerCode);
     }
 
     private static void WriteSeqEnd(RecordBitWriter stream, ulong handle, ulong owner) =>
         WriteEntityRecord(stream, 0x06, handle, owner, 0x22, _ => { }, []);
 
-    private static DwgDocument OpenSyntheticObjectStream(RecordBitWriter stream, bool strict = false)
+    internal static DwgDocument OpenSyntheticObjectStream(RecordBitWriter stream, bool strict = false)
     {
         byte[] objectBytes = stream.ToArray();
         var page = new byte[0x20 + objectBytes.Length];

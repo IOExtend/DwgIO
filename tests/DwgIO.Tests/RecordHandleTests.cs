@@ -203,6 +203,22 @@ public class RecordHandleTests
         }
     }
 
+    [Theory]
+    [InlineData(7, 0x10)] // unassigned code
+    [InlineData(12, 0x7F)] // before the first handle
+    public void AnInvalidOwnerIsNotKnownButTheLaterReferencesAreRead(byte code, ulong value)
+    {
+        var result = EntityHandles.Read(Handles((code, value), (5, 0x14)), default);
+
+        Assert.True(result.IsComplete);
+        Assert.True(result.Owner!.Value.IsInvalid);
+        Assert.False(result.IsOwnerKnown);
+        Assert.Equal(0x14UL, result.Layer!.Value.Target);
+
+        // A stored null reference is valid: the entity has no owner.
+        Assert.True(EntityHandles.Read(Handles((4, 0), (5, 0x14)), default).IsOwnerKnown);
+    }
+
     [Fact]
     public void AMissingHandleStreamLeavesTheOwnerUnknown()
     {
