@@ -12,6 +12,8 @@ namespace DwgIO.Tests;
 /// </summary>
 public class CommonEntityDataTests
 {
+    private const byte Insert = 0x07;
+    private const byte LinearDimension = 0x15;
     private const ulong EntityHandle = 0x10;
     private const ulong OwnerHandle = 0x20;
     private const ulong LayerHandle = 0x22;
@@ -24,7 +26,7 @@ public class CommonEntityDataTests
     [InlineData(2018)]
     public void ReadsTheFieldsOfTheRelease(int year)
     {
-        var (payload, commonEndBit) = WriteInsert(year);
+        var (payload, commonEndBit) = WriteRecord(year);
         var reader = new BitReaderMsb(payload);
         ObjectRecordPreamble.ReadUpToHandle(reader, year, payload.Length * 8);
 
@@ -58,19 +60,7 @@ public class CommonEntityDataTests
     [InlineData(2018)]
     public void KeepsTheBodyAndHandleStreamAligned(int year)
     {
-        var (payload, _) = WriteInsert(year);
-        var info = new DwgObjectInfo
-        {
-            StreamOffset = 0,
-            SizeBytes = 2,
-            TypeCode = 0x07,
-            Handle = EntityHandle,
-            StreamHandle = new DwgHandle(0, 1, EntityHandle),
-            BitsStart = 0,
-            BitsLength = payload.Length,
-        };
-
-        var entity = Assert.IsType<DwgEntity>(EntityDecoder.Decode(info, payload, year));
+        var entity = DecodeRecord(year);
 
         Assert.Equal([1.25, -2.5, 3.75, 1, 1, 1, 0.5, 0, 0, 1, 1, 1, 0, 0], Assert.IsType<double[]>(entity.Geometry));
         Assert.Equal(5, entity.ColorIndex);
@@ -85,11 +75,59 @@ public class CommonEntityDataTests
         Assert.Equal(BlockHandle, entity.BlockHeaderHandle);
     }
 
+    [Theory]
+    [InlineData(2004, false, false)]
+    [InlineData(2004, false, true)]
+    [InlineData(2010, false, false)]
+    [InlineData(2010, false, true)]
+    [InlineData(2010, true, false)]
+    [InlineData(2010, true, true)]
+    [InlineData(2013, false, false)]
+    [InlineData(2013, false, true)]
+    [InlineData(2013, true, false)]
+    [InlineData(2013, true, true)]
+    [InlineData(2018, false, false)]
+    [InlineData(2018, false, true)]
+    [InlineData(2018, true, false)]
+    [InlineData(2018, true, true)]
+    public void ResolvesTheBlockAfterMaterialAndPlotStyleHandles(int year, bool hasMaterial, bool hasPlotStyle)
+    {
+        var insert = DecodeRecord(year, Insert, hasMaterial, hasPlotStyle);
+        var dimension = DecodeRecord(year, LinearDimension, hasMaterial, hasPlotStyle);
+
+        Assert.Equal(DwgEntityKind.Insert, insert.Kind);
+        Assert.Equal(LayerHandle, insert.LayerHandle);
+        Assert.Equal(BlockHandle, insert.BlockHeaderHandle);
+        Assert.Equal(DwgEntityKind.Dimension, dimension.Kind);
+        Assert.Equal(12.5, Assert.IsType<DwgDimensionData>(dimension.Dimension).ActualMeasurement);
+        Assert.Equal(LayerHandle, dimension.LayerHandle);
+        Assert.Equal(BlockHandle, dimension.BlockHeaderHandle);
+    }
+
+    private static DwgEntity DecodeRecord(
+        int year, byte typeCode = Insert, bool hasMaterial = true, bool hasPlotStyle = true)
+    {
+        var (payload, _) = WriteRecord(year, typeCode, hasMaterial, hasPlotStyle);
+        var info = new DwgObjectInfo
+        {
+            StreamOffset = 0,
+            SizeBytes = 2,
+            TypeCode = typeCode,
+            Handle = EntityHandle,
+            StreamHandle = new DwgHandle(0, 1, EntityHandle),
+            BitsStart = 0,
+            BitsLength = payload.Length,
+        };
+
+        return Assert.IsType<DwgEntity>(EntityDecoder.Decode(info, payload, year));
+    }
+
     /// <summary>
-    /// Writes an INSERT record payload in the layout of <paramref name="year"/> and returns it with the bit
-    /// offset at which the common entity data ends.
+    /// Writes an INSERT or linear DIMENSION record payload in the layout of <paramref name="year"/> and returns
+    /// it with the bit offset at which the common entity data ends. R2004 stores no material.
     /// </summary>
-    private static (byte[] Payload, int CommonEndBit) WriteInsert(int year)
+    private static (byte[] Payload, int CommonEndBit) WriteRecord(
+        int year, byte typeCode = Insert, bool hasMaterial = true, bool hasPlotStyle = true)
     {
         var w = new RecordBitWriter();
         int objectSizeBit = 0;
@@ -104,7 +142,7 @@ public class CommonEntityDataTests
             w.WriteTwoBits(1);    // object type: packed short, 8-bit form
         }
 
-        w.WriteRawByte(0x07);     // INSERT
+        w.WriteRawByte(typeCode);
         if (year < 2010)
         {
             objectSizeBit = w.BitsUsed;
@@ -143,12 +181,13 @@ public class CommonEntityDataTests
         w.WriteTwoBits(0);        // linetype scale
         w.WriteRawDouble(2.5);
         w.WriteTwoBits(3);        // linetype handle stored
-        w.WriteTwoBits(3);        // plot style handle stored
         if (year >= 2007)
         {
-            w.WriteTwoBits(3);    // material handle stored
-            w.WriteRawByte(0xFF); // shadow flags
+            w.WriteTwoBits(hasMaterial ? 3u : 0u);
+            w.WriteRawByte(1);    // shadow flags: unlike the flags around them, so a wrong order is noticed
         }
+
+        w.WriteTwoBits(hasPlotStyle ? 3u : 0u);
 
         if (year >= 2010)
         {
@@ -162,20 +201,15 @@ public class CommonEntityDataTests
         w.WriteRawByte(9);        // lineweight index of 0.35 mm
         int commonEndBit = w.BitsUsed;
 
-        // INSERT data.
-        foreach (double coordinate in (double[])[1.25, -2.5, 3.75])
+        if (typeCode == Insert)
         {
-            w.WriteTwoBits(0);
-            w.WriteRawDouble(coordinate);
+            WriteInsertData(w);
+        }
+        else
+        {
+            WriteLinearDimensionData(w, year);
         }
 
-        w.WriteTwoBits(3);        // unit scale
-        w.WriteTwoBits(0);        // rotation
-        w.WriteRawDouble(0.5);
-        w.WriteTwoBits(2);        // extrusion (0, 0, 1)
-        w.WriteTwoBits(2);
-        w.WriteTwoBits(1);
-        w.WriteBit(false);        // no attributes
         if (year >= 2007)
         {
             w.WriteBit(false);    // no string stream
@@ -188,17 +222,26 @@ public class CommonEntityDataTests
         w.WriteHandle(3, 1, 0x31); // extension dictionary
         w.WriteHandle(5, 1, LayerHandle);
         w.WriteHandle(5, 1, 0x32); // linetype
-        if (year >= 2007)
+        if (year >= 2007 && hasMaterial)
         {
             w.WriteHandle(5, 1, 0x33); // material
         }
 
-        w.WriteHandle(5, 1, 0x34); // plot style
+        if (hasPlotStyle)
+        {
+            w.WriteHandle(5, 1, 0x34); // plot style
+        }
+
         if (year >= 2010)
         {
             w.WriteHandle(5, 1, 0x35); // visual styles
             w.WriteHandle(5, 1, 0x36);
             w.WriteHandle(5, 1, 0x37);
+        }
+
+        if (typeCode == LinearDimension)
+        {
+            w.WriteHandle(5, 1, 0x38); // dimension style
         }
 
         w.WriteHandle(5, 1, BlockHandle);
@@ -215,5 +258,64 @@ public class CommonEntityDataTests
         }
 
         return (w.ToArray(), commonEndBit);
+    }
+
+    private static void WriteInsertData(RecordBitWriter w)
+    {
+        foreach (double coordinate in (double[])[1.25, -2.5, 3.75])
+        {
+            w.WriteTwoBits(0);
+            w.WriteRawDouble(coordinate);
+        }
+
+        w.WriteTwoBits(3);        // unit scale
+        w.WriteTwoBits(0);        // rotation
+        w.WriteRawDouble(0.5);
+        w.WriteTwoBits(2);        // extrusion (0, 0, 1)
+        w.WriteTwoBits(2);
+        w.WriteTwoBits(1);
+        w.WriteBit(false);        // no attributes
+    }
+
+    private static void WriteLinearDimensionData(RecordBitWriter w, int year)
+    {
+        if (year >= 2010)
+        {
+            w.WriteRawByte(0);    // class version
+        }
+
+        WriteZeroDoubles(w, 2);   // extrusion (0, 0, 1)
+        w.WriteTwoBits(1);
+        w.WriteRawDouble(0);      // text midpoint
+        w.WriteRawDouble(0);
+        WriteZeroDoubles(w, 1);   // elevation
+        w.WriteRawByte(0);        // flags
+        if (year < 2007)
+        {
+            w.WriteTwoBits(2);    // user text: length 0
+        }
+
+        WriteZeroDoubles(w, 6);   // text rotation, horizontal direction, insertion scale and rotation
+        w.WriteTwoBits(2);        // attachment point
+        w.WriteTwoBits(2);        // line spacing style
+        w.WriteTwoBits(1);        // line spacing factor
+        w.WriteTwoBits(0);        // measurement
+        w.WriteRawDouble(12.5);
+        if (year >= 2007)
+        {
+            w.WriteBits(0, 3);    // unknown bit and the two arrow flips
+        }
+
+        w.WriteRawDouble(0);      // block insertion point
+        w.WriteRawDouble(0);
+        WriteZeroDoubles(w, 11);  // three points, oblique angle and rotation
+    }
+
+    private static void WriteZeroDoubles(RecordBitWriter w, int count)
+    {
+        for (int i = 0; i < count; i++)
+        {
+            w.WriteTwoBits(2);
+        }
     }
 }
