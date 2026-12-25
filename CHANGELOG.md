@@ -21,6 +21,9 @@ API between minor releases.
 
 ### Fixed
 
+- Decode the `AcDb:Template` description as UTF-16 in R2007 and later drawings so `$MEASUREMENT`
+  reads the stored unit system instead of bytes from the description.
+
 - Leave out the replaced copies of layers in drawings that were saved incrementally, and take the layer name and
   colour of an entity from the current copy.
 - Read external references completely; in AutoCAD 2004 drawings such a block could be missing from
