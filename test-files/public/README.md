@@ -1106,3 +1106,45 @@ m.add_line((0,0,0),(4,6,8));d.saveas('source.dxf')
 
 Then use `DwgWriter.Write(path, DxfReader.Read(source))`. Six unsupported strings remain
 excluded; the other ten paragraphs and the line are independently verified after DXF readback.
+
+### Underline and overline MTEXT DXF
+
+`mtext-decorations-ac1032.dwg` (SHA-256 `bd9100c9b5476df291c79d97d29146e7a22ce3113e14491919a9a82581479beb`) is an original MIT-licensed
+fixture generated with ezdxf 1.4.5 and ACadSharp 3.8.35. It includes combinations of underline
+and overline, chunk boundaries, 2,047 and 2,048 UTF-16 code units, supplementary Unicode
+and six unsupported strings. Reproduce the source DXF:
+
+```python
+import ezdxf
+cases=[
+ ('underline',r'Before \LU\l after'),
+ ('overline',r'Before \OO\o after'),
+ ('both',r'\Lunder \Oboth\l over\o plain'),
+ ('paragraph',r'\Lfirst\Psecond\l'),
+ ('end-active',r'Before \Lto end'),
+ ('literal',r'\{literal \\L\} \OКириллица\o'),
+ ('start-boundary','A'*249+r'\LB\l'),
+ ('stop-boundary',r'\O'+'Б'*247+r'\o🙂'),
+ ('length-2047',r'\L'+'A'*2043+r'\l'),
+ ('length-2048',r'\O'+'Б'*2042+'🙂'+r'\o'),
+ ('long-unicode',r'\L'+'Ж'*2046+'🙂'+r'\l'),
+ ('plain','plain'),
+ ('strike',r'\Kstrike\k'),
+ ('font-size',r'\Lunder\l\H2x;size'),
+ ('brace-group',r'{\Lgroup\l}'),
+ ('field',r'\O%<field>%\o'),
+ ('percent',r'\L%%d\l'),
+ ('dangling','end\\'),
+]
+d=ezdxf.new("R2018")
+d.header['$DIMSTYLE']='Standard'
+m=d.modelspace()
+for i,(name,text) in enumerate(cases):
+ m.add_mtext(text,dxfattribs={'insert':(100*i,10,0),'char_height':2,'width':35,'line_spacing_style':2,'line_spacing_factor':1})
+m.add_line((0,0,0),(4,6,8))
+d.saveas('source.dxf')
+```
+
+Then use `DwgWriter.Write(path, DxfReader.Read(source))`. All 18 source strings were
+independently verified on readback; the twelve supported labels and one line are retained
+in the exported DXF. Strike-through is intentionally excluded because the output version is R2007.
