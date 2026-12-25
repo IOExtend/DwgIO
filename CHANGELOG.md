@@ -8,6 +8,11 @@ API between minor releases.
 
 ### Fixed
 
+- Take the entity flag of every fixed object type from one table instead of a code range.
+  Reserved codes are now named `RESERVED_XX` (code 0 is `UNUSED`), a class entry numbered
+  below 500 no longer changes a fixed type, `objects.byTypeName` in JSON adds up types that
+  share a name instead of repeating the key, and entity diagnostics name the type (#20).
+
 - Preserve MTEXT underline and overline commands in DXF without changing paragraph layout;
   strike-through and other rich formatting remain unsupported.
 

@@ -26,7 +26,7 @@ change in any release and is visible only to the test project through `Internals
 | Type | Use |
 |---|---|
 | `DwgVersionInfo`, `DwgContainerFamily` | The release identified from the version magic (`Magic`, `Release`, `Year`, `Family`). |
-| `DwgObjectTypes` | The fixed object type codes: `Name(code)` (the AutoCAD or table name, `Class_502` for class-defined codes, `Object_XX` otherwise) and `IsEntity(code)`, per libredwg's dwg.h. |
+| `DwgObjectTypes` | The fixed object type codes, per the Open Design Specification: `Name(code)` (the AutoCAD or table name, `RESERVED_XX` for a blank code, `Class_502` for class-defined codes, `Object_XX` otherwise) and `IsEntity(code)`. Class names and flags come from `DwgDocument.Classes`. |
 | `DwgFileHeader` | The 128-byte prefix shared by every version: `Version`, `MaintenanceVersion`, `PreviewOffset`, `Codepage`, `CodepageName`. |
 | `DwgContainerHeader` | The decrypted header of AutoCAD 2004 and later files: page and section map locations, `PageCount`, `GapCount`, `StoredCrc32` and `HeaderCrcValid`. |
 | `DwgSectionInfo` | One named section: `Name`, `Size`, `PageCount`, `MaxPageSize`, `Compression`, `Encryption`, `SectionId`. |
