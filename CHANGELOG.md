@@ -13,6 +13,10 @@ API between minor releases.
   including ByLayer and ByBlock assignments.
 - `DwgBlockInfo.Space` and `DwgEntity.Space` tell model space, paper space and block definitions apart.
 - The JSON export lists the block records in `blocks`.
+- `DwgDimensionData` gives every stored field of ordinate, linear, aligned, angular, radius and diameter dimensions:
+  the points and angles of each variant, the text and block placement, the arrow flips and the dimension style handle.
+  The `dimension` object of the JSON export contains them too.
+- Arc length dimensions (`ARC_DIMENSION`) are decoded, and scenes draw them from their block.
 
 ### Changed
 

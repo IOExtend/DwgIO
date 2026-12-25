@@ -104,7 +104,10 @@ public static class DwgObjectTypes
 
     // DXF names of the class-defined entities this library decodes. Some writers store such a class with the item
     // class ID of an object, so the name decides for them.
-    private static readonly HashSet<string> DecodedEntityClasses = new(StringComparer.Ordinal);
+    private static readonly HashSet<string> DecodedEntityClasses = new(StringComparer.Ordinal)
+    {
+        Internal.Parsing.EntityDecoder.ArcDimensionClass,
+    };
 
     /// <summary>Name for a fixed type code: the AutoCAD or table name, <c>RESERVED_XX</c> for a code the
     /// specification leaves blank, <c>Class_XX</c> for a class-defined code and <c>Object_XX</c> for any
