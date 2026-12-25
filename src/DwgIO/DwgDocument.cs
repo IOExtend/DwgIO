@@ -86,9 +86,14 @@ public sealed partial class DwgDocument
                 HandleMap = ReadOptionalHandleMap(options.MaxObjectCount);
                 options.Progress?.Report(new DwgReadProgress("objects"));
                 Objects = ReadOptionalObjects(options.MaxObjectCount, classesByCode);
-                Layers = options.ReadLayers ? ReadOptionalLayers() : [];
+                var layers = options.ReadLayers ? ReadOptionalLayers() : [];
+                SymbolTables = ReadSymbolTables(layers);
+                Layers = SymbolTables.Layers.All; // without the copies of a layer that an incremental save has replaced
+                Linetypes = SymbolTables.Linetypes.All;
+                TextStyles = SymbolTables.TextStyles.All;
                 var layersByHandle = BuildLayerLookup(Layers);
-                Blocks = ReadOptionalBlocks();
+                BlockTable = ReadOptionalBlockTable();
+                Blocks = [.. BlockTable.Records.Select(r => r.Info)];
                 Layouts = ReadOptionalLayouts(Blocks, Objects);
                 if (options.ReadEntities)
                 {
@@ -197,8 +202,26 @@ public sealed partial class DwgDocument
     /// <summary>Layer table records decoded from <c>LAYER</c> objects in <c>AcDb:AcDbObjects</c>.</summary>
     public IReadOnlyList<DwgLayerInfo> Layers { get; } = [];
 
+    /// <summary>
+    /// Linetypes decoded from <c>LTYPE</c> objects, including the <c>ByBlock</c> and <c>ByLayer</c> entries
+    /// (requires ReadObjects).
+    /// </summary>
+    public IReadOnlyList<DwgLinetypeInfo> Linetypes { get; } = [];
+
+    /// <summary>
+    /// Text styles decoded from <c>STYLE</c> objects (requires ReadObjects). Shape files used by linetypes are
+    /// stored in the same table; <see cref="DwgTextStyleInfo.IsShapeFile"/> tells them apart.
+    /// </summary>
+    public IReadOnlyList<DwgTextStyleInfo> TextStyles { get; } = [];
+
+    /// <summary>The LAYER, LTYPE and STYLE tables linked through their control objects, and the named dictionaries.</summary>
+    internal SymbolTables SymbolTables { get; } = SymbolTables.Empty;
+
     /// <summary>Block records decoded from <c>BLOCK_RECORD</c> objects in <c>AcDb:AcDbObjects</c>.</summary>
     public IReadOnlyList<DwgBlockInfo> Blocks { get; } = [];
+
+    /// <summary>The records behind <see cref="Blocks"/> with all their references, and which of them are model and paper space.</summary>
+    internal BlockTable BlockTable { get; } = BlockTable.Empty;
 
     /// <summary>Layouts decoded from <c>LAYOUT</c> objects in <c>AcDb:AcDbObjects</c>.</summary>
     public IReadOnlyList<DwgLayoutInfo> Layouts { get; } = [];
@@ -771,8 +794,11 @@ public sealed partial class DwgDocument
         DiagnosticSink.WriteLine(message);
     }
 
+    private void AddEntityDiagnostic(DwgObjectInfo info, string message) =>
+        AddDiagnostic($"entity {info.Handle:X} @{info.StreamOffset} ({info.TypeName}, type 0x{info.TypeCode:X}): {message}");
+
     // Malformed data can surface as these runtime exceptions before a parser check rejects it.
-    private static bool IsParseFailure(Exception ex) =>
+    internal static bool IsParseFailure(Exception ex) =>
         ex is DwgException or ArgumentException or OverflowException or IndexOutOfRangeException or InvalidOperationException;
 
     private static DwgException Corrupt(Exception ex) =>
@@ -966,6 +992,14 @@ public sealed partial class DwgDocument
         return layers;
     }
 
+    private SymbolTables ReadSymbolTables(IReadOnlyList<DwgLayerInfo> layers) => _objectStreamBytes is null
+        ? SymbolTables.Empty
+        : SymbolTables.Read(
+            new SymbolTableSource(Objects, HandleMap, _objectStreamBytes, FileHeader.Version.Year, FileHeader.Codepage),
+            layers,
+            HeaderVariables?.Handles,
+            (info, ex) => AddDiagnostic($"{info.TypeName} {info.Handle:X} @{info.StreamOffset}: {ex.Message}"));
+
     private static Dictionary<ulong, DwgLayerInfo>? BuildLayerLookup(IReadOnlyList<DwgLayerInfo> layers)
     {
         if (layers.Count == 0)
@@ -982,15 +1016,16 @@ public sealed partial class DwgDocument
         return map;
     }
 
-    private List<DwgBlockInfo> ReadOptionalBlocks()
+    private BlockTable ReadOptionalBlockTable()
     {
         if (_objectStreamBytes is null)
         {
-            return [];
+            return BlockTable.Empty;
         }
 
         int year = FileHeader.Version.Year;
         ushort codepage = FileHeader.Codepage;
+        var current = new CurrentRecords(Objects, HandleMap);
         var layoutHandles = new HashSet<ulong>();
         foreach (var obj in Objects)
         {
@@ -1000,8 +1035,8 @@ public sealed partial class DwgDocument
             }
         }
 
-        var blocks = new List<DwgBlockInfo>();
-        foreach (var info in Objects)
+        var records = new List<BlockRecord>();
+        foreach (var info in current.Values)
         {
             if (info.TypeCode != BlockRecordParser.BlockRecordTypeCode)
             {
@@ -1010,7 +1045,12 @@ public sealed partial class DwgDocument
 
             try
             {
-                blocks.Add(BlockRecordParser.Parse(info, _objectStreamBytes, year, codepage, layoutHandles));
+                var record = BlockRecordParser.Parse(info, _objectStreamBytes, year, codepage, layoutHandles);
+                records.Add(record);
+                if (!record.IsComplete)
+                {
+                    AddDiagnostic($"block {info.Handle:X} @{info.StreamOffset}: not all handle references could be read.");
+                }
             }
             catch (Exception ex) when (IsParseFailure(ex))
             {
@@ -1018,7 +1058,34 @@ public sealed partial class DwgDocument
             }
         }
 
-        return blocks;
+        return new BlockTable(ReadOptionalBlockControl(current, _objectStreamBytes, year, codepage), records);
+    }
+
+    private BlockControl? ReadOptionalBlockControl(CurrentRecords current, byte[] stream, int year, ushort codepage)
+    {
+        // The header names the control object; without a usable header the drawing's only one is taken.
+        var controls = current.Values.Where(o => o.TypeCode == BlockControl.TypeCode).ToList();
+        var info = controls.Find(o => o.Handle == HeaderVariables?.Handles.BlockControl) ?? controls.FirstOrDefault();
+        if (info is null)
+        {
+            return null;
+        }
+
+        try
+        {
+            var control = BlockControl.Parse(info, stream, year, codepage);
+            if (!control.IsComplete)
+            {
+                AddDiagnostic($"block control {info.Handle:X} @{info.StreamOffset}: not all handle references could be read.");
+            }
+
+            return control;
+        }
+        catch (Exception ex) when (IsParseFailure(ex))
+        {
+            AddDiagnostic($"block control {info.Handle:X} @{info.StreamOffset}: {ex.Message}");
+            return null;
+        }
     }
 
     private List<DwgLayoutInfo> ReadOptionalLayouts(
@@ -1097,7 +1164,7 @@ public sealed partial class DwgDocument
             try
             {
                 if (EntityDecoder.Decode(info, _objectStreamBytes, year, out var ownedVertexList, out bool ownerReadFailed,
-                    isEntity, layersByHandle, FileHeader.Codepage) is { } entity)
+                    isEntity, layersByHandle, FileHeader.Codepage, message => AddEntityDiagnostic(info, message)) is { } entity)
                 {
                     if (entity.TypeCode is 0x0F or 0x10)
                     {
@@ -1150,7 +1217,7 @@ public sealed partial class DwgDocument
             }
             catch (Exception ex) when (IsParseFailure(ex))
             {
-                AddDiagnostic($"entity {info.Handle:X} @{info.StreamOffset} ({info.TypeName}, type 0x{info.TypeCode:X}): {ex.Message}");
+                AddEntityDiagnostic(info, ex.Message);
             }
         }
 
@@ -1301,6 +1368,7 @@ public sealed partial class DwgDocument
         }
 
         LinkOwnedAttributes(entities);
+        EntityLinker.Link(entities, SymbolTables, BlockTable, HeaderVariables?.Handles);
         LinkBlockReferences(entities, Blocks, AddDiagnostic);
         return entities;
     }
@@ -1518,6 +1586,7 @@ public sealed partial class DwgDocument
         Text = source.Text,
         IsInvisible = source.IsInvisible,
         IsModelSpace = source.IsModelSpace,
+        CommonHandles = source.CommonHandles,
         OwnerHandle = source.OwnerHandle,
         BlockHeaderHandle = source.BlockHeaderHandle,
         Viewport = source.Viewport,
@@ -1527,6 +1596,7 @@ public sealed partial class DwgDocument
         LineTypeScale = source.LineTypeScale,
         LineWeight = source.LineWeight,
         LayerHandle = source.LayerHandle,
+        Layer = source.Layer,
         LayerName = source.LayerName,
         LayerColorIndex = source.LayerColorIndex,
         LayerTrueColorRgb = source.LayerTrueColorRgb,

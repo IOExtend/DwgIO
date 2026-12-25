@@ -1,4 +1,3 @@
-using DwgIO.Internal.Container;
 using DwgIO.Model;
 
 namespace DwgIO.Internal.Parsing;
@@ -28,21 +27,10 @@ internal static class LayerParser
 
     public static DwgLayerInfo Parse(DwgObjectInfo info, byte[] stream, int year, ushort codepage)
     {
-        var reader = new BitReaderMsb(stream[info.BitsStart..(info.BitsStart + info.BitsLength)]);
-        ulong handleStreamBits = ObjectRecordPreamble.ReadUpToHandle(reader, year, info.BitsLength * 8);
-
-        EntityDecoder.SkipExtendedData(reader);
-        _ = reader.ReadPackedInt(); // reactor count
-        _ = reader.ReadBit(); // no extension dictionary
-        if (year >= 2013)
-        {
-            _ = reader.ReadBit(); // has AcDs binary data
-        }
-
-        var strings = RecordStringStream.Open(info, stream, year, codepage, handleStreamBits, reader.PositionBit, "LAYER");
-        string name = strings.Read(reader, "LAYER", year);
-
-        _ = ObjectRecordPreamble.ReadTableEntryXrefFields(reader, year);
+        var record = ObjectRecord.Open(info, stream, year, codepage);
+        var reader = record.Data;
+        string name = record.ReadString();
+        bool isXrefDependent = ObjectRecordPreamble.ReadTableEntryXrefFields(reader, year);
         ushort flags = (ushort)reader.ReadPackedShort();
         bool isFrozen = (flags & 0x0001) != 0;
         bool isOff = (flags & 0x0002) != 0;
@@ -88,12 +76,12 @@ internal static class LayerParser
             byte colorFlags = reader.ReadRawByte();
             if ((colorFlags & 1) != 0)
             {
-                _ = strings.Read(reader, "LAYER", year);
+                _ = record.ReadString();
             }
 
             if ((colorFlags & 2) != 0)
             {
-                _ = strings.Read(reader, "LAYER", year);
+                _ = record.ReadString();
             }
         }
 
@@ -114,6 +102,9 @@ internal static class LayerParser
             IsLocked = isLocked,
             IsPlottable = isPlottable,
             LineWeight = lineWeight,
+            StreamOffset = info.StreamOffset,
+            IsXrefDependent = isXrefDependent,
+            References = LayerReferences.Read(record.Handles, year),
         };
     }
 }

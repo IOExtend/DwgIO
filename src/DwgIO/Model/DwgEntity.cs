@@ -222,19 +222,35 @@ public sealed class DwgEntity
     /// <summary>Whether the common DWG entity visibility flag hides this entity.</summary>
     public bool IsInvisible { get; init; }
 
-    /// <summary>Whether the entity belongs directly to model space.</summary>
+    /// <summary>
+    /// Whether the entity is in model space, in the paper space of a layout or in a block definition. A vertex or
+    /// attribute is where the entity that owns it is.
+    /// </summary>
+    public DwgSpace Space { get; internal set; }
+
+    /// <summary>Whether the entity is stored as belonging directly to model space; see also <see cref="Space"/>.</summary>
     public bool IsModelSpace { get; init; } = true;
 
     private readonly ulong? _explicitOwnerHandle;
 
-    /// <summary>Owner object for an entity with an explicit owner, or INSERT/MINSERT owning an ATTRIB.</summary>
+    /// <summary>
+    /// Handle of the owner: the <c>BLOCK_RECORD</c> in <see cref="DwgDocument.Blocks"/> that holds the entity, or for a
+    /// vertex or attribute the entity it belongs to. The stored handle is returned even when the drawing has no such
+    /// object. Null when no owner is known.
+    /// </summary>
     public ulong? OwnerHandle
     {
-        get => _explicitOwnerHandle ?? AttributeOwnerHandle;
+        get => _explicitOwnerHandle ?? AttributeOwnerHandle ?? SpaceOwnerHandle;
         init => _explicitOwnerHandle = value;
     }
 
     internal ulong? AttributeOwnerHandle { get; set; }
+
+    /// <summary>The model or active paper space record of an entity that states its space instead of an owner.</summary>
+    internal ulong? SpaceOwnerHandle { get; set; }
+
+    /// <summary>The common references of the record with their kinds. Null when the entity was not decoded from a record.</summary>
+    internal Internal.Parsing.EntityHandles? CommonHandles { get; init; }
 
     internal ulong[]? OwnedAttributeHandles { get; init; }
 
@@ -297,6 +313,21 @@ public sealed class DwgEntity
     /// <summary>Handle of the referenced colour-book DBCOLOR object when present. Its RGB value is not decoded here.</summary>
     public ulong? ColorBookHandle { get; init; }
 
+    /// <summary>Where the entity takes its linetype from; null when the entity was not read from a drawing.</summary>
+    public DwgLinetypeSource? LinetypeSource { get; internal set; }
+
+    /// <summary>
+    /// The assigned linetype from <see cref="DwgDocument.Linetypes"/>. This is the <c>ByLayer</c> or <c>ByBlock</c>
+    /// linetype when the entity inherits it; see <see cref="EffectiveLinetype"/>. Null when it cannot be resolved.
+    /// </summary>
+    public DwgLinetypeInfo? Linetype { get; internal set; }
+
+    /// <summary>
+    /// The linetype after resolving <c>ByLayer</c> to the linetype of <see cref="Layer"/>; null when that cannot be
+    /// resolved. <c>ByBlock</c> is kept, because the linetype then depends on the block reference.
+    /// </summary>
+    public DwgLinetypeInfo? EffectiveLinetype { get; internal set; }
+
     /// <summary>DXF 48 linetype scale from the common preamble.</summary>
     public double LineTypeScale { get; init; }
 
@@ -306,6 +337,10 @@ public sealed class DwgEntity
 
     /// <summary>Resolved handle of the entity's <c>LAYER</c> table record, when decoded.</summary>
     public ulong? LayerHandle { get; init; }
+
+    /// <summary>The entity's layer from <see cref="DwgDocument.Layers"/>; null when <see cref="LayerHandle"/> does not lead
+    /// to a decoded layer or layers were not read.</summary>
+    public DwgLayerInfo? Layer { get; init; }
 
     /// <summary>Name of the entity's layer, resolved from <see cref="DwgDocument.Layers"/> when decoded.</summary>
     public string? LayerName { get; init; }
