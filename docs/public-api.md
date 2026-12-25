@@ -145,6 +145,96 @@ Native JSON adds three members to each `INSERT` and `MINSERT` entry (`dwgio enti
 - `attributes`: `{handle, tag, value}` in reference order, empty when there are none. `value` is the
   stored text. The `ATTRIB` entry with the same handle holds the rest of the record.
 
+#### Export shape
+
+`type`, `handle`, `kind` and `colorIndex` are always written. `kind` is the discriminator; there is no `$type`
+member. A single type-specific value, including a point, is a top-level member. Grouped data is one nested object
+named after its API property. The examples come from `DwgJsonExporter`, with line breaks changed.
+
+A LINE from `primitives-ac1032.dwg`. It has no type-specific members because its thickness and extrusion
+are the defaults:
+
+```json
+{
+  "type": "LINE", "handle": "48", "kind": "Line",
+  "geometry": [1, 2, 3, 4, 6, 8],
+  "lineWeight": -1, "colorIndex": 256,
+  "layer": "0", "layerHandle": "3C", "effectiveColorIndex": 7
+}
+```
+
+An ATTRIB from `minsert-attributes-ac1032.dwg`, with a top-level member (`textExtrusion`), text and a nested object:
+
+```json
+{
+  "type": "ATTRIB", "handle": "4E", "kind": "Attrib",
+  "geometry": [8, 19, 30, 2, 0.523599, 1, 0, 0, 0],
+  "textExtrusion": { "x": 0, "y": 0.6, "z": 0.8 },
+  "lineWeight": -1, "colorIndex": 256,
+  "layer": "0", "layerHandle": "3C", "effectiveColorIndex": 7,
+  "text": "ARRAY_LABEL",
+  "attrib": { "tag": "ID", "flags": 0 }
+}
+```
+
+A HATCH from `bulged-viewport-ac1032.dwg`, which has structured data and no `geometry`:
+
+```json
+{
+  "type": "HATCH", "handle": "50", "kind": "Hatch",
+  "lineWeight": -1, "colorIndex": 256,
+  "layer": "Fill", "layerHandle": "4F", "effectiveColorIndex": 6,
+  "hatch": {
+    "patternName": "SOLID", "isSolidFill": true, "isAssociative": false,
+    "style": 0, "elevation": 0, "loopCount": 1
+  }
+}
+```
+
+`dwgio entities --json` is a shorter listing. It writes only `type`, `handle`, `kind`, `geometry`, `isInvisible`,
+`colorIndex`, `trueColorRgb` and the text members `textInsertionPoint`, `textAlignmentPoint`, `text`, `plainText`
+and `attrib`.
+
+#### Alternatives considered
+
+| | Optional properties and data objects (chosen) | Derived entity types | Property bag |
+|---|---|---|---|
+| Public API compatibility | Additive. `DwgEntity` stays sealed and existing code compiles. | `DwgEntity` must be unsealed. `Geometry` and the existing properties must stay on the base class or break callers. | Additive, but key names and value types become an unchecked contract. |
+| Adding an entity type | A `Kind` value, plus a property or data class if needed. | A class, a decoder path to construct it, and a serialization registration. | A set of keys. |
+| Type safety | Members are typed, but the compiler does not tie a member to its `Kind`. | Strongest: a type has only its own members. | None: callers cast and handle missing keys. |
+| Readers and consumers | One list and one type. Existing `Kind` switches keep working. | Callers need type tests. Undecoded records still need the base type, so both styles remain. | Every consumer repeats key lookups and conversions. |
+| JSON | The exporter writes named members explicitly. | The exporter needs a branch per type. Callers that use `JsonSerializer` on `DwgEntity` lose derived members unless each type is registered with `JsonDerivedType`, which can add a type discriminator beside `kind`. | Easy to write, but the shape depends on the data and cannot be documented per kind. |
+
+The chosen shape gives up compile-time matching of members to kinds. In return, partially decoded records, undecoded
+records and existing callers all keep using the same type. To limit the number of members on `DwgEntity`, put related
+values in one data class, as `Hatch` and `Dimension` do, and use a flat property only for a single value.
+
+#### Compatibility
+
+This decision needs no migration: existing members, array offsets and JSON members stay as they are. For new data:
+
+- New `DwgEntity` members are optional, never `required`, so code that constructs entities still compiles.
+- A new JSON member is omitted when its data is absent. Default values may also be omitted, so document the default.
+- JSON consumers should ignore unknown members and accept new `kind` values. Consumers that validate against a
+  closed schema must extend it when members are added.
+- When a type that was `Unknown` gets a decoder, its `kind` changes. Do not rely on `Unknown` to find a specific type.
+
+#### Remaining work
+
+These gaps in type-specific data do not require a different entity shape. Common members that are also API only, such
+as `TypeCode` and `IsModelSpace`, are not listed.
+
+- Write the DIMENSION reference to its anonymous `*D` block, also held in `BlockHeaderHandle`, and the `XLine1Point`,
+  `XLine2Point`, `Elevation` and `Extrusion` members of `Dimension` to JSON. All are API only
+  ([#28](https://github.com/IOExtend/DwgIO/issues/28)).
+- Write hatch boundary loops, extrusion, pattern angle and spacing to JSON. Only `loopCount` represents the loops
+  today ([#28](https://github.com/IOExtend/DwgIO/issues/28)).
+- Expose the SPLINE degree, knots, control points and weights in a public data class and in JSON. The reader keeps them
+  internally for DXF export ([#28](https://github.com/IOExtend/DwgIO/issues/28)).
+- Write `Viewport`, `SolidThickness` and `IsPolyline3dFitted` to JSON. All three are API only.
+- Write a non-finite `dimension.actualMeasurement` or `hatch.elevation` as `null`. Both are currently written as 0,
+  which cannot be told apart from a real zero. This changes existing output, so it needs a changelog entry.
+
 ## JSON export (`DwgIO.Json`)
 
 | Type | Use |
