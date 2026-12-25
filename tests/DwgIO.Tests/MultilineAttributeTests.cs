@@ -78,6 +78,54 @@ public class MultilineAttributeTests
         Assert.Equal(8, entity.Attrib.Flags);
     }
 
+    [Theory]
+    [InlineData(Attrib)]
+    [InlineData(AttDef)]
+    public void TextFrame_StoresTheFillFields(ushort typeCode)
+    {
+        // Without the fill fields every later field, including the attribute flags, is read from the wrong bits.
+        var entity = Decode(typeCode, new MTextOptions { BackgroundFlags = 0x10 }, "", "Value", "TAG", "Prompt");
+
+        AssertFieldsAfterFill(entity, typeCode);
+    }
+
+    [Theory]
+    [InlineData(Attrib, 0x01u, "Shade", null)]
+    [InlineData(Attrib, 0x01u, null, "Palette")]
+    [InlineData(Attrib, 0x01u, "Shade", "Palette")]
+    [InlineData(AttDef, 0x01u, "Shade", "Palette")]
+    [InlineData(AttDef, 0x10u, "Shade", "Palette")]
+    public void NamedFillColour_StringsPrecedeTheTag(ushort typeCode, uint backgroundFlags, string? name, string? book)
+    {
+        // The model does not keep the fill, so the strings show up only as a shift of the tag when they are not read.
+        var options = new MTextOptions { BackgroundFlags = backgroundFlags, FillColorName = name, FillColorBook = book };
+        var entity = Decode(typeCode, options, "", "Value", "TAG", "Prompt");
+
+        AssertFieldsAfterFill(entity, typeCode);
+    }
+
+    private static void AssertFieldsAfterFill(DwgEntity entity, ushort typeCode)
+    {
+        Assert.Equal("Value", entity.Text);
+        Assert.Equal("TAG", entity.Attrib!.Tag);
+        Assert.Equal(typeCode == AttDef ? "Prompt" : null, entity.Attrib.Prompt);
+        Assert.Equal(8, entity.Attrib.Flags);
+    }
+
+    [Theory]
+    [InlineData(Attrib)]
+    [InlineData(AttDef)]
+    public void EmptyEmbeddedMText_FallsBackToTheSingleLineCopy(ushort typeCode)
+    {
+        var entity = Decode(typeCode, new MTextOptions(), "A\\Pb", "", "TAG", "Prompt");
+
+        Assert.Equal("A\\Pb", entity.Text);
+        // The copy is a single-line value, so its backslash sequences are literal text.
+        Assert.Equal("A\\Pb", entity.PlainText);
+        Assert.Equal("TAG", entity.Attrib!.Tag);
+        Assert.Equal(8, entity.Attrib.Flags);
+    }
+
     [Fact]
     public void DamagedColumnCount_IsReportedInsteadOfReadingOn()
     {
@@ -105,6 +153,8 @@ public class MultilineAttributeTests
     {
         public uint? TrueColor { get; init; }
         public uint BackgroundFlags { get; init; }
+        public string? FillColorName { get; init; }
+        public string? FillColorBook { get; init; }
         public double[] ColumnHeights { get; init; } = [];
         public uint? ColumnCount { get; init; }
         public bool IsAnnotative { get; init; }
@@ -147,8 +197,9 @@ public class MultilineAttributeTests
             w.WriteRawByte(0); // ATTDEF class version
         }
 
-        string[] texts = [singleLine, .. multiline is null ? Array.Empty<string>() : [multiline], tag,
-            .. typeCode == AttDef ? [prompt] : Array.Empty<string>()];
+        string?[] stored = [singleLine, multiline, mtext?.FillColorName, mtext?.FillColorBook, tag,
+            typeCode == AttDef ? prompt : null];
+        string[] texts = [.. stored.OfType<string>()];
         byte[] record = Finish(w, texts, mtext is not null);
         var info = new DwgObjectInfo
         {
@@ -210,7 +261,8 @@ public class MultilineAttributeTests
             WriteDouble(w, 1.5);
             WriteShort(w, 0);
             WriteInt(w, 0xC2112233);
-            w.WriteRawByte(0); // no colour names
+            // Bit 1 = colour name, bit 2 = colour book; the names are in the string stream.
+            w.WriteRawByte((byte)((options.FillColorName is null ? 0 : 1) | (options.FillColorBook is null ? 0 : 2)));
             WriteInt(w, 0x02000019); // transparency
         }
 
