@@ -199,13 +199,43 @@ public sealed class OnDemandReadingTests : IDisposable
     }
 
     [Fact]
+    public void ReadSection_SeekableStreamShortenedAfterOpen_ThrowsInsteadOfReturningAPartialPage()
+    {
+        byte[] bytes = File.ReadAllBytes(Fixture);
+        using var stream = new MemoryStream(bytes, writable: true);
+        var document = DwgDocument.Open(stream);
+        var container = R2004Container.Parse(new MemoryByteSource(bytes));
+        var page = container.PageMap.Find((int)container.SectionMap.FindByName("AcDb:Header")!.Pages[0].PageNumber)!;
+
+        // Cut the page header so the page lies past the new end although the cached length still covers it.
+        stream.SetLength((long)page.FileOffset + 0x10);
+
+        var error = Assert.Throws<DwgException>(() => document.ReadSection("AcDb:Header"));
+        Assert.Contains("input ended", error.Message, StringComparison.Ordinal);
+    }
+
+    [Fact]
     public void ReadSection_FileChangedOrRemoved_ThrowsInsteadOfReadingOtherBytes()
     {
         string path = CopyOfFixture();
+        DateTime openedAt = File.GetLastWriteTimeUtc(path);
         var document = DwgDocument.Open(path);
 
         // Same length, so only the write time tells the files apart.
-        File.SetLastWriteTimeUtc(path, File.GetLastWriteTimeUtc(path).AddMinutes(1));
+        File.SetLastWriteTimeUtc(path, openedAt.AddMinutes(1));
+        Assert.Contains("changed", Assert.Throws<DwgException>(() => document.ReadSection("AcDb:Header")).Message,
+            StringComparison.Ordinal);
+        AssertNotOpen(path);
+
+        // Same write time, so only the length tells the files apart.
+        File.SetLastWriteTimeUtc(path, openedAt);
+        document = DwgDocument.Open(path);
+        using (var file = new FileStream(path, FileMode.Open, FileAccess.Write, FileShare.ReadWrite))
+        {
+            file.SetLength(file.Length + 1);
+        }
+
+        File.SetLastWriteTimeUtc(path, openedAt);
         Assert.Contains("changed", Assert.Throws<DwgException>(() => document.ReadSection("AcDb:Header")).Message,
             StringComparison.Ordinal);
         AssertNotOpen(path);
