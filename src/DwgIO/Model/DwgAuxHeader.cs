@@ -24,7 +24,8 @@ public sealed class DwgAuxHeader
     /// <summary>Last update time of the drawing.</summary>
     public DateTime? ModifiedUtc { get; init; }
 
-    /// <summary>The next free handle at the last save.</summary>
+    /// <summary>The next free handle at the last save, from a 32-bit field. The format stores
+    /// <c>0xFFFFFFFF</c> here when the value does not fit in 31 bits.</summary>
     public ulong Handseed { get; init; }
 
     /// <summary>Creation time as the section stores it: Julian day and milliseconds of the day.</summary>

@@ -1334,15 +1334,20 @@ were independently read back; 11 supported labels and one line are retained.
 Three AC1021 drawings for #29. They have a folder of their own because they come from AutoCAD,
 while the drawings directly in `test-files/public` are written for the tests.
 
-**Origin and licence:** unchanged copies of drawings that their authors released under CC0 1.0 (public domain).
+**Origin and licence:** modified copies of drawings that their authors released under CC0 1.0 (public domain).
 
 | Drawing | Source (repository at commit) and file there | Saved by | SHA-256 of the committed file |
 | --- | --- | --- | --- |
-| `basic-entities-ac1021.dwg` | [Matleyx78/dxf-test-file@7cd064d](https://github.com/Matleyx78/dxf-test-file/tree/7cd064d895fde1495c45154ebf55c6ee12145e64), `dwg/dwg-versioni-rifiutate-2007.dwg` | AutoCAD R.47.0.0 | `134ad344110c4ce142e64eebb85dce3f6f364301f59754198f2eb995fbb9fb1f` |
-| `floor-plan-ac1021.dwg` | [005SNN/omd-test-drawings@5f87134](https://github.com/005SNN/omd-test-drawings/tree/5f87134a0989ece1da587f134b53192d146ed7b1), `omd-plan-2007.dwg` | AutoCAD LT 2027 for Mac | `4eed35637db00993406adf8de0a44cc5efa30ed471f93e79dd3011f7b277eda6` |
-| `blocks-hatches-ac1021.dwg` | the same repository, `basics-2007.dwg` | AutoCAD LT 2027 for Mac | `56dd45fda9e7c4a402ac67e463b884f8ccf45026c9e2d99f4179b385325c89b7` |
+| `basic-entities-ac1021.dwg` | [Matleyx78/dxf-test-file@7cd064d](https://github.com/Matleyx78/dxf-test-file/tree/7cd064d895fde1495c45154ebf55c6ee12145e64), `dwg/dwg-versioni-rifiutate-2007.dwg` | AutoCAD R.47.0.0 | `59d422cc4a506bdfad7d2082331a9da64c9456edf6a2162c471a5ecf0171c717` |
+| `floor-plan-ac1021.dwg` | [005SNN/omd-test-drawings@5f87134](https://github.com/005SNN/omd-test-drawings/tree/5f87134a0989ece1da587f134b53192d146ed7b1), `omd-plan-2007.dwg` | AutoCAD LT 2027 for Mac | `fff2c982a2953f4eefc59975c5c206b85e9360df418dcdc14094d8161bcaf5b0` |
+| `blocks-hatches-ac1021.dwg` | the same repository, `basics-2007.dwg` | AutoCAD LT 2027 for Mac | `dfbd0dbde722925f7cc138cdad8fab5f8c136afd50a94f04b100a4c7d6e8cc1e` |
 
-The drawings store the name of who last saved them (`tecnigrafo`, `raidott`), as their authors published them.
+**Changes to the source files:** the personal metadata that AutoCAD had stored is overwritten with neutral text of
+the same length. The "last saved by" name is `fixture`, padded with `_` where the original was longer. Where a drawing
+stored a save path or a plot configuration path, its folders are replaced in the same way. The checksums covering
+these bytes are recomputed, and a changed page of the object section is compressed again. Entities, tables, layouts,
+header variables and the preview image read the same as in the source files. The changed copies have not been opened
+in AutoCAD.
 
 **Where the expected values come from:** none was captured from DwgIO.
 
@@ -1377,7 +1382,7 @@ are no custom properties, and the template description is empty with `$MEASUREME
 
 | | `basic-entities` | `floor-plan` | `blocks-hatches` |
 | --- | --- | --- | --- |
-| Last saved by | `tecnigrafo` | `raidott` | `raidott` |
+| Last saved by | `fixture___` | `fixture` | `fixture` |
 | Created (UTC) | 2026-11-12 17:43:24 | 2026-11-20 06:31:19 | 2026-11-29 17:40:36 |
 | Modified (UTC) | 2026-11-29 21:51:10 | 2026-11-25 20:11:12 | 2026-11-29 17:43:36 |
 | AppInfo product and build | AutoCAD R.47.0.0(x64) | AutoCAD LT X.60.M.171(x64) | AutoCAD LT X.60.M.171(x64) |

@@ -25,9 +25,9 @@ public class Ac1021FixtureTests
     ];
 
     [Theory]
-    [InlineData(BasicEntities, "134ad344110c4ce142e64eebb85dce3f6f364301f59754198f2eb995fbb9fb1f")]
-    [InlineData(FloorPlan, "4eed35637db00993406adf8de0a44cc5efa30ed471f93e79dd3011f7b277eda6")]
-    [InlineData(BlocksAndHatches, "56dd45fda9e7c4a402ac67e463b884f8ccf45026c9e2d99f4179b385325c89b7")]
+    [InlineData(BasicEntities, "59d422cc4a506bdfad7d2082331a9da64c9456edf6a2162c471a5ecf0171c717")]
+    [InlineData(FloorPlan, "fff2c982a2953f4eefc59975c5c206b85e9360df418dcdc14094d8161bcaf5b0")]
+    [InlineData(BlocksAndHatches, "dfbd0dbde722925f7cc138cdad8fab5f8c136afd50a94f04b100a4c7d6e8cc1e")]
     public void Fixture_IsTheRecordedAc1021Drawing(string fileName, string sha256)
     {
         byte[] bytes = File.ReadAllBytes(TestFiles.PublicDrawing(fileName));
@@ -123,9 +123,9 @@ public class Ac1021FixtureTests
     }
 
     [Theory]
-    [InlineData(BasicEntities, "tecnigrafo", "2026-11-12T17:43:24Z", "2026-11-29T21:51:10Z", "R.47.0.0(x64)", 10)]
-    [InlineData(FloorPlan, "raidott", "2026-11-20T06:31:19Z", "2026-11-25T20:11:12Z", "X.60.M.171(x64)", 19)]
-    [InlineData(BlocksAndHatches, "raidott", "2026-11-29T17:40:36Z", "2026-11-29T17:43:36Z", "X.60.M.171(x64)", 18)]
+    [InlineData(BasicEntities, "fixture___", "2026-11-12T17:43:24Z", "2026-11-29T21:51:10Z", "R.47.0.0(x64)", 10)]
+    [InlineData(FloorPlan, "fixture", "2026-11-20T06:31:19Z", "2026-11-25T20:11:12Z", "X.60.M.171(x64)", 19)]
+    [InlineData(BlocksAndHatches, "fixture", "2026-11-29T17:40:36Z", "2026-11-29T17:43:36Z", "X.60.M.171(x64)", 18)]
     public void Open_ReadsMetadata(string fileName, string lastSavedBy, string createdUtc, string modifiedUtc,
         string build, int classCount)
     {

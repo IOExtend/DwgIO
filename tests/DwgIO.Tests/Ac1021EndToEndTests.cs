@@ -123,7 +123,7 @@ public class Ac1021EndToEndTests
         string report = Run(DwgExitCodes.Ok, "inspect", source).Output;
 
         Assert.Contains("R2007 (AC1021)", report, StringComparison.Ordinal);
-        Assert.Contains("savedBy=tecnigrafo", report, StringComparison.Ordinal);
+        Assert.Contains("savedBy=fixture___", report, StringComparison.Ordinal);
         Assert.Contains("Objects: ", report, StringComparison.Ordinal);
         Assert.Contains("AcDb:AcDbObjects", report, StringComparison.Ordinal);
         Assert.DoesNotContain("Diagnostics:", report, StringComparison.Ordinal);

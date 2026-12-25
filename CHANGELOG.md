@@ -17,6 +17,10 @@ API between minor releases.
   JSON export writes it as `headerVariables.variables`. The reader now also decodes the camera, loft,
   geographic location, frame, interference and shadow variables that R2007 and later store after the
   standard linetypes. `CeTrueColorRgb` / `ceTrueColorRgb` holds a true current colour (#27).
+- Raw section extraction from AutoCAD 2007 (AC1021) drawings now repairs damaged bytes in the file header,
+  page map, section map and section data, reads the uncompressed `AcDb:Preview`, `AcDb:AppInfo` and
+  `AcDb:AppInfoHistory` sections, and restores zero pages that the writer left out. Normal open still
+  refuses these drawings (#29).
 - `DwgDocument.Linetypes` and `DwgDocument.TextStyles` list the linetypes with their patterns and the text styles.
 - `DwgEntity.Layer`, `Linetype`, `EffectiveLinetype` and `LinetypeSource` give the layer and linetype of an entity,
   including ByLayer and ByBlock assignments.
@@ -37,6 +41,11 @@ API between minor releases.
 - **Behavior change:** `DwgBlockInfo.IsLoaded` was inverted for external references, because the drawing stores
   whether a reference is unloaded. It is now true for a reference that is not marked unloaded and false for an
   unloaded one, so code that negated the old value must stop doing so. Other blocks still report false.
+
+- Report a diagnostic for a damaged `AcDb:RevHistory`, `AcDb:AuxHeader`, `AcDb:Template` or
+  `AcDb:AppInfoHistory` section that was read without one: stored pages shorter than the declared size, a
+  cut-off R2018 auxiliary header, a missing auxiliary header marker, an undefined unit system or a
+  signature cut short. `DwgAuxHeader.Handseed` no longer includes the educational plot stamp (#36).
 
 - Decode the `AcDb:Template` description as UTF-16 in R2007 and later drawings so `$MEASUREMENT`
   reads the stored unit system instead of bytes from the description.
