@@ -31,7 +31,7 @@ internal static class BlockRecordParser
         bool isXref = data.ReadBit();
         bool isXrefOverlay = data.ReadBit();
         bool isLoaded = data.ReadBit();
-        uint ownedCount = data.ReadPackedInt();
+        uint ownedCount = isXref || isXrefOverlay ? 0 : data.ReadPackedInt(); // not stored for an external reference
         var basePoint = new DwgPoint3D(data.ReadPackedDouble(), data.ReadPackedDouble(), data.ReadPackedDouble());
         string? xrefPath = isXref ? record.ReadString() : null;
 

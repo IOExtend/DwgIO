@@ -21,7 +21,7 @@ internal static class SymbolTableParser
     public static bool IsDictionary(DwgObjectInfo info) =>
         info.TypeCode == DictionaryTypeCode || info.ClassName == DictionaryWithDefaultClass;
 
-    public static LinetypeRecord ParseLinetype(ObjectRecord record)
+    public static DwgLinetypeInfo ParseLinetype(ObjectRecord record)
     {
         var data = record.Data;
         string name = record.ReadString();
@@ -30,10 +30,10 @@ internal static class SymbolTableParser
         double patternLength = data.ReadPackedDouble();
         _ = data.ReadRawByte(); // alignment, always 'A'
         int count = data.ReadRawByte();
-        var dashes = new LinetypeDash[count];
+        var dashes = new DwgLinetypeDash[count];
         for (int i = 0; i < count; i++)
         {
-            dashes[i] = new LinetypeDash
+            dashes[i] = new DwgLinetypeDash
             {
                 Length = data.ReadPackedDouble(),
                 ShapeCode = (ushort)data.ReadPackedShort(),
@@ -56,7 +56,7 @@ internal static class SymbolTableParser
             };
         }
 
-        return new LinetypeRecord
+        return new DwgLinetypeInfo
         {
             Handle = record.Info.Handle,
             Name = name,
@@ -67,7 +67,7 @@ internal static class SymbolTableParser
         };
     }
 
-    public static TextStyleRecord ParseTextStyle(ObjectRecord record)
+    public static DwgTextStyleInfo ParseTextStyle(ObjectRecord record)
     {
         var data = record.Data;
         string name = record.ReadString();
@@ -79,7 +79,7 @@ internal static class SymbolTableParser
         double obliqueAngle = data.ReadPackedDouble();
         byte generation = data.ReadRawByte();
         double lastHeight = data.ReadPackedDouble();
-        return new TextStyleRecord
+        return new DwgTextStyleInfo
         {
             Handle = record.Info.Handle,
             Name = name,

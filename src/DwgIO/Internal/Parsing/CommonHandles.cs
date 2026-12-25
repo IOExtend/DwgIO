@@ -141,8 +141,6 @@ internal sealed class EntityHandles
             result.BookColor = ReadIf(flags.HasBookColor, HandleReferenceKind.HardPointer);
             result.Layer = handles.Read(HandleReferenceKind.HardPointer);
             result.Linetype = ReadIf(flags.Linetype == EntityPropertySource.Handle, HandleReferenceKind.HardPointer);
-
-            // The material reference precedes the plot style, although their flags are stored the other way round.
             result.Material = ReadIf(flags.Material == EntityPropertySource.Handle, HandleReferenceKind.HardPointer);
             result.PlotStyle = ReadIf(flags.PlotStyle == EntityPropertySource.Handle, HandleReferenceKind.HardPointer);
             result.FullVisualStyle = ReadIf(flags.HasFullVisualStyle, HandleReferenceKind.HardPointer);

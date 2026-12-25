@@ -300,10 +300,15 @@ public class RecordHandleTests
                 AssertTarget(common.Layer, 0x33);
                 AssertTarget(common.Linetype, 0x39);
                 AssertExists(common.Owner);
+                if (entity.Kind == DwgEntityKind.Insert)
+                {
+                    Assert.Equal(0x31, typeCodes[entity.BlockHeaderHandle!.Value]);
+                }
             }
 
-            var entityHandles = document.Entities.Select(e => e.Handle).ToHashSet();
-            foreach (var info in document.Objects.Where(o => !entityHandles.Contains(o.Handle)))
+            // Entities that could not be decoded are not in document.Entities, so the type decides.
+            var entityClasses = document.Classes.Where(c => c.IsEntity).Select(c => c.ClassNumber).ToHashSet();
+            foreach (var info in document.Objects.Where(o => !DwgObjectTypes.IsEntity(o.TypeCode) && !entityClasses.Contains(o.TypeCode)))
             {
                 var record = ObjectRecord.Open(info, stream, year, document.FileHeader.Codepage);
                 Assert.True(record.CommonHandles.IsComplete);
