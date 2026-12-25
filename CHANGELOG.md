@@ -8,6 +8,9 @@ API between minor releases.
 
 ### Fixed
 
+- Preserve MTEXT underline and overline commands in DXF without changing paragraph layout;
+  strike-through and other rich formatting remain unsupported.
+
 - Preserve literal MTEXT escapes for backslashes, braces and nonbreaking spaces in DXF,
   including across Unicode chunk boundaries; other formatting remains unsupported.
 

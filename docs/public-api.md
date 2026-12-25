@@ -164,11 +164,12 @@ escape that the source does not contain. Text longer than 2,049 bytes after enco
 ALIGNED and FIT text needs a measurable span between its anchors in both object and world coordinates.
 The exporter also checks the fitted scale and outline reach, including slant, for overflow.
 MTEXT exports plain paragraph strings, including `\P` line breaks, escaped literal backslashes
-(`\\`), escaped braces (`\{` and `\}`) and nonbreaking spaces (`\~`), splitting long text into
+(`\\`), escaped braces (`\{` and `\}`), nonbreaking spaces (`\~`), and underline or overline
+commands (`\L`/`\l` and `\O`/`\o`), splitting long text into
 250-character DXF chunks without splitting supplementary Unicode characters. It keeps
 its world-coordinate insertion, baseline, normal, character height, reference width, attachment and
-valid stored direction (1, 3 or 5) and line-spacing style (1 or 2) settings. Formatting and control
-tokens, fields and undocumented spacing or direction codes are counted as unsupported
+valid stored direction (1, 3 or 5) and line-spacing style (1 or 2) settings. Other formatting (including the newer
+strike-through codes) and control tokens, fields and undocumented spacing or direction codes are counted as unsupported
 (`UnsupportedByKind[DwgEntityKind.MText]`) rather than truncated; unsafe or non-finite placement and
 invalid layout values are counted as invalid.
 Both text types use the DXF Standard style; original fonts, MTEXT backgrounds/columns and block

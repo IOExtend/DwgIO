@@ -119,11 +119,12 @@ escape that the source does not contain. Text longer than 2,049 bytes after enco
 ALIGNED and FIT text needs a measurable span between its anchors in both object and world coordinates.
 The exporter also checks the fitted scale and outline reach, including slant, for overflow.
 MTEXT exports plain paragraph strings, including `\P` line breaks, escaped literal backslashes
-(`\\`), escaped braces (`\{` and `\}`) and nonbreaking spaces (`\~`), splitting long text into
+(`\\`), escaped braces (`\{` and `\}`), nonbreaking spaces (`\~`), and underline or overline
+commands (`\L`/`\l` and `\O`/`\o`), splitting long text into
 250-character DXF chunks without splitting supplementary Unicode characters. It keeps
 its world-coordinate insertion, baseline, normal, character height, reference width, attachment and
 valid stored direction (1, 3 or 5) and line-spacing style (1 or 2) settings.
-Rich formatting, fields, formatting or control tokens and undocumented layout codes
+Other rich formatting (including the newer strike-through codes), fields, other control tokens and undocumented layout codes
 are skipped and reported as unsupported rather than truncated; unsafe placement is counted as invalid.
 Both text types use the Standard style; original fonts, MTEXT backgrounds/columns and block attributes
 are not reconstructed.
