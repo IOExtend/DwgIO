@@ -7,7 +7,7 @@ internal static class TestFiles
     public const string EnvironmentVariable = "DWGIO_TEST_FILES";
 
     // The build's copy of test-files/public, which is there even when the output is outside the checkout.
-    private static readonly string PublicFolder = Path.Combine(AppContext.BaseDirectory, "PublicFixtures");
+    private static readonly string PublicFolder = Path.Join(AppContext.BaseDirectory, "PublicFixtures");
 
     /// <summary>Folders searched for fixtures: the one named by the environment variable first, then the
     /// committed redistributable drawings, then a test_files folder in the repository root (or in an ancestor
@@ -19,7 +19,7 @@ internal static class TestFiles
         yield return PublicFolder;
         for (var directory = AppContext.BaseDirectory; directory != null; directory = Path.GetDirectoryName(directory))
         {
-            string candidate = Path.Combine(directory, "test_files");
+            string candidate = Path.Join(directory, "test_files");
             if (Directory.Exists(candidate)) yield return candidate;
         }
     }
@@ -27,7 +27,7 @@ internal static class TestFiles
     /// <summary>Resolve the build's fixture copy, never a private file with the same name.</summary>
     public static string PublicDrawing(string fileName)
     {
-        string path = Path.Combine(PublicFolder, fileName);
+        string path = Path.Join(PublicFolder, fileName);
         if (File.Exists(path)) return path;
         throw new FileNotFoundException($"Required public DWG fixture '{fileName}' is missing from the test output.", path);
     }
