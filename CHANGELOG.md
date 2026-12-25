@@ -12,6 +12,8 @@ API between minor releases.
   tables, blocks, layouts and the entities of model space, paper space and block definitions, including block
   references with attributes, dimensions, leaders, hatches, meshes and viewports. `DwgDxfDrawingResult` lists every
   entity left out with its type, handle and reason. `DwgDxfExporter.Write` and `dwgio dxf` are unchanged (#31).
+- `dwgio convert <file.dwg> <out.dxf>` writes the whole decoded drawing as ASCII DXF and reports skipped entities
+  by type and reason; skipped entities alone do not fail the command (#31).
 - `DwgHeaderVariables.Variables` maps every header variable of R2004 and later drawings by name, and the
   JSON export writes it as `headerVariables.variables`. The reader now also decodes the camera, loft,
   geographic location, frame, interference and shadow variables that R2007 and later store after the

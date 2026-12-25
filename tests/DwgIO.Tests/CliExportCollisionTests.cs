@@ -36,6 +36,7 @@ public class CliExportCollisionTests : IDisposable
     [InlineData("glb", "copy.glb")]
     [InlineData("html", "copy.html")]
     [InlineData("dxf", "copy.dxf")]
+    [InlineData("convert", "copy.dxf")]
     public void Cli_RejectsDestinationThatIsTheSourceInEveryExportMode(string mode, string fileName)
     {
         string source = Path.Combine(_directory, fileName);
@@ -50,6 +51,7 @@ public class CliExportCollisionTests : IDisposable
             "scene" => ["scene", source, source],
             "svg" => ["svg", source, source],
             "dxf" => ["dxf", source, source],
+            "convert" => ["convert", source, source],
             _ => [source, source],
         };
 

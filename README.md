@@ -67,7 +67,14 @@ Export decoded model-space LINE, POINT, CIRCLE, ARC, LWPOLYLINE, plain 2D/3D POL
 dwgio dxf drawing.dwg drawing.dxf
 ```
 
-The library method `DwgDxfExporter.WriteDrawing` writes the whole decoded drawing instead, with tables, blocks, layouts
+Convert the whole decoded drawing to ASCII DXF (AutoCAD 2007, UTF-8), including tables, blocks, layouts and every decoded entity type:
+
+```sh
+dwgio convert drawing.dwg drawing.dxf
+```
+
+`dwgio convert` calls `DwgDxfExporter.WriteDrawing`. It prints the number of written entities and reports skipped entities by type and reason on standard error; skipped entities alone do not make the command fail.
+The library method `DwgDxfExporter.WriteDrawing` writes the whole decoded drawing, with tables, blocks, layouts
 and all decoded entity types; see [Full DXF export](docs/public-api.md#full-dxf-export-dwgiodxf).
 
 `dwgio dxf` is a partial export, not a full DWG-to-DXF conversion. Source coordinates and circular
