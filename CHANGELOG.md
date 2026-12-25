@@ -8,9 +8,8 @@ API between minor releases.
 
 ### Fixed
 
-- Decode multiline `ATTRIB` and `ATTDEF` records of AutoCAD 2018 and later drawings, which failed with a
-  packed double error: tag, prompt and the value of the embedded MTEXT are read, and `PlainText` drops
-  its formatting codes.
+- Decode the `AcDb:Template` description as UTF-16 in R2007 and later drawings so `$MEASUREMENT`
+  reads the stored unit system instead of bytes from the description.
 
 - Preserve R2007 MTEXT indexed colour changes in DXF; malformed commands and true-colour
   formatting remain unsupported.
@@ -82,6 +81,10 @@ API between minor releases.
 
 - Preserve decoded per-entity lineweights in DXF export (#31).
 - Preserve constant and per-vertex widths and signed thickness of LWPOLYLINE entities in DXF export (#31).
+
+- Decode multiline `ATTRIB` and `ATTDEF` records of AutoCAD 2018 and later drawings, which failed with a
+  packed double error: tag, prompt and the value of the embedded MTEXT are read, and `PlainText` drops
+  its formatting codes.
 
 ### Added
 
