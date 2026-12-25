@@ -50,6 +50,9 @@ change in any release and is visible only to the test project through `Internals
 | `DwgHeaderVariables`, `DwgHeaderHandles`, `DwgInsUnits`, `DwgPoint2D`, `DwgPoint3D` | Drawing system variables from `AcDb:Header`: `$INSUNITS` (`TryGetSceneUnit`), `$MEASUREMENT`, model-space `$INSBASE`/`$EXTMIN`/`$EXTMAX`/`$LIMMIN`/`$LIMMAX`, paper-space `$PINSBASE`/`$PEXTMIN`/`$PEXTMAX`/`$PLIMMIN`/`$PLIMMAX`, `$LUNITS`/`$LUPREC`, `$AUNITS`/`$AUPREC`, `$PDMODE`/`$PDSIZE`, `$LTSCALE`/`$CELTSCALE`/`$DIMSCALE`, `$CELWEIGHT`, `$TDCREATE`/`$TDUPDATE`, `$HANDSEED`, `$HYPERLINKBASE`, `$FINGERPRINTGUID` and `$VERSIONGUID`. `Variables` maps every decoded variable by name, including those without a property (dimension, user, UCS, camera, loft, location and visual style variables); its remarks list the value types. `Handles` holds the header's object references: current layer, text style, linetype, material, dimension and multiline styles, the table control objects, the named object dictionary and the group, multiline style, layout, plot settings, plot style, material, colour and visual style dictionaries, the `*Model_Space` and `*Paper_Space` block records and the `ByLayer`, `ByBlock` and `Continuous` linetypes (0 when absent). |
 | `DwgTemplate` | The template description of `AcDb:Template`: description and unit system (English/metric). |
 
+`RevHistory`, `AuxHeader` and `Template` are null, with a diagnostic, when their section is truncated or
+malformed.
+
 For MTEXT, the anchor is in drawing coordinates. `MTextExtrusion` / `mtextExtrusion` exposes a non-default
 plane normal; its absence means (0, 0, 1). Model-space SVG projects the glyph plane in top view.
 The optional `MTextLayout` / `mtextLayout` exposes the stored drawing-direction code, line-spacing
@@ -310,8 +313,9 @@ ALIGNED and FIT text needs a measurable span between its anchors in both object 
 The exporter also checks the fitted scale and outline reach, including slant, for overflow.
 MTEXT exports plain paragraph strings, including `\P` line breaks, escaped literal backslashes
 (`\\`), escaped braces (`\{` and `\}`), nonbreaking spaces (`\~`), and underline or overline
-commands (`\L`/`\l` and `\O`/`\o`), and indexed colour commands
-(`\Cvalue;`, one to three ASCII digits, 0–256), splitting long text into
+commands (`\L`/`\l` and `\O`/`\o`), indexed colour commands
+(`\Cvalue;`, one to three ASCII digits, 0–256), and true-colour commands
+(`\cvalue;`, one to eight ASCII digits, 0–16777215), splitting long text into
 250-character DXF chunks without splitting supplementary Unicode characters. It keeps
 its world-coordinate insertion, baseline, normal, character height, reference width, attachment and
 valid stored direction (1, 3 or 5) and line-spacing style (1 or 2) settings. Other formatting (including the newer
