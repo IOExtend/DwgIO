@@ -8,6 +8,9 @@ API between minor releases.
 
 ### Fixed
 
+- Preserve R2007 MTEXT indexed colour changes in DXF; malformed commands and true-colour
+  formatting remain unsupported.
+
 - Keep the stored insertion and alignment points of justified TEXT, ATTRIB and ATTDEF available
   in the API and JSON, list their text and attribute data in `dwgio entities --json`, and show
   annotation samples in `dwgio inspect`, one line per entity.
