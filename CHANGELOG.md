@@ -13,9 +13,14 @@ API between minor releases.
   including ByLayer and ByBlock assignments.
 - `DwgBlockInfo.Space` and `DwgEntity.Space` tell model space, paper space and block definitions apart.
 - The JSON export lists the block records in `blocks`.
+- `DwgEntity.Leader` and the JSON member `leader` give the points, plane, offsets, annotation and dimension style of
+  a LEADER.
+- MULTILEADER entities are decoded: `DwgEntity.MultiLeader` and the JSON member `multiLeader` give the leader lines,
+  the text or block content with its attribute values, and the style values. `Text` holds the text content. They are
+  not drawn in the exports yet.
 - `DwgDimensionData` gives every stored field of ordinate, linear, aligned, angular, radius and diameter dimensions:
-  the points and angles of each variant, the text and block placement, the arrow flips and the dimension style handle.
-  The `dimension` object of the JSON export contains them too.
+   the points and angles of each variant, the text and block placement, the arrow flips and the dimension style handle.
+   The `dimension` object of the JSON export contains them too.
 - Arc length dimensions (`ARC_DIMENSION`) are decoded, and scenes draw them from their block.
 
 ### Changed
