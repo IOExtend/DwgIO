@@ -55,10 +55,90 @@ public class DxfRoundTripTests
         Assert.True(failures.Count == 0, string.Join(Environment.NewLine, failures));
     }
 
-    private static void Compare(DwgDocument document)
+    /// <summary>Public drawings hold few of these: a tilted or mirrored plane for each kind that stores one.</summary>
+    [Fact]
+    public void TiltedAndMirroredEntities_ReadBackWithTheirExtrusion()
+    {
+        const ulong model = 0x1F, door = 0x60;
+        DwgPoint3D tilted = new(0, -0.6, 0.8), mirrored = new(0, 0, -1);
+        double[] text = [1, 2, 0, 2.5, 0, 1, 0, 0, 0];
+        DwgTextPlacement placement = new(new(1, 2, 0), null, 0, 0);
+        DwgAttribData tag = new() { Tag = "TAG", Prompt = "" };
+        DwgPoint3D[] path = [new(0, 0, 0), new(5, 5, 0)];
+        DwgHatchLoop loop = new() { Flags = 2, IsClosed = true, Vertices = [new(0, 0, 0), new(4, 0, 0), new(4, 4, 0)] };
+        DwgEntity[] entities =
+        [
+            Entity(0x100, 0x07, DwgEntityKind.Insert, "INSERT", block: door, insert: Placement(tilted)),
+            new()
+            {
+                Handle = 0x101, TypeCode = 0x02, TypeName = "ATTRIB", Kind = DwgEntityKind.Attrib, Geometry = text, ColorIndex = 256,
+                TextPlacement = placement, Text = "a", Attrib = tag, TextExtrusion = tilted, OwnerHandle = 0x100,
+            },
+            Entity(0x102, 0x07, DwgEntityKind.Insert, "INSERT", block: door, insert: Placement(mirrored)),
+            new()
+            {
+                Handle = 0x103, TypeCode = 0x01, TypeName = "TEXT", Kind = DwgEntityKind.Text, Geometry = text, ColorIndex = 256,
+                TextPlacement = placement, Text = "t", TextExtrusion = mirrored, OwnerHandle = model,
+            },
+            new()
+            {
+                Handle = 0x104, TypeCode = 0x03, TypeName = "ATTDEF", Kind = DwgEntityKind.AttDef, Geometry = text, ColorIndex = 256,
+                TextPlacement = placement, Text = "d", Attrib = tag, TextExtrusion = tilted, OwnerHandle = model,
+            },
+            new()
+            {
+                Handle = 0x105, TypeCode = 0x2C, TypeName = "MTEXT", Kind = DwgEntityKind.MText, Geometry = [0, 0, 0, 2.5, 0, 0, 1],
+                ColorIndex = 256, Text = "m", MTextExtrusion = tilted, OwnerHandle = model,
+            },
+            Entity(0x106, 0x15, DwgEntityKind.Dimension, "DIMENSION_LINEAR",
+                dimension: new() { XLine1Point = new(0, 0, 0), XLine2Point = new(3, 0, 0), RotationRadians = 0, Extrusion = tilted }),
+            Entity(0x107, 0x2D, DwgEntityKind.Leader, "LEADER", leader: new() { Points = path, Extrusion = tilted }),
+            Entity(0x108, 0x4E, DwgEntityKind.Hatch, "HATCH",
+                hatch: new() { PatternName = "SOLID", IsSolidFill = true, Loops = [loop], Extrusion = tilted }),
+        ];
+        entities[0].Attributes = [entities[1]];
+
+        Compare(DxfDrawingExportTests.Drawing(entities, blocks:
+        [
+            DxfDrawingExportTests.Block(model, "*Model_Space", DwgSpace.Model),
+            DxfDrawingExportTests.Block(door, "Door", DwgSpace.BlockDefinition),
+        ]), expectedEntities: entities.Length);
+
+        static DwgInsertData Placement(DwgPoint3D extrusion) => new()
+        {
+            InsertionPoint = new(1, 2, 3), Scale = new(1, 1, 1), Rotation = 0, Extrusion = extrusion, HasAttributes = false,
+        };
+
+        static DwgEntity Entity(ulong handle, ushort code, DwgEntityKind kind, string type, ulong? block = null,
+            DwgInsertData? insert = null, DwgDimensionData? dimension = null, DwgLeaderData? leader = null, DwgHatchData? hatch = null) => new()
+            {
+                Handle = handle, TypeCode = code, TypeName = type, Kind = kind, ColorIndex = 256, OwnerHandle = model,
+                BlockHeaderHandle = block, Insert = insert, Dimension = dimension, Leader = leader, Hatch = hatch,
+            };
+    }
+
+    [Fact]
+    public void HatchWithCurvedPolylineBoundaries_ReadsBackWithItsBulges()
+    {
+        const ulong model = 0x1F;
+        DwgHatchLoop curved = new() { Flags = 3, IsClosed = true, Vertices = [new(0, 0, 0.5), new(4, 0, 0), new(4, 4, -1)] };
+        DwgHatchLoop straight = new() { Flags = 2, IsClosed = true, Vertices = [new(1, 1, 0), new(2, 1, 0), new(2, 2, 0)] };
+        DwgHatchLoop circle = new() { Flags = 2, IsClosed = true, Vertices = [new(3, 1, 1), new(3.5, 1, 1)] };
+        var hatch = new DwgEntity
+        {
+            Handle = 0x100, TypeCode = 0x4E, TypeName = "HATCH", Kind = DwgEntityKind.Hatch, ColorIndex = 256, OwnerHandle = model,
+            Hatch = new() { PatternName = "SOLID", IsSolidFill = true, Loops = [curved, straight, circle], SeedPoints = [new(1, 1)] },
+        };
+
+        Compare(DxfDrawingExportTests.Drawing([hatch],
+            blocks: [DxfDrawingExportTests.Block(model, "*Model_Space", DwgSpace.Model)]), expectedEntities: 1);
+    }
+
+    private static void Compare(DwgDocument document, int? expectedEntities = null)
     {
         using var stream = new MemoryStream();
         var result = DwgDxfExporter.WriteDrawing(document, stream);
+        Assert.Equal(expectedEntities ?? result.Written, result.Written);
         stream.Position = 0;
         new RoundTrip(document, result, DxfReader.Read(stream)).Compare();
     }
@@ -132,6 +212,8 @@ public class DxfRoundTripTests
                 {
                     CompareCommon(entity, written);
                     CompareGeometry(entity, written);
+                    if (Extrusion(entity) is { } extrusion)
+                        Near(Unit(Point(extrusion)), written.Has(210) ? written.Point(210) : new DxfPoint(0, 0, 1));
                 }
                 catch (Exception exception) when (exception is Xunit.Sdk.XunitException or KeyNotFoundException)
                 {
@@ -156,6 +238,26 @@ public class DxfRoundTripTests
             DwgEntityKind.Face3d => "3DFACE",
             _ => entity.Kind.ToString().ToUpperInvariant(),
         };
+
+        /// <summary>The stored plane normal, (0, 0, 1) by default, or null for a kind that has none.</summary>
+        private static DwgPoint3D? Extrusion(DwgEntity entity)
+        {
+            var normal = new DwgPoint3D(0, 0, 1);
+            return entity.Kind switch
+            {
+                DwgEntityKind.Line or DwgEntityKind.Point => entity.LinePointExtrusion ?? normal,
+                DwgEntityKind.Circle or DwgEntityKind.Arc => entity.CircularExtrusion ?? normal,
+                DwgEntityKind.Solid => entity.SolidExtrusion ?? normal,
+                DwgEntityKind.Polyline => entity.PolylineExtrusion ?? normal,
+                DwgEntityKind.Text or DwgEntityKind.Attrib or DwgEntityKind.AttDef => entity.TextExtrusion ?? normal,
+                DwgEntityKind.MText => entity.MTextExtrusion ?? normal,
+                DwgEntityKind.Insert => entity.Insert!.Extrusion,
+                DwgEntityKind.Dimension => entity.Dimension!.Extrusion,
+                DwgEntityKind.Leader => entity.Leader!.Extrusion ?? normal,
+                DwgEntityKind.Hatch => entity.Hatch!.Extrusion,
+                _ => null, // an ellipse always has group 210, which is compared with its geometry
+            };
+        }
 
         private void CompareCommon(DwgEntity entity, DxfEntity written)
         {
@@ -458,6 +560,7 @@ public class DxfRoundTripTests
             Assert.Equal(hatch.Loops.Count, written.Int(91));
             Near(starts, written.Points(10));
             Near(ends, written.Points(11));
+            Near([.. hatch.Loops.SelectMany(l => l.Vertices ?? []).Select(v => v.Bulge)], PolylineLoopBulges(written));
             if (!hatch.Loops.Any(l => l.Edges?.Any(e => e is DwgHatchSplineEdge) == true))
                 Near(radii, written.Doubles(40));
             var (writtenStarts, writtenEnds) = (written.Doubles(50), written.Doubles(51));
@@ -467,6 +570,26 @@ public class DxfRoundTripTests
                 NearAngle(startAngles[i], writtenStarts[i]);
                 NearAngle(endAngles[i], writtenEnds[i]);
             }
+        }
+
+        /// <summary>The bulge of every vertex of the polyline loops; 0 where the file has none.</summary>
+        private static List<double> PolylineLoopBulges(DxfEntity hatch)
+        {
+            var bulges = new List<double>();
+            bool isPolyline = false;
+            foreach (var pair in hatch.Pairs)
+            {
+                if (pair.Code == 92) // the type of the next loop
+                    isPolyline = (int.Parse(pair.Value, CultureInfo.InvariantCulture) & 2) != 0;
+                else if (pair.Code == 97) // the end of its vertices or edges
+                    isPolyline = false;
+                else if (isPolyline && pair.Code == 10)
+                    bulges.Add(0);
+                else if (isPolyline && pair.Code == 42)
+                    bulges[^1] = double.Parse(pair.Value, CultureInfo.InvariantCulture);
+            }
+
+            return bulges;
         }
 
         private void CompareHeader()
@@ -496,7 +619,7 @@ public class DxfRoundTripTests
             // Handles name other objects, file and menu names are private, and these colours have no DXF variable.
             var missing = header.Variables
                 .Where(v => !compared.Contains(v.Key) && v.Value is not ulong && !v.Key.EndsWith("_RGB", StringComparison.Ordinal))
-                // AutoCAD refuses zero for these scales and sizes.
+                // Zero is not a meaningful value for these scales and sizes, so the file leaves it out.
                 .Where(v => !(v.Value is <= 0.0 && v.Key is "$LTSCALE" or "$CELTSCALE" or "$TEXTSIZE" or "$TRACEWID"))
                 // A plot style set by object (3) needs a variable that the reader does not decode.
                 .Where(v => !(v.Key == "$CEPSNTYPE" && v.Value is (short)3))
