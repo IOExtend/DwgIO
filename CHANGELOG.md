@@ -8,6 +8,9 @@ API between minor releases.
 
 ### Added
 
+- Decode polyface meshes and polygon meshes (`POLYLINE_PFACE`, `POLYLINE_MESH`) with their vertices and faces.
+  `DwgEntity.PolyfaceMesh` and `DwgEntity.PolygonMesh` hold the data; the JSON export writes it to `polyfaceMesh`
+  and `polygonMesh`. Scenes and the other exports do not draw these meshes yet.
 - `DwgDocument.Linetypes` and `DwgDocument.TextStyles` list the linetypes with their patterns and the text styles.
 - `DwgEntity.Layer`, `Linetype`, `EffectiveLinetype` and `LinetypeSource` give the layer and linetype of an entity,
   including ByLayer and ByBlock assignments.
@@ -27,6 +30,13 @@ API between minor releases.
 
 - `DwgEntity.OwnerHandle` is no longer null for entities directly in model or paper space; it gives the handle of
   the block record of that space.
+- The vertices of a POLYLINE have the new kind `Vertex` instead of `Unknown`; the meshes have `PolyfaceMesh` and
+  `PolygonMesh`.
+- Report a 2D POLYLINE whose stored vertex list is incomplete or inconsistent, and an LWPOLYLINE whose number of
+  bulges or widths differs from its number of vertices. The geometry is still returned as before, but opening
+  such a drawing with `DwgReaderOptions.Strict` now fails.
+- An LWPOLYLINE whose vertices or bulges do not fit in its record is reported and left out; previously it could get
+  wrong coordinates.
 
 ### Fixed
 

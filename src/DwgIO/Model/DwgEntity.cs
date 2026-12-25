@@ -81,6 +81,15 @@ public enum DwgEntityKind
     /// <summary>SEQEND: end-of-subentities sequence marker.</summary>
     SeqEnd,
 
+    /// <summary>VERTEX_*: one vertex or face of a POLYLINE. Its data is part of the POLYLINE it belongs to.</summary>
+    Vertex,
+
+    /// <summary>POLYLINE_PFACE: polyface mesh, see <see cref="DwgEntity.PolyfaceMesh"/>.</summary>
+    PolyfaceMesh,
+
+    /// <summary>POLYLINE_MESH: polygon mesh, see <see cref="DwgEntity.PolygonMesh"/>.</summary>
+    PolygonMesh,
+
     /// <summary>MULTILEADER: leader lines with text or block content, see <see cref="DwgEntity.MultiLeader"/>.</summary>
     MultiLeader,
 }
@@ -160,6 +169,18 @@ public sealed class DwgEntity
     /// unsupported by DXF export until their fitted geometry can be reconstructed.</summary>
     public bool IsPolyline3dFitted { get; init; }
 
+    /// <summary>
+    /// Vertices and faces of a <c>POLYLINE_PFACE</c>. Null for other types and when its vertex sequence is incomplete
+    /// or inconsistent, which is reported in <see cref="DwgDocument.Diagnostics"/>.
+    /// </summary>
+    public DwgPolyfaceMeshData? PolyfaceMesh { get; internal set; }
+
+    /// <summary>
+    /// Vertex grid of a <c>POLYLINE_MESH</c>. Null for other types and when its vertex sequence is incomplete or
+    /// inconsistent, which is reported in <see cref="DwgDocument.Diagnostics"/>.
+    /// </summary>
+    public DwgPolygonMeshData? PolygonMesh { get; internal set; }
+
     /// <summary>LINE/POINT extrusion direction. Null is the default (0, 0, 1); their stored positions remain in WCS.</summary>
     public DwgPoint3D? LinePointExtrusion { get; init; }
 
@@ -200,6 +221,10 @@ public sealed class DwgEntity
 
     /// <summary>Stored VERTEX_3D role flags, read while the vertex is folded into its owning 3D polyline.</summary>
     internal byte Vertex3dFlags { get; init; }
+
+    /// <summary>The shorts of a mesh header or face record in stored order, from which the document builds
+    /// <see cref="PolyfaceMesh"/> and <see cref="PolygonMesh"/>. Null for other types.</summary>
+    internal short[]? MeshFields { get; init; }
 
     /// <summary>Stored MTEXT baseline direction in drawing coordinates when it has a nonzero Z component.
     /// The MTEXT anchor is already in drawing coordinates, not OCS.</summary>
@@ -370,6 +395,10 @@ public sealed class DwgEntity
                 string.Create(CultureInfo.InvariantCulture, $"{TypeName} {Handle:X}: m={dim.ActualMeasurement:F3} \"{PlainText}\""),
             DwgEntityKind.Leader when Geometry is { Length: >= 4 } g =>
                 string.Create(CultureInfo.InvariantCulture, $"LEADER {Handle:X}: {(g.Length - 1) / 3} vertices"),
+            DwgEntityKind.PolyfaceMesh when PolyfaceMesh is { } mesh =>
+                string.Create(CultureInfo.InvariantCulture, $"{TypeName} {Handle:X}: {mesh.Vertices.Count} vertices, {mesh.Faces.Count} faces"),
+            DwgEntityKind.PolygonMesh when PolygonMesh is { } mesh =>
+                string.Create(CultureInfo.InvariantCulture, $"{TypeName} {Handle:X}: {mesh.MVertexCount} x {mesh.NVertexCount}, {mesh.Vertices.Count} vertices"),
             DwgEntityKind.MultiLeader when MultiLeader is { } leader =>
                 string.Create(CultureInfo.InvariantCulture, $"{TypeName} {Handle:X}: {leader.Roots.Sum(root => root.Lines.Count)} leader lines{(Text is null ? "" : $" \"{PlainText}\"")}"),
             DwgEntityKind.Hatch when Hatch is { } hatch =>

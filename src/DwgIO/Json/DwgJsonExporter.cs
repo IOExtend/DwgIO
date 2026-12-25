@@ -427,6 +427,7 @@ public static partial class DwgJsonExporter
         }
 
         WritePolyline(writer, entity, options);
+        WriteMesh(writer, entity, options);
 
         if (entity.LinePointExtrusion is { } linePointNormal
             && double.IsFinite(linePointNormal.X) && double.IsFinite(linePointNormal.Y) && double.IsFinite(linePointNormal.Z))

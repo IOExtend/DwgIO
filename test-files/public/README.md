@@ -1451,3 +1451,69 @@ d.saveas('source.dxf')
 
 Then use `DwgWriter.Write(path, DxfReader.Read(source))`. The 22 source strings
 were independently read back; 11 supported labels and one line are retained.
+
+### Polylines and polyline meshes
+
+The `polylines-*` drawings are original MIT-licensed drawings generated with ACadSharp 3.8.35.
+
+| Drawing | DWG release | SHA-256 of the committed file |
+| --- | --- | --- |
+| `polylines-ac1018.dwg` | AC1018 (2004) | `16b816a9ec184c3de836f9422f2aa32ed9baf33c2736c037f813b79d42086387` |
+| `polylines-ac1032.dwg` | AC1032 (2018) | `801045947ce0fc3f979a532fcb1c15360c39eea8ea365a73a633d3df0d4ffbfa` |
+
+Model space holds one LWPOLYLINE, 2D POLYLINE, 3D POLYLINE, polyface mesh and polygon mesh:
+
+```csharp
+using ACadSharp;
+using ACadSharp.Entities;
+using ACadSharp.IO;
+using CSMath;
+
+foreach (var version in new[] { ACadVersion.AC1018, ACadVersion.AC1032 })
+{
+    var drawing = new CadDocument(version);
+
+    var light = new LwPolyline { Elevation = 5, Thickness = 0.5, IsClosed = true };
+    light.Vertices.Add(new LwPolyline.Vertex(new XY(1, 2)) { Bulge = 0.25, StartWidth = 0.1, EndWidth = 0.2 });
+    light.Vertices.Add(new LwPolyline.Vertex(new XY(11, 3)) { Bulge = -0.5, StartWidth = 0.3, EndWidth = 0.4 });
+    light.Vertices.Add(new LwPolyline.Vertex(new XY(12, 14)) { StartWidth = 0.5, EndWidth = 0.6 });
+    drawing.Entities.Add(light);
+
+    var flat = new Polyline2D { Elevation = 6 };
+    flat.Vertices.Add(new Vertex2D(new XY(21, 2)) { Bulge = 0.75, StartWidth = 0.7, EndWidth = 0.8 });
+    flat.Vertices.Add(new Vertex2D(new XY(31, 4)) { StartWidth = 0.9, EndWidth = 1.1 });
+    drawing.Entities.Add(flat);
+
+    var spatial = new Polyline3D { IsClosed = true };
+    spatial.Vertices.Add(new Vertex3D(new XYZ(41, 1, 2)));
+    spatial.Vertices.Add(new Vertex3D(new XYZ(51, 3, 4)));
+    spatial.Vertices.Add(new Vertex3D(new XYZ(52, 13, 5)));
+    drawing.Entities.Add(spatial);
+
+    // A pyramid: a four-sided base with one hidden edge, and two triangles.
+    var polyface = new PolyfaceMesh();
+    foreach (var point in new[] { new XYZ(61, 1, 0), new XYZ(71, 2, 0), new XYZ(72, 12, 0), new XYZ(62, 11, 0), new XYZ(66, 6, 8) })
+    {
+        polyface.Vertices.Add(new VertexFaceMesh(point));
+    }
+
+    polyface.Faces.Add(new VertexFaceRecord { Index1 = 1, Index2 = -2, Index3 = 3, Index4 = 4 });
+    polyface.Faces.Add(new VertexFaceRecord { Index1 = 1, Index2 = 2, Index3 = 5 });
+    polyface.Faces.Add(new VertexFaceRecord { Index1 = 2, Index2 = 3, Index3 = 5 });
+    drawing.Entities.Add(polyface);
+
+    var polygon = new PolygonMesh { IsClosed = true, MVertexCount = 3, NVertexCount = 2, MSmoothSurfaceDensity = 7, NSmoothSurfaceDensity = 9 };
+    for (int m = 0; m < 3; m++)
+    {
+        for (int n = 0; n < 2; n++)
+        {
+            polygon.Vertices.Add(new PolygonMeshVertex(new XYZ(81 + 10 * m, 1 + 5 * n, m + 0.5 * n)) { Flags = VertexFlags.PolygonMesh3D });
+        }
+    }
+
+    drawing.Entities.Add(polygon);
+    DwgWriter.Write($"polylines-{version.ToString().ToLowerInvariant()}.dwg", drawing);
+}
+```
+
+The AC1018 file has the malformed `AcDb:AppInfo` string of the other R2004 fixtures.
