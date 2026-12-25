@@ -8,7 +8,7 @@ internal interface IDwgContainer
 
     /// <summary>Returns the plain bytes of one section; see the implementations for the checks made.</summary>
     byte[] ReadSection(
-        byte[] fileBytes,
+        ByteSource source,
         SectionEntry entry,
         bool verifyChecksums = false,
         Action<string>? reportDiagnostic = null,

@@ -173,10 +173,10 @@ public class R13R15ContainerTests
                     var container = R13R15Container.Parse(damaged);
                     foreach (var entry in container.SectionMap.Sections)
                     {
-                        byte[] bytes = container.ReadSection(damaged, entry);
+                        byte[] bytes = container.ReadSection(new MemoryByteSource(damaged), entry);
                         if (entry.Name == "AcDb:Handles" && container.SectionMap.FindByName("AcDb:AcDbObjects") is { } objects)
                         {
-                            ObjectStreamWalker.ReadMapped(container.ReadSection(damaged, objects),
+                            ObjectStreamWalker.ReadMapped(container.ReadSection(new MemoryByteSource(damaged), objects),
                                 container.ReadHandleMap(bytes, damaged.Length, null, 100), hasObjectSize: true);
                         }
                     }
@@ -307,8 +307,8 @@ public class R13R15ContainerTests
             var entry = intact.SectionMap.FindByName(name)!;
             // The CRC of a framed section precedes its 16-byte sentinel; the map ends with one.
             badSection[OffsetOf(intact, file, name) + (int)entry.Size - (name == "AcDb:Handles" ? 1 : 17)] ^= 1;
-            Assert.Throws<DwgException>(() => intact.ReadSection(badSection, entry, verifyChecksums: true));
-            Assert.Equal((int)entry.Size, intact.ReadSection(badSection, entry).Length);
+            Assert.Throws<DwgException>(() => intact.ReadSection(new MemoryByteSource(badSection), entry, verifyChecksums: true));
+            Assert.Equal((int)entry.Size, intact.ReadSection(new MemoryByteSource(badSection), entry).Length);
         }
     }
 
@@ -318,12 +318,12 @@ public class R13R15ContainerTests
         byte[] file = FlatDrawingBuilder.Complete("AC1015").Build();
 
         var small = R13R15Container.Parse(file, maxSectionBytes: 100);
-        Assert.Throws<DwgException>(() => small.ReadSection(file, small.SectionMap.FindByName("AcDb:AuxHeader")!));
+        Assert.Throws<DwgException>(() => small.ReadSection(new MemoryByteSource(file), small.SectionMap.FindByName("AcDb:AuxHeader")!));
 
         var budget = R13R15Container.Parse(file, maxDecompressedBytes: 200);
         var aux = budget.SectionMap.FindByName("AcDb:AuxHeader")!;
-        Assert.Equal(123, budget.ReadSection(file, aux).Length);
-        Assert.Throws<DwgException>(() => budget.ReadSection(file, aux));
+        Assert.Equal(123, budget.ReadSection(new MemoryByteSource(file), aux).Length);
+        Assert.Throws<DwgException>(() => budget.ReadSection(new MemoryByteSource(file), aux));
     }
 
     [Fact]
@@ -438,7 +438,7 @@ public class R13R15ContainerTests
     private static int OffsetOf(R13R15Container container, byte[] file, string name)
     {
         var layout = new List<SectionPageLayout>();
-        container.ReadSection(file, container.SectionMap.FindByName(name)!, pageLayout: layout);
+        container.ReadSection(new MemoryByteSource(file), container.SectionMap.FindByName(name)!, pageLayout: layout);
         return (int)layout[0].FileOffset;
     }
 }

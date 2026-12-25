@@ -146,13 +146,13 @@ internal sealed class R13R15Container : IDwgContainer
     /// object records carry their own (see <see cref="ObjectStreamWalker.ReadMapped"/>).
     /// </summary>
     public byte[] ReadSection(
-        byte[] fileBytes,
+        ByteSource source,
         SectionEntry entry,
         bool verifyChecksums = false,
         Action<string>? reportDiagnostic = null,
         List<SectionPageLayout>? pageLayout = null)
     {
-        if (!_offsets.TryGetValue(entry, out int offset) || entry.Size > (ulong)Math.Max(0, fileBytes.Length - offset))
+        if (!_offsets.TryGetValue(entry, out int offset) || entry.Size > (ulong)Math.Max(0, source.Length - offset))
         {
             throw new DwgException($"Section '{entry.Name}' is outside the file.");
         }
@@ -167,7 +167,7 @@ internal sealed class R13R15Container : IDwgContainer
             throw new DwgException($"Sections of this file expand to more than {_maxDecompressedBytes} bytes in total.");
         }
 
-        byte[] data = fileBytes.AsSpan(offset, (int)entry.Size).ToArray();
+        byte[] data = source.ReadBytes(offset, (int)entry.Size);
         if (verifyChecksums)
         {
             VerifySectionCrc(entry, data);
