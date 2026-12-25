@@ -8,6 +8,10 @@ API between minor releases.
 
 ### Fixed
 
+- Resolve the block of an INSERT, MINSERT or DIMENSION with its own plot style in AutoCAD 2010 and later
+  drawings; previously it pointed to another object, so scenes left the block out. The attribute and
+  vertex lists of such entities are read correctly too, so a polyline keeps its stored vertex order.
+
 - Preserve MTEXT underline and overline commands in DXF without changing paragraph layout;
   strike-through and other rich formatting remain unsupported.
 

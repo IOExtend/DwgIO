@@ -360,12 +360,13 @@ internal static class EntityDecoder
                 _ = reader.ReadHandle();
             }
 
-            if (year >= 2000 && plotFlags == 3 && reader.RemainingBits >= 8)
+            // ODA 20.4.2: the material handle precedes the plot-style handle.
+            if (year >= 2007 && materialFlags == 3 && reader.RemainingBits >= 8)
             {
                 _ = reader.ReadHandle();
             }
 
-            if (year >= 2007 && materialFlags == 3 && reader.RemainingBits >= 8)
+            if (year >= 2000 && plotFlags == 3 && reader.RemainingBits >= 8)
             {
                 _ = reader.ReadHandle();
             }
@@ -508,13 +509,16 @@ internal static class EntityDecoder
         // ENC has no inline colour-name strings; those belong to CMC.
         double lineTypeScale = reader.ReadPackedDouble();
         uint ltypeFlags = reader.ReadTwoBits(); // linetype flags
-        uint plotFlags = reader.ReadTwoBits(); // plot-style flags (R2000+)
         uint materialFlags = 0;
         if (year >= 2007)
         {
             materialFlags = reader.ReadTwoBits(); // material flags (R2007+)
             reader.ReadRawByte(); // shadow flags (R2007+)
         }
+
+        // ODA 20.4.1 lists the plot-style flags right after the linetype flags. Observed R2010, R2013 and
+        // R2018 records store them after the shadow flags; both orders take the same number of bits.
+        uint plotFlags = reader.ReadTwoBits(); // plot-style flags (R2000+)
 
         bool hasFullVisualStyle = false;
         bool hasFaceVisualStyle = false;
