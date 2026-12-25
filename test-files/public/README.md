@@ -33,8 +33,10 @@ anything, no attribution needed."
 The source repository holds AutoCAD's own DXF of each drawing (`basics-<year>.dxf`), an independent reference for
 expected values. Each DXF was saved after its DWG, so `$HANDSEED` differs.
 
-The drawings keep what AutoCAD stored in them: a preview image of the drawing, `raidott` as "last saved by", and the
-author's save path `/Users/raidott/omd-lt/lt-23/public/basics-<year>.dxf`.
+The drawings keep what AutoCAD stored in them: a preview image of the drawing, the author's login name as "last saved by",
+and the author's save path. The source repository published the drawings under CC0, and the committed copies keep this
+author metadata under an explicit maintainer exception to the personal-data rule; the values are not repeated in the
+repository.
 
 `DwgDocument.Open` refuses the R2007 file; its class table, stored header and raw sections can be read.
 
