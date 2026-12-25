@@ -7,7 +7,8 @@ namespace DwgIO.Tests;
 
 /// <summary>
 /// The common entity data differs between releases. Each record here is written in the layout of one release
-/// with every optional field set, so a field read for the wrong release moves everything that follows it.
+/// with every release-dependent field of that release, so a field read for the wrong release moves everything
+/// that follows it. Extended data, transparency and colour book references are left out.
 /// </summary>
 public class CommonEntityDataTests
 {
