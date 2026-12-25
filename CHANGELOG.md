@@ -78,6 +78,8 @@ API between minor releases.
 
 ### Added
 
+- Expose INSERT/MINSERT placement and array layout as `DwgEntity.Insert`, and the name stored in
+  a BLOCK record as `DwgEntity.BlockName`; export output is unchanged (#25).
 - Export plain MTEXT paragraphs with their WCS anchors, orientations and stored paragraph layout in DXF, including long Unicode text using group 3/1 chunks.
 
 - Export closed nonperiodic clamped control-point SPLINE curves with the native closure flag and weights (#31).

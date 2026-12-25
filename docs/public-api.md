@@ -69,6 +69,9 @@ array offsets. For example:
   `Dimension` hold their own metadata rather than encoding it in numeric slots.
 - Use `BlockHeaderHandle` to resolve an INSERT or MINSERT against `DwgDocument.Blocks`;
   the block name belongs to the referenced record, not in the INSERT geometry array.
+  `Insert` (`DwgInsertData`) holds the stored insertion point, three scale factors, rotation in
+  radians, extrusion, attribute flag and MINSERT column/row layout. The insertion point is in the
+  object coordinate system of the extrusion. `BlockName` is the name stored in a `BLOCK` record.
 - Use `Hatch.Loops` for hatch boundaries and `Viewport` for decoded paper-space viewport data.
   The existing polyline arrays are still used where documented on `DwgEntity.Geometry`; do not
   append unrelated fields or use spare numeric slots for future structured data. A sampled SPLINE

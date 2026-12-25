@@ -227,6 +227,9 @@ public sealed class DwgEntity
 
     internal ulong[]? OwnedAttributeHandles { get; init; }
 
+    /// <summary>Referenced <c>SEQEND</c> that closes the attributes of an <c>INSERT</c> or <c>MINSERT</c>.</summary>
+    internal ulong? SeqEndHandle { get; init; }
+
     /// <summary>For a <c>POLYLINE_3D</c> assembled from its owned records: the validated <c>VERTEX_3D</c> handles in
     /// stored order, then the trailing <c>SEQEND</c> handle. Null when the polyline was not assembled.</summary>
     internal ulong[]? Polyline3dChildHandles { get; init; }
@@ -237,6 +240,12 @@ public sealed class DwgEntity
 
     /// <summary>Referenced <c>BLOCK_RECORD</c> handle when the entity is an <c>INSERT</c> or <c>MINSERT</c>.</summary>
     public ulong? BlockHeaderHandle { get; init; }
+
+    /// <summary>Decoded placement when the entity is an <c>INSERT</c> or <c>MINSERT</c>.</summary>
+    public DwgInsertData? Insert { get; init; }
+
+    /// <summary>Name stored in a <c>BLOCK</c> record; null for other entity types.</summary>
+    public string? BlockName { get; init; }
 
     /// <summary>Decoded Paper Space viewport portal data when the entity is a <c>VIEWPORT</c>.</summary>
     public DwgViewportData? Viewport { get; init; }
