@@ -368,6 +368,7 @@ public sealed class DwgEntity
     public string? PlainText => Text is null ? null : Kind switch
     {
         DwgEntityKind.MText or DwgEntityKind.Dimension => StripMTextFormatting(Text),
+        _ when Attrib is { HasMTextValue: true } => StripMTextFormatting(Text),
         _ => DecodeCadEscapes(Text),
     };
 

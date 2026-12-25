@@ -21,6 +21,10 @@
     <None Include="../../test-files/public/*.dwg"
           Link="PublicFixtures/%(Filename)%(Extension)"
           CopyToOutputDirectory="PreserveNewest" />
+    <!-- In a folder of their own while DwgDocument.Open refuses AC1021: tests open every drawing of PublicFixtures. -->
+    <None Include="../../test-files/public/ac1021/*.dwg"
+          Link="PublicFixtures/ac1021/%(Filename)%(Extension)"
+          CopyToOutputDirectory="PreserveNewest" />
   </ItemGroup>
 
   <ItemGroup>

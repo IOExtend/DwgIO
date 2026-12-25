@@ -1,6 +1,7 @@
 # Redistributable test drawings (#33)
 
 These small DWG drawings exercise R2004, R2010, R2013 and R2018 in CI on Windows, Linux and macOS.
+The R2007 drawings are described under [AutoCAD 2007 drawings](#autocad-2007-drawings-ac1021).
 
 | Drawing | DWG release | SHA-256 of the committed file |
 | --- | --- | --- |
@@ -1327,3 +1328,84 @@ d.saveas('source.dxf')
 
 Then use `DwgWriter.Write(path, DxfReader.Read(source))`. The 22 source strings
 were independently read back; 11 supported labels and one line are retained.
+
+## AutoCAD 2007 drawings (`ac1021/`)
+
+Three AC1021 drawings for #29. They have a folder of their own because `DwgDocument.Open` refuses AC1021
+for now, while some tests open every drawing directly in `test-files/public`.
+
+**Origin and licence:** unchanged copies of drawings that their authors released under CC0 1.0 (public domain).
+
+| Drawing | Source (repository at commit) and file there | Saved by | SHA-256 of the committed file |
+| --- | --- | --- | --- |
+| `basic-entities-ac1021.dwg` | [Matleyx78/dxf-test-file@7cd064d](https://github.com/Matleyx78/dxf-test-file/tree/7cd064d895fde1495c45154ebf55c6ee12145e64), `dwg/dwg-versioni-rifiutate-2007.dwg` | AutoCAD R.47.0.0 | `134ad344110c4ce142e64eebb85dce3f6f364301f59754198f2eb995fbb9fb1f` |
+| `floor-plan-ac1021.dwg` | [005SNN/omd-test-drawings@5f87134](https://github.com/005SNN/omd-test-drawings/tree/5f87134a0989ece1da587f134b53192d146ed7b1), `omd-plan-2007.dwg` | AutoCAD LT 2027 for Mac | `4eed35637db00993406adf8de0a44cc5efa30ed471f93e79dd3011f7b277eda6` |
+| `blocks-hatches-ac1021.dwg` | the same repository, `basics-2007.dwg` | AutoCAD LT 2027 for Mac | `56dd45fda9e7c4a402ac67e463b884f8ccf45026c9e2d99f4179b385325c89b7` |
+
+The drawings store the name of who last saved them (`tecnigrafo`, `raidott`), as their authors published them.
+
+**Where the expected values come from:** none was captured from DwgIO.
+
+- Entities, handles, layers, strings and header variables: AutoCAD's DXF export of the same drawing, which
+  lies next to each source file under the same name with `.dxf`. The DXF files are not committed
+  (SHA-256 in table order: `0845e589493c273c170331f99becfb4996461eac973bf16c38352df53c0d6441`,
+  `1063fc204efb368d7365f3c889d5863c88a7464093f2528da758f1e923f6f696`,
+  `9a9c512299c8d556cfbf24938c5227e2b7d211c5ab55cf9883ca34e5b6036365`). ACadSharp 3.8.35 reads the same
+  entity values from the DWG files.
+- Section catalog, stored class table, version GUID, and the dates and strings of `AcDb:SummaryInfo`,
+  `AcDb:AppInfo` and `AcDb:Template`: ACadSharp 3.8.35 (MIT). The DXF export is a separate save, so its
+  `$VERSIONGUID` differs for the two 005SNN drawings and its class list is shorter (10, 17 and 16 classes).
+  The dates agree with `$TDUCREATE` and, within a minute, `$TDUUPDATE`.
+
+**Contents** (millimetre drawings, code page ANSI_1252):
+
+- `basic-entities-ac1021.dwg`: layers `0`, `EB-VERO` (true colour #AD2943), `EB-ACI` (94) and `EB-NASCOSTO`
+  (211); linetypes `Continuous`, `CENTER`, `DASHED` and `HIDDEN2`. Model space: 3 LINE, 2 CIRCLE, 2 ARC,
+  2 LWPOLYLINE (one with tapered widths and an arc segment, one closed with constant width), TEXT
+  `Entita base T1` and MTEXT `Entita base M1`.
+- `floor-plan-ac1021.dwg`: layers `0`, `A-WALL`, `A-DIMS`, `A-VPORT` and `Defpoints`. Model space: a closed
+  LWPOLYLINE, 3 LINE, CIRCLE, SOLID and 8 DIMENSION (3 linear, aligned, radius, diameter, angular, ordinate).
+  Their anonymous blocks `*D0` to `*D7` hold the MTEXT `10000`, `6000`, `4000`, `3605,55`, `R1000`,
+  `∅2000` (U+2205), `27\U+00B0` and `6000`. An ISO A3 layout has three viewports.
+- `blocks-hatches-ac1021.dwg`: blocks `PLAIN` and `TAGGED` (ATTDEF `MARK`, prompt `Mark`, default `A1`).
+  Model space: 3 INSERT (one scaled by 2 and turned 30°, one with ATTRIB `MARK` = `B7`), 5 LWPOLYLINE,
+  2 HATCH (`ANSI31`, `SOLID`), a linear (60) and an aligned (67.082) DIMENSION, TEXT `BASIC TEXT 2004` and
+  MTEXT `BASIC MTEXT`.
+
+**Metadata:** title, subject, author, keywords, comments, revision number and hyperlink base are empty, there
+are no custom properties, and the template description is empty with `$MEASUREMENT` 1.
+
+| | `basic-entities` | `floor-plan` | `blocks-hatches` |
+| --- | --- | --- | --- |
+| Last saved by | `tecnigrafo` | `raidott` | `raidott` |
+| Created (UTC) | 2026-11-12 17:43:24 | 2026-11-20 06:31:19 | 2026-11-29 17:40:36 |
+| Modified (UTC) | 2026-11-29 21:51:10 | 2026-11-25 20:11:12 | 2026-11-29 17:43:36 |
+| AppInfo product and build | AutoCAD R.47.0.0(x64) | AutoCAD LT X.60.M.171(x64) | AutoCAD LT X.60.M.171(x64) |
+| Stored classes | 10 | 19 | 18 |
+| Fingerprint GUID | `{9D57E4BE-D8DF-784D-92D3-D0F7553C2EB5}` | `{AEEB0712-6C5E-2040-869E-DE74C28F177E}` | `{5DE9057D-6213-7B4C-93C2-BD538DF6D1A2}` |
+| Version GUID | `{85C5ED5F-B20B-E043-BC9A-B36E433E808A}` | `{3CBCFA1B-3881-BC41-ACF8-0DA241E55A79}` | `{5C6CD26A-74D0-F74A-90E2-D3BE11F72C9A}` |
+
+**Sections**, as data size in bytes / number of pages. `AcDb:AcDbObjects` uses pages of at most 63,488 bytes,
+so it spans several. The page encoding is 1 or 4; the current reader extracts only encoding 4.
+
+| Section | Encoding | `basic-entities` | `floor-plan` | `blocks-hatches` |
+| --- | --- | --- | --- | --- |
+| `AcDb:XrefManifest` | 4 | absent | 342 / 1 | 342 / 1 |
+| `AcDb:AppInfoHistory` | 1 | 1,582 / 1 | 1,522 / 1 | 1,522 / 1 |
+| `AcDb:AppInfo` | 1 | 780 / 1 | 752 / 1 | 752 / 1 |
+| `AcDb:Preview` | 1 | 38,319 / 1 | 183,471 / 1 | 186,031 / 1 |
+| `AcDb:SummaryInfo` | 1 | 86 / 1 | 80 / 1 | 80 / 1 |
+| `AcDb:RevHistory` | 4 | 16 / 1 | 16 / 1 | 16 / 1 |
+| `AcDb:AcDbObjects` | 4 | 192,041 / 3 | 226,061 / 4 | 221,630 / 4 |
+| `AcDb:ObjFreeSpace` | 4 | 53 / 1 | 53 / 1 | 53 / 1 |
+| `AcDb:Template` | 4 | 6 / 1 | 6 / 1 | 6 / 1 |
+| `AcDb:Handles` | 4 | 725 / 1 | 1,058 / 1 | 832 / 1 |
+| `AcDb:Classes` | 4 | 1,136 / 1 | 2,256 / 1 | 1,967 / 1 |
+| `AcDb:AuxHeader` | 4 | 123 / 1 | 123 / 1 | 123 / 1 |
+| `AcDb:Header` | 4 | 832 / 1 | 825 / 1 | 808 / 1 |
+
+**Not covered:** non-empty summary strings or custom properties, and text outside ASCII other than U+2205
+(no Cyrillic or CJK, no non-ASCII layer or block names).
+
+`Ac1021FixtureTests` holds these values. Its tests of the stored header, class table and raw sections run now;
+those that need `DwgDocument.Open` are skipped until AC1021 is supported.
