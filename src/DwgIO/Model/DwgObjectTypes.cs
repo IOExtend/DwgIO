@@ -3,7 +3,7 @@ namespace DwgIO.Model;
 /// <summary>
 /// The fixed object type codes of the DWG format: the name and the entity-or-object flag of every fixed
 /// code, per libredwg's include/dwg.h. Class-defined records (codes 500 and above) take their name from the
-/// drawing's class list, which the reader does not decode yet, so they fall back to <c>Class_XX</c>.
+/// drawing's class list (<see cref="DwgDocument.Classes"/>) and fall back to <c>Class_XX</c> without a match.
 /// </summary>
 public static class DwgObjectTypes
 {
@@ -105,7 +105,7 @@ public static class DwgObjectTypes
 
     /// <summary>Tells whether a record of this code is a drawable entity: the 0x01-0x2F range without
     /// the reserved 0x09 and DICTIONARY (0x2A), plus LWPOLYLINE, HATCH, OLE2FRAME and PROXY_ENTITY. Class-defined codes
-    /// (500+) are entities when their class says so; without a decoded class list they are treated as objects.</summary>
+    /// (500+) are entities when their class says so; this method alone treats them as objects.</summary>
     public static bool IsEntity(ushort typeCode) =>
         (typeCode is >= 0x01 and <= 0x2F and not (0x09 or 0x2A)) || ExtraEntities.Contains(typeCode);
 

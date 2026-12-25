@@ -8,6 +8,10 @@ API between minor releases.
 
 ### Fixed
 
+- Report inconsistent `AcDb:Classes` lists in `DwgDocument.Diagnostics`: repeated or out-of-range class
+  numbers, data left after the declared entries, an impossible maximum class number and a missing string
+  stream. Entity diagnostics now name the class of a class-coded object.
+
 - Preserve MTEXT underline and overline commands in DXF without changing paragraph layout;
   strike-through and other rich formatting remain unsupported.
 

@@ -669,7 +669,8 @@ public sealed partial class DwgDocument
             FileHeader.Version.Year,
             FileHeader.Codepage,
             CoveredPrefixLength(pageLayout),
-            FileHeader.MaintenanceVersion);
+            FileHeader.MaintenanceVersion,
+            AddDiagnostic);
     }
 
     private void AddDiagnostic(string message)
@@ -752,7 +753,8 @@ public sealed partial class DwgDocument
                 FileHeader.Version.Year,
                 FileHeader.Codepage,
                 CoveredPrefixLength(pageLayout),
-                FileHeader.MaintenanceVersion);
+                FileHeader.MaintenanceVersion,
+                AddDiagnostic);
         }
         catch (Exception ex) when (IsParseFailure(ex))
         {
@@ -1057,7 +1059,8 @@ public sealed partial class DwgDocument
             }
             catch (Exception ex) when (IsParseFailure(ex))
             {
-                AddDiagnostic($"entity {info.Handle:X} @{info.StreamOffset} (type 0x{info.TypeCode:X}): {ex.Message}");
+                string className = info.ClassName is null ? string.Empty : $" {info.ClassName}";
+                AddDiagnostic($"entity {info.Handle:X} @{info.StreamOffset} (type 0x{info.TypeCode:X}{className}): {ex.Message}");
             }
         }
 

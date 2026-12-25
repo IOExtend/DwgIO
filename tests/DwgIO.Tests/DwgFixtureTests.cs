@@ -149,6 +149,23 @@ public class DwgFixtureTests
     });
 
     [SkippableFact]
+    public void ClassCodedObjects_ResolveToAClass() => CheckAll(path =>
+    {
+        var doc = DwgDocument.Open(path);
+        var codes = doc.Objects.Select(o => o.TypeCode).Where(code => code >= 500).Distinct().ToArray();
+        if (codes.Length == 0 || !HasReadableSection(doc, "AcDb:Classes"))
+        {
+            return false;
+        }
+
+        var numbers = doc.Classes.Select(c => c.ClassNumber).ToHashSet();
+        var unresolved = codes.Where(code => !numbers.Contains(code)).ToArray();
+        Assert.True(unresolved.Length == 0,
+            $"{unresolved.Length} class-coded object type(s) have no class; diagnostics: {Diagnostics(doc)}");
+        return true;
+    }, "an object with a class type code");
+
+    [SkippableFact]
     public void SummaryInfo_ParsesWhenPresent() => CheckAll(path =>
     {
         var doc = DwgDocument.Open(path);

@@ -11,7 +11,8 @@ namespace DwgIO.Internal.Parsing;
 internal static class ClassesParser
 {
     private const ushort FirstClassNumber = 500;
-    private const int MaxClassCount = 65535;
+    private const int HeaderTailBits = 17;
+    private const int MaxPaddingBits = 7;
 
     private static ReadOnlySpan<byte> StartSentinel =>
         [0x8D, 0xA1, 0xC4, 0xB8, 0xC4, 0xA9, 0xF8, 0xC5, 0xC0, 0xDC, 0xF4, 0x5F, 0xE7, 0xCF, 0xB6, 0x8A];
@@ -24,14 +25,16 @@ internal static class ClassesParser
     /// <paramref name="coveredLength"/> bytes as stored section data. The remainder of the
     /// buffer is zero-filled by the container when stored pages cover less than the declared size.
     /// <paramref name="maintenanceVersion"/> selects the R2010 size word layout; R2010 and R2013
-    /// files store a second 32-bit size word only when it is above 3.
+    /// files store a second 32-bit size word only when it is above 3. A list that decodes but
+    /// contradicts itself is returned and described to <paramref name="reportDiagnostic"/>.
     /// </summary>
     public static IReadOnlyList<DwgClassInfo> Parse(
         byte[] bytes,
         int year,
         ushort codepage,
         int coveredLength,
-        int maintenanceVersion)
+        int maintenanceVersion,
+        Action<string>? reportDiagnostic = null)
     {
         if (bytes.Length < 20)
         {
@@ -66,11 +69,11 @@ internal static class ClassesParser
 
         byte[] data = bytes[payloadOffset..(payloadOffset + (int)dataSize)];
         return year >= 2007
-            ? ParseWithSeparateStrings(data)
-            : ParseInlineStrings(data, codepage);
+            ? ParseWithSeparateStrings(data, reportDiagnostic)
+            : ParseInlineStrings(data, codepage, reportDiagnostic);
     }
 
-    private static List<DwgClassInfo> ParseWithSeparateStrings(byte[] data)
+    private static List<DwgClassInfo> ParseWithSeparateStrings(byte[] data, Action<string>? reportDiagnostic)
     {
         if (data.Length < 8)
         {
@@ -129,22 +132,7 @@ internal static class ClassesParser
 
         var reader = new BitReaderMsb(data, endBit: mainEndBit);
         reader.SeekBit(32);
-        uint maxClassNumber = reader.ReadPackedShort();
-        if (maxClassNumber < FirstClassNumber)
-        {
-            return [];
-        }
-
-        int count = (int)(maxClassNumber - FirstClassNumber + 1);
-        if (count > MaxClassCount)
-        {
-            throw new DwgException($"AcDb:Classes declares {count} classes, exceeding the safety cap.");
-        }
-
-        // R2004+ class header trailing fields: 2 bytes + 1 bit.
-        reader.ReadRawByte();
-        reader.ReadRawByte();
-        reader.ReadBit();
+        int count = ReadClassCount(reader);
 
         var classes = new List<DwgClassInfo>(count);
         for (int i = 0; i < count; i++)
@@ -178,27 +166,20 @@ internal static class ClassesParser
             });
         }
 
+        if (stringReader is null && classes.Count > 0)
+        {
+            reportDiagnostic?.Invoke(
+                $"AcDb:Classes: the list has no string stream; the names of its {classes.Count} classes are unavailable.");
+        }
+
+        ReportInconsistencies(classes, reader.RemainingBits, reportDiagnostic);
         return classes;
     }
 
-    private static List<DwgClassInfo> ParseInlineStrings(byte[] data, ushort codepage)
+    private static List<DwgClassInfo> ParseInlineStrings(byte[] data, ushort codepage, Action<string>? reportDiagnostic)
     {
         var reader = new BitReaderMsb(data);
-        uint maxClassNumber = reader.ReadPackedShort();
-        if (maxClassNumber < FirstClassNumber)
-        {
-            return [];
-        }
-
-        int count = (int)(maxClassNumber - FirstClassNumber + 1);
-        if (count > MaxClassCount)
-        {
-            throw new DwgException($"AcDb:Classes declares {count} classes, exceeding the safety cap.");
-        }
-
-        reader.ReadRawByte();
-        reader.ReadRawByte();
-        reader.ReadBit();
+        int count = ReadClassCount(reader);
 
         Encoding encoding = MetadataByteCursor.GetEncoding(codepage);
         var classes = new List<DwgClassInfo>(count);
@@ -232,7 +213,58 @@ internal static class ClassesParser
             });
         }
 
+        ReportInconsistencies(classes, reader.RemainingBits, reportDiagnostic);
         return classes;
+    }
+
+    /// <summary>Reads the maximum class number and the R2004+ header fields after it, and returns the entry
+    /// count. The number is a packed short, which bounds the count and the list allocation.</summary>
+    private static int ReadClassCount(BitReaderMsb reader)
+    {
+        int maxClassNumber = (int)reader.ReadPackedShort();
+        // Class numbers start at 500, so 499 (or an unset 0) declares an empty list.
+        bool empty = maxClassNumber is 0 or FirstClassNumber - 1;
+        if (!empty && maxClassNumber < FirstClassNumber)
+        {
+            throw new DwgException(
+                $"AcDb:Classes declares maximum class number {maxClassNumber}, below the first class number {FirstClassNumber}.");
+        }
+
+        // Two bytes and one bit follow; an empty list may stop before them.
+        if (!empty || reader.RemainingBits >= HeaderTailBits)
+        {
+            reader.ReadRawByte();
+            reader.ReadRawByte();
+            reader.ReadBit();
+        }
+
+        return empty ? 0 : maxClassNumber - FirstClassNumber + 1;
+    }
+
+    private static void ReportInconsistencies(
+        List<DwgClassInfo> classes, int unreadBits, Action<string>? reportDiagnostic)
+    {
+        if (reportDiagnostic is null)
+        {
+            return;
+        }
+
+        int last = FirstClassNumber + classes.Count - 1;
+        var seen = new HashSet<ushort>();
+        int invalid = classes.Count(c => c.ClassNumber < FirstClassNumber || c.ClassNumber > last || !seen.Add(c.ClassNumber));
+        if (invalid > 0)
+        {
+            reportDiagnostic(
+                $"AcDb:Classes: {invalid} of {classes.Count} class entries repeat a class number or fall outside {FirstClassNumber}-{last}; " +
+                "the first entry with a number names its objects.");
+        }
+
+        if (unreadBits > MaxPaddingBits)
+        {
+            reportDiagnostic(
+                $"AcDb:Classes: {unreadBits} bits of data follow the last entry (declared count {classes.Count}); " +
+                "the maximum class number may be understated.");
+        }
     }
 
     private static string ReadUtf16String(BitReaderMsb reader) =>
