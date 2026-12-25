@@ -1,3 +1,4 @@
+using System.Text;
 using System.Text.Json;
 using DwgIO.Model;
 using Xunit;
@@ -5,51 +6,81 @@ using Xunit;
 namespace DwgIO.Tests;
 
 /// <summary>
-/// Smoke tests against committed public or optional private DWG files located by <see cref="TestFiles"/>.
-/// Each test checks every file and reports all failing files at once; if no eligible file is available,
-/// the test is reported as skipped with the reason.
+/// Smoke tests against committed public and optional private DWG files located by <see cref="TestFiles"/>.
+/// Each test runs once per supported release, checks every file of that release and reports all failing
+/// files at once.
 /// </summary>
+[Trait("Category", "Fixtures")]
 public class DwgFixtureTests
 {
     private const string R2004Primitives = "primitives-ac1018.dwg";
     private const string R2004SymbolTables = "symbol-tables-ac1018.dwg";
 
-    /// <summary>Runs <paramref name="check"/> on every fixture and fails with one line per failing file (name only,
-    /// never the full path). The check returns false when a file legitimately lacks what it needs (an optional
-    /// section); when no file had it, the test is skipped rather than passed. Drawings of an unsupported version
-    /// are ignored and counted in the skip reason, so one AC1021 file in the folder does not fail every test.</summary>
-    internal static void CheckAll(Func<string, bool> check, string requirement)
+    private static readonly string[] SupportedReleases = ["AC1018", "AC1024", "AC1027", "AC1032"];
+
+    // A drawing with one of these headers is checked under its own release, or not at all.
+    private static readonly string[] KnownVersions = [.. SupportedReleases, "AC1012", "AC1014", "AC1015", "AC1021"];
+
+    public static IEnumerable<object[]> Releases => SupportedReleases.Select(release => new object[] { release });
+
+    /// <summary>Runs <paramref name="check"/> on every fixture of <paramref name="release"/> and fails with one line per
+    /// failing file (name only, never the full path). The check returns false when a file legitimately lacks what it
+    /// needs (an optional section), but the committed AutoCAD-saved drawing of the release must have it: a missing
+    /// fixture or a check with nothing to check fails instead of being skipped. Drawings of a version the checks do not
+    /// cover are left out, so one AC1021 file in the folder does not fail every test; a file with any other header runs
+    /// under every release, so one that is not a drawing is reported.</summary>
+    internal static void CheckAll(string release, Func<string, bool> check, string requirement,
+        IEnumerable<string>? files = null)
     {
+        string required = TestFiles.PublicDrawing($"autocad-basics-{release.ToLowerInvariant()}.dwg");
+        bool requiredChecked = false;
         var failures = new List<string>();
-        int checkedFiles = 0;
-        int unsupported = 0;
-        foreach (string path in TestFiles.DwgFiles())
+        foreach (string path in files ?? TestFiles.DwgFiles())
         {
             try
             {
-                if (check(path)) checkedFiles++;
+                string magic = ReadMagic(path);
+                if (magic != release && KnownVersions.Contains(magic)) continue;
+                bool applies = check(path);
+                if (path == required) requiredChecked = applies;
             }
-            catch (DwgUnsupportedVersionException)
-            {
-                unsupported++;
-            }
-            catch (Exception ex) when (ex is not SkipException)
+            catch (Exception ex)
             {
                 failures.Add($"{Path.GetFileName(path)}: {ex.GetType().Name}: {ex.Message}");
             }
         }
 
         Assert.True(failures.Count == 0, string.Join(Environment.NewLine, failures));
-        if (checkedFiles == 0)
+        Assert.True(requiredChecked, $"{Path.GetFileName(required)} was not checked: it needs {requirement}.");
+    }
+
+    [Fact]
+    public void CheckAll_ReportsFileThatIsNotADrawing()
+    {
+        string path = Path.Join(Path.GetTempPath(), $"not-a-drawing-{Guid.NewGuid():N}.dwg");
+        try
         {
-            throw new SkipException(unsupported > 0
-                ? $"No fixture has {requirement}; {unsupported} drawing(s) of an unsupported version were ignored."
-                : $"No fixture has {requirement}.");
+            File.WriteAllText(path, "This file is not a DWG drawing.");
+            string required = TestFiles.PublicDrawing("autocad-basics-ac1018.dwg");
+            var error = Assert.Throws<Xunit.Sdk.TrueException>(() => CheckAll("AC1018",
+                file => DwgDocument.Open(file).FileSize > 0, "a readable container", [required, path]));
+            Assert.Contains($"{Path.GetFileName(path)}: DwgUnsupportedVersionException", error.Message);
+        }
+        finally
+        {
+            File.Delete(path);
         }
     }
 
-    private static void CheckAll(Action<string> check) =>
-        CheckAll(path => { check(path); return true; }, "a readable container");
+    private static void CheckAll(string release, Action<string> check) =>
+        CheckAll(release, path => { check(path); return true; }, "a readable container");
+
+    private static string ReadMagic(string path)
+    {
+        using var stream = File.OpenRead(path);
+        Span<byte> magic = stackalloc byte[6];
+        return Encoding.ASCII.GetString(magic[..stream.ReadAtLeast(magic, magic.Length, throwOnEndOfStream: false)]);
+    }
 
     /// <summary>True when the section exists and its payload is not encrypted, i.e. the reader is expected to parse it.</summary>
     private static bool HasReadableSection(DwgDocument doc, string name) =>
@@ -135,8 +166,9 @@ public class DwgFixtureTests
         }
     }
 
-    [SkippableFact]
-    public void Open_ParsesSectionMap() => CheckAll(path =>
+    [Theory]
+    [MemberData(nameof(Releases))]
+    public void Open_ParsesSectionMap(string release) => CheckAll(release, path =>
     {
         var doc = DwgDocument.Open(path);
 
@@ -148,8 +180,9 @@ public class DwgFixtureTests
         Assert.True(doc.PageCount > 0);
     });
 
-    [SkippableFact]
-    public void ReadSection_AcDbHeader_Decodes() => CheckAll(path =>
+    [Theory]
+    [MemberData(nameof(Releases))]
+    public void ReadSection_AcDbHeader_Decodes(string release) => CheckAll(release, path =>
     {
         var doc = DwgDocument.Open(path);
 
@@ -159,8 +192,9 @@ public class DwgFixtureTests
         Assert.True(header.Length > 0);
     });
 
-    [SkippableFact]
-    public void CrcVerification_PassesOnRealFiles() => CheckAll(path =>
+    [Theory]
+    [MemberData(nameof(Releases))]
+    public void CrcVerification_PassesOnRealFiles(string release) => CheckAll(release, path =>
     {
         var doc = DwgDocument.Open(path, new DwgReaderOptions { VerifyChecksums = true });
 
@@ -169,8 +203,9 @@ public class DwgFixtureTests
         doc.ReadSection("AcDb:Classes");
     });
 
-    [SkippableFact]
-    public void ClassCodedObjects_ResolveToAClass() => CheckAll(path =>
+    [Theory]
+    [MemberData(nameof(Releases))]
+    public void ClassCodedObjects_ResolveToAClass(string release) => CheckAll(release, path =>
     {
         var doc = DwgDocument.Open(path);
         var codes = doc.Objects.Select(o => o.TypeCode).Where(code => code >= 500).Distinct().ToArray();
@@ -186,8 +221,9 @@ public class DwgFixtureTests
         return true;
     }, "an object with a class type code");
 
-    [SkippableFact]
-    public void SummaryInfo_ParsesWhenPresent() => CheckAll(path =>
+    [Theory]
+    [MemberData(nameof(Releases))]
+    public void SummaryInfo_ParsesWhenPresent(string release) => CheckAll(release, path =>
     {
         var doc = DwgDocument.Open(path);
         if (!HasReadableSection(doc, "AcDb:SummaryInfo"))
@@ -203,8 +239,9 @@ public class DwgFixtureTests
         return true;
     }, "a readable AcDb:SummaryInfo section");
 
-    [SkippableFact]
-    public void AppInfo_IdentifiesProducer() => CheckAll(path =>
+    [Theory]
+    [MemberData(nameof(Releases))]
+    public void AppInfo_IdentifiesProducer(string release) => CheckAll(release, path =>
     {
         var doc = DwgDocument.Open(path);
         if (!HasReadableSection(doc, "AcDb:AppInfo"))
@@ -225,8 +262,9 @@ public class DwgFixtureTests
         return true;
     }, "a readable AcDb:AppInfo section");
 
-    [SkippableFact]
-    public void HandleMap_AndObjectInventory_AreConsistent() => CheckAll(path =>
+    [Theory]
+    [MemberData(nameof(Releases))]
+    public void HandleMap_AndObjectInventory_AreConsistent(string release) => CheckAll(release, path =>
     {
         var doc = DwgDocument.Open(path);
         var diagnostics = Diagnostics(doc);
@@ -255,8 +293,9 @@ public class DwgFixtureTests
             Assert.True(o.StreamOffset >= 0 && o.StreamOffset < acDbObjects.Size));
     });
 
-    [SkippableFact]
-    public void AppInfoHistory_PreservesTheRawSection() => CheckAll(path =>
+    [Theory]
+    [MemberData(nameof(Releases))]
+    public void AppInfoHistory_PreservesTheRawSection(string release) => CheckAll(release, path =>
     {
         var doc = DwgDocument.Open(path, new DwgReaderOptions { ReadObjects = false });
         if (!HasReadableSection(doc, "AcDb:AppInfoHistory"))
@@ -268,8 +307,9 @@ public class DwgFixtureTests
         return true;
     }, "a readable AcDb:AppInfoHistory section");
 
-    [SkippableFact]
-    public void Preview_HasImageWhenSectionPresent() => CheckAll(path =>
+    [Theory]
+    [MemberData(nameof(Releases))]
+    public void Preview_HasImageWhenSectionPresent(string release) => CheckAll(release, path =>
     {
         var doc = DwgDocument.Open(path);
         if (!HasReadableSection(doc, "AcDb:Preview"))

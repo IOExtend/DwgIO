@@ -169,7 +169,7 @@ public class BlockReferenceRecordTests
     {
         int inserts = 0, attributed = 0;
         var releases = new HashSet<int>();
-        foreach (string path in Directory.GetFiles(Path.Combine(AppContext.BaseDirectory, "PublicFixtures"), "*.dwg"))
+        foreach (string path in TestFiles.OpenablePublicDrawings())
         {
             var doc = DwgDocument.Open(path);
             var records = doc.Objects.Where(o => o.TypeCode is >= 0x04 and <= 0x08).ToArray();
@@ -230,10 +230,15 @@ public class BlockReferenceRecordTests
         });
     }
 
-    // Model and paper space BLOCK records store an entity mode instead of an owner handle.
-    private static ulong BlockOfSpace(DwgDocument doc, DwgEntity block) => doc.Blocks
-        .Single(b => b.Name.Equals(block.IsModelSpace ? "*Model_Space" : "*Paper_Space", StringComparison.OrdinalIgnoreCase))
-        .Handle;
+    // Model and paper space BLOCK records store an entity mode instead of an owner handle. AutoCAD stores
+    // "*Paper_Space" for every sheet's record, so only the name of the record found here is meaningful.
+    private static ulong BlockOfSpace(DwgDocument doc, DwgEntity block)
+    {
+        static bool Named(DwgBlockInfo info, string name) => info.Name.Equals(name, StringComparison.OrdinalIgnoreCase);
+        return block.IsModelSpace
+            ? doc.Blocks.Single(b => Named(b, "*Model_Space")).Handle
+            : doc.Blocks.First(b => Named(b, "*Paper_Space")).Handle;
+    }
 
     private static DwgEntity DecodeInsertWithAttributes(uint count, ulong[] handles) => Decode(2018, 0x07, body =>
     {

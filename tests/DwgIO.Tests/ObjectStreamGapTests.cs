@@ -130,37 +130,33 @@ public class ObjectStreamGapTests
     public void Parse_TruncatedBlock_ReportsAndKeepsThePreviousEntries()
     {
         // One well-formed block (handle 1 at offset 4), then a block whose declared size runs past the data.
-        var writer = new RecordBitWriter();
-        writer.WriteRawByte(0); writer.WriteRawByte(4);            // block: 2 delta bytes + 2 CRC bytes
-        writer.WriteRawByte(1); writer.WriteRawByte(4);            // handle delta 1, offset delta 4
-        writer.WriteRawByte(0); writer.WriteRawByte(0);            // CRC placeholder
-        writer.WriteRawByte(0); writer.WriteRawByte(30);           // declared 30 bytes — truncated
+        byte[] data = [.. HandleMapTests.Block(1, 4), 0, 30];
 
         var diagnostics = new List<string>();
-        var map = DwgHandleMap.Parse(writer.ToArray(), diagnostics.Add);
+        var map = DwgHandleMap.Parse(data, diagnostics.Add);
 
         Assert.Equal(1, map.Count);
         Assert.Equal(4u, map.Entries[0].Offset);
-        Assert.Contains(diagnostics, d => d.Contains("truncated", StringComparison.Ordinal));
+        Assert.Contains("truncated", Assert.Single(diagnostics), StringComparison.Ordinal);
+        Assert.False(map.IsComplete);
     }
 
     [Fact]
     public void Parse_NegativeOffset_IsDroppedAndReported()
     {
-        // handle delta 1, offset delta 4 → entry (1, 4); then handle delta 1, offset delta -10 → dropped.
-        var writer = new RecordBitWriter();
-        writer.WriteRawByte(0); writer.WriteRawByte(6);            // block: 4 delta bytes + 2 CRC bytes
-        writer.WriteRawByte(1); writer.WriteRawByte(4);            // handle 1, offset +4
-        writer.WriteRawByte(1); writer.WriteRawByte(0x46);         // handle +1, offset delta -6 (VarInt: 0x40 | 6)
-        writer.WriteRawByte(0); writer.WriteRawByte(0);            // CRC placeholder
+        // handle delta 1, offset delta 4 → entry (1, 4); then handle delta 1, offset delta -6 → dropped
+        // (VarInt: 0x40 | 6).
+        byte[] data = [.. HandleMapTests.Block(1, 4, 1, 0x46), .. HandleMapTests.Block()];
 
         var diagnostics = new List<string>();
-        var map = DwgHandleMap.Parse(writer.ToArray(), diagnostics.Add);
+        var map = DwgHandleMap.Parse(data, diagnostics.Add);
 
         Assert.Equal(1, map.Count);
         Assert.Equal(1u, map.Entries[0].Handle);
         Assert.Equal(4u, map.Entries[0].Offset);
         Assert.Contains(diagnostics, d => d.Contains("negative offset", StringComparison.Ordinal));
         Assert.Contains(diagnostics, d => d.Contains("dropped", StringComparison.Ordinal));
+        Assert.Equal(2, diagnostics.Count);
+        Assert.False(map.IsComplete);
     }
 }
