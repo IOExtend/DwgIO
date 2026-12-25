@@ -166,6 +166,18 @@ public sealed class DwgHeaderVariables
     /// <summary>Whether newly created polylines generate linetypes continuously (<c>$PLINEGEN</c>).</summary>
     public bool PlineGen { get; init; }
 
+    /// <summary>Whether orthogonal cursor movement is enabled (<c>$ORTHOMODE</c>).</summary>
+    public bool OrthoMode { get; init; }
+
+    /// <summary>Drawing fill display setting (<c>$FILLMODE</c>).</summary>
+    public bool FillMode { get; init; }
+
+    /// <summary>Quick text display setting (<c>$QTEXTMODE</c>).</summary>
+    public bool QTextMode { get; init; }
+
+    /// <summary>Stored paper-space linetype scaling flag (<c>$PSLTSCALE</c>); individual layout values are not decoded here.</summary>
+    public bool PsLtScale { get; init; }
+
     /// <summary>Point display style (<c>$PDMODE</c>).</summary>
     public short PdMode { get; init; }
 
