@@ -359,320 +359,7 @@ public static partial class DwgJsonExporter
         writer.WriteStartArray("entities");
         foreach (var entity in document.Entities)
         {
-            writer.WriteStartObject();
-            writer.WriteString("type", entity.TypeName);
-            writer.WriteString("handle", entity.Handle.ToString("X", System.Globalization.CultureInfo.InvariantCulture));
-            writer.WriteString("kind", entity.Kind.ToString());
-            if (entity.Geometry is { } geometry)
-            {
-                writer.WriteStartArray("geometry");
-                int nonFiniteValues = 0;
-                foreach (var value in geometry)
-                {
-                    if (double.IsFinite(value))
-                    {
-                        writer.WriteNumberValue(Math.Round(value, 6));
-                    }
-                    else
-                    {
-                        writer.WriteNullValue();
-                        nonFiniteValues++;
-                    }
-                    FlushWhenReady(writer);
-                }
-
-                writer.WriteEndArray();
-                if (nonFiniteValues > 0)
-                {
-                    options.ReportDiagnostic?.Invoke(
-                        $"entity {entity.Handle:X}: {nonFiniteValues} non-finite geometry value(s) written as null");
-                }
-            }
-
-            if (entity.Kind == DwgEntityKind.Polyline)
-            {
-                if (entity.PolylineExtrusion is { } polylineNormal && polylineNormal != new DwgPoint3D(0, 0, 1)
-                    && double.IsFinite(polylineNormal.X) && double.IsFinite(polylineNormal.Y) && double.IsFinite(polylineNormal.Z))
-                {
-                    WritePoint3D(writer, "polylineExtrusion", polylineNormal);
-                }
-
-                if (entity.PolylineThickness != 0 && double.IsFinite(entity.PolylineThickness))
-                {
-                    writer.WriteNumber("polylineThickness", entity.PolylineThickness);
-                }
-
-                if (entity.PolylineConstantWidth != 0 && double.IsFinite(entity.PolylineConstantWidth))
-                {
-                    writer.WriteNumber("polylineConstantWidth", entity.PolylineConstantWidth);
-                }
-
-                if (entity.LwPolylineLinetypeGeneration)
-                {
-                    writer.WriteBoolean("lwPolylineLinetypeGeneration", true);
-                }
-
-                // Closure is already carried in the geometry; only extra header flags need a JSON member.
-                if (entity.Polyline2dFlags is uint flags && (flags & ~1u) != 0)
-                {
-                    writer.WriteNumber("polyline2dFlags", flags);
-                }
-
-                if (entity.Polyline2dCurveType is uint curveType && curveType != 0)
-                {
-                    writer.WriteNumber("polyline2dCurveType", curveType);
-                }
-
-                if (entity.Polyline2dVertexFlags is { } vertexFlags && entity.Geometry is { Length: >= 2 } flagGeometry
-                    && (flagGeometry.Length - 2) % 3 == 0 && vertexFlags.Count == (flagGeometry.Length - 2) / 3
-                    && vertexFlags.Any(f => f != 0))
-                {
-                    writer.WriteStartArray("polyline2dVertexFlags");
-                    foreach (byte flag in vertexFlags)
-                    {
-                        writer.WriteNumberValue(flag);
-                        FlushWhenReady(writer);
-                    }
-                    writer.WriteEndArray();
-                }
-
-                if (entity.PolylineDefaultWidths is { } defaults &&
-                    double.IsFinite(defaults.X) && double.IsFinite(defaults.Y))
-                {
-                    writer.WriteStartObject("polylineDefaultWidths");
-                    writer.WriteNumber("start", defaults.X);
-                    writer.WriteNumber("end", defaults.Y);
-                    writer.WriteEndObject();
-                }
-
-                if (entity.PolylineVertexWidths is { } widths && entity.Geometry is { Length: >= 2 } polyline
-                    && (polyline.Length - 2) % 3 == 0 && widths.Count == (polyline.Length - 2) / 3
-                    && widths.All(w => double.IsFinite(w.X) && double.IsFinite(w.Y)))
-                {
-                    writer.WriteStartArray("polylineVertexWidths");
-                    foreach (var width in widths)
-                    {
-                        writer.WriteStartObject();
-                        writer.WriteNumber("start", width.X);
-                        writer.WriteNumber("end", width.Y);
-                        writer.WriteEndObject();
-                        FlushWhenReady(writer);
-                    }
-                    writer.WriteEndArray();
-                }
-            }
-
-            if (entity.LinePointExtrusion is { } linePointNormal
-                && double.IsFinite(linePointNormal.X) && double.IsFinite(linePointNormal.Y) && double.IsFinite(linePointNormal.Z))
-            {
-                WritePoint3D(writer, "linePointExtrusion", linePointNormal);
-            }
-
-            if (entity.LinePointThickness != 0 && double.IsFinite(entity.LinePointThickness))
-            {
-                writer.WriteNumber("linePointThickness", entity.LinePointThickness);
-            }
-
-            if (entity.Kind == DwgEntityKind.Point && entity.PointRotation != 0 && double.IsFinite(entity.PointRotation))
-            {
-                writer.WriteNumber("pointRotation", entity.PointRotation);
-            }
-
-            if (entity.CircularExtrusion is { } normal
-                && double.IsFinite(normal.X) && double.IsFinite(normal.Y) && double.IsFinite(normal.Z))
-            {
-                WritePoint3D(writer, "circularExtrusion", normal);
-            }
-
-            if (entity.CircularThickness != 0 && double.IsFinite(entity.CircularThickness))
-            {
-                writer.WriteNumber("circularThickness", entity.CircularThickness);
-            }
-
-            if (entity.SolidExtrusion is { } solidNormal
-                && double.IsFinite(solidNormal.X) && double.IsFinite(solidNormal.Y) && double.IsFinite(solidNormal.Z))
-            {
-                WritePoint3D(writer, "solidExtrusion", solidNormal);
-            }
-
-            if (entity.TextExtrusion is { } textNormal
-                && double.IsFinite(textNormal.X) && double.IsFinite(textNormal.Y) && double.IsFinite(textNormal.Z))
-            {
-                WritePoint3D(writer, "textExtrusion", textNormal);
-            }
-
-            if (entity.MTextExtrusion is { } mtextNormal
-                && double.IsFinite(mtextNormal.X) && double.IsFinite(mtextNormal.Y) && double.IsFinite(mtextNormal.Z))
-            {
-                WritePoint3D(writer, "mtextExtrusion", mtextNormal);
-            }
-
-            if (entity.MTextXAxis is { } mtextXAxis
-                && double.IsFinite(mtextXAxis.X) && double.IsFinite(mtextXAxis.Y) && double.IsFinite(mtextXAxis.Z))
-            {
-                WritePoint3D(writer, "mtextXAxis", mtextXAxis);
-            }
-
-            if (entity.Kind == DwgEntityKind.MText && entity.MTextLayout is { } layout)
-            {
-                writer.WriteStartObject("mtextLayout");
-                writer.WriteNumber("drawingDirection", layout.DrawingDirection);
-                writer.WriteNumber("lineSpacingStyle", layout.LineSpacingStyle);
-                if (double.IsFinite(layout.LineSpacingFactor))
-                {
-                    writer.WriteNumber("lineSpacingFactor", layout.LineSpacingFactor);
-                }
-                writer.WriteEndObject();
-            }
-
-            if (entity.Kind == DwgEntityKind.Face3d && entity.FaceInvisibleEdges != 0)
-            {
-                writer.WriteNumber("faceInvisibleEdges", entity.FaceInvisibleEdges);
-            }
-
-            if (entity.LineTypeScale > 0 && entity.LineTypeScale != 1 && double.IsFinite(entity.LineTypeScale))
-            {
-                writer.WriteNumber("lineTypeScale", entity.LineTypeScale);
-            }
-
-            if (entity.LineWeight is short lineWeight)
-            {
-                writer.WriteNumber("lineWeight", lineWeight);
-            }
-
-            if (entity.IsInvisible)
-            {
-                writer.WriteBoolean("isInvisible", true);
-            }
-
-            // Written always: 0 (BYBLOCK) and 256 (BYLAYER) must be distinguishable.
-            writer.WriteNumber("colorIndex", entity.ColorIndex);
-            if (entity.TrueColorRgb is { } trueColor)
-            {
-                writer.WriteString("trueColorRgb", $"#{trueColor:X6}");
-            }
-
-            if (entity.ColorBookHandle is { } bookColorHandle)
-            {
-                writer.WriteString("colorBookHandle", bookColorHandle.ToString("X", System.Globalization.CultureInfo.InvariantCulture));
-            }
-
-            if (entity.LayerName is { } layerName)
-            {
-                writer.WriteString("layer", layerName);
-            }
-
-            if (entity.LayerHandle is { } layerHandle)
-            {
-                writer.WriteString("layerHandle", layerHandle.ToString("X", System.Globalization.CultureInfo.InvariantCulture));
-            }
-
-            if (entity.ColorIndex == 256 && entity.LayerColorIndex is int resolvedColor)
-            {
-                writer.WriteNumber("effectiveColorIndex", resolvedColor);
-            }
-
-            if (entity.Text is { } rawText)
-            {
-                writer.WriteString("text", rawText);
-                if (entity.PlainText is { } plainText && plainText != rawText)
-                {
-                    writer.WriteString("plainText", plainText);
-                }
-            }
-
-            if (entity.Attrib is { } attrib)
-            {
-                writer.WriteStartObject("attrib");
-                writer.WriteString("tag", attrib.Tag);
-                if (!string.IsNullOrEmpty(attrib.Prompt))
-                {
-                    writer.WriteString("prompt", attrib.Prompt);
-                }
-
-                writer.WriteNumber("flags", attrib.Flags);
-                writer.WriteEndObject();
-            }
-
-            if (entity.Dimension is { } dim)
-            {
-                writer.WriteStartObject("dimension");
-                if (!string.IsNullOrEmpty(dim.UserText))
-                {
-                    writer.WriteString("userText", dim.UserText);
-                }
-
-                writer.WriteNumber("actualMeasurement", double.IsFinite(dim.ActualMeasurement) ? Math.Round(dim.ActualMeasurement, 6) : 0);
-                writer.WriteStartArray("textMidPoint");
-                WriteFiniteNumber(writer, dim.TextMidPoint.X);
-                WriteFiniteNumber(writer, dim.TextMidPoint.Y);
-                writer.WriteEndArray();
-                writer.WriteStartArray("definitionPoint");
-                WriteFiniteNumber(writer, dim.DefinitionPoint.X);
-                WriteFiniteNumber(writer, dim.DefinitionPoint.Y);
-                WriteFiniteNumber(writer, dim.DefinitionPoint.Z);
-                writer.WriteEndArray();
-                writer.WriteNumber("flags", dim.Flags);
-                writer.WriteEndObject();
-            }
-
-            if (entity.Hatch is { } hatch)
-            {
-                writer.WriteStartObject("hatch");
-                writer.WriteString("patternName", hatch.PatternName);
-                writer.WriteBoolean("isSolidFill", hatch.IsSolidFill);
-                if (hatch.IsGradient)
-                {
-                    writer.WriteBoolean("isGradient", true);
-                    if (hatch.Gradient is { } gradient)
-                    {
-                        writer.WriteStartObject("gradient");
-                        writer.WriteString("name", gradient.Name);
-                        writer.WritePropertyName("angleRadians");
-                        WriteFiniteNumber(writer, gradient.AngleRadians);
-                        writer.WritePropertyName("shift");
-                        WriteFiniteNumber(writer, gradient.Shift);
-                        writer.WriteBoolean("isSingleColor", gradient.IsSingleColor);
-                        writer.WritePropertyName("tint");
-                        WriteFiniteNumber(writer, gradient.Tint);
-                        writer.WriteStartArray("stops");
-                        foreach (var stop in gradient.Stops)
-                        {
-                            writer.WriteStartObject();
-                            writer.WritePropertyName("position");
-                            WriteFiniteNumber(writer, stop.Position);
-                            writer.WriteNumber("colorIndex", stop.ColorIndex);
-                            writer.WriteNumber("packedColor", stop.PackedColor);
-                            writer.WriteNumber("rgb", stop.Rgb);
-                            writer.WriteNumber("colorByte", stop.ColorByte);
-                            writer.WriteEndObject();
-                        }
-                        writer.WriteEndArray();
-                        writer.WriteEndObject();
-                    }
-                }
-
-                writer.WriteBoolean("isAssociative", hatch.IsAssociative);
-                writer.WriteNumber("style", hatch.Style);
-                writer.WriteNumber("elevation", double.IsFinite(hatch.Elevation) ? Math.Round(hatch.Elevation, 6) : 0);
-                writer.WriteNumber("loopCount", hatch.Loops.Count);
-                writer.WriteEndObject();
-            }
-
-            static void WriteFiniteNumber(Utf8JsonWriter w, double value)
-            {
-                if (double.IsFinite(value))
-                {
-                    w.WriteNumberValue(Math.Round(value, 6));
-                }
-                else
-                {
-                    w.WriteNullValue();
-                }
-            }
-
-            writer.WriteEndObject();
-            FlushWhenReady(writer);
+            WriteEntity(writer, entity, options);
         }
 
         writer.WriteEndArray();
@@ -709,6 +396,191 @@ public static partial class DwgJsonExporter
         writer.WriteEndArray();
         writer.WriteEndObject();
         writer.Flush();
+    }
+
+    private static void WriteEntity(Utf8JsonWriter writer, DwgEntity entity, DwgJsonExportOptions options)
+    {
+        writer.WriteStartObject();
+        writer.WriteString("type", entity.TypeName);
+        writer.WriteString("handle", entity.Handle.ToString("X", System.Globalization.CultureInfo.InvariantCulture));
+        writer.WriteString("kind", entity.Kind.ToString());
+        if (entity.Geometry is { } geometry)
+        {
+            writer.WriteStartArray("geometry");
+            int nonFiniteValues = 0;
+            foreach (var value in geometry)
+            {
+                if (double.IsFinite(value))
+                {
+                    writer.WriteNumberValue(Math.Round(value, 6));
+                }
+                else
+                {
+                    writer.WriteNullValue();
+                    nonFiniteValues++;
+                }
+                FlushWhenReady(writer);
+            }
+
+            writer.WriteEndArray();
+            if (nonFiniteValues > 0)
+            {
+                options.ReportDiagnostic?.Invoke(
+                    $"entity {entity.Handle:X}: {nonFiniteValues} non-finite geometry value(s) written as null");
+            }
+        }
+
+        WritePolyline(writer, entity);
+
+        if (entity.LinePointExtrusion is { } linePointNormal
+            && double.IsFinite(linePointNormal.X) && double.IsFinite(linePointNormal.Y) && double.IsFinite(linePointNormal.Z))
+        {
+            WritePoint3D(writer, "linePointExtrusion", linePointNormal);
+        }
+
+        if (entity.LinePointThickness != 0 && double.IsFinite(entity.LinePointThickness))
+        {
+            writer.WriteNumber("linePointThickness", entity.LinePointThickness);
+        }
+
+        if (entity.Kind == DwgEntityKind.Point && entity.PointRotation != 0 && double.IsFinite(entity.PointRotation))
+        {
+            writer.WriteNumber("pointRotation", entity.PointRotation);
+        }
+
+        if (entity.CircularExtrusion is { } normal
+            && double.IsFinite(normal.X) && double.IsFinite(normal.Y) && double.IsFinite(normal.Z))
+        {
+            WritePoint3D(writer, "circularExtrusion", normal);
+        }
+
+        if (entity.CircularThickness != 0 && double.IsFinite(entity.CircularThickness))
+        {
+            writer.WriteNumber("circularThickness", entity.CircularThickness);
+        }
+
+        if (entity.SolidExtrusion is { } solidNormal
+            && double.IsFinite(solidNormal.X) && double.IsFinite(solidNormal.Y) && double.IsFinite(solidNormal.Z))
+        {
+            WritePoint3D(writer, "solidExtrusion", solidNormal);
+        }
+
+        if (entity.TextExtrusion is { } textNormal
+            && double.IsFinite(textNormal.X) && double.IsFinite(textNormal.Y) && double.IsFinite(textNormal.Z))
+        {
+            WritePoint3D(writer, "textExtrusion", textNormal);
+        }
+
+        if (entity.MTextExtrusion is { } mtextNormal
+            && double.IsFinite(mtextNormal.X) && double.IsFinite(mtextNormal.Y) && double.IsFinite(mtextNormal.Z))
+        {
+            WritePoint3D(writer, "mtextExtrusion", mtextNormal);
+        }
+
+        if (entity.MTextXAxis is { } mtextXAxis
+            && double.IsFinite(mtextXAxis.X) && double.IsFinite(mtextXAxis.Y) && double.IsFinite(mtextXAxis.Z))
+        {
+            WritePoint3D(writer, "mtextXAxis", mtextXAxis);
+        }
+
+        if (entity.Kind == DwgEntityKind.MText && entity.MTextLayout is { } layout)
+        {
+            writer.WriteStartObject("mtextLayout");
+            writer.WriteNumber("drawingDirection", layout.DrawingDirection);
+            writer.WriteNumber("lineSpacingStyle", layout.LineSpacingStyle);
+            if (double.IsFinite(layout.LineSpacingFactor))
+            {
+                writer.WriteNumber("lineSpacingFactor", layout.LineSpacingFactor);
+            }
+            writer.WriteEndObject();
+        }
+
+        if (entity.Kind == DwgEntityKind.Face3d && entity.FaceInvisibleEdges != 0)
+        {
+            writer.WriteNumber("faceInvisibleEdges", entity.FaceInvisibleEdges);
+        }
+
+        if (entity.LineTypeScale > 0 && entity.LineTypeScale != 1 && double.IsFinite(entity.LineTypeScale))
+        {
+            writer.WriteNumber("lineTypeScale", entity.LineTypeScale);
+        }
+
+        if (entity.LineWeight is short lineWeight)
+        {
+            writer.WriteNumber("lineWeight", lineWeight);
+        }
+
+        if (entity.IsInvisible)
+        {
+            writer.WriteBoolean("isInvisible", true);
+        }
+
+        // Written always: 0 (BYBLOCK) and 256 (BYLAYER) must be distinguishable.
+        writer.WriteNumber("colorIndex", entity.ColorIndex);
+        if (entity.TrueColorRgb is { } trueColor)
+        {
+            writer.WriteString("trueColorRgb", $"#{trueColor:X6}");
+        }
+
+        if (entity.ColorBookHandle is { } bookColorHandle)
+        {
+            writer.WriteString("colorBookHandle", bookColorHandle.ToString("X", System.Globalization.CultureInfo.InvariantCulture));
+        }
+
+        if (entity.LayerName is { } layerName)
+        {
+            writer.WriteString("layer", layerName);
+        }
+
+        if (entity.LayerHandle is { } layerHandle)
+        {
+            writer.WriteString("layerHandle", layerHandle.ToString("X", System.Globalization.CultureInfo.InvariantCulture));
+        }
+
+        if (entity.ColorIndex == 256 && entity.LayerColorIndex is int resolvedColor)
+        {
+            writer.WriteNumber("effectiveColorIndex", resolvedColor);
+        }
+
+        if (entity.Text is { } rawText)
+        {
+            writer.WriteString("text", rawText);
+            if (entity.PlainText is { } plainText && plainText != rawText)
+            {
+                writer.WriteString("plainText", plainText);
+            }
+        }
+
+        if (entity.Attrib is { } attrib)
+        {
+            writer.WriteStartObject("attrib");
+            writer.WriteString("tag", attrib.Tag);
+            if (!string.IsNullOrEmpty(attrib.Prompt))
+            {
+                writer.WriteString("prompt", attrib.Prompt);
+            }
+
+            writer.WriteNumber("flags", attrib.Flags);
+            writer.WriteEndObject();
+        }
+
+        WriteDimension(writer, entity);
+        WriteHatch(writer, entity);
+
+        writer.WriteEndObject();
+        FlushWhenReady(writer);
+    }
+
+    private static void WriteFiniteNumber(Utf8JsonWriter w, double value)
+    {
+        if (double.IsFinite(value))
+        {
+            w.WriteNumberValue(Math.Round(value, 6));
+        }
+        else
+        {
+            w.WriteNullValue();
+        }
     }
 
     // Utf8JsonWriter retains pending bytes until Flush when backed by a Stream.
