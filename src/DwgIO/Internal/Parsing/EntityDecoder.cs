@@ -43,7 +43,9 @@ internal static partial class EntityDecoder
         bool HasFaceVisualStyle,
         bool HasEdgeVisualStyle,
         bool IsInvisible,
-        short? LineWeight);
+        short? LineWeight,
+        EntityLinkPlacement Links = EntityLinkPlacement.None,
+        uint? ObjectSizeBits = null);
 
     /// <summary>Name for a fixed type code, via <see cref="DwgObjectTypes.Name"/>.</summary>
     public static string TypeName(ushort typeCode) => DwgObjectTypes.Name(typeCode);
@@ -100,21 +102,23 @@ internal static partial class EntityDecoder
         byte[] record = stream[info.BitsStart..(info.BitsStart + info.BitsLength)];
         var reader = new BitReaderMsb(record);
         ulong handleStreamBits = ObjectRecordPreamble.ReadUpToHandle(reader, year, info.BitsLength * 8);
-        int objectDataEndBit = info.BitsLength * 8;
-        bool handleStreamUnreadable = false;
-        if (ObjectRecordPreamble.HasHandleStreamPosition(year))
+        CommonEntityData common = ReadCommonEntityData(reader, year, info.Handle);
+        if (common.ObjectSizeBits is uint objectSizeBits)
         {
-            if (handleStreamBits > 0 && handleStreamBits <= (ulong)info.BitsLength * 8)
-            {
-                objectDataEndBit -= (int)handleStreamBits;
-            }
-            else
-            {
-                handleStreamUnreadable = true;
-            }
+            handleStreamBits = ObjectRecordPreamble.HandleStreamBits(objectSizeBits, info.BitsLength * 8);
         }
 
-        CommonEntityData common = ReadCommonEntityData(reader, year, info.Handle);
+        int objectDataEndBit = info.BitsLength * 8;
+        bool handleStreamUnreadable = false;
+        if (handleStreamBits > 0 && handleStreamBits <= (ulong)info.BitsLength * 8)
+        {
+            objectDataEndBit -= (int)handleStreamBits;
+        }
+        else
+        {
+            handleStreamUnreadable = true;
+        }
+
         RecordStringStream? strings = null;
         RecordStringStream GetStrings() =>
             strings ??= RecordStringStream.Open(info, stream, year, codepage, handleStreamBits, reader.PositionBit, info.TypeName);
@@ -186,25 +190,16 @@ internal static partial class EntityDecoder
             _ => null,
         };
 
-        HandleStreamReader handles;
-        if (ObjectRecordPreamble.HasHandleStreamPosition(year))
-        {
-            // SEQEND and VERTEX_3D bodies are always read to their end, so their references cannot start earlier.
-            handles = HandleStreamReader.Open(
-                record, info.Handle, handleStreamBits, info.TypeCode is 0x06 or 0x0B ? reader.PositionBit : 0);
-        }
-        else
-        {
-            // Without a stored position the references can only be found right after a decoded body.
-            handles = new HandleStreamReader(body is null ? null : reader, info.Handle);
-        }
-
+        // SEQEND and VERTEX_3D bodies are always read to their end, so their references cannot start earlier.
+        var handles = HandleStreamReader.Open(
+            record, info.Handle, handleStreamBits, info.TypeCode is 0x06 or 0x0B ? reader.PositionBit : 0);
         var commonHandles = EntityHandles.Read(handles, new EntityHandleFlags
         {
             EntityMode = (byte)common.EntityMode,
             ReactorCount = common.ReactorCount,
             HasExtensionDictionary = !common.NoXDictionary,
             HasBookColor = common.HasBookColor,
+            Links = common.Links,
             Linetype = (EntityPropertySource)common.LineTypeFlags,
             PlotStyle = (EntityPropertySource)common.PlotStyleFlags,
             Material = (EntityPropertySource)common.MaterialFlags,
@@ -338,7 +333,7 @@ internal static partial class EntityDecoder
             {
                 ReadHatchHandles(handles, hatch);
             }
-            else if (viewport is not null && ObjectRecordPreamble.HasHandleStreamPosition(year))
+            else if (viewport is not null)
             {
                 ReadViewportHandles(handles, viewport, frozenViewportLayerCount);
             }
@@ -387,8 +382,7 @@ internal static partial class EntityDecoder
 
     /// <summary>
     /// Reads from the extended data through the lineweight, leaving the reader at the first entity-specific
-    /// field. The releases that added each field are those of ODA 20.2 and 20.4.1. Releases older than R2004
-    /// are not opened, so the fields that R2000 and R2004 introduced are read unconditionally.
+    /// field. The releases that store each field are those of ODA 20.2 and 20.4.1.
     /// </summary>
     internal static CommonEntityData ReadCommonEntityData(BitReaderMsb reader, int year, ulong handle)
     {
@@ -404,16 +398,37 @@ internal static partial class EntityDecoder
             reader.SkipBytes((int)graphicsSize);
         }
 
+        // R13 and R14 store the object size here, R2000 to R2007 right after the object type.
+        uint? objectSizeBits = year < 2000 ? reader.ReadRawUInt32() : null;
         uint entityMode = reader.ReadTwoBits();
         uint reactorCount = reader.ReadPackedInt();
-        bool noXdic = reader.ReadBit(); // no extension dictionary flag (R2004+)
+        // Without the flag (before R2004) the extension dictionary reference is always stored.
+        bool noXdic = year >= 2004 && reader.ReadBit();
         if (year >= 2013)
         {
             reader.ReadBit(); // has AcDs binary data
         }
 
+        uint ltypeFlags = 0;
+        if (year < 2000)
+        {
+            // R13 and R14 only tell BYLAYER from a stored reference; BYBLOCK and CONTINUOUS are references too.
+            ltypeFlags = (uint)(reader.ReadBit() ? EntityPropertySource.ByLayer : EntityPropertySource.Handle);
+        }
+
+        var links = EntityLinkPlacement.None;
+        if (year < 2004 && !reader.ReadBit())
+        {
+            links = year < 2000 ? EntityLinkPlacement.AfterLinetype : EntityLinkPlacement.BeforeLayer;
+        }
+
         uint colorValue = reader.ReadPackedShort();
         int colorIndex = (int)(colorValue & 0x1FF);
+        if (year < 2004)
+        {
+            colorValue = 0; // a plain colour index; the flags below came with R2004
+        }
+
         // ODA 2.11: ENC flags are independent of the nine-bit ACI. A book colour uses
         // a handle instead of inline RGB, even though the complex-colour bit is also set.
         bool hasBookColor = (colorValue & 0x4000) != 0;
@@ -430,7 +445,11 @@ internal static partial class EntityDecoder
 
         // ENC has no inline colour-name strings; those belong to CMC.
         double lineTypeScale = reader.ReadPackedDouble();
-        uint ltypeFlags = reader.ReadTwoBits(); // linetype flags
+        if (year >= 2000)
+        {
+            ltypeFlags = reader.ReadTwoBits();
+        }
+
         uint materialFlags = 0;
         if (year >= 2007)
         {
@@ -440,7 +459,7 @@ internal static partial class EntityDecoder
 
         // ODA 20.4.1 lists the plot-style flags right after the linetype flags. Observed R2010, R2013 and
         // R2018 records store them after the shadow flags; both orders take the same number of bits.
-        uint plotFlags = reader.ReadTwoBits(); // plot-style flags (R2000+)
+        uint plotFlags = year >= 2000 ? reader.ReadTwoBits() : 0; // plot-style flags (R2000+)
 
         bool hasFullVisualStyle = false;
         bool hasFaceVisualStyle = false;
@@ -453,11 +472,11 @@ internal static partial class EntityDecoder
         }
 
         bool isInvisible = (reader.ReadPackedShort() & 1) != 0;
-        short? lineWeight = LayerParser.DecodeEntityLineWeight(reader.ReadRawByte()); // R2000+
+        short? lineWeight = year >= 2000 ? LayerParser.DecodeEntityLineWeight(reader.ReadRawByte()) : null; // R2000+
 
         return new CommonEntityData(entityMode, reactorCount, noXdic, colorIndex, hasBookColor, trueColorRgb,
             lineTypeScale, ltypeFlags, plotFlags, materialFlags, hasFullVisualStyle, hasFaceVisualStyle,
-            hasEdgeVisualStyle, isInvisible, lineWeight);
+            hasEdgeVisualStyle, isInvisible, lineWeight, links, objectSizeBits);
     }
 
     internal static void SkipExtendedData(BitReaderMsb reader)
