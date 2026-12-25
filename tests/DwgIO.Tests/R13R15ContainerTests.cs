@@ -1,0 +1,383 @@
+using System.Buffers.Binary;
+using DwgIO.Internal.Container;
+using DwgIO.Internal.Parsing;
+using DwgIO.Model;
+using Xunit;
+
+namespace DwgIO.Tests;
+
+/// <summary>The R13-R2000 container: locator table, section catalog and object inventory (#30).</summary>
+public class R13R15ContainerTests
+{
+    private static readonly DwgReaderOptions InventoryOnly = new() { ReadHeader = false, ReadMetadata = false, ReadEntities = false };
+
+    private static DwgReaderOptions Verified => new()
+    {
+        ReadHeader = false, ReadMetadata = false, ReadEntities = false, VerifyChecksums = true, Strict = true,
+    };
+
+    private static DwgDocument Open(byte[] file, DwgReaderOptions? options = null) =>
+        DwgDocument.Open(new MemoryStream(file), "synthetic.dwg", options ?? InventoryOnly);
+
+    [Theory]
+    [InlineData("AC1015", "R2000", 6)]
+    [InlineData("AC1014", "R14", 5)]
+    [InlineData("AC1012", "R13", 5)]
+    public void Open_ListsSectionsAndInventoriesObjects(string magic, string release, int locators)
+    {
+        var doc = Open(FlatDrawingBuilder.Complete(magic, locators).Build(), Verified);
+
+        Assert.Equal(release, doc.Version.Release);
+        string[] expected = ["AcDb:Header", "AcDb:Classes", "AcDb:Handles", "AcDb:Template", "AcDb:Preview", "AcDb:AcDbObjects"];
+        Assert.Equal(locators == 6 ? ["AcDb:AuxHeader", .. expected] : expected, doc.Sections.Select(s => s.Name));
+        Assert.All(doc.Sections, s => Assert.Equal((1, 1, 0), (s.PageCount, s.Compression, s.Encryption)));
+        Assert.Equal(4u, doc.Sections.Single(s => s.Name == "AcDb:Template").SectionId);
+        Assert.Equal(uint.MaxValue, doc.Sections.Single(s => s.Name == "AcDb:AcDbObjects").SectionId);
+        Assert.Equal([0, 0, 1, 0], doc.ReadSection("AcDb:Template"));
+
+        Assert.Equal([(0x2Aul, "LINE"), (0x12ul, "TWO")], doc.Objects.Select(o => (o.Handle, o.TypeName)));
+        Assert.Equal(["ONE", "TWO"], doc.Classes.Select(c => c.DxfName));
+        Assert.Equal(doc.Objects[1].StreamOffset, (long)doc.HandleMap!.Find(0x12)!.Offset);
+
+        // Offsets index the section, which starts with the marker as in later releases.
+        byte[] stream = doc.ReadSection("AcDb:AcDbObjects");
+        Assert.Equal(4, doc.Objects[0].StreamOffset);
+        Assert.Equal(doc.Objects[0].SizeBytes, stream[4]);
+        Assert.Empty(doc.Diagnostics);
+    }
+
+    [Fact]
+    public void Open_WithoutSectionMap_ReadsTheVersionOnly()
+    {
+        var doc = Open(FlatDrawingBuilder.Complete("AC1015").Build(), new DwgReaderOptions { ReadSectionMap = false });
+
+        Assert.Equal("R2000", doc.Version.Release);
+        Assert.Empty(doc.Sections);
+    }
+
+    [Fact]
+    public void Locators_OptionalRecordsMayBeAbsent()
+    {
+        var doc = Open(FlatDrawingBuilder.Complete("AC1015", 3).Build(), Verified);
+
+        Assert.Equal(["AcDb:Header", "AcDb:Classes", "AcDb:Handles", "AcDb:Preview", "AcDb:AcDbObjects"], doc.Sections.Select(s => s.Name));
+        Assert.Equal(2, doc.Objects.Count);
+    }
+
+    [Fact]
+    public void Locators_UnknownRecordIsListedByNumber()
+    {
+        var builder = FlatDrawingBuilder.Complete("AC1015", 6);
+        byte[] file = builder.Build();
+        file[FlatDrawingBuilder.LocatorTable] = 9; // the auxiliary header's record number
+        FlatDrawingBuilder.StoreLocatorCrc(file);
+
+        Assert.Equal(123, Open(file, Verified).Sections.Single(s => s.Name == "Locator:9").Size);
+    }
+
+    [Fact]
+    public void Locators_WithoutObjectMap_ReportsItAndOpens()
+    {
+        var builder = new FlatDrawingBuilder("AC1015", 3);
+        builder.AddLocator(0, 0, 0);
+        builder.AddLocator(1, 0, 0);
+        builder.AddLocator(2, 0, 0);
+
+        var doc = Open(builder.Build());
+
+        Assert.Empty(doc.Sections);
+        Assert.Empty(doc.Objects);
+        Assert.Contains(doc.Diagnostics, d => d.Contains("no AcDb:Handles section", StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public void Locators_WrongCrc_IsReportedOrRejected()
+    {
+        byte[] file = FlatDrawingBuilder.Complete("AC1015").Build();
+        file[FlatDrawingBuilder.LocatorTable + 6 * 9] ^= 1;
+
+        var doc = Open(file);
+        Assert.Contains("CRC", Assert.Single(doc.Diagnostics), StringComparison.Ordinal);
+        Assert.Equal(2, doc.Objects.Count);
+        Assert.Contains("CRC", Assert.Throws<DwgException>(() => R13R15Container.Parse(file, verifyChecksums: true)).Message, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void Locators_WrongSentinel_IsRejected()
+    {
+        byte[] file = FlatDrawingBuilder.Complete("AC1015").Build();
+        file[FlatDrawingBuilder.LocatorTable + 6 * 9 + 2] ^= 1;
+
+        Assert.Contains("sentinel", Assert.Throws<DwgException>(() => R13R15Container.Parse(file)).Message, StringComparison.Ordinal);
+    }
+
+    [Theory]
+    [InlineData(1000u)]
+    [InlineData(uint.MaxValue)]
+    public void Locators_CountBeyondTheFile_IsRejected(uint count)
+    {
+        byte[] file = FlatDrawingBuilder.Complete("AC1015").Build();
+        BinaryPrimitives.WriteUInt32LittleEndian(file.AsSpan(0x15), count);
+
+        Assert.Contains("records", Assert.Throws<DwgException>(() => R13R15Container.Parse(file)).Message, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void Locators_RepeatedRecord_IsRejected()
+    {
+        byte[] file = FlatDrawingBuilder.Complete("AC1015").Build();
+        file[FlatDrawingBuilder.LocatorTable] = 0;
+
+        Assert.Contains("repeats record 0", Assert.Throws<DwgException>(() => R13R15Container.Parse(file)).Message, StringComparison.Ordinal);
+    }
+
+    [Theory]
+    [InlineData(0u, 4u)] // inside the table
+    [InlineData(0x7FFF_FFFFu, 4u)]
+    [InlineData(uint.MaxValue, uint.MaxValue)]
+    [InlineData(200u, uint.MaxValue)]
+    [InlineData(200u, 0x7FFF_FFFFu)]
+    public void Locators_RangeOutsideTheFile_IsRejected(uint offset, uint size)
+    {
+        byte[] file = FlatDrawingBuilder.Complete("AC1015").Build();
+        BinaryPrimitives.WriteUInt32LittleEndian(file.AsSpan(FlatDrawingBuilder.LocatorTable + 1), offset);
+        BinaryPrimitives.WriteUInt32LittleEndian(file.AsSpan(FlatDrawingBuilder.LocatorTable + 5), size);
+
+        Assert.Contains("outside the file", Assert.Throws<DwgException>(() => R13R15Container.Parse(file)).Message, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void TruncatedFile_IsRejectedAtEveryLength()
+    {
+        byte[] file = FlatDrawingBuilder.Complete("AC1015").Build();
+        // The last section ends with the file, so every cut removes located bytes. The container's own checks
+        // must reject it, not the catch-all of DwgDocument.Open.
+        for (int length = 0; length < file.Length; length++)
+        {
+            Assert.Throws<DwgException>(() => R13R15Container.Parse(file[..length]));
+        }
+    }
+
+    [Fact]
+    public void DamagedByte_NeverEscapesAsAnotherException()
+    {
+        byte[] file = FlatDrawingBuilder.Complete("AC1015").Build();
+        for (int at = 6; at < file.Length; at++)
+        {
+            foreach (byte value in new byte[] { 0x00, 0x7F, 0xFF })
+            {
+                byte[] damaged = [.. file];
+                damaged[at] = value;
+                try
+                {
+                    var container = R13R15Container.Parse(damaged);
+                    foreach (var entry in container.SectionMap.Sections)
+                    {
+                        byte[] bytes = container.ReadSection(damaged, entry);
+                        if (entry.Name == "AcDb:Handles" && container.SectionMap.FindByName("AcDb:AcDbObjects") is { } objects)
+                        {
+                            ObjectStreamWalker.ReadMapped(container.ReadSection(damaged, objects),
+                                container.ReadHandleMap(bytes, damaged.Length, null, 100), hasObjectSize: true);
+                        }
+                    }
+                }
+                catch (DwgException)
+                {
+                    // the only failure a caller has to expect
+                }
+            }
+        }
+    }
+
+    [Fact]
+    public void Preview_OutsideTheFile_IsReportedAndLeftOut()
+    {
+        byte[] file = FlatDrawingBuilder.Complete("AC1015").Build();
+        BinaryPrimitives.WriteUInt32LittleEndian(file.AsSpan(0x0D), uint.MaxValue);
+        FlatDrawingBuilder.StoreLocatorCrc(file);
+
+        var doc = Open(file);
+
+        Assert.DoesNotContain(doc.Sections, s => s.Name == "AcDb:Preview");
+        Assert.Contains("AcDb:Preview", Assert.Single(doc.Diagnostics), StringComparison.Ordinal);
+    }
+
+    [Theory]
+    [InlineData(0L)]
+    [InlineData(0x7000_0000L)]
+    [InlineData(0x7_0000_0000L)]
+    public void ObjectMap_OffsetOutsideTheFile_IsDroppedAndReported(long offset)
+    {
+        var doc = OpenWithMap(b => b.Map.Add((0x30, offset)));
+
+        Assert.Equal([0x2Aul], doc.Objects.Select(o => o.Handle));
+        Assert.Equal(1, doc.HandleMap!.Count);
+        Assert.Contains("outside the file data", Assert.Single(doc.Diagnostics), StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void ObjectMap_RecordWithAnotherHandle_IsLeftOutAndReported()
+    {
+        var doc = OpenWithMap(b => b.AddRecord(0x31, 0x13, mapHandle: 0x30));
+
+        Assert.Equal([0x2Aul], doc.Objects.Select(o => o.Handle));
+        Assert.Contains("holds handle 31", Assert.Single(doc.Diagnostics), StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void ObjectMap_TwoHandlesForOneRecord_KeepsTheRecordOnce()
+    {
+        var doc = OpenWithMap(b => b.Map.Add((0x30, b.Map[0].Offset)));
+
+        Assert.Equal([0x2Aul], doc.Objects.Select(o => o.Handle));
+        Assert.Contains("1 of 2 entries", Assert.Single(doc.Diagnostics), StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void ObjectMap_RecordPastTheEndOfTheFile_IsLeftOutAndReported()
+    {
+        var doc = OpenWithMap(b =>
+        {
+            b.Map.Add((0x30, b.Position));
+            b.AddBytes(0xFF, 0x7F); // 32767 bytes follow, says the size prefix
+        });
+
+        Assert.Equal([0x2Aul], doc.Objects.Select(o => o.Handle));
+        Assert.Contains("runs past the end", Assert.Single(doc.Diagnostics), StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void ObjectMap_RecordOverlappingTheNext_IsLeftOutAndReported()
+    {
+        var doc = OpenWithMap(b =>
+        {
+            b.Map.Add((0x30, b.Position));
+            b.AddBytes(0x10, 0);
+            b.AddRecord(0x31, 0x13);
+        });
+
+        Assert.Equal([0x2Aul, 0x31ul], doc.Objects.Select(o => o.Handle));
+        Assert.Contains("overlaps the next", Assert.Single(doc.Diagnostics), StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void VerifyChecksums_ReportsDamagedRecordAndSection()
+    {
+        var options = new DwgReaderOptions
+        {
+            ReadHeader = false, ReadMetadata = false, ReadEntities = false, VerifyChecksums = true,
+        };
+        byte[] file = FlatDrawingBuilder.Complete("AC1015").Build();
+        var intact = R13R15Container.Parse(file);
+
+        byte[] badRecord = [.. file];
+        badRecord[OffsetOf(intact, file, "AcDb:AcDbObjects") + 4 + 2 + 3] ^= 1; // the unused object size
+        Assert.Equal(2, Open(badRecord).Objects.Count);
+        var doc = Open(badRecord, options);
+        Assert.Equal([0x12ul], doc.Objects.Select(o => o.Handle));
+        Assert.Contains("CRC", Assert.Single(doc.Diagnostics), StringComparison.Ordinal);
+
+        foreach (string name in new[] { "AcDb:Header", "AcDb:Classes", "AcDb:Handles" })
+        {
+            byte[] badSection = [.. file];
+            var entry = intact.SectionMap.FindByName(name)!;
+            // The CRC of a framed section precedes its 16-byte sentinel; the map ends with one.
+            badSection[OffsetOf(intact, file, name) + (int)entry.Size - (name == "AcDb:Handles" ? 1 : 17)] ^= 1;
+            Assert.Throws<DwgException>(() => intact.ReadSection(badSection, entry, verifyChecksums: true));
+            Assert.Equal((int)entry.Size, intact.ReadSection(badSection, entry).Length);
+        }
+    }
+
+    [Fact]
+    public void ReadSection_HonoursTheSizeLimits()
+    {
+        byte[] file = FlatDrawingBuilder.Complete("AC1015").Build();
+
+        var small = R13R15Container.Parse(file, maxSectionBytes: 100);
+        Assert.Throws<DwgException>(() => small.ReadSection(file, small.SectionMap.FindByName("AcDb:AuxHeader")!));
+
+        var budget = R13R15Container.Parse(file, maxDecompressedBytes: 200);
+        var aux = budget.SectionMap.FindByName("AcDb:AuxHeader")!;
+        Assert.Equal(123, budget.ReadSection(file, aux).Length);
+        Assert.Throws<DwgException>(() => budget.ReadSection(file, aux));
+    }
+
+    [Fact]
+    public void R2000TableRecords_HaveNoExtensionDictionaryFlag()
+    {
+        var layer = new RecordBitWriter();
+        WriteTableRecordStart(layer, LayerParser.LayerTypeCode, 0x40, "Walls");
+        layer.WritePackedShortRaw(0x0011);  // frozen, plottable
+        layer.WritePackedShortRaw(80);      // colour
+        var layerInfo = LayerParser.Parse(Info(layer, 0x40), layer.ToArray(), year: 2000, codepage: 30);
+        Assert.Equal(("Walls", 80, true, true), (layerInfo.Name, layerInfo.ColorIndex, layerInfo.IsFrozen, layerInfo.IsPlottable));
+
+        var block = new RecordBitWriter();
+        int sizeBit = WriteTableRecordStart(block, BlockRecordParser.BlockRecordTypeCode, 0x41, "Door");
+        block.WriteBits(0b01000, 5);        // has attributes
+        block.WriteBits(0b010101, 6);       // base point (1, 1, 1)
+        block.PatchRawUInt32(sizeBit, (uint)block.BitsUsed);
+        foreach (ulong reference in new ulong[] { 1, 2, 0x50 }) // owner, extension dictionary, layout
+        {
+            block.WriteHandle(5, 1, reference);
+        }
+
+        var blockInfo = BlockRecordParser.Parse(Info(block, 0x41), block.ToArray(), 2000, 30, new HashSet<ulong> { 2, 0x50 });
+        Assert.Equal(("Door", true, 0x50ul), (blockInfo.Name, blockInfo.HasAttributes, blockInfo.LayoutHandle));
+        Assert.Equal(new DwgPoint3D(1, 1, 1), blockInfo.BasePoint);
+    }
+
+    /// <summary>Writes a table record up to its cross-reference fields; returns the bit of the object size.</summary>
+    private static int WriteTableRecordStart(RecordBitWriter record, ushort typeCode, ulong handle, string name)
+    {
+        record.WritePackedShortRaw(typeCode);
+        int sizeBit = record.BitsUsed;
+        record.WriteRawUInt32(0);
+        record.WriteHandle(0, 1, handle);
+        record.WriteTwoBits(2);             // no extended data
+        record.WriteTwoBits(2);             // no reactors
+        record.WritePackedShortRaw((ushort)name.Length);
+        foreach (char c in name)
+        {
+            record.WriteRawByte((byte)c);
+        }
+
+        record.WriteBit(false);             // 64-flag
+        record.WriteTwoBits(2);             // xref index
+        record.WriteBit(false);             // xref dependent
+        return sizeBit;
+    }
+
+    private static DwgObjectInfo Info(RecordBitWriter record, ulong handle) => new()
+    {
+        StreamOffset = 0,
+        SizeBytes = (uint)record.BytesUsed,
+        TypeCode = 0,
+        Handle = handle,
+        StreamHandle = new DwgHandle(0, 1, handle),
+        BitsStart = 0,
+        BitsLength = record.BytesUsed,
+    };
+
+    /// <summary>Opens a drawing of one good record (2A) and whatever <paramref name="change"/> adds.</summary>
+    private static DwgDocument OpenWithMap(Action<FlatDrawingBuilder> change)
+    {
+        var builder = new FlatDrawingBuilder("AC1015", 3);
+        builder.AddSection(0, new byte[4]);
+        builder.AddSection(1, new byte[4]);
+        builder.AddRecord(0x2A, 0x13);
+        change(builder);
+        builder.AddMap();
+        return Open(builder.Build(), new DwgReaderOptions
+        {
+            ReadHeader = false, ReadMetadata = false, ReadEntities = false, ReadClasses = false,
+        });
+    }
+
+    private static int OffsetOf(R13R15Container container, byte[] file, string name)
+    {
+        var layout = new List<SectionPageLayout>();
+        container.ReadSection(file, container.SectionMap.FindByName(name)!, pageLayout: layout);
+        return (int)layout[0].FileOffset;
+    }
+}

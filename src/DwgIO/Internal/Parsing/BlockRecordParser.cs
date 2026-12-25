@@ -22,7 +22,7 @@ internal static class BlockRecordParser
 
         EntityDecoder.SkipExtendedData(reader);
         uint reactorCount = reader.ReadPackedInt();
-        bool noXdic = reader.ReadBit();
+        bool noXdic = year >= 2004 && reader.ReadBit(); // R13-R2000 always store the reference
         if (year >= 2013)
         {
             _ = reader.ReadBit(); // has AcDs binary data

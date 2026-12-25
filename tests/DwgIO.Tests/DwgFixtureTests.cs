@@ -16,7 +16,8 @@ public class DwgFixtureTests
     /// <summary>Runs <paramref name="check"/> on every fixture and fails with one line per failing file (name only,
     /// never the full path). The check returns false when a file legitimately lacks what it needs (an optional
     /// section); when no file had it, the test is skipped rather than passed. Drawings of an unsupported version
-    /// are ignored and counted in the skip reason, so one AC1021 file in the folder does not fail every test.</summary>
+    /// are ignored and counted in the skip reason, so one AC1021 file in the folder does not fail every test. So are
+    /// R13-R2000 drawings: their container opens, but these checks expect full entity support.</summary>
     internal static void CheckAll(Func<string, bool> check, string requirement)
     {
         var failures = new List<string>();
@@ -26,6 +27,12 @@ public class DwgFixtureTests
         {
             try
             {
+                if (DwgDocument.Open(path, new DwgReaderOptions { ReadSectionMap = false }).Version.Family == DwgContainerFamily.R13R15)
+                {
+                    unsupported++;
+                    continue;
+                }
+
                 if (check(path)) checkedFiles++;
             }
             catch (DwgUnsupportedVersionException)

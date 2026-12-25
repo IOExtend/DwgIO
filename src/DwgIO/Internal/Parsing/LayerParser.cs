@@ -33,7 +33,11 @@ internal static class LayerParser
 
         EntityDecoder.SkipExtendedData(reader);
         _ = reader.ReadPackedInt(); // reactor count
-        _ = reader.ReadBit(); // no extension dictionary
+        if (year >= 2004)
+        {
+            _ = reader.ReadBit(); // no extension dictionary
+        }
+
         if (year >= 2013)
         {
             _ = reader.ReadBit(); // has AcDs binary data

@@ -8,6 +8,11 @@ API between minor releases.
 
 ### Added
 
+- R13, R14 and R2000 drawings (AC1012, AC1014, AC1015) open instead of failing with
+  `DwgUnsupportedVersionException`: the section locators are checked and listed under the section names of
+  later releases, and the object map gives the object inventory. R2000 header variables, layers and block
+  records are read too. Entity data of these releases is not decoded reliably yet (#30).
+
 - `DwgHeaderVariables.Variables` maps every header variable of R2004 and later drawings by name, and the
   JSON export writes it as `headerVariables.variables`. The reader now also decodes the camera, loft,
   geographic location, frame, interference and shadow variables that R2007 and later store after the

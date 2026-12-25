@@ -1,0 +1,404 @@
+using System.Buffers.Binary;
+using DwgIO.Model;
+
+namespace DwgIO.Internal.Container;
+
+/// <summary>
+/// The container of R13, R14 and R2000 files: a table of section locators after the version prefix that
+/// points at plain, contiguous sections (ODA DWG specification, R13-R15 file header).
+/// </summary>
+/// <remarks>
+/// Two sections of the catalog have no locator. The thumbnail is found through the preview offset of the file
+/// prefix. The object records lie between the other sections and are found only through the object map, whose
+/// offsets are absolute file offsets; the range they span is presented as <c>AcDb:AcDbObjects</c>, and
+/// <see cref="ReadHandleMap"/> converts the offsets to positions in that section, as later releases store them.
+/// </remarks>
+internal sealed class R13R15Container : IDwgContainer
+{
+    /// <summary><see cref="SectionEntry.SectionId"/> of a section that has no locator record.</summary>
+    public const uint NoLocatorId = uint.MaxValue;
+
+    private const int LocatorCountOffset = 0x15;
+    private const int LocatorTableOffset = 0x19;
+    private const int LocatorSize = 9;
+    private const int CrcSize = 2;
+    private const int SentinelSize = 16;
+    private const ushort SectionCrcSeed = 0xC0C1;
+    private const string ObjectsName = "AcDb:AcDbObjects";
+    private const string PreviewName = "AcDb:Preview";
+    private const string HandlesName = "AcDb:Handles";
+
+    private readonly Dictionary<SectionEntry, int> _offsets;
+    private readonly List<string> _parseDiagnostics;
+    private readonly long _maxSectionBytes;
+    private readonly long _maxDecompressedBytes;
+    private readonly int _firstDataOffset;
+    private int _objectsOffset;
+    private long _bytesRead;
+
+    private R13R15Container(
+        SectionMap sectionMap,
+        Dictionary<SectionEntry, int> offsets,
+        List<string> parseDiagnostics,
+        int firstDataOffset,
+        long maxDecompressedBytes,
+        long maxSectionBytes)
+    {
+        SectionMap = sectionMap;
+        _offsets = offsets;
+        _parseDiagnostics = parseDiagnostics;
+        _firstDataOffset = firstDataOffset;
+        _maxDecompressedBytes = maxDecompressedBytes;
+        _maxSectionBytes = maxSectionBytes;
+    }
+
+    private static ReadOnlySpan<byte> LocatorSentinel =>
+        [0x95, 0xA0, 0x4E, 0x28, 0x99, 0x82, 0x1A, 0xE5, 0x5E, 0x41, 0xE0, 0x5F, 0x9D, 0x3A, 0x4D, 0x00];
+
+    private static ReadOnlySpan<byte> PreviewSentinel =>
+        [0x1F, 0x25, 0x6D, 0x07, 0xD4, 0x36, 0x28, 0x28, 0x9D, 0x57, 0xCA, 0x3F, 0x9D, 0x44, 0x10, 0x2B];
+
+    /// <inheritdoc/>
+    public SectionMap SectionMap { get; }
+
+    /// <summary>Findings of the parse that do not prevent reading the file.</summary>
+    public IReadOnlyList<string> ParseDiagnostics => _parseDiagnostics;
+
+    /// <summary>Parses the locator table and locates the preview and the object area.</summary>
+    /// <exception cref="DwgException">The table is truncated, has no end sentinel, repeats a record number or
+    /// points outside the file, or its CRC is wrong while <paramref name="verifyChecksums"/> is set.</exception>
+    public static R13R15Container Parse(
+        byte[] file,
+        bool verifyChecksums = false,
+        long maxDecompressedBytes = DwgReaderOptions.DefaultMaxDecompressedBytes,
+        long maxSectionBytes = DwgReaderOptions.DefaultMaxSectionBytes,
+        int maxObjectCount = DwgHandleMap.DefaultMaxEntries)
+    {
+        if (file.Length < LocatorTableOffset + CrcSize + SentinelSize)
+        {
+            throw new DwgException($"File too short for a section-locator table: {file.Length} bytes.");
+        }
+
+        uint count = BinaryPrimitives.ReadUInt32LittleEndian(file.AsSpan(LocatorCountOffset));
+        if (count > (uint)(file.Length - LocatorTableOffset - CrcSize - SentinelSize) / LocatorSize)
+        {
+            throw new DwgException($"Section-locator table declares {count} records, more than the file can hold.");
+        }
+
+        var diagnostics = new List<string>();
+        int crcOffset = LocatorTableOffset + (int)count * LocatorSize;
+        int tableEnd = crcOffset + CrcSize + SentinelSize;
+        if (!file.AsSpan(crcOffset + CrcSize, SentinelSize).SequenceEqual(LocatorSentinel))
+        {
+            throw new DwgException("Section-locator table is missing its end sentinel.");
+        }
+
+        CheckLocatorCrc(file, count, crcOffset, verifyChecksums, diagnostics);
+
+        var sections = new List<SectionEntry>();
+        var offsets = new Dictionary<SectionEntry, int>(ReferenceEqualityComparer.Instance);
+        var seen = new HashSet<byte>();
+        for (int i = 0; i < (int)count; i++)
+        {
+            var record = file.AsSpan(LocatorTableOffset + i * LocatorSize, LocatorSize);
+            byte number = record[0];
+            uint offset = BinaryPrimitives.ReadUInt32LittleEndian(record[1..]);
+            uint size = BinaryPrimitives.ReadUInt32LittleEndian(record[5..]);
+            if (!seen.Add(number))
+            {
+                throw new DwgException($"Section-locator table repeats record {number}.");
+            }
+
+            if (size == 0)
+            {
+                continue; // a section the file does not have
+            }
+
+            if (offset < (uint)tableEnd || (ulong)offset + size > (ulong)file.Length)
+            {
+                throw new DwgException(
+                    $"Section locator {number} ({SectionName(number)}) points outside the file data: " +
+                    $"offset {offset}, size {size}, file length {file.Length}.");
+            }
+
+            AddSection(sections, offsets, SectionName(number), number, (int)offset, (int)size);
+        }
+
+        foreach (byte required in (ReadOnlySpan<byte>)[0, 1, 2])
+        {
+            if (!sections.Exists(s => s.SectionId == required))
+            {
+                diagnostics.Add($"Section-locator table has no {SectionName(required)} section (record {required}).");
+            }
+        }
+
+        LocatePreview(file, tableEnd, sections, offsets, diagnostics);
+
+        var container = new R13R15Container(new SectionMap { Sections = sections }, offsets, diagnostics,
+            tableEnd, maxDecompressedBytes, maxSectionBytes);
+        container.LocateObjects(file, sections, maxObjectCount);
+        return container;
+    }
+
+    /// <summary>
+    /// Copies one section out of the file. With <paramref name="verifyChecksums"/> the CRC of the header and
+    /// class sections and of each object map block is checked as well; the other sections store none here, and
+    /// object records carry their own (see <see cref="ObjectStreamWalker.ReadMapped"/>).
+    /// </summary>
+    public byte[] ReadSection(
+        byte[] fileBytes,
+        SectionEntry entry,
+        bool verifyChecksums = false,
+        Action<string>? reportDiagnostic = null,
+        List<SectionPageLayout>? pageLayout = null)
+    {
+        if (!_offsets.TryGetValue(entry, out int offset) || entry.Size > (ulong)Math.Max(0, fileBytes.Length - offset))
+        {
+            throw new DwgException($"Section '{entry.Name}' is outside the file.");
+        }
+
+        if (entry.Size > (ulong)_maxSectionBytes)
+        {
+            throw new DwgException($"Section '{entry.Name}' has {entry.Size} bytes, more than the limit of {_maxSectionBytes}.");
+        }
+
+        if (Interlocked.Add(ref _bytesRead, (long)entry.Size) > _maxDecompressedBytes)
+        {
+            throw new DwgException($"Sections of this file expand to more than {_maxDecompressedBytes} bytes in total.");
+        }
+
+        byte[] data = fileBytes.AsSpan(offset, (int)entry.Size).ToArray();
+        if (verifyChecksums)
+        {
+            VerifySectionCrc(entry, data);
+        }
+
+        pageLayout?.Add(new SectionPageLayout(0, data.Length, offset, IsStoredUncompressed: true));
+        return data;
+    }
+
+    /// <summary>Parses the object map and converts its file offsets to positions in <c>AcDb:AcDbObjects</c>.
+    /// Entries that cannot point at a record of this file are dropped and reported.</summary>
+    public DwgHandleMap ReadHandleMap(byte[] section, long fileLength, Action<string>? diagnostic, int maxEntries)
+    {
+        var stored = DwgHandleMap.Parse(section, diagnostic, maxEntries);
+        var entries = new List<DwgHandleMapEntry>(stored.Count);
+        DwgHandleMapEntry? firstInvalid = null;
+        foreach (var entry in stored.Entries)
+        {
+            if (IsInsideData(entry.Offset, fileLength))
+            {
+                entries.Add(entry with { Offset = entry.Offset - (ulong)_objectsOffset });
+            }
+            else
+            {
+                firstInvalid ??= entry;
+            }
+        }
+
+        if (firstInvalid is not null)
+        {
+            diagnostic?.Invoke(
+                $"handle map: {stored.Count - entries.Count} of {stored.Count} entries point outside the file data and are dropped; " +
+                $"first: handle {firstInvalid.Handle:X} at offset {firstInvalid.Offset}");
+        }
+
+        return new DwgHandleMap { Entries = entries };
+    }
+
+    private bool IsInsideData(ulong offset, long fileLength) =>
+        offset >= (ulong)_firstDataOffset && offset < (ulong)fileLength;
+
+    // The stored CRC is XOR'd with a constant that depends on the number of records.
+    private static void CheckLocatorCrc(byte[] file, uint count, int crcOffset, bool verifyChecksums, List<string> diagnostics)
+    {
+        int mask = count switch
+        {
+            3 => 0xA598,
+            4 => 0x8101,
+            5 => 0x3CC4,
+            6 => 0x8461,
+            _ => -1,
+        };
+        string problem;
+        if (mask < 0)
+        {
+            problem = $"Section-locator table has {count} records; its CRC can only be checked for 3 to 6.";
+        }
+        else
+        {
+            ushort stored = BinaryPrimitives.ReadUInt16LittleEndian(file.AsSpan(crcOffset));
+            int computed = DwgCrc.Crc16(0, file.AsSpan(0, crcOffset)) ^ mask;
+            if (computed == stored)
+            {
+                return;
+            }
+
+            problem = $"Section-locator table failed CRC verification (stored {stored:X4}, computed {computed:X4}).";
+            if (verifyChecksums)
+            {
+                throw new DwgException(problem);
+            }
+        }
+
+        diagnostics.Add(problem);
+    }
+
+    private static void LocatePreview(byte[] file, int tableEnd, List<SectionEntry> sections,
+        Dictionary<SectionEntry, int> offsets, List<string> diagnostics)
+    {
+        uint offset = BinaryPrimitives.ReadUInt32LittleEndian(file.AsSpan(0x0D));
+        if (offset == 0)
+        {
+            return;
+        }
+
+        const int headerSize = SentinelSize + 4;
+        if (offset < (uint)tableEnd || (long)offset + headerSize > file.Length
+            || !file.AsSpan((int)offset, SentinelSize).SequenceEqual(PreviewSentinel))
+        {
+            diagnostics.Add($"{PreviewName}: no thumbnail section at the stored offset {offset}.");
+            return;
+        }
+
+        // The size counts the image directory and the images; the end sentinel follows.
+        uint imageSize = BinaryPrimitives.ReadUInt32LittleEndian(file.AsSpan((int)offset + SentinelSize));
+        long size = headerSize + (long)imageSize + SentinelSize;
+        if (offset + size > file.Length)
+        {
+            diagnostics.Add($"{PreviewName}: the thumbnail section at {offset} declares {imageSize} bytes and runs past the end of the file.");
+            return;
+        }
+
+        AddSection(sections, offsets, PreviewName, NoLocatorId, (int)offset, (int)size);
+    }
+
+    /// <summary>Adds <c>AcDb:AcDbObjects</c>: the range from the first to the end of the last mapped record.</summary>
+    private void LocateObjects(byte[] file, List<SectionEntry> sections, int maxObjectCount)
+    {
+        if (SectionMap.FindByName(HandlesName) is not { } handles || handles.Size > (ulong)_maxSectionBytes)
+        {
+            return;
+        }
+
+        DwgHandleMap map;
+        try
+        {
+            map = DwgHandleMap.Parse(file.AsSpan(_offsets[handles], (int)handles.Size).ToArray(), maxEntries: maxObjectCount);
+        }
+        catch (DwgException)
+        {
+            return; // reported when the document reads the map itself
+        }
+
+        long start = long.MaxValue;
+        long end = 0;
+        foreach (var entry in map.Entries)
+        {
+            if (!IsInsideData(entry.Offset, file.Length))
+            {
+                continue;
+            }
+
+            int offset = (int)entry.Offset;
+            start = Math.Min(start, offset);
+            // A record that does not fit is reported by the walk; it must not hide the bytes that are there.
+            end = Math.Max(end, Math.Min(ObjectStreamWalker.RecordEnd(file, offset), file.Length));
+        }
+
+        if (end == 0)
+        {
+            return;
+        }
+
+        // Keep the marker in front of the first record, so the section starts as it does in later releases.
+        if (start - 4 >= _firstDataOffset && ObjectStreamWalker.HasStreamPrefix(file.AsSpan((int)start - 4)))
+        {
+            start -= 4;
+        }
+
+        _objectsOffset = (int)start;
+        AddSection(sections, _offsets, ObjectsName, NoLocatorId, (int)start, (int)(end - start));
+    }
+
+    private static void VerifySectionCrc(SectionEntry entry, byte[] data)
+    {
+        bool valid = entry.SectionId switch
+        {
+            0 or 1 => IsFramedSectionCrcValid(data),
+            2 => AreMapBlockCrcsValid(data),
+            _ => true,
+        };
+        if (!valid)
+        {
+            throw new DwgException($"Section '{entry.Name}' failed CRC verification.");
+        }
+    }
+
+    // Header and classes: sentinel, 32-bit data size, data, CRC over size and data, end sentinel.
+    private static bool IsFramedSectionCrcValid(byte[] data)
+    {
+        if (data.Length < SentinelSize + 4)
+        {
+            return false;
+        }
+
+        long crcOffset = SentinelSize + 4L + BinaryPrimitives.ReadUInt32LittleEndian(data.AsSpan(SentinelSize));
+        return crcOffset + CrcSize <= data.Length
+            && DwgCrc.Crc16(SectionCrcSeed, data.AsSpan(SentinelSize..(int)crcOffset))
+                == BinaryPrimitives.ReadUInt16LittleEndian(data.AsSpan((int)crcOffset));
+    }
+
+    // Object map: each block's big-endian size counts itself and the pairs; its CRC follows, big-endian too.
+    private static bool AreMapBlockCrcsValid(byte[] data)
+    {
+        int pos = 0;
+        while (pos + 2 <= data.Length)
+        {
+            int size = BinaryPrimitives.ReadUInt16BigEndian(data.AsSpan(pos));
+            if (size < 2 || pos + size + CrcSize > data.Length
+                || DwgCrc.Crc16(SectionCrcSeed, data.AsSpan(pos, size))
+                    != BinaryPrimitives.ReadUInt16BigEndian(data.AsSpan(pos + size)))
+            {
+                return false;
+            }
+
+            pos += size + CrcSize;
+            if (size == 2)
+            {
+                return true; // the empty block ends the map
+            }
+        }
+
+        return false;
+    }
+
+    private static string SectionName(byte recordNumber) => recordNumber switch
+    {
+        0 => "AcDb:Header",
+        1 => "AcDb:Classes",
+        2 => HandlesName,
+        3 => "AcDb:ObjFreeSpace",
+        4 => "AcDb:Template",
+        5 => "AcDb:AuxHeader",
+        _ => $"Locator:{recordNumber}",
+    };
+
+    private static void AddSection(List<SectionEntry> sections, Dictionary<SectionEntry, int> offsets,
+        string name, uint id, int offset, int size)
+    {
+        var entry = new SectionEntry
+        {
+            Name = name,
+            Size = (ulong)size,
+            PageCount = 1,
+            MaxPageSize = (uint)size,
+            Compression = 1,
+            SectionId = id,
+            Encryption = 0,
+            Pages = [],
+        };
+        sections.Add(entry);
+        offsets.Add(entry, offset);
+    }
+}

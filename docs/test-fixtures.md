@@ -24,7 +24,7 @@ supported releases (AC1018, AC1024, AC1027, AC1032) are the useful ones. The AC1
 block-reference fixtures contain a malformed `AcDb:AppInfo` string from the pinned writer. The producer
 smoke test checks the expected diagnostic for those fixtures.
 Drawings of an unsupported version
-(AC1012 to AC1015, AC1021) are ignored by the fixture tests and counted in the skip reason, so one file of a
+(AC1021) or without full entity support (AC1012 to AC1015) are ignored by the fixture tests and counted in the skip reason, so one file of a
 planned release does not fail every test.
 
 ## Without drawings

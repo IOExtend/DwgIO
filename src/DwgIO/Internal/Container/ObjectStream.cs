@@ -13,6 +13,7 @@ namespace DwgIO.Internal.Container;
 internal static class ObjectStreamWalker
 {
     private const int DefaultMaxRecords = 1 << 21;
+    private const ushort RecordCrcSeed = 0xC0C1;
 
     /// <summary>
     /// Walks the object records sequentially and returns their inventory. The walk assumes records follow each
@@ -76,6 +77,118 @@ internal static class ObjectStreamWalker
 
         return objects;
     }
+
+    /// <summary>
+    /// Reads the records an R13-R2000 object map points at, in stream order. Those releases keep no list of
+    /// records other than the map, and bytes between mapped records can hold erased objects, so the area is not
+    /// walked sequentially. A record is left out and reported when it does not fit before the next mapped
+    /// record, cannot be read, or holds another handle than the map gives for its offset.
+    /// </summary>
+    /// <param name="data">The object area.</param>
+    /// <param name="map">Object map with offsets into <paramref name="data"/>.</param>
+    /// <param name="hasObjectSize">R2000 records store a 32-bit object size between the type and the handle.</param>
+    /// <param name="verifyChecksums">Also leave out records whose CRC does not match.</param>
+    /// <param name="diagnostic">Receives one message that counts the records left out.</param>
+    /// <param name="classesByCode">Optional class table keyed by class number (500+) to resolve class names.</param>
+    public static IReadOnlyList<DwgObjectInfo> ReadMapped(
+        byte[] data,
+        DwgHandleMap map,
+        bool hasObjectSize,
+        bool verifyChecksums = false,
+        Action<string>? diagnostic = null,
+        IReadOnlyDictionary<ushort, DwgClassInfo>? classesByCode = null)
+    {
+        var entries = map.Entries.OrderBy(e => e.Offset).ToList();
+        var objects = new List<DwgObjectInfo>(entries.Count);
+        int rejected = 0;
+        string? firstFailure = null;
+        for (int i = 0; i < entries.Count;)
+        {
+            ulong offset = entries[i].Offset;
+            int next = i + 1;
+            while (next < entries.Count && entries[next].Offset == offset)
+            {
+                next++;
+            }
+
+            // Bounding each record by the next one also keeps the work linear for a map with overlapping records.
+            long limit = next < entries.Count ? Math.Min((long)entries[next].Offset, data.Length) : data.Length;
+            string? failure = ReadMappedRecord(data, offset, limit, hasObjectSize, verifyChecksums, objects, classesByCode);
+            for (; i < next; i++)
+            {
+                string? problem = failure
+                    ?? (objects[^1].Handle == entries[i].Handle ? null : $"the record holds handle {objects[^1].Handle:X}");
+                if (problem is not null)
+                {
+                    rejected++;
+                    firstFailure ??= $"handle {entries[i].Handle:X} at {offset}: {problem}";
+                }
+            }
+
+            if (failure is null && !HasEntry(entries, next, offset, objects[^1].Handle))
+            {
+                objects.RemoveAt(objects.Count - 1);
+            }
+        }
+
+        if (rejected > 0)
+        {
+            Report(diagnostic, $"object map: {rejected} of {entries.Count} entries have no usable record; first: {firstFailure}");
+        }
+
+        return objects;
+    }
+
+    /// <summary>Whether one of the entries before <paramref name="end"/> with this offset names the handle.</summary>
+    private static bool HasEntry(List<DwgHandleMapEntry> entries, int end, ulong offset, ulong handle)
+    {
+        for (int i = end - 1; i >= 0 && entries[i].Offset == offset; i--)
+        {
+            if (entries[i].Handle == handle)
+            {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    /// <summary>Appends the record at <paramref name="offset"/> or returns why it cannot be used.</summary>
+    private static string? ReadMappedRecord(byte[] data, ulong offset, long limit, bool hasObjectSize,
+        bool verifyChecksums, List<DwgObjectInfo> objects, IReadOnlyDictionary<ushort, DwgClassInfo>? classesByCode)
+    {
+        if (offset >= (ulong)data.Length)
+        {
+            return "the offset is outside the object data";
+        }
+
+        int pos = (int)offset;
+        long end = RecordEnd(data, pos);
+        if (end > limit)
+        {
+            return limit < data.Length ? "the record overlaps the next one" : "the record runs past the end of the object data";
+        }
+
+        if (verifyChecksums
+            && DwgCrc.Crc16(RecordCrcSeed, data.AsSpan(pos..((int)end - 2))) != (data[(int)end - 2] | (data[(int)end - 1] << 8)))
+        {
+            return "the record failed CRC verification";
+        }
+
+        var (isEmpty, failure, _) = TryReadRecord(data, pos, r2010Plus: false, hasObjectSize, objects, classesByCode);
+        return isEmpty ? "the record is empty" : failure;
+    }
+
+    /// <summary>Offset after the CRC of the pre-R2010 record at <paramref name="pos"/>, as its size prefix
+    /// declares it; it can lie past the end of <paramref name="data"/>.</summary>
+    internal static long RecordEnd(byte[] data, int pos)
+    {
+        var (size, prefixLength) = ReadSizePrefix(data, pos);
+        return (long)pos + prefixLength + size + 2;
+    }
+
+    /// <summary>Whether <paramref name="data"/> starts with the 4-byte 0x0DCA marker of the object stream.</summary>
+    internal static bool HasStreamPrefix(ReadOnlySpan<byte> data) => data.StartsWith((ReadOnlySpan<byte>)[0xCA, 0x0D, 0, 0]);
 
     /// <summary>
     /// Tries to decode the record at <paramref name="pos"/>; on success appends it to <paramref name="objects"/>.
@@ -189,7 +302,7 @@ internal static class ObjectStreamWalker
 
     /// <summary>The 0x0DCA stream prefix occupies 4 bytes; otherwise the stream starts at 0.</summary>
     private static int StartOffset(byte[] data) =>
-        data.Length >= 4 && data[0] == 0xCA && data[1] == 0x0D && data[2] == 0 && data[3] == 0 ? 4 : 0;
+        HasStreamPrefix(data) ? 4 : 0;
 
     /// <summary>
     /// Byte-aligned size prefix: 15-bit little-endian words, 0x8000 marks a following word.

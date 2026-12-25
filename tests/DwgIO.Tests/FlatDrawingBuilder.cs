@@ -1,0 +1,214 @@
+using System.Buffers.Binary;
+using DwgIO.Internal.Container;
+
+namespace DwgIO.Tests;
+
+/// <summary>Builds R13, R14 and R2000 files: locator table, plain sections, object records and object map.</summary>
+internal sealed class FlatDrawingBuilder
+{
+    public const int LocatorTable = 0x19;
+
+    private static readonly byte[] LocatorSentinel = Convert.FromHexString("95A04E2899821AE55E41E05F9D3A4D00");
+    private static readonly byte[] HeaderSentinel = Convert.FromHexString("CF7B1F23FDDE38A95F7C68B84E6D335F");
+    private static readonly byte[] ClassSentinel = Convert.FromHexString("8DA1C4B8C4A9F8C5C0DCF45FE7CFB68A");
+    private static readonly byte[] PreviewSentinel = Convert.FromHexString("1F256D07D43628289D57CA3F9D44102B");
+
+    private readonly string _magic;
+    private readonly List<byte> _data = [];
+    private readonly List<(byte Number, uint Offset, uint Size)> _locators = [];
+    private readonly int _locatorCount;
+    private uint _previewOffset;
+
+    public FlatDrawingBuilder(string magic, int locatorCount)
+    {
+        _magic = magic;
+        _locatorCount = locatorCount;
+    }
+
+    /// <summary>Map entries (handle, absolute file offset) in the order they are stored.</summary>
+    public List<(ulong Handle, long Offset)> Map { get; } = [];
+
+    /// <summary>File offset at which the next byte is placed.</summary>
+    public int Position => LocatorTable + _locatorCount * 9 + 18 + _data.Count;
+
+    /// <summary>A drawing with every section, a class-defined object and erased bytes between two records.</summary>
+    public static FlatDrawingBuilder Complete(string magic, int locatorCount = 6)
+    {
+        var builder = new FlatDrawingBuilder(magic, locatorCount);
+        if (locatorCount > 5)
+        {
+            builder.AddSection(5, new byte[123]);
+        }
+
+        builder.AddPreview([0]);
+        builder.AddSection(0, Framed(HeaderSentinel, [1, 2, 3, 4]));
+        builder.AddSection(1, Framed(ClassSentinel, Classes(("APP", "AcDbOne", "ONE"), ("APP", "AcDbTwo", "TWO"))));
+        builder.AddBytes(0xCA, 0x0D, 0, 0);
+        builder.AddRecord(0x2A, 0x13);
+        builder.AddBytes(0xEE, 0xEE, 0xEE); // left from an erased object
+        builder.AddRecord(0x12, 501);
+        builder.Map.Reverse(); // ascending handles, descending offsets
+        builder.AddMap();
+        if (locatorCount > 3)
+        {
+            builder.AddLocator(3, 0, 0); // a record of a section the file does not have
+        }
+
+        if (locatorCount > 4)
+        {
+            builder.AddSection(4, [0, 0, 1, 0]);
+        }
+
+        return builder;
+    }
+
+    public void AddLocator(byte number, uint offset, uint size) => _locators.Add((number, offset, size));
+
+    public void AddBytes(params byte[] bytes) => _data.AddRange(bytes);
+
+    public void AddSection(byte number, byte[] bytes)
+    {
+        AddLocator(number, (uint)Position, (uint)bytes.Length);
+        AddBytes(bytes);
+    }
+
+    public void AddPreview(byte[] content)
+    {
+        _previewOffset = (uint)Position;
+        AddBytes(PreviewSentinel);
+        AddBytes(BitConverter.GetBytes(content.Length));
+        AddBytes(content);
+        AddBytes([.. PreviewSentinel.Select(b => (byte)~b)]);
+    }
+
+    /// <summary>Appends an object record and its map entry; <paramref name="mapHandle"/> overrides the latter.</summary>
+    public void AddRecord(ulong handle, ushort typeCode, ulong? mapHandle = null)
+    {
+        Map.Add((mapHandle ?? handle, Position));
+        var body = new RecordBitWriter();
+        body.WritePackedShortRaw(typeCode);
+        if (string.CompareOrdinal(_magic, "AC1015") >= 0)
+        {
+            body.WriteRawUInt32(0); // object size in bits
+        }
+
+        body.WriteHandle(0, 1, handle);
+        byte[] payload = body.ToArray();
+        byte[] record = [(byte)payload.Length, 0, .. payload];
+        AddBytes(record);
+        AddBytes(BitConverter.GetBytes(DwgCrc.Crc16(0xC0C1, record)));
+    }
+
+    /// <summary>Stores <see cref="Map"/> as locator record 2: one block of pairs and the empty end block.</summary>
+    public void AddMap()
+    {
+        var pairs = new List<byte>();
+        ulong lastHandle = 0;
+        long lastOffset = 0;
+        foreach (var (handle, offset) in Map)
+        {
+            WriteUnsigned(pairs, handle - lastHandle);
+            WriteSigned(pairs, offset - lastOffset);
+            (lastHandle, lastOffset) = (handle, offset);
+        }
+
+        AddSection(2, [.. MapBlock([.. pairs]), .. MapBlock([])]);
+    }
+
+    public byte[] Build()
+    {
+        if (_locators.Count != _locatorCount)
+        {
+            throw new InvalidOperationException($"{_locators.Count} locators for a table of {_locatorCount}.");
+        }
+
+        var file = new byte[Position];
+        System.Text.Encoding.ASCII.GetBytes(_magic).CopyTo(file, 0);
+        BinaryPrimitives.WriteUInt32LittleEndian(file.AsSpan(0x0D), _previewOffset);
+        file[0x13] = 30; // Windows-1252
+        BinaryPrimitives.WriteInt32LittleEndian(file.AsSpan(0x15), _locatorCount);
+        int at = LocatorTable;
+        foreach (var (number, offset, size) in _locators)
+        {
+            file[at] = number;
+            BinaryPrimitives.WriteUInt32LittleEndian(file.AsSpan(at + 1), offset);
+            BinaryPrimitives.WriteUInt32LittleEndian(file.AsSpan(at + 5), size);
+            at += 9;
+        }
+
+        LocatorSentinel.CopyTo(file, at + 2);
+        _data.CopyTo(file, at + 18);
+        StoreLocatorCrc(file);
+        return file;
+    }
+
+    /// <summary>Recomputes the CRC of the locator table after a test changed the table.</summary>
+    public static void StoreLocatorCrc(byte[] file)
+    {
+        int count = BinaryPrimitives.ReadInt32LittleEndian(file.AsSpan(0x15));
+        int mask = count switch { 3 => 0xA598, 4 => 0x8101, 5 => 0x3CC4, 6 => 0x8461, _ => 0 };
+        int at = LocatorTable + count * 9;
+        BinaryPrimitives.WriteUInt16LittleEndian(file.AsSpan(at), (ushort)(DwgCrc.Crc16(0, file.AsSpan(0, at)) ^ mask));
+    }
+
+    private static byte[] Framed(byte[] sentinel, byte[] data)
+    {
+        byte[] sized = [.. BitConverter.GetBytes(data.Length), .. data];
+        return [.. sentinel, .. sized, .. BitConverter.GetBytes(DwgCrc.Crc16(0xC0C1, sized)), .. sentinel.Select(b => (byte)~b)];
+    }
+
+    private static byte[] Classes(params (string App, string Cpp, string Dxf)[] classes)
+    {
+        var writer = new RecordBitWriter();
+        for (int i = 0; i < classes.Length; i++)
+        {
+            writer.WritePackedShortRaw((ushort)(500 + i));
+            writer.WritePackedShortRaw(0);
+            foreach (string text in new[] { classes[i].App, classes[i].Cpp, classes[i].Dxf })
+            {
+                writer.WritePackedShortRaw((ushort)text.Length);
+                foreach (char c in text)
+                {
+                    writer.WriteRawByte((byte)c);
+                }
+            }
+
+            writer.WriteBit(false);
+            writer.WritePackedShortRaw(0x1F3);
+        }
+
+        return writer.ToArray();
+    }
+
+    private static byte[] MapBlock(byte[] pairs)
+    {
+        int size = pairs.Length + 2;
+        byte[] block = [(byte)(size >> 8), (byte)size, .. pairs];
+        ushort crc = DwgCrc.Crc16(0xC0C1, block);
+        return [.. block, (byte)(crc >> 8), (byte)crc];
+    }
+
+    private static void WriteUnsigned(List<byte> output, ulong value)
+    {
+        while (value > 0x7F)
+        {
+            output.Add((byte)(value | 0x80));
+            value >>= 7;
+        }
+
+        output.Add((byte)value);
+    }
+
+    // Seven bits per byte; the last byte holds six and the sign.
+    private static void WriteSigned(List<byte> output, long value)
+    {
+        ulong magnitude = (ulong)Math.Abs(value);
+        while (magnitude > 0x3F)
+        {
+            output.Add((byte)(magnitude | 0x80));
+            magnitude >>= 7;
+        }
+
+        output.Add((byte)(magnitude | (value < 0 ? 0x40u : 0u)));
+    }
+}
