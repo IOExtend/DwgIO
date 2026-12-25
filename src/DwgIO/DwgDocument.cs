@@ -65,7 +65,7 @@ public sealed partial class DwgDocument
                 }
                 RevHistory = TryReadMetadata("AcDb:RevHistory", b => RevHistoryParser.Parse(b));
                 AuxHeader = TryReadMetadata("AcDb:AuxHeader", b => AuxHeaderParser.Parse(b));
-                Template = TryReadMetadata("AcDb:Template", b => TemplateParser.Parse(b, fileHeader.Codepage));
+                Template = TryReadMetadata("AcDb:Template", b => TemplateParser.Parse(b, fileHeader.Version.Year, fileHeader.Codepage));
             }
 
             if (options.ReadHeader)
