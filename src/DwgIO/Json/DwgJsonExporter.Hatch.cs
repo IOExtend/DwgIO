@@ -50,7 +50,9 @@ public static partial class DwgJsonExporter
             writer.WriteNumber("loopCount", hatch.Loops.Count);
 
             // The members above keep their rounding; the ones below are written as stored.
-            int nonFinite = WriteHatchPattern(writer, hatch) + WriteHatchLoops(writer, hatch.Loops);
+            int nonFinite = WritePointArray(writer, "extrusion", hatch.Extrusion)
+                + WriteHatchPattern(writer, hatch)
+                + WriteHatchLoops(writer, hatch.Loops);
             writer.WriteEndObject();
             ReportNonFiniteValues(options, entity, "hatch", nonFinite);
         }

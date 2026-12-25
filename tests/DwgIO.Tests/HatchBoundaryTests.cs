@@ -420,6 +420,7 @@ public class HatchBoundaryTests
 
         Assert.Equal(Compact($$"""
             {"patternName":"TEST","isSolidFill":false,"isAssociative":true,"style":1,"elevation":3.123457,"loopCount":3,
+            "extrusion":[0,0.6,0.8],
             "patternType":2,"angleRadians":0.71,"scaleSpacing":2.123456789,"isDouble":true,
             "patternLines":[
               {"angleRadians":0.72,"basePoint":[73,74],"offset":[75,76],"dashLengths":[1.5,-0.5,0]},
@@ -449,8 +450,19 @@ public class HatchBoundaryTests
         using var json = JsonDocument.Parse(HatchJson(entity, out _));
 
         Assert.Equal(
-            ["patternName", "isSolidFill", "isAssociative", "style", "elevation", "loopCount", "patternType", "seedPoints", "loops"],
+            ["patternName", "isSolidFill", "isAssociative", "style", "elevation", "loopCount", "extrusion", "patternType", "seedPoints", "loops"],
             json.RootElement.EnumerateObject().Select(member => member.Name));
+    }
+
+    [Fact]
+    public void JsonWritesThePlaneNormal()
+    {
+        var entity = Hatch(2018, solid: true, w => Square(w, 0, 1, 1), tilted: true).Build().Decode();
+
+        using var json = JsonDocument.Parse(HatchJson(entity, out var messages));
+
+        Assert.Equal("[0,0.6,0.8]", json.RootElement.GetProperty("extrusion").GetRawText());
+        Assert.Empty(messages);
     }
 
     [Fact]
@@ -569,11 +581,12 @@ public class HatchBoundaryTests
         DwgJsonExporter.Write(doc, stream, DwgJsonExportOptions.Default);
         using var json = JsonDocument.Parse(stream.ToArray());
         var written = json.RootElement.GetProperty("entities").EnumerateArray()
-            .Where(e => e.TryGetProperty("hatch", out _)).Select(e => e.GetProperty("hatch").GetProperty("loops")).ToArray();
+            .Where(e => e.TryGetProperty("hatch", out _)).Select(e => e.GetProperty("hatch")).ToArray();
         Assert.Equal(
             ["line", "arc", "line", "ellipse"],
-            written[0][0].GetProperty("edges").EnumerateArray().Select(e => e.GetProperty("kind").GetString()));
-        Assert.Equal(3, written[1].GetArrayLength());
+            written[0].GetProperty("loops")[0].GetProperty("edges").EnumerateArray().Select(e => e.GetProperty("kind").GetString()));
+        Assert.Equal(3, written[1].GetProperty("loops").GetArrayLength());
+        Assert.Equal([0, 0.6, 0.8], written[1].GetProperty("extrusion").EnumerateArray().Select(v => v.GetDouble()));
     }
 
     /// <summary>A pattern hatch with all edge kinds, two polyline paths and a different value in every field.</summary>
