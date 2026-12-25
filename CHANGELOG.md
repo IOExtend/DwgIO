@@ -8,6 +8,9 @@ API between minor releases.
 
 ### Fixed
 
+- Preserve R2007 MTEXT indexed colour changes in DXF; malformed commands and true-colour
+  formatting remain unsupported.
+
 - Preserve MTEXT underline and overline commands in DXF without changing paragraph layout;
   strike-through and other rich formatting remain unsupported.
 
