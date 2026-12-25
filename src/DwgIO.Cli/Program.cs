@@ -625,9 +625,24 @@ internal static class Program
         return ConvertDocument(document, args[2], output, error);
     }
 
-    /// <summary>Writes an opened drawing to a DXF path and reports the entities left out. Internal for the CLI tests.</summary>
+    /// <summary>
+    /// Writes an opened drawing to a DXF path and reports what the reader could not read and the entities left out.
+    /// A drawing without any object record is an error and leaves the target as it was. Internal for the CLI tests.
+    /// </summary>
     internal static int ConvertDocument(DwgDocument document, string target, TextWriter output, TextWriter error)
     {
+        foreach (string diagnostic in document.Diagnostics)
+        {
+            error.WriteLine($"warning: {diagnostic}");
+        }
+
+        // Every drawing has at least its table objects, so an empty inventory means that the object data is lost.
+        if (document.Objects.Count == 0)
+        {
+            error.WriteLine($"error: no objects could be read from '{document.Path}'; '{target}' was not written.");
+            return DwgExitCodes.ParseError;
+        }
+
         DwgDxfDrawingResult result = null!;
         try
         {
@@ -640,6 +655,11 @@ internal static class Program
         }
 
         output.WriteLine($"DXF: wrote {Count(result.Written)} entities, skipped {Count(result.Skipped.Count)}  ->  {target}");
+        if (result.Written == 0)
+        {
+            error.WriteLine("warning: the DXF file has no entities.");
+        }
+
         foreach (var skip in result.SkippedByType)
         {
             error.WriteLine($"warning: skipped {Count(skip.Count)} {skip.TypeName} entities ({skip.Reason}).");

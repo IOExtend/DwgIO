@@ -27,7 +27,9 @@ public class CliConvertTests : IDisposable
         }
     }
 
-    private static DwgDocument SampleDrawing(params DwgEntity[] entities) =>
+    private static DwgDocument SampleDrawing(params DwgEntity[] entities) => SampleDrawing([], entities);
+
+    private static DwgDocument SampleDrawing(string[] diagnostics, params DwgEntity[] entities) =>
         new(
             "synthetic.dwg",
             new DwgFileHeader
@@ -43,7 +45,13 @@ public class CliConvertTests : IDisposable
                 PreviewOffset = 0,
                 Codepage = 30,
             },
-            entities);
+            entities,
+            objects: [.. entities.Select(e => new DwgObjectInfo
+            {
+                StreamOffset = 0, SizeBytes = 1, BitsStart = 0, BitsLength = 0, TypeCode = e.TypeCode, Handle = e.Handle,
+                StreamHandle = new(0, 2, e.Handle),
+            })],
+            diagnostics: diagnostics);
 
     private static DwgEntity Line(ulong handle, double x = 0) => new()
     {
@@ -75,7 +83,8 @@ public class CliConvertTests : IDisposable
         int exit = Program.Run(["convert", source, target], output, error);
 
         Assert.Equal(DwgExitCodes.Ok, exit);
-        Assert.Empty(error.ToString());
+        // The drawing has two empty metadata sections, which do not matter for the export.
+        Assert.Equal(DwgDocument.Open(source).Diagnostics.Select(d => $"warning: {d}"), Lines(error));
         Assert.Contains("DXF: wrote ", output.ToString(), StringComparison.Ordinal);
         Assert.Contains("entities, skipped 0", output.ToString(), StringComparison.Ordinal);
         byte[] bytes = File.ReadAllBytes(target);
@@ -106,6 +115,80 @@ public class CliConvertTests : IDisposable
         string warnings = error.ToString();
         Assert.Contains("warning: skipped 2 3DSOLID entities (NotDecoded).", warnings, StringComparison.Ordinal);
         Assert.Contains("warning: skipped 1 LINE entities (InvalidData).", warnings, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void Convert_UnreadableObjectDataFailsAndKeepsTheTarget()
+    {
+        string source = DamagedDrawing(offset: 0x1500, count: 16);
+        string target = Path.Combine(_directory, "out.dxf");
+        File.WriteAllText(target, "previous export");
+        using var output = new StringWriter();
+        using var error = new StringWriter();
+
+        int exit = Program.Run(["convert", source, target], output, error);
+
+        Assert.Equal(DwgExitCodes.ParseError, exit);
+        Assert.Empty(output.ToString());
+        Assert.Contains(Lines(error), l => l.StartsWith("warning: AcDb:AcDbObjects: ", StringComparison.Ordinal));
+        Assert.StartsWith("error: no objects could be read from ", Lines(error)[^1], StringComparison.Ordinal);
+        Assert.Equal("previous export", File.ReadAllText(target));
+        Assert.Equal(2, Directory.EnumerateFiles(_directory).Count()); // the damaged drawing and the target
+    }
+
+    [Fact]
+    public void ConvertDocument_EmptyObjectInventoryFailsEvenWithoutDiagnostics()
+    {
+        string target = Path.Combine(_directory, "out.dxf");
+        using var output = new StringWriter();
+        using var error = new StringWriter();
+
+        Assert.Equal(DwgExitCodes.ParseError, Program.ConvertDocument(SampleDrawing(), target, output, error));
+        Assert.StartsWith("error: no objects could be read from ", Assert.Single(Lines(error)), StringComparison.Ordinal);
+        Assert.False(File.Exists(target));
+    }
+
+    [Fact]
+    public void ConvertDocument_PartialLossWritesTheFileAndReportsEveryDiagnostic()
+    {
+        string[] diagnostics = [.. Enumerable.Range(1, 12).Select(i => $"entity {i:X}: damaged")];
+        string target = Path.Combine(_directory, "partial.dxf");
+        using var output = new StringWriter();
+        using var error = new StringWriter();
+
+        int exit = Program.ConvertDocument(SampleDrawing(diagnostics, Line(0x100)), target, output, error);
+
+        Assert.Equal(DwgExitCodes.Ok, exit);
+        Assert.True(File.Exists(target));
+        Assert.Contains("wrote 1 entities", output.ToString(), StringComparison.Ordinal);
+        Assert.Equal(diagnostics.Select(d => $"warning: {d}"), Lines(error));
+    }
+
+    [Fact]
+    public void ConvertDocument_WarnsWhenNothingIsWritten()
+    {
+        string target = Path.Combine(_directory, "empty.dxf");
+        using var output = new StringWriter();
+        using var error = new StringWriter();
+
+        int exit = Program.ConvertDocument(SampleDrawing(Unknown(0x100, "3DSOLID")), target, output, error);
+
+        Assert.Equal(DwgExitCodes.Ok, exit);
+        Assert.True(File.Exists(target));
+        Assert.Equal(["warning: the DXF file has no entities.", "warning: skipped 1 3DSOLID entities (NotDecoded)."], Lines(error));
+    }
+
+    private static string[] Lines(StringWriter writer) =>
+        writer.ToString().Split(Environment.NewLine, StringSplitOptions.RemoveEmptyEntries);
+
+    /// <summary>A copy of a public drawing with a run of its bytes overwritten.</summary>
+    private string DamagedDrawing(int offset, int count)
+    {
+        byte[] bytes = File.ReadAllBytes(TestFiles.PublicDrawing("primitives-ac1032.dwg"));
+        bytes.AsSpan(offset, count).Fill(0xFF);
+        string path = Path.Combine(_directory, "damaged.dwg");
+        File.WriteAllBytes(path, bytes);
+        return path;
     }
 
     [Fact]
