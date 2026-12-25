@@ -48,11 +48,11 @@ public class MultilineAttributeTests
     [Fact]
     public void EmbeddedMTextValue_ReplacesSingleLineCopy()
     {
-        var entity = Decode(Attrib, new MTextOptions(), "400 5", "{\\L200\\P}5", "FLOW", "");
+        var entity = Decode(Attrib, new MTextOptions(), "OLD VALUE", "{\\LNew\\P}value", "NOTE", "");
 
-        Assert.Equal("{\\L200\\P}5", entity.Text);
-        Assert.Equal("200\n5", entity.PlainText);
-        Assert.Equal("FLOW", entity.Attrib!.Tag);
+        Assert.Equal("{\\LNew\\P}value", entity.Text);
+        Assert.Equal("New\nvalue", entity.PlainText);
+        Assert.Equal("NOTE", entity.Attrib!.Tag);
     }
 
     public static TheoryData<string> Variants => ["colour", "fill", "window fill", "columns", "annotative", "annotation data"];
@@ -78,6 +78,14 @@ public class MultilineAttributeTests
         Assert.Equal(8, entity.Attrib.Flags);
     }
 
+    [Fact]
+    public void DamagedColumnCount_IsReportedInsteadOfReadingOn()
+    {
+        var options = new MTextOptions { ColumnHeights = [30.5], ColumnCount = uint.MaxValue };
+
+        Assert.Throws<DwgException>(() => Decode(AttDef, options, "", "Value", "TAG", "Prompt"));
+    }
+
     [Theory]
     [InlineData(Attrib)]
     [InlineData(AttDef)]
@@ -98,6 +106,7 @@ public class MultilineAttributeTests
         public uint? TrueColor { get; init; }
         public uint BackgroundFlags { get; init; }
         public double[] ColumnHeights { get; init; } = [];
+        public uint? ColumnCount { get; init; }
         public bool IsAnnotative { get; init; }
         public byte AnnotationBytes { get; init; }
     }
@@ -219,7 +228,7 @@ public class MultilineAttributeTests
             WriteShort(w, (ushort)(options.ColumnHeights.Length > 0 ? 2 : 0));
             if (options.ColumnHeights.Length > 0)
             {
-                WriteInt(w, (uint)options.ColumnHeights.Length);
+                WriteInt(w, options.ColumnCount ?? (uint)options.ColumnHeights.Length);
                 WriteDouble(w, 40); // column width
                 WriteDouble(w, 5); // gutter
                 w.WriteBit(false); // no automatic height
