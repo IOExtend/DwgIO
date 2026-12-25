@@ -97,6 +97,26 @@ public sealed class DwgClassListTests
         });
     }
 
+    // ReadClassTable and `dwgio classes` reject what Open only reports: they no longer return an empty list for these.
+    [Theory]
+    [InlineData("AC1018", 2004, 498)]
+    [InlineData("AC1032", 2018, 1)]
+    public void ImpossibleClassCountIsAParseErrorOfReadClassTableAndTheClassesCommand(string magic, int year, int maxClassNumber)
+    {
+        byte[] section = Section(year, TwoClasses, (ushort)maxClassNumber);
+        SyntheticClassDrawing.WithFile(
+            SyntheticClassDrawing.R2004File(section, section.Length, magic),
+            path =>
+            {
+                Assert.Throws<DwgException>(() => DwgDocument.ReadClassTable(path));
+
+                using var output = new StringWriter();
+                using var error = new StringWriter();
+                Assert.Equal(DwgExitCodes.ParseError, Program.Run(["classes", path], output, error));
+                Assert.Empty(output.ToString());
+            });
+    }
+
     [Theory]
     [InlineData(2004, 0)]
     [InlineData(2004, 499)]
@@ -182,7 +202,7 @@ public sealed class DwgClassListTests
     }
 
     [Fact]
-    public void EntityDecodeDiagnosticsNameClassCodedEntitiesAndKeepFixedCodesUnchanged()
+    public void EntityDecodeDiagnosticsNameClassCodedEntitiesByTheirClassAndFixedCodesByTheirType()
     {
         var stream = new RecordBitWriter();
         stream.WriteRawUInt32(0x0DCA); // object stream marker
@@ -194,9 +214,9 @@ public sealed class DwgClassListTests
         Assert.Empty(document.Entities);
         Assert.Equal(2, document.Diagnostics.Count);
         Assert.Contains(document.Diagnostics,
-            diagnostic => diagnostic.Contains("(type 0x1F5 WIPEOUT)", StringComparison.Ordinal));
+            diagnostic => diagnostic.Contains("(WIPEOUT, type 0x1F5)", StringComparison.Ordinal));
         string fixedCode = Assert.Single(document.Diagnostics,
-            diagnostic => diagnostic.Contains("(type 0x13)", StringComparison.Ordinal));
+            diagnostic => diagnostic.Contains("(LINE, type 0x13)", StringComparison.Ordinal));
         Assert.DoesNotContain("WIPEOUT", fixedCode, StringComparison.Ordinal);
     }
 
