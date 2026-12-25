@@ -12,7 +12,7 @@ namespace DwgIO.Internal.Container;
 /// <param name="endBit">Exclusive bit offset, or null to read the whole buffer.</param>
 internal sealed class BitReaderMsb(byte[] bytes, int? endBit = null)
 {
-    private readonly long _bitLength = endBit is < 0 || endBit > bytes.Length * 8L
+    private long _bitLength = endBit is < 0 || endBit > bytes.Length * 8L
         ? throw new ArgumentOutOfRangeException(nameof(endBit))
         : endBit ?? bytes.Length * 8L;
     private int _bytePos;
@@ -36,6 +36,17 @@ internal sealed class BitReaderMsb(byte[] bytes, int? endBit = null)
         _bitPos = bitOffset % 8;
     }
 
+    /// <summary>Ends the readable range at <paramref name="endBit"/>. The range never grows.</summary>
+    /// <exception cref="DwgException">The cursor is already past that bit.</exception>
+    public void LimitTo(int endBit)
+    {
+        if (PositionBit > endBit)
+        {
+            throw new DwgException($"Data read up to bit {PositionBit} runs past its end at bit {endBit}.");
+        }
+
+        _bitLength = Math.Min(_bitLength, endBit);
+    }
 
     /// <summary>Reads <paramref name="n"/> raw bits, MSB-first.</summary>
     public ulong ReadBits(int n)
