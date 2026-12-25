@@ -169,7 +169,7 @@ internal static partial class EntityDecoder
             0x11 => WithNoText(DecodeArc(reader, out circularExtrusion, out circularThickness)),
             0x12 => WithNoText(DecodeCircle(reader, out circularExtrusion, out circularThickness)),
             0x13 => WithNoText(DecodeLine(reader, out linePointExtrusion, out linePointThickness)),
-            >= 0x14 and <= 0x1A => DecodeDimension(reader, GetStrings(), info.TypeCode, year, out dimensionData),
+            >= 0x14 and <= 0x1A => DecodeDimension(reader, GetStrings(), (DimensionVariant)info.TypeCode, year, out dimensionData),
             0x1B => WithNoText(DecodePoint(reader, out linePointExtrusion, out linePointThickness, out pointRotation)),
             0x1C => WithNoText(DecodeFace3d(reader, out faceInvisibleEdges)),
             0x1F or 0x20 => WithNoText(DecodeSolidOrTrace(reader, out solidExtrusion, out solidThickness)),
@@ -181,6 +181,8 @@ internal static partial class EntityDecoder
             0x2D => WithNoText(DecodeLeader(reader)),
             0x4D => WithNoText(DecodeLwPolyline(reader, year, objectDataEndBit, out polylineExtrusion, out lwPolylineAppearance)),
             0x4E => DecodeHatch(reader, GetStrings(), year, out hatchData),
+            >= 500 when info.ClassName == ArcDimensionClass =>
+                DecodeDimension(reader, GetStrings(), DimensionVariant.ArcLength, year, out dimensionData),
             _ => null,
         };
 
