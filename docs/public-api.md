@@ -86,6 +86,7 @@ array offsets. For example:
 
 - Use `Text` for the stored string and `PlainText` for its display form. `Attrib` and
   `Dimension` hold their own metadata rather than encoding it in numeric slots.
+- Use `Leader` and `MultiLeader` for leaders, see [Leaders](#leaders).
 - Use `BlockHeaderHandle` to resolve an INSERT or MINSERT against `DwgDocument.Blocks`;
   the block name belongs to the referenced record, not in the INSERT geometry array.
 - Use `Hatch.Loops` for hatch boundaries and `Viewport` for decoded paper-space viewport data.
@@ -108,13 +109,38 @@ Do not infer that every `DwgEntity` has a usable array: geometry can be absent e
 
 The decoded-document JSON keeps the `geometry` member in the same order when present
 (with existing number rounding to six decimal places, and `null` for non-finite values).
-Use separate named members for type-specific data, for example `text`, `attrib`, `dimension`
-and `hatch`. Add new data through optional fields rather than changing the shape of an existing
+Use separate named members for type-specific data, for example `text`, `attrib`, `dimension`,
+`hatch`, `leader` and `multiLeader`. Add new data through optional fields rather than changing the shape of an existing
 field. Both native drawing JSON and `dwgio entities --json` write `isInvisible: true` when
 the common entity visibility flag is set; otherwise this field is omitted. This is the
 stored flag, not effective visibility inherited from a layer, insert, or viewport.
 Hidden entities remain in the JSON inventory. This JSON is a projection, not a complete serialization of the public model: for example,
 `hatch.loopCount` is present, but boundary loops are currently available only through the API.
+
+### Leaders
+
+`Leader` (`DwgLeaderData`) holds the path of a LEADER, its plane and offsets, and the handles of its annotation and
+dimension style. The text box size is stored only in AutoCAD 2004 drawings and is null for later ones. When the
+fields after the path cannot be read, they are null, the path is kept and `DwgDocument.Diagnostics` has a message.
+
+`MultiLeader` (`DwgMultiLeaderData`) holds a MULTILEADER:
+
+- `Roots` with their `Lines`. A line does not repeat the `ConnectionPoint` of its root, where it ends.
+- `Text` or `Block`, or neither for a leader without content. `DwgEntity.Text` and `PlainText` give the text too.
+- `BlockLabels`, the values of the attributes in the content block.
+- The style values of the entity. `OverrideFlags` tells which of them override the style in `StyleHandle`. Values whose
+  name starts with `Context` are the ones stored with the drawn leader.
+
+`Geometry` is null for a MULTILEADER. A record that does not match the expected layout is left out of `Entities` and
+reported in `Diagnostics`. Text content was checked on drawings saved by AutoCAD in all supported releases. Block content,
+block labels and leaders on two sides were checked only on drawings from another writer, and gaps in leader lines only
+on synthetic records.
+
+Not supported: the values of the MLEADERSTYLE object, drawing a MULTILEADER in the scene, SVG and DXF exports, and
+leaders stored as proxy entities.
+
+In JSON the members `leader` and `multiLeader` have the same names and nesting. Points are arrays, numbers are not
+rounded, and values that the release does not store are omitted.
 
 ## JSON export (`DwgIO.Json`)
 
