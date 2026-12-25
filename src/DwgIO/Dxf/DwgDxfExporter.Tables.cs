@@ -239,15 +239,16 @@ public static partial class DwgDxfExporter
             }
 
             // The block record lists the entities in drawing order, the object stream does not.
-            foreach (var space in _blocks.Where(b => b.Info is { OwnedEntityHandles.Count: > 0 }))
+            foreach (var space in _blocks)
             {
                 var order = new Dictionary<ulong, int>();
-                foreach (ulong handle in space.Info!.OwnedEntityHandles)
+                foreach (ulong handle in space.Info?.OwnedEntityHandles ?? [])
                 {
                     order.TryAdd(handle, order.Count);
                 }
 
-                // A record that neither its block nor the handle map lists is a deleted entity.
+                // A record that neither its block nor the handle map lists is a deleted entity. The block lists nothing
+                // when all its entities are deleted.
                 _erased.UnionWith(space.Entities.Where(e => !order.ContainsKey(e.Handle) && IsUnmapped(e)));
                 space.Entities = [.. space.Entities.Where(e => !_erased.Contains(e))
                     .OrderBy(e => order.GetValueOrDefault(e.Handle, int.MaxValue))];

@@ -71,7 +71,7 @@ public class DxfDrawingExportTests
     [Fact]
     public void WriteDrawing_EscapesCharactersOutsideTheBasicPlaneInEveryString()
     {
-        // AutoCAD does not open a file with four-byte UTF-8 characters.
+        // The DXF reader of Autodesk Navisworks does not open a file with four-byte UTF-8 characters.
         const string face = "\U0001F600", escaped = "\\U+D83D\\U+DE00";
         var (dxf, _) = Export(Drawing([Line(0x100, 0, 0, layer: face), MText(0x101, face + face)],
             header: new DwgHeaderVariables { HyperlinkBase = face }));
@@ -888,6 +888,30 @@ public class DxfDrawingExportTests
     }
 
     [Fact]
+    public void WriteDrawing_LeavesOutDeletedEntitiesOfSpacesWhoseEntitiesAreAllDeleted()
+    {
+        // The blocks list nothing and the handle map lists none of the lines.
+        var blocks = new[]
+        {
+            Block(Model, "*Model_Space", DwgSpace.Model), Block(Paper, "*Paper_Space", DwgSpace.Paper),
+            Block(Sheet, "*Paper_Space", DwgSpace.Paper), Block(Door, "Door", DwgSpace.BlockDefinition),
+        };
+        DwgEntity[] lines = [Line(0x100, 0, 0, owner: Model), Line(0x101, 0, 0, owner: Paper),
+            Line(0x102, 0, 0, owner: Sheet), Line(0x103, 0, 0, owner: Door)];
+
+        var (dxf, result) = Export(Drawing(lines, blocks: blocks, mapped: [Model, Paper, Sheet, Door]));
+
+        AssertStructure(dxf);
+        Assert.Equal(0, result.Written);
+        Assert.DoesNotContain(dxf.Records, r => r.Type == "LINE");
+        Assert.Equal([0x100UL, 0x101UL, 0x102UL, 0x103UL], result.Skipped.Select(s => s.Handle!.Value));
+        Assert.All(result.Skipped, s => Assert.Equal(DwgDxfSkipReason.Erased, s.Reason));
+
+        // Without a handle map nothing tells that they are deleted.
+        Assert.Equal(4, Export(Drawing(lines, blocks: blocks)).Result.Written);
+    }
+
+    [Fact]
     public void WriteDrawing_WritesTheObliqueAngleWithTheCommonDimensionGroups()
     {
         var (dxf, _) = Export(Drawing([Entity(0x100, 0x15, "DIMENSION_LINEAR", DwgEntityKind.Dimension,
@@ -895,7 +919,7 @@ public class DxfDrawingExportTests
 
         var dimension = dxf.Single("DIMENSION");
         Assert.Equal(45, dimension.Number(52), 12);
-        // AutoCAD does not open a file that has it after the subclass marker of the aligned dimension.
+        // The DXF reader of Autodesk Navisworks does not open a file that has it after the subclass marker of the aligned dimension.
         Assert.True(dimension.IndexOf(52, "45") < dimension.IndexOf(100, "AcDbAlignedDimension"));
     }
 
@@ -944,7 +968,7 @@ public class DxfDrawingExportTests
         return (new Dxf(new UTF8Encoding(false, throwOnInvalidBytes: true).GetString(stream.ToArray())), result);
     }
 
-    private static DwgDocument Drawing(DwgEntity[] entities, DwgBlockInfo[]? blocks = null, DwgLayoutInfo[]? layouts = null,
+    internal static DwgDocument Drawing(DwgEntity[] entities, DwgBlockInfo[]? blocks = null, DwgLayoutInfo[]? layouts = null,
         DwgLayerInfo[]? layers = null, DwgLinetypeInfo[]? linetypes = null, DwgTextStyleInfo[]? styles = null,
         DwgHeaderVariables? header = null, DwgObjectInfo[]? objects = null, ulong[]? mapped = null) =>
         new("synthetic.dwg", new DwgFileHeader
@@ -957,7 +981,7 @@ public class DxfDrawingExportTests
             textStyles: styles, objects: objects,
             handleMap: mapped is null ? null : new DwgHandleMap { Entries = [.. mapped.Select(h => new DwgHandleMapEntry(h, 0))] });
 
-    private static DwgBlockInfo Block(ulong handle, string name, DwgSpace space, params ulong[] entities) =>
+    internal static DwgBlockInfo Block(ulong handle, string name, DwgSpace space, params ulong[] entities) =>
         new() { Handle = handle, Name = name, Space = space, OwnedEntityHandles = entities };
 
     private static DwgEntity Entity(ulong handle, ushort typeCode, string type, DwgEntityKind kind, double[]? geometry = null,
