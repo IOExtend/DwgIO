@@ -13,6 +13,13 @@ API between minor releases.
   geographic location, frame, interference and shadow variables that R2007 and later store after the
   standard linetypes. `CeTrueColorRgb` / `ceTrueColorRgb` holds a true current colour (#27).
 
+### Changed
+
+- `DwgDocument.Open` reads the pages of a file or a seekable stream on demand instead of loading the whole
+  input into memory. `ReadSection` now goes back to that file or stream: keep the stream open, and the file
+  in place and unchanged, until the last call; otherwise it throws `DwgException`. Before, the stream could
+  be closed right after `Open`. Streams that cannot seek and `OpenAsync` still buffer the input (#37).
+
 ### Fixed
 
 - Decode the `AcDb:Template` description as UTF-16 in R2007 and later drawings so `$MEASUREMENT`
