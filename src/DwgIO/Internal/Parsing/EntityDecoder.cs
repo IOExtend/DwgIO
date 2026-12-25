@@ -236,7 +236,7 @@ internal static partial class EntityDecoder
         ulong? blockHeaderHandle = ReadTypeSpecificHandles(
             handles, commonHandles.IsComplete, info.TypeCode, year, viewportData, frozenViewportLayerCount,
             dimensionData, hatchData, leaderData, multiLeaderData, report, hasAttributes: insertData?.HasAttributes ?? false, ownedAttributeCount, ownedVertexCount, ownedVertexCountComplete,
-            out var ownedAttributeHandles, out var seqEndHandle, out ownedVertexList);
+            out var ownedAttributeHandles, out var seqEndHandle, out ownedVertexList, out ulong? textStyleHandle);
         ReportMissingBoundaryHandles(hatchData, report);
         DwgLayerInfo? layer = layerHandle is ulong lh && layersByHandle is not null && layersByHandle.TryGetValue(lh, out var resolved)
             ? resolved
@@ -287,6 +287,7 @@ internal static partial class EntityDecoder
             BlockHeaderHandle = blockHeaderHandle,
             OwnedAttributeHandles = ownedAttributeHandles,
             SeqEndHandle = seqEndHandle,
+            TextStyleHandle = textStyleHandle,
             Insert = insertData,
             BlockName = blockName,
             Viewport = viewportData,
@@ -328,9 +329,11 @@ internal static partial class EntityDecoder
         bool ownedVertexCountComplete,
         out ulong[]? ownedAttributeHandles,
         out ulong? seqEndHandle,
-        out OwnedVertexList ownedVertexList)
+        out OwnedVertexList ownedVertexList,
+        out ulong? textStyleHandle)
     {
         ownedAttributeHandles = null;
+        textStyleHandle = null;
         seqEndHandle = null;
         ownedVertexList = typeCode is 0x10 or 0x1D or 0x1E && year >= 2004
             ? new(null, 0, Failed: true)
@@ -350,6 +353,10 @@ internal static partial class EntityDecoder
             else if (typeCode is 0x0F or 0x10 or 0x1D or 0x1E && year >= 2004)
             {
                 ReadPolylineHandles(handles, ownedVertexCount, ownedVertexCountComplete, ref ownedVertexList);
+            }
+            else if (typeCode is 0x01 or 0x02 or 0x03 or 0x2C)
+            {
+                textStyleHandle = handles.Read(HandleReferenceKind.HardPointer).TargetOrNull;
             }
             else if (dimension is not null)
             {

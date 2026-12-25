@@ -1,0 +1,471 @@
+using DwgIO.Model;
+
+namespace DwgIO.Dxf;
+
+public static partial class DwgDxfExporter
+{
+    private sealed partial class DrawingWriter
+    {
+        private void WriteEntities(Space space)
+        {
+            _viewports = 0;
+            foreach (var entity in space.Entities)
+            {
+                if (Capture(space, entity, () => WriteEntity(space, entity)) is { } text)
+                {
+                    _dxf.Raw(text);
+                    CountWritten(entity);
+                }
+            }
+
+            if (space != _activePaperSpace)
+            {
+                return;
+            }
+
+            foreach (var entity in _orphans)
+            {
+                Skip(entity, DwgDxfSkipReason.MissingReference, "The block or block reference that contains it is not in the drawing.");
+            }
+        }
+
+        private void CountWritten(DwgEntity entity)
+        {
+            _writtenByType[entity.TypeName] = _writtenByType.GetValueOrDefault(entity.TypeName) + 1;
+            if (entity.Handle != 0)
+            {
+                _written.Add(entity.Handle);
+            }
+        }
+
+        /// <summary>
+        /// Runs <paramref name="write"/> apart from the output, so that an entity which turns out not to be writable leaves
+        /// nothing behind. Returns null and notes the reason in that case.
+        /// </summary>
+        private string? Capture(Space space, DwgEntity entity, Action write)
+        {
+            var (output, placement) = (_dxf.Output, _dxf.Placement);
+            using var buffer = new StringWriter { NewLine = "\r\n" };
+            _dxf.Output = buffer;
+            _dxf.Placement = new EntityPlacement(space.Record, space.Kind == DwgSpace.Paper, LinetypeNameOf(entity));
+            _dxf.ReservedHandle = _entityHandles[entity];
+            try
+            {
+                write();
+                return buffer.ToString();
+            }
+            catch (DxfSkipException ex)
+            {
+                Skip(entity, ex.Reason, ex.Message);
+                return null;
+            }
+            finally
+            {
+                _dxf.ReservedHandle = null;
+                (_dxf.Output, _dxf.Placement) = (output, placement);
+            }
+        }
+
+        private static DxfSkipException Invalid(string detail) => new(DwgDxfSkipReason.InvalidData, detail);
+
+        private static T Require<T>(T? value, string what)
+            where T : class => value ?? throw Invalid($"The entity has no decoded {what}.");
+
+        private void WriteEntity(Space space, DwgEntity entity)
+        {
+            switch (entity.Kind)
+            {
+                case DwgEntityKind.Line or DwgEntityKind.Point or DwgEntityKind.Circle or DwgEntityKind.Arc or DwgEntityKind.Ellipse
+                    or DwgEntityKind.Ray or DwgEntityKind.XLine or DwgEntityKind.Face3d or DwgEntityKind.Solid:
+                    WriteShared(entity);
+                    break;
+                case DwgEntityKind.Polyline when entity.TypeCode == 0x0F:
+                    WriteLegacyPolyline(entity);
+                    break;
+                case DwgEntityKind.Polyline:
+                    WriteShared(entity);
+                    break;
+                case DwgEntityKind.Polyline3d when entity.IsPolyline3dFitted:
+                    throw new DxfSkipException(DwgDxfSkipReason.UnsupportedVariant, "Curve-fit and spline-fit 3D polylines are not written.");
+                case DwgEntityKind.Polyline3d:
+                    WriteShared(entity);
+                    break;
+                case DwgEntityKind.PolyfaceMesh:
+                    WritePolyfaceMesh(entity, Require(entity.PolyfaceMesh, "mesh"));
+                    break;
+                case DwgEntityKind.PolygonMesh:
+                    WritePolygonMesh(entity, Require(entity.PolygonMesh, "mesh"));
+                    break;
+                case DwgEntityKind.Spline:
+                    WriteSplineDefinition(entity, Require(entity.Spline, "curve"));
+                    break;
+                case DwgEntityKind.Text or DwgEntityKind.AttDef:
+                    WriteTextEntity(entity, insert: null);
+                    break;
+                case DwgEntityKind.MText:
+                    WriteMText(entity);
+                    break;
+                case DwgEntityKind.Insert:
+                    WriteInsert(space, entity, Require(entity.Insert, "placement"));
+                    break;
+                case DwgEntityKind.Dimension:
+                    WriteDimension(entity, Require(entity.Dimension, "dimension data"));
+                    break;
+                case DwgEntityKind.Leader:
+                    WriteLeader(entity, Require(entity.Leader, "path"));
+                    break;
+                case DwgEntityKind.MultiLeader:
+                    WriteMultiLeader(entity, Require(entity.MultiLeader, "leader data"));
+                    break;
+                case DwgEntityKind.Hatch:
+                    WriteHatch(entity, Require(entity.Hatch, "boundary"));
+                    break;
+                case DwgEntityKind.Viewport:
+                    WriteViewport(entity, Require(entity.Viewport, "view"));
+                    break;
+                default:
+                    throw new DxfSkipException(DwgDxfSkipReason.NotDecoded, "This entity type is not decoded.");
+            }
+        }
+
+        private void Begin(DwgEntity entity, string type, params ReadOnlySpan<string> subclasses)
+        {
+            BeginModelEntity(_dxf, entity, LayerNameOf(entity), _dxf.NewHandle(), type);
+            foreach (string subclass in subclasses)
+            {
+                _dxf.Pair(100, subclass);
+            }
+        }
+
+        private void Normal(DwgPoint3D? normal)
+        {
+            if (normal is not { } stored)
+            {
+                return;
+            }
+
+            if (!IsUsableNormal(normal))
+            {
+                throw Invalid("The extrusion direction is not usable.");
+            }
+
+            if (stored != new DwgPoint3D(0, 0, 1))
+            {
+                WriteUnitDirection(_dxf, 210, stored.X, stored.Y, stored.Z);
+            }
+        }
+
+        /// <summary>The entities that the partial export writes too, with its checks.</summary>
+        private void WriteShared(DwgEntity entity)
+        {
+            if (entity is { Kind: DwgEntityKind.Ellipse, Geometry: { Length: >= 12 } ellipse }
+                && (Math.Abs(ellipse[7]) > Math.Tau || Math.Abs(ellipse[8]) > Math.Tau))
+            {
+                // A remainder of the sum would turn a whole ellipse into an arc of almost no length.
+                entity = Math.Abs(ellipse[8] - ellipse[7]) >= Math.Tau - 1e-9
+                    ? WithParameters(entity, ellipse, 0, Math.Tau)
+                    : WithParameters(entity, ellipse, ellipse[7] % Math.Tau, ellipse[8] % Math.Tau);
+            }
+
+            if (!IsValidGeometry(entity, out string? text)
+                || DwgDxfExporter.WriteEntity(_dxf, entity, LayerNameOf(entity), text) == 0)
+            {
+                throw Invalid("The geometry is incomplete, degenerate or outside the range that DXF readers can restore.");
+            }
+        }
+
+        /// <summary>
+        /// Drawings can store elliptical arcs that start or end after a whole turn. DXF readers expect parameters within
+        /// one turn, so whole turns are dropped, which leaves the arc the same.
+        /// </summary>
+        private static DwgEntity WithParameters(DwgEntity source, double[] geometry, double start, double end) => new()
+        {
+            Handle = source.Handle,
+            TypeCode = source.TypeCode,
+            TypeName = source.TypeName,
+            Kind = source.Kind,
+            Geometry = [.. geometry[..7], start, end, .. geometry[9..]],
+            LayerHandle = source.LayerHandle,
+            LayerName = source.LayerName,
+            IsInvisible = source.IsInvisible,
+            ColorIndex = source.ColorIndex,
+            TrueColorRgb = source.TrueColorRgb,
+            LineWeight = source.LineWeight,
+            LineTypeScale = source.LineTypeScale,
+        };
+
+        private void WriteLegacyPolyline(DwgEntity entity)
+        {
+            if (entity.Geometry is not { Length: >= 5 } geometry || (geometry.Length - 2) % 3 != 0)
+            {
+                throw Invalid("The vertices of the polyline are missing or incomplete.");
+            }
+
+            int count = (geometry.Length - 2) / 3;
+            if (!IsUsableNormal(entity.PolylineExtrusion) || !geometry.All(double.IsFinite)
+                || entity.Polyline2dVertexFlags is { } flags && flags.Count != count
+                || entity.PolylineVertexWidths is { } widths && widths.Count != count
+                || !TryPreparePolylineNormal(entity, out var normal))
+            {
+                throw Invalid("The polyline data is inconsistent or not finite.");
+            }
+
+            WritePolyline2d(_dxf, entity, LayerNameOf(entity), normal);
+        }
+
+        private void WritePolyfaceMesh(DwgEntity entity, DwgPolyfaceMeshData mesh)
+        {
+            // Faces refer to vertices with signed 16-bit numbers.
+            if (mesh.Vertices.Count is 0 or > short.MaxValue || mesh.Faces.Count > short.MaxValue
+                || mesh.Faces.Any(f => IsOutside(f.Vertex1) || IsOutside(f.Vertex2) || IsOutside(f.Vertex3) || IsOutside(f.Vertex4)))
+            {
+                throw Invalid("The mesh has no vertices, too many of them or faces with missing vertices.");
+            }
+
+            string layer = LayerNameOf(entity);
+            ulong handle = BeginMesh(entity, "AcDbPolyFaceMesh");
+            _dxf.Pair(70, 64);
+            _dxf.Pair(71, mesh.Vertices.Count);
+            _dxf.Pair(72, mesh.Faces.Count);
+            foreach (var vertex in mesh.Vertices)
+            {
+                BeginOwnedEntity(_dxf, "VERTEX", handle, layer);
+                _dxf.Pair(100, "AcDbVertex");
+                _dxf.Pair(100, "AcDbPolyFaceMeshVertex");
+                _dxf.Point(10, vertex);
+                _dxf.Pair(70, 192);
+            }
+
+            foreach (var face in mesh.Faces)
+            {
+                BeginOwnedEntity(_dxf, "VERTEX", handle, layer);
+                _dxf.Pair(100, "AcDbFaceRecord");
+                _dxf.Vector(10, 0, 0, 0);
+                _dxf.Pair(70, 128);
+                _dxf.Pair(71, face.Vertex1);
+                _dxf.Pair(72, face.Vertex2);
+                _dxf.Pair(73, face.Vertex3);
+                _dxf.Pair(74, face.Vertex4);
+            }
+
+            BeginOwnedEntity(_dxf, "SEQEND", handle, layer);
+
+            bool IsOutside(short index) => Math.Abs((int)index) > mesh.Vertices.Count;
+        }
+
+        private void WritePolygonMesh(DwgEntity entity, DwgPolygonMeshData mesh)
+        {
+            if (mesh.Vertices.Count == 0 || mesh.VertexFlags.Count != mesh.Vertices.Count)
+            {
+                throw Invalid("The mesh has no complete vertices.");
+            }
+
+            string layer = LayerNameOf(entity);
+            ulong handle = BeginMesh(entity, "AcDbPolygonMesh");
+            _dxf.Pair(70, 16 | mesh.Flags);
+            _dxf.Pair(71, mesh.MVertexCount);
+            _dxf.Pair(72, mesh.NVertexCount);
+            _dxf.Pair(73, mesh.MDensity);
+            _dxf.Pair(74, mesh.NDensity);
+            _dxf.Pair(75, mesh.CurveType);
+            for (int i = 0; i < mesh.Vertices.Count; i++)
+            {
+                BeginOwnedEntity(_dxf, "VERTEX", handle, layer);
+                _dxf.Pair(100, "AcDbVertex");
+                _dxf.Pair(100, "AcDbPolygonMeshVertex");
+                _dxf.Point(10, mesh.Vertices[i]);
+                _dxf.Pair(70, 64 | mesh.VertexFlags[i]);
+            }
+
+            BeginOwnedEntity(_dxf, "SEQEND", handle, layer);
+        }
+
+        private ulong BeginMesh(DwgEntity entity, string subclass)
+        {
+            Begin(entity, "POLYLINE", subclass);
+            _dxf.Pair(66, 1);
+            _dxf.Vector(10, 0, 0, 0);
+            return _entityHandles[entity];
+        }
+
+        private void WriteSplineDefinition(DwgEntity entity, DwgSplineData spline)
+        {
+            var (knots, controls, fits) = (spline.Knots, spline.ControlPoints, spline.FitPoints);
+            bool isControlled = controls.Count > 0;
+            if (spline.Degree < 1 || Math.Max(knots.Count, fits.Count) > short.MaxValue
+                || (isControlled ? controls.Count <= spline.Degree || knots.Count != controls.Count + spline.Degree + 1 : fits.Count < 2)
+                || (spline.Weights is { } weights && weights.Count != controls.Count)
+                || knots.Zip(knots.Skip(1)).Any(pair => !(pair.First <= pair.Second)))
+            {
+                throw Invalid("The curve definition is incomplete or inconsistent.");
+            }
+
+            bool isRational = isControlled && (spline.IsRational || spline.Weights?.Any(w => w != 1) == true);
+            Begin(entity, "SPLINE", "AcDbSpline");
+            _dxf.Pair(70, (spline.IsClosed ? 1 : 0) | (spline.IsPeriodic ? 2 : 0) | (isRational ? 4 : 0));
+            _dxf.Pair(71, spline.Degree);
+            _dxf.Pair(72, knots.Count);
+            _dxf.Pair(73, controls.Count);
+            _dxf.Pair(74, fits.Count);
+            if (isControlled)
+            {
+                _dxf.Pair(42, spline.KnotTolerance ?? 1e-7);
+                _dxf.Pair(43, spline.ControlTolerance ?? 1e-7);
+            }
+            else
+            {
+                _dxf.Pair(44, spline.FitTolerance ?? 1e-10);
+                WriteTangent(12, spline.StartTangent);
+                WriteTangent(13, spline.EndTangent);
+            }
+
+            foreach (double knot in knots)
+            {
+                _dxf.Pair(40, knot);
+            }
+
+            if (isRational)
+            {
+                for (int i = 0; i < controls.Count; i++)
+                {
+                    _dxf.Pair(41, spline.Weights?[i] ?? 1.0);
+                }
+            }
+
+            foreach (var point in controls)
+            {
+                _dxf.Point(10, point);
+            }
+
+            foreach (var point in fits)
+            {
+                _dxf.Point(11, point);
+            }
+
+            // A zero vector means that the drawing does not fix the direction.
+            void WriteTangent(int code, DwgPoint3D? tangent)
+            {
+                if (tangent is { } direction && direction != default)
+                {
+                    _dxf.Point(code, direction);
+                }
+            }
+        }
+
+        private void WriteInsert(Space space, DwgEntity entity, DwgInsertData insert)
+        {
+            if (ShownBlock(entity) is not { Kind: DwgSpace.BlockDefinition } block)
+            {
+                throw new DxfSkipException(DwgDxfSkipReason.MissingReference, "The referenced block is not in the drawing.");
+            }
+
+            if (_recursive.Contains(entity))
+            {
+                throw Invalid("The reference would make a block contain itself.");
+            }
+
+            ulong handle = _entityHandles[entity];
+            string layer = LayerNameOf(entity);
+            var attributes = new List<(DwgEntity Entity, string Text)>();
+            foreach (var attribute in _attributes.GetValueOrDefault(entity.Handle, []))
+            {
+                if (Capture(space, attribute, () => WriteTextEntity(attribute, handle)) is { } text)
+                {
+                    attributes.Add((attribute, text));
+                }
+            }
+
+            _dxf.ReservedHandle = handle; // the attributes have used it up
+            bool isArray = entity.TypeCode == 0x08;
+            Begin(entity, "INSERT", isArray ? "AcDbMInsertBlock" : "AcDbBlockReference");
+            if (attributes.Count > 0)
+            {
+                _dxf.Pair(66, 1);
+            }
+
+            _dxf.Pair(2, block.Name);
+            _dxf.Point(10, insert.InsertionPoint);
+            _dxf.Pair(41, insert.Scale.X);
+            _dxf.Pair(42, insert.Scale.Y);
+            _dxf.Pair(43, insert.Scale.Z);
+            _dxf.Angle(50, insert.Rotation);
+            if (isArray)
+            {
+                _dxf.Pair(70, insert.ColumnCount);
+                _dxf.Pair(71, insert.RowCount);
+                _dxf.Pair(44, insert.ColumnSpacing);
+                _dxf.Pair(45, insert.RowSpacing);
+            }
+
+            Normal(insert.Extrusion);
+            if (attributes.Count == 0)
+            {
+                return;
+            }
+
+            foreach (var (attribute, text) in attributes)
+            {
+                _dxf.Raw(text);
+                CountWritten(attribute);
+            }
+
+            BeginOwnedEntity(_dxf, "SEQEND", handle, layer);
+        }
+
+        private void WriteViewport(DwgEntity entity, DwgViewportData view)
+        {
+            bool hasView = view.ViewHeight > 0 && double.IsFinite(view.ViewHeight);
+            Begin(entity, "VIEWPORT", "AcDbViewport");
+            _dxf.Point(10, view.Center);
+            _dxf.Pair(40, view.Width);
+            _dxf.Pair(41, view.Height);
+            // The first viewport of a sheet is the sheet itself and has the number 1.
+            int number = ++_viewports;
+            _dxf.Pair(68, (view.StatusFlags & 0x20000) != 0 ? 0 : number);
+            _dxf.Pair(69, number);
+            _dxf.Point(12, view.ViewCenter);
+            _dxf.Point(13, new DwgPoint2D(0, 0));
+            _dxf.Point(14, new DwgPoint2D(10, 10));
+            _dxf.Point(15, new DwgPoint2D(10, 10));
+            _dxf.Point(16, view.ViewDirection == default ? new DwgPoint3D(0, 0, 1) : view.ViewDirection);
+            _dxf.Point(17, view.ViewTarget);
+            _dxf.Pair(42, view.LensLength > 0 ? view.LensLength : 50.0);
+            _dxf.Pair(43, 0.0);
+            _dxf.Pair(44, 0.0);
+            _dxf.Pair(45, hasView ? view.ViewHeight : Math.Max(view.Height, 1));
+            _dxf.Pair(50, 0.0);
+            _dxf.Angle(51, view.TwistAngleRadians);
+            _dxf.Pair(72, 100);
+            foreach (ulong frozen in view.FrozenLayerHandles)
+            {
+                if (_layers.Find(l => l.Layer.Handle == frozen && frozen != 0) is { Handle: not 0 } layer)
+                {
+                    _dxf.Handle(331, layer.Handle);
+                }
+            }
+
+            bool isClipped = view.HasNonRectangularClip && WrittenHandle(view.ClipBoundaryHandle) is not null;
+            _dxf.Pair(90, (int)(isClipped ? view.StatusFlags : view.StatusFlags & ~0x10000u));
+            if (isClipped)
+            {
+                _dxf.Handle(340, WrittenHandle(view.ClipBoundaryHandle)!.Value);
+            }
+
+            _dxf.Pair(1, "");
+            _dxf.Pair(281, 0);
+            _dxf.Pair(71, 0);
+            _dxf.Pair(74, 0);
+            _dxf.Vector(110, 0, 0, 0);
+            _dxf.Vector(111, 1, 0, 0);
+            _dxf.Vector(112, 0, 1, 0);
+            _dxf.Pair(79, 0);
+            _dxf.Pair(146, 0.0);
+        }
+
+        /// <summary>The handle in the file of an entity of the drawing, or null when it is not written.</summary>
+        private ulong? WrittenHandle(ulong? source) =>
+            source is ulong handle && _written.Contains(handle) && _entitiesByHandle.TryGetValue(handle, out var entity)
+                ? _entityHandles[entity]
+                : null;
+    }
+}

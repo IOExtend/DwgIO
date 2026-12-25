@@ -67,7 +67,10 @@ Export decoded model-space LINE, POINT, CIRCLE, ARC, LWPOLYLINE, plain 2D/3D POL
 dwgio dxf drawing.dwg drawing.dxf
 ```
 
-This is a partial export, not a full DWG-to-DXF conversion. Source coordinates and circular
+The library method `DwgDxfExporter.WriteDrawing` writes the whole decoded drawing instead, with tables, blocks, layouts
+and all decoded entity types; see [Full DXF export](docs/public-api.md#full-dxf-export-dwgiodxf).
+
+`dwgio dxf` is a partial export, not a full DWG-to-DXF conversion. Source coordinates and circular
 entity planes are kept, along with supported insertion units, layer names, colours, visibility
 and explicit decoded layer lineweights (for example 0.50 mm). Layers with the default or an
 inherited lineweight use the DXF default. Decoded per-entity lineweights preserve explicit values

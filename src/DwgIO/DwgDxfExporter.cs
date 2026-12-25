@@ -6,11 +6,13 @@ using DwgIO.Model;
 
 namespace DwgIO.Dxf;
 
-/// <summary>Writes supported decoded model-space geometry to an ASCII DXF (UTF-8, AC1021).</summary>
-public static class DwgDxfExporter
+/// <summary>Writes decoded drawings to ASCII DXF (UTF-8, AC1021): the whole drawing with <see cref="WriteDrawing"/>, or only
+/// supported model-space geometry with <see cref="Write"/>.</summary>
+public static partial class DwgDxfExporter
 {
     private static readonly Encoding Utf8 = new UTF8Encoding(encoderShouldEmitUTF8Identifier: false, throwOnInvalidBytes: true);
     private const string ModelRecord = "1B";
+    private const ulong ModelRecordHandle = 0x1B;
     private const string PaperRecord = "1C";
     private const string LayerTable = "10";
     private const ulong FirstLayerHandle = 0x100;
@@ -273,7 +275,7 @@ public static class DwgDxfExporter
         int outsideModelSpace = 0;
         int invalid = 0;
         var skipped = new SortedDictionary<DwgEntityKind, int>();
-        ulong handle = FirstLayerHandle + (ulong)layers.Count;
+        dxf.NextHandle = FirstLayerHandle + (ulong)layers.Count;
         dxf.Section("ENTITIES");
         foreach (var entity in document.Entities)
         {
@@ -305,7 +307,7 @@ public static class DwgDxfExporter
             }
             else
             {
-                int count = WriteEntity(dxf, entity, layers[layer].Name, ref handle, encodedText);
+                int count = WriteEntity(dxf, entity, layers[layer].Name, encodedText);
                 written += count;
                 if (count == 0)
                 {
@@ -986,18 +988,18 @@ public static class DwgDxfExporter
         dxf.Pair(100, "AcDbEntity"); dxf.Pair(8, "0"); dxf.Pair(100, "AcDbBlockEnd");
     }
 
-    private static int WriteEntity(Groups dxf, DwgEntity entity, string layer, ref ulong handle, string? encodedText)
+    private static int WriteEntity(Groups dxf, DwgEntity entity, string layer, string? encodedText)
     {
         var kind = entity.Kind;
         if (kind == DwgEntityKind.Spline)
         {
-            WriteSpline(dxf, entity, layer, handle++);
+            WriteSpline(dxf, entity, layer, dxf.NewHandle());
             return 1;
         }
 
         if (kind == DwgEntityKind.Polyline3d)
         {
-            WritePolyline3d(dxf, entity, layer, ref handle);
+            WritePolyline3d(dxf, entity, layer);
             return 1;
         }
 
@@ -1050,9 +1052,9 @@ public static class DwgDxfExporter
             && Math.Abs(Math.IEEERemainder(end - start, 360)) <= angleTolerance)
         {
             double middle = (start + sweep * (90 / Math.PI)) % 360;
-            WritePrimitive(dxf, entity, layer, handle++, kind, start, middle, circularNormal: circularNormal,
+            WritePrimitive(dxf, entity, layer, dxf.NewHandle(), kind, start, middle, circularNormal: circularNormal,
                 circularCenter: circularCenter);
-            WritePrimitive(dxf, entity, layer, handle++, kind, middle, end, circularNormal: circularNormal,
+            WritePrimitive(dxf, entity, layer, dxf.NewHandle(), kind, middle, end, circularNormal: circularNormal,
                 circularCenter: circularCenter);
             return 2;
         }
@@ -1088,8 +1090,8 @@ public static class DwgDxfExporter
             {
                 double middle = (startPhase + (Math.Tau + signedGap) / 2) % Math.Tau;
                 if (middle < 0) middle += Math.Tau;
-                WritePrimitive(dxf, entity, layer, handle++, kind, start, middle);
-                WritePrimitive(dxf, entity, layer, handle++, kind, middle, end);
+                WritePrimitive(dxf, entity, layer, dxf.NewHandle(), kind, start, middle);
+                WritePrimitive(dxf, entity, layer, dxf.NewHandle(), kind, middle, end);
                 return 2;
             }
         }
@@ -1112,11 +1114,11 @@ public static class DwgDxfExporter
 
         if (kind == DwgEntityKind.Polyline && entity.TypeCode == 0x0F)
         {
-            WritePolyline2d(dxf, entity, layer, ref handle, polylineNormal);
+            WritePolyline2d(dxf, entity, layer, polylineNormal);
             return 1;
         }
 
-        WritePrimitive(dxf, entity, layer, handle++, kind, start, end, solid, encodedText, polylineNormal, circularNormal,
+        WritePrimitive(dxf, entity, layer, dxf.NewHandle(), kind, start, end, solid, encodedText, polylineNormal, circularNormal,
             circularCenter);
         return 1;
     }
@@ -1179,44 +1181,46 @@ public static class DwgDxfExporter
         foreach (var point in spline.ControlPoints) dxf.Vector(10, point.X, point.Y, point.Z);
     }
 
-    private static void WritePolyline2d(Groups dxf, DwgEntity entity, string layer, ref ulong handle,
-        DwgPoint3D? normal)
+    private static void WritePolyline2d(Groups dxf, DwgEntity entity, string layer, DwgPoint3D? normal)
     {
         var geometry = entity.Geometry!;
-        ulong polylineHandle = handle++;
+        ulong polylineHandle = dxf.NewHandle();
         BeginModelEntity(dxf, entity, layer, polylineHandle, "POLYLINE");
         dxf.Pair(100, "AcDb2dPolyline");
         dxf.Pair(66, 1);
         dxf.Vector(10, 0, 0, geometry[1]);
-        dxf.Pair(70, (int)entity.Polyline2dFlags!.Value);
+        dxf.Pair(70, (int)(entity.Polyline2dFlags ?? (uint)geometry[0]));
         var defaults = entity.PolylineDefaultWidths.GetValueOrDefault();
         dxf.Pair(40, defaults.X);
         dxf.Pair(41, defaults.Y);
         dxf.Pair(39, entity.PolylineThickness);
+        if (entity.Polyline2dCurveType is uint curveType and > 0)
+        {
+            dxf.Pair(75, (int)curveType);
+        }
+
         if (normal is { } extrusion)
             dxf.Vector(210, extrusion.X, extrusion.Y, extrusion.Z);
 
         for (int i = 2; i < geometry.Length; i += 3)
         {
-            dxf.Pair(0, "VERTEX"); dxf.Handle(5, handle++); dxf.Handle(330, polylineHandle);
-            dxf.Pair(100, "AcDbEntity"); dxf.Pair(8, layer);
+            BeginOwnedEntity(dxf, "VERTEX", polylineHandle, layer);
             dxf.Pair(100, "AcDbVertex"); dxf.Pair(100, "AcDb2dVertex");
             dxf.Vector(10, geometry[i], geometry[i + 1], 0);
             var widths = entity.PolylineVertexWidths?[(i - 2) / 3] ?? default;
             dxf.Pair(40, widths.X);
             dxf.Pair(41, widths.Y);
             dxf.Pair(42, geometry[i + 2]);
-            dxf.Pair(70, 0);
+            dxf.Pair(70, entity.Polyline2dVertexFlags?[(i - 2) / 3] ?? 0);
         }
 
-        dxf.Pair(0, "SEQEND"); dxf.Handle(5, handle++); dxf.Handle(330, polylineHandle);
-        dxf.Pair(100, "AcDbEntity"); dxf.Pair(8, layer);
+        BeginOwnedEntity(dxf, "SEQEND", polylineHandle, layer);
     }
 
-    private static void WritePolyline3d(Groups dxf, DwgEntity entity, string layer, ref ulong handle)
+    private static void WritePolyline3d(Groups dxf, DwgEntity entity, string layer)
     {
         var geometry = entity.Geometry!;
-        ulong polylineHandle = handle++;
+        ulong polylineHandle = dxf.NewHandle();
         BeginModelEntity(dxf, entity, layer, polylineHandle, "POLYLINE");
         dxf.Pair(100, "AcDb3dPolyline");
         dxf.Pair(66, 1); // Readers use this legacy flag to recognize the following sequence.
@@ -1225,21 +1229,43 @@ public static class DwgDxfExporter
 
         for (int i = 1; i < geometry.Length; i += 3)
         {
-            dxf.Pair(0, "VERTEX"); dxf.Handle(5, handle++); dxf.Handle(330, polylineHandle);
-            dxf.Pair(100, "AcDbEntity"); dxf.Pair(8, layer);
+            BeginOwnedEntity(dxf, "VERTEX", polylineHandle, layer);
             dxf.Pair(100, "AcDbVertex"); dxf.Pair(100, "AcDb3dPolylineVertex");
             dxf.Vector(10, geometry[i], geometry[i + 1], geometry[i + 2]);
             dxf.Pair(70, 32);
         }
 
-        dxf.Pair(0, "SEQEND"); dxf.Handle(5, handle++); dxf.Handle(330, polylineHandle);
-        dxf.Pair(100, "AcDbEntity"); dxf.Pair(8, layer);
+        BeginOwnedEntity(dxf, "SEQEND", polylineHandle, layer);
+    }
+
+    /// <summary>Starts a VERTEX, ATTRIB or SEQEND record that belongs to another entity.</summary>
+    private static void BeginOwnedEntity(Groups dxf, string type, ulong owner, string layer)
+    {
+        dxf.Pair(0, type); dxf.Handle(5, dxf.NewHandle()); dxf.Handle(330, owner);
+        dxf.Pair(100, "AcDbEntity");
+        if (dxf.Placement is { IsPaperSpace: true })
+        {
+            dxf.Pair(67, 1);
+        }
+
+        dxf.Pair(8, layer);
     }
 
     private static void BeginModelEntity(Groups dxf, DwgEntity entity, string layer, ulong handle, string type)
     {
-        dxf.Pair(0, type); dxf.Handle(5, handle); dxf.Pair(330, ModelRecord);
-        dxf.Pair(100, "AcDbEntity"); dxf.Pair(8, layer);
+        dxf.Pair(0, type); dxf.Handle(5, handle); dxf.Handle(330, dxf.Placement?.Owner ?? ModelRecordHandle);
+        dxf.Pair(100, "AcDbEntity");
+        if (dxf.Placement is { IsPaperSpace: true })
+        {
+            dxf.Pair(67, 1);
+        }
+
+        dxf.Pair(8, layer);
+        if (dxf.Placement?.Linetype is { } linetype)
+        {
+            dxf.Pair(6, linetype);
+        }
+
         if (entity.IsInvisible)
         {
             dxf.Pair(60, 1);
@@ -1992,16 +2018,66 @@ public static class DwgDxfExporter
         return degrees == 360 ? 0 : degrees;
     }
 
+    /// <summary>Where an entity of a full drawing is written; the partial export has none and writes to model space.</summary>
+    private sealed record EntityPlacement(ulong Owner, bool IsPaperSpace, string? Linetype);
+
+    /// <summary>A value of an entity cannot be written to DXF; the entity is skipped with this reason.</summary>
+    private sealed class DxfSkipException(DwgDxfSkipReason reason, string detail) : Exception(detail)
+    {
+        public DwgDxfSkipReason Reason { get; } = reason;
+    }
+
     private sealed class Groups(TextWriter writer)
     {
+        public TextWriter Output { get; set; } = writer;
+
+        /// <summary>The next unused handle.</summary>
+        public ulong NextHandle { get; set; }
+
+        /// <summary>A handle reserved for the next record, which <see cref="NewHandle"/> returns once.</summary>
+        public ulong? ReservedHandle { get; set; }
+
+        public EntityPlacement? Placement { get; set; }
+
+        public ulong NewHandle()
+        {
+            if (ReservedHandle is not ulong reserved)
+            {
+                return NextHandle++;
+            }
+
+            ReservedHandle = null;
+            return reserved;
+        }
+
         public void Pair(int code, string value)
         {
-            writer.WriteLine(code.ToString(CultureInfo.InvariantCulture));
-            writer.WriteLine(value);
+            Output.WriteLine(code.ToString(CultureInfo.InvariantCulture));
+            Output.WriteLine(value);
         }
 
         public void Pair(int code, int value) => Pair(code, value.ToString(CultureInfo.InvariantCulture));
-        public void Pair(int code, double value) => Pair(code, value.ToString("R", CultureInfo.InvariantCulture));
+
+        public void Pair(int code, double value)
+        {
+            if (!double.IsFinite(value))
+            {
+                throw new DxfSkipException(DwgDxfSkipReason.InvalidData, "A stored number is not finite.");
+            }
+
+            Pair(code, value.ToString("R", CultureInfo.InvariantCulture));
+        }
+
+        /// <summary>Writes complete groups that were captured before.</summary>
+        public void Raw(string groups) => Output.Write(groups);
+
+        /// <summary>Writes stored text; see <see cref="EncodeString"/>.</summary>
+        public void Text(int code, string value) => Pair(code, EncodeString(value));
+
+        public void Flag(int code, bool value) => Pair(code, value ? 1 : 0);
+        public void Point(int code, DwgPoint3D value) => Vector(code, value.X, value.Y, value.Z);
+        public void Point(int code, DwgPoint2D value) { Pair(code, value.X); Pair(code + 10, value.Y); }
+        public void Angle(int code, double radians) => Pair(code, radians * (180 / Math.PI));
         public void Handle(int code, ulong value) => Pair(code, value.ToString("X", CultureInfo.InvariantCulture));
         public void Section(string name) { Pair(0, "SECTION"); Pair(2, name); }
         public void EndSection() => Pair(0, "ENDSEC");

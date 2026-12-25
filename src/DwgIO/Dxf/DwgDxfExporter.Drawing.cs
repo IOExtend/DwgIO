@@ -1,0 +1,291 @@
+using System.Buffers;
+using System.Globalization;
+using System.Text;
+using DwgIO.Internal.Parsing;
+using DwgIO.Model;
+
+namespace DwgIO.Dxf;
+
+public static partial class DwgDxfExporter
+{
+    /// <summary>
+    /// Writes the whole decoded drawing as ASCII DXF: header variables, tables, blocks, the entities of model space, paper
+    /// space and block definitions, and the layouts.
+    /// </summary>
+    /// <remarks>
+    /// The file has version AC1021 (AutoCAD 2007) and is UTF-8 without a byte order mark. Coordinates are written with
+    /// all their digits, in drawing units. Entities keep their handles. An entity that cannot be written is left out and
+    /// listed in the result; it never stops the export. The output stream remains open.
+    /// </remarks>
+    /// <param name="document">Drawing read with its objects and entities.</param>
+    /// <param name="output">Stream that receives the file.</param>
+    /// <returns>What was written and what was left out.</returns>
+    public static DwgDxfDrawingResult WriteDrawing(DwgDocument document, Stream output)
+    {
+        ArgumentNullException.ThrowIfNull(document);
+        ArgumentNullException.ThrowIfNull(output);
+
+        // The header comes first but has to name a handle above all others, and an entity can refer to a later one that
+        // turns out to be skipped. The first pass only finds these out.
+        var drawing = new DrawingWriter(document);
+        drawing.Write(TextWriter.Null);
+        using var writer = new StreamWriter(output, Utf8, bufferSize: 8192, leaveOpen: true) { NewLine = "\r\n" };
+        return drawing.Write(writer);
+    }
+
+    /// <summary>
+    /// Text as a DXF string: control characters become a caret pair and a caret gets a space, because a reader would
+    /// combine it with the next character. An unpaired surrogate becomes U+FFFD.
+    /// </summary>
+    private static string EncodeString(string value) => EncodeControls(value, encodeCaret: true);
+
+    private static string EncodeControls(string value, bool encodeCaret)
+    {
+        StringBuilder? result = null;
+        var remaining = value.AsSpan();
+        while (!remaining.IsEmpty)
+        {
+            var status = Rune.DecodeFromUtf16(remaining, out var rune, out int consumed);
+            string? replacement = status != OperationStatus.Done ? "\uFFFD"
+                : rune.Value < 0x20 ? "^" + (char)(rune.Value + 0x40)
+                : rune.Value is 0x7F or 0x85 or 0x2028 or 0x2029 ? " " // some readers end a line here
+                : encodeCaret && rune.Value == '^' ? "^ "
+                : null;
+            if (replacement is not null)
+            {
+                result ??= new StringBuilder(value.Length + 8).Append(value, 0, value.Length - remaining.Length);
+            }
+
+            result?.Append(replacement ?? remaining[..consumed].ToString());
+            remaining = remaining[consumed..];
+        }
+
+        return result?.ToString() ?? value;
+    }
+
+    /// <summary>Writes one drawing. <see cref="Write"/> can run several times and gives the same file each time.</summary>
+    private sealed partial class DrawingWriter
+    {
+        // Handles this large leave no room for new ones and are never real; such an object gets a new handle.
+        private const ulong MaxKeptHandle = 1UL << 60;
+
+        private readonly DwgDocument _document;
+        private readonly DwgHeaderVariables? _header;
+        private readonly HashSet<ulong> _usedHandles = [0];
+
+        /// <summary>The current copy of every entity.</summary>
+        private readonly List<DwgEntity> _entities = [];
+        private readonly Dictionary<ulong, DwgEntity> _entitiesByHandle = [];
+        private readonly HashSet<DwgEntity> _superseded = new(ReferenceEqualityComparer.Instance);
+        private readonly Dictionary<ulong, DwgEntity> _parents = [];
+        private readonly Dictionary<ulong, List<DwgEntity>> _attributes = [];
+
+        // Source handles of written entities; complete after the first pass.
+        private readonly HashSet<ulong> _written = [];
+
+        private readonly Dictionary<DwgEntity, (DwgDxfSkipReason Reason, string Detail)> _skipped = new(ReferenceEqualityComparer.Instance);
+        private readonly SortedDictionary<string, int> _writtenByType = new(StringComparer.Ordinal);
+        private Groups _dxf = null!;
+        private ulong? _lastHandle;
+
+        public DrawingWriter(DwgDocument document)
+        {
+            _document = document;
+            _header = document.HeaderVariables;
+            FindCurrentEntities();
+            ulong highest = 0xFF;
+            foreach (ulong handle in document.Objects.Select(o => o.Handle).Concat(document.Entities.Select(e => e.Handle))
+                .Concat(document.Layers.Select(l => l.Handle)).Concat(document.Linetypes.Select(l => l.Handle))
+                .Concat(document.TextStyles.Select(s => s.Handle)).Concat(document.Blocks.Select(b => b.Handle))
+                .Concat(document.Layouts.Select(l => l.Handle)))
+            {
+                if (handle < MaxKeptHandle)
+                {
+                    highest = Math.Max(highest, handle);
+                }
+            }
+
+            _nextPreparedHandle = highest + 1;
+            _layerTable = NewPreparedHandle();
+            _linetypeTable = NewPreparedHandle();
+            _styleTable = NewPreparedHandle();
+            _blockTable = NewPreparedHandle();
+            _dimStyleTable = NewPreparedHandle();
+            _plotStyle = NewPreparedHandle();
+            _multiLeaderStyle = NewPreparedHandle();
+            PrepareTables();
+            PrepareSpaces();
+            FindRecursiveReferences();
+            foreach (var entity in _entities)
+            {
+                _entityHandles[entity] = KeepHandle(entity.Handle);
+            }
+        }
+
+        private readonly Dictionary<DwgEntity, ulong> _entityHandles = new(ReferenceEqualityComparer.Instance);
+        private ulong _nextPreparedHandle;
+
+        private ulong NewPreparedHandle() => _nextPreparedHandle++;
+
+        /// <summary>The handle of the drawing when it is still free, otherwise a new one.</summary>
+        private ulong KeepHandle(ulong handle) =>
+            handle < MaxKeptHandle && _usedHandles.Add(handle) ? handle : NewPreparedHandle();
+
+        public DwgDxfDrawingResult Write(TextWriter output)
+        {
+            _skipped.Clear();
+            _writtenByType.Clear();
+            _dxf = new Groups(output) { NextHandle = _nextPreparedHandle };
+            WriteHeader();
+            WriteClasses();
+            _dxf.Section("TABLES");
+            WriteTables();
+            _dxf.EndSection();
+            _dxf.Section("BLOCKS");
+            foreach (var block in _blocks)
+            {
+                WriteBlock(block);
+            }
+
+            _dxf.EndSection();
+            _dxf.Section("ENTITIES");
+            WriteEntities(_modelSpace);
+            WriteEntities(_activePaperSpace);
+            _dxf.EndSection();
+            _dxf.Section("OBJECTS");
+            WriteObjects();
+            _dxf.EndSection();
+            _dxf.Pair(0, "EOF");
+            _lastHandle = _dxf.NextHandle;
+            return Report();
+        }
+
+        private void FindCurrentEntities()
+        {
+            // Of the copies an incremental save leaves, the last one is current.
+            for (int i = _document.Entities.Count - 1; i >= 0; i--)
+            {
+                var entity = _document.Entities[i];
+                if (entity.Handle == 0 || _entitiesByHandle.TryAdd(entity.Handle, entity))
+                {
+                    _entities.Add(entity);
+                }
+                else
+                {
+                    _superseded.Add(entity);
+                }
+            }
+
+            _entities.Reverse();
+            foreach (var entity in _entities)
+            {
+                foreach (ulong child in (entity.Polyline2dChildHandles ?? []).Concat(entity.Polyline3dChildHandles ?? [])
+                    .Concat(entity.Attributes.Select(a => a.Handle)).Append(entity.SeqEndHandle ?? 0))
+                {
+                    if (child != 0)
+                    {
+                        _parents.TryAdd(child, entity);
+                    }
+                }
+            }
+
+            foreach (var insert in _entities.Where(e => e.Kind == DwgEntityKind.Insert && e.Handle != 0))
+            {
+                _attributes[insert.Handle] = [.. insert.Attributes.Where(a => !_superseded.Contains(a)).Distinct()];
+            }
+
+            foreach (var entity in _entities)
+            {
+                if (entity.Kind == DwgEntityKind.Attrib && ParentOf(entity) is { Kind: DwgEntityKind.Insert, Handle: not 0 } insert
+                    && !_attributes[insert.Handle].Contains(entity))
+                {
+                    _attributes[insert.Handle].Add(entity);
+                }
+            }
+        }
+
+        /// <summary>The polyline or block reference that a vertex, attribute or SEQEND belongs to.</summary>
+        private DwgEntity? ParentOf(DwgEntity entity) =>
+            entity.OwnerHandle is ulong owner && _entitiesByHandle.TryGetValue(owner, out var parent)
+                ? parent
+                : _parents.GetValueOrDefault(entity.Handle);
+
+        private void Skip(DwgEntity entity, DwgDxfSkipReason reason, string detail) => _skipped.TryAdd(entity, (reason, detail));
+
+        private DwgDxfDrawingResult Report()
+        {
+            var skipped = new List<DwgDxfSkippedEntity>();
+            int merged = 0;
+            foreach (var entity in _document.Entities)
+            {
+                if (_superseded.Contains(entity))
+                {
+                    _skipped[entity] = (DwgDxfSkipReason.Superseded, "The drawing has a newer copy of this entity.");
+                }
+                else if (entity.Kind is DwgEntityKind.Vertex or DwgEntityKind.SeqEnd or DwgEntityKind.Block or DwgEntityKind.EndBlk)
+                {
+                    if (IsMerged(entity))
+                    {
+                        merged++;
+                        continue;
+                    }
+
+                    Skip(entity, DwgDxfSkipReason.MissingReference, "The entity or block it belongs to is not written.");
+                }
+                else if (entity.Kind == DwgEntityKind.Attrib && !_written.Contains(entity.Handle))
+                {
+                    Skip(entity, DwgDxfSkipReason.MissingReference, "The block reference it belongs to is not written.");
+                }
+
+                if (_skipped.TryGetValue(entity, out var reason))
+                {
+                    skipped.Add(new(HandleOrNull(entity.Handle), entity.TypeName, reason.Reason, reason.Detail));
+                }
+            }
+
+            var classes = new Dictionary<ushort, DwgClassInfo>();
+            foreach (var definition in _document.Classes)
+            {
+                classes.TryAdd(definition.ClassNumber, definition);
+            }
+
+            var reported = new HashSet<ulong>(_entitiesByHandle.Keys);
+            foreach (var record in _document.Objects)
+            {
+                if (DwgObjectTypes.IsEntityInDrawing(record.TypeCode, classes) && reported.Add(record.Handle))
+                {
+                    skipped.Add(new(HandleOrNull(record.Handle), record.TypeName, DwgDxfSkipReason.DecodingFailed,
+                        "The record was not decoded; see the diagnostics of the document."));
+                }
+            }
+
+            return new DwgDxfDrawingResult(new Dictionary<string, int>(_writtenByType, StringComparer.Ordinal), merged, skipped);
+
+            static ulong? HandleOrNull(ulong handle) => handle == 0 ? null : handle;
+        }
+
+        private bool IsMerged(DwgEntity entity) =>
+            entity.Kind is DwgEntityKind.Block or DwgEntityKind.EndBlk
+                ? entity.OwnerHandle is ulong block && _blocksByHandle.ContainsKey(block)
+                : ParentOf(entity) is { } parent && _written.Contains(parent.Handle);
+    }
+
+    /// <summary>Unique names of one table. DXF names are not case-sensitive.</summary>
+    private sealed class NameSet
+    {
+        private readonly HashSet<string> _used = new(StringComparer.OrdinalIgnoreCase);
+
+        /// <summary>Reserves the name, or one made from it when it is empty or taken.</summary>
+        public string Add(string? preferred, string fallback)
+        {
+            string name = string.IsNullOrWhiteSpace(preferred) ? fallback : EncodeString(preferred.Trim());
+            string unique = name;
+            for (int i = 1; !_used.Add(unique); i++)
+            {
+                unique = string.Create(CultureInfo.InvariantCulture, $"{name}_{i}");
+            }
+
+            return unique;
+        }
+    }
+}

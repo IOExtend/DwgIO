@@ -224,7 +224,8 @@ public sealed partial class DwgDocument
     internal DwgDocument(string path, DwgFileHeader fileHeader, IReadOnlyList<DwgEntity> entities,
         DwgPreview? preview = null, IReadOnlyList<DwgObjectInfo>? objects = null, IEnumerable<string>? diagnostics = null,
         DwgHeaderVariables? headerVariables = null, IReadOnlyList<DwgLayerInfo>? layers = null,
-        IReadOnlyList<DwgBlockInfo>? blocks = null, IReadOnlyList<DwgLayoutInfo>? layouts = null)
+        IReadOnlyList<DwgBlockInfo>? blocks = null, IReadOnlyList<DwgLayoutInfo>? layouts = null,
+        IReadOnlyList<DwgLinetypeInfo>? linetypes = null, IReadOnlyList<DwgTextStyleInfo>? textStyles = null)
     {
         Path = path;
         SourcePath = null;
@@ -240,6 +241,8 @@ public sealed partial class DwgDocument
         Layers = layers ?? [];
         Blocks = blocks ?? [];
         Layouts = layouts ?? [];
+        Linetypes = linetypes ?? [];
+        TextStyles = textStyles ?? [];
         Objects = objects ?? [];
         _diagnostics.AddRange(diagnostics ?? []);
     }

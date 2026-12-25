@@ -260,6 +260,45 @@ out. Each entry of `blocks` has `handle`, `name`, `space`, `isAnonymous`, `isXre
 model or paper space block, `layoutHandle`. In `objects`, `byType` keeps hexadecimal keys and `byTypeName` gives the same counts by readable name.
 When history bytes are available, `appInfoHistory` reports `size`. It also reports `entryCount` for a recognized list and `recordedVersion` if that list contains a version entry. The summary omits embedded property data; `IncludeSectionContents` is a separate, explicit option that can include the raw section bytes.
 
+## Full DXF export (`DwgIO.Dxf`)
+
+```csharp
+var document = DwgDocument.Open("drawing.dwg");
+using var output = File.Create("drawing.dxf");
+DwgDxfDrawingResult result = DwgDxfExporter.WriteDrawing(document, output);
+foreach (var skip in result.SkippedByType)
+    Console.WriteLine($"{skip.Count} x {skip.TypeName}: {skip.Reason}");
+```
+
+`WriteDrawing` writes ASCII DXF of version AC1021 (AutoCAD 2007) as UTF-8 without a byte order mark, and leaves the
+stream open. AC1021 is the first version whose text is Unicode, so names and text need no escapes, and the first with
+MULTILEADER. AutoCAD and other DXF programs that support Unicode text read it.
+
+The file has:
+
+- the header variables that AutoCAD 2007 knows and the reader decodes,
+- the tables `VPORT`, `LTYPE`, `LAYER`, `STYLE`, `VIEW`, `UCS`, `APPID`, `DIMSTYLE` and `BLOCK_RECORD`,
+- the block definitions and external references, and a layout for model space and each sheet,
+- LINE, POINT, CIRCLE, ARC, ELLIPSE, LWPOLYLINE, 2D and 3D POLYLINE, polyface and polygon meshes, SPLINE, RAY, XLINE,
+  3DFACE, SOLID, TRACE, TEXT, MTEXT, ATTDEF, INSERT and MINSERT with ATTRIB, DIMENSION, ARC_DIMENSION, LEADER,
+  MULTILEADER, HATCH and VIEWPORT.
+
+Numbers have all their digits and stay in drawing units. Entities, layers, linetypes, text styles, blocks and layouts
+keep their handles; vertices and `SEQEND` records get new ones. Names that are empty or used twice in a table are made
+unique, and all references follow. An entity without a known layer is written to layer `0`.
+
+`DwgDxfDrawingResult` accounts for every entity record: `Written` (and `WrittenByType`), `Merged` for `BLOCK`, `ENDBLK`,
+`VERTEX` and `SEQEND` records that are part of a written block or entity, and `Skipped`. Each `DwgDxfSkippedEntity` has
+the handle, the type name, a `DwgDxfSkipReason` and a sentence; `SkippedByType` counts them by type and reason. A skipped
+entity never stops the export. Skipped are types without a decoder, damaged or inconsistent records, curve-fit and
+spline-fit 3D polylines, references to missing blocks, references that make a block contain itself, and older copies left
+by incremental saves.
+
+Not kept, because the reader does not decode it: dimension styles and multileader styles (dimensions and leaders refer to
+a style `Standard`, which has the current dimension variables of the drawing), plot settings, transparency, MTEXT
+backgrounds and columns, colour book names, groups and extended data. A multiline attribute value is written on one line.
+The output was compared with DXF files that AutoCAD saved from the same drawings, but was not opened in AutoCAD itself.
+
 ## Partial DXF export (`DwgIO.Dxf`)
 
 `DwgDxfExporter.Write(document, stream)` writes UTF-8 ASCII DXF (AC1021) for

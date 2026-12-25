@@ -279,6 +279,9 @@ public sealed class DwgEntity
 
     internal ulong[]? OwnedAttributeHandles { get; init; }
 
+    /// <summary>The STYLE record of a <c>TEXT</c>, <c>MTEXT</c>, <c>ATTRIB</c> or <c>ATTDEF</c>; null when it was not read.</summary>
+    internal ulong? TextStyleHandle { get; init; }
+
     /// <summary>Referenced <c>SEQEND</c> that closes the attributes of an <c>INSERT</c> or <c>MINSERT</c>.</summary>
     internal ulong? SeqEndHandle { get; init; }
 

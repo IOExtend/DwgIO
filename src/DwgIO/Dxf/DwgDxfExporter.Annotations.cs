@@ -1,0 +1,637 @@
+using System.Text;
+using DwgIO.Model;
+
+namespace DwgIO.Dxf;
+
+public static partial class DwgDxfExporter
+{
+    private sealed partial class DrawingWriter
+    {
+        /// <summary>Writes a TEXT or ATTDEF, or an ATTRIB of <paramref name="insert"/>.</summary>
+        private void WriteTextEntity(DwgEntity entity, ulong? insert)
+        {
+            if (entity.Geometry is not { Length: >= 9 } geometry || entity.TextPlacement is not { } placement
+                || !(geometry[3] > 0) || (entity.Kind != DwgEntityKind.Text && entity.Attrib is null))
+            {
+                throw Invalid("The text has no complete placement or no height.");
+            }
+
+            string type = entity.Kind switch
+            {
+                DwgEntityKind.Attrib => "ATTRIB",
+                DwgEntityKind.AttDef => "ATTDEF",
+                _ => "TEXT",
+            };
+
+            // A multiline attribute has MTEXT codes, which a single-line value would show.
+            string text = entity.Attrib is { HasMTextValue: true } ? (entity.PlainText ?? "").ReplaceLineEndings(" ") : entity.Text ?? "";
+            text = EncodeString(text);
+            if (Utf8.GetByteCount(text) > TextGroupByteLimit)
+            {
+                throw Invalid("The text is longer than a DXF string can be.");
+            }
+
+            var parent = _dxf.Placement!;
+            _dxf.Placement = parent with { Owner = insert ?? parent.Owner };
+            Begin(entity, type, "AcDbText");
+            if (placement.Thickness != 0)
+            {
+                _dxf.Pair(39, placement.Thickness);
+            }
+
+            _dxf.Point(10, placement.Insert);
+            _dxf.Pair(40, geometry[3]);
+            _dxf.Pair(1, text);
+            _dxf.Angle(50, geometry[4]);
+            _dxf.Pair(41, geometry[5] > 0 ? geometry[5] : 1.0);
+            _dxf.Angle(51, geometry[6]);
+            _dxf.Pair(7, StyleOf(entity.TextStyleHandle).Name);
+            _dxf.Pair(71, placement.GenerationFlags & 6);
+            _dxf.Pair(72, (int)geometry[7]);
+            if (entity.TextAlignmentPoint is { } alignment)
+            {
+                _dxf.Point(11, alignment);
+            }
+
+            Normal(entity.TextExtrusion);
+            int vertical = (int)geometry[8];
+            if (entity.Attrib is not { } attribute || type == "TEXT")
+            {
+                _dxf.Pair(100, "AcDbText");
+                _dxf.Pair(73, vertical);
+                return;
+            }
+
+            _dxf.Pair(100, type == "ATTRIB" ? "AcDbAttribute" : "AcDbAttributeDefinition");
+            if (type == "ATTDEF")
+            {
+                _dxf.Text(3, attribute.Prompt ?? "");
+            }
+
+            _dxf.Text(2, attribute.Tag);
+            _dxf.Pair(70, attribute.Flags & 0xF);
+            _dxf.Pair(74, vertical);
+        }
+
+        private void WriteMText(DwgEntity entity)
+        {
+            if (entity.Geometry is not { Length: >= 7 } geometry || !(geometry[3] > 0))
+            {
+                throw Invalid("The text has no complete placement or no height.");
+            }
+
+            Begin(entity, "MTEXT", "AcDbMText");
+            _dxf.Vector(10, geometry[0], geometry[1], geometry[2]);
+            _dxf.Pair(40, geometry[3]);
+            _dxf.Pair(41, Math.Max(0, geometry[5]));
+            _dxf.Pair(71, geometry[6] is >= 1 and <= 9 ? (int)geometry[6] : 1);
+            _dxf.Pair(72, entity.MTextLayout is { DrawingDirection: 1 or 3 or 5 } layout ? (int)layout.DrawingDirection : 5);
+            WriteMTextChunks(_dxf, EncodeMText(entity.Text ?? ""));
+            _dxf.Pair(7, StyleOf(entity.TextStyleHandle).Name);
+            Normal(entity.MTextExtrusion);
+            var direction = MTextBaseline(entity, geometry);
+            if (!IsUsableNormal(direction))
+            {
+                throw Invalid("The text direction is not usable.");
+            }
+
+            WriteUnitDirection(_dxf, 11, direction.X, direction.Y, direction.Z);
+            if (entity.MTextLayout is { LineSpacingStyle: 1 or 2, LineSpacingFactor: >= 0.25 and <= 4 } spacing)
+            {
+                _dxf.Pair(73, (int)spacing.LineSpacingStyle);
+                _dxf.Pair(44, spacing.LineSpacingFactor);
+            }
+        }
+
+        /// <summary>MTEXT stores its codes the same way in DWG and DXF, carets included. Only real control characters change.</summary>
+        private static string EncodeMText(string text) => EncodeControls(text, encodeCaret: false);
+
+        private void WriteDimension(DwgEntity entity, DwgDimensionData dimension)
+        {
+            var (kind, subclass) = entity.TypeCode switch
+            {
+                0x14 => (6, "AcDbOrdinateDimension"),
+                0x15 => (0, "AcDbAlignedDimension"),
+                0x16 => (1, "AcDbAlignedDimension"),
+                0x17 => (5, "AcDb3PointAngularDimension"),
+                0x18 => (2, "AcDb2LineAngularDimension"),
+                0x19 => (4, "AcDbRadialDimension"),
+                0x1A => (3, "AcDbDiametricDimension"),
+                _ => (5, "AcDbArcDimension"),
+            };
+            bool isArcLength = entity.TypeCode >= 500;
+            if (_recursive.Contains(entity))
+            {
+                throw Invalid("The dimension would make a block contain itself.");
+            }
+
+            Begin(entity, isArcLength ? "ARC_DIMENSION" : "DIMENSION", "AcDbDimension");
+            // Without its block a reader draws the dimension from the values below.
+            if (ShownBlock(entity) is { } block)
+            {
+                _dxf.Pair(2, block.Name);
+            }
+
+            _dxf.Point(10, dimension.DefinitionPoint);
+            _dxf.Vector(11, dimension.TextMidPoint.X, dimension.TextMidPoint.Y, dimension.Elevation);
+            if (dimension.BlockInsertionPoint != default)
+            {
+                _dxf.Vector(12, dimension.BlockInsertionPoint.X, dimension.BlockInsertionPoint.Y, dimension.Elevation);
+            }
+
+            // Bit 0 of the stored flags is the opposite of 128 (text at a user position), bit 1 is 32 (own block).
+            _dxf.Pair(70, kind | ((dimension.Flags & 2) != 0 ? 32 : 0) | (dimension.IsOrdinateX == true ? 64 : 0)
+                | ((dimension.Flags & 1) == 0 ? 128 : 0));
+            _dxf.Text(1, dimension.UserText);
+            _dxf.Pair(71, dimension.AttachmentPoint is >= 1 and <= 9 ? dimension.AttachmentPoint : 5);
+            _dxf.Pair(72, dimension.LineSpacingStyle is 1 or 2 ? dimension.LineSpacingStyle : 1);
+            _dxf.Pair(41, dimension.LineSpacingFactor is >= 0.25 and <= 4 ? dimension.LineSpacingFactor : 1.0);
+            _dxf.Pair(42, dimension.ActualMeasurement);
+            if (dimension.TextRotationRadians != 0)
+            {
+                _dxf.Angle(53, dimension.TextRotationRadians);
+            }
+
+            if (dimension.HorizontalDirectionRadians != 0)
+            {
+                _dxf.Angle(51, dimension.HorizontalDirectionRadians);
+            }
+
+            if (dimension.FlipArrow1 == true)
+            {
+                _dxf.Pair(74, 1);
+            }
+
+            if (dimension.FlipArrow2 == true)
+            {
+                _dxf.Pair(75, 1);
+            }
+
+            Normal(dimension.Extrusion);
+            _dxf.Pair(3, Standard);
+
+            _dxf.Pair(100, subclass);
+            if (dimension.CurvePoint is { } curvePoint)
+            {
+                _dxf.Point(15, curvePoint);
+                _dxf.Pair(40, dimension.LeaderLength ?? 0);
+                return;
+            }
+
+            WritePoint(13, dimension.XLine1Point);
+            WritePoint(14, dimension.XLine2Point);
+            WritePoint(15, dimension.VertexPoint ?? dimension.SecondLineStartPoint);
+            if (dimension.DimensionArcPoint is { } arc)
+            {
+                _dxf.Vector(16, arc.X, arc.Y, dimension.Elevation);
+            }
+
+            if (entity.TypeCode is 0x15 or 0x16)
+            {
+                if (dimension.RotationRadians is { } rotation)
+                {
+                    _dxf.Angle(50, rotation);
+                }
+
+                if (dimension.ExtensionLineAngleRadians is { } oblique && oblique != 0)
+                {
+                    _dxf.Angle(52, oblique);
+                }
+
+                if (entity.TypeCode == 0x15)
+                {
+                    _dxf.Pair(100, "AcDbRotatedDimension");
+                }
+            }
+
+            if (isArcLength)
+            {
+                _dxf.Flag(70, dimension.IsPartialArc == true);
+                _dxf.Pair(40, dimension.ArcStartAngleRadians ?? 0);
+                _dxf.Pair(41, dimension.ArcEndAngleRadians ?? 0);
+                _dxf.Flag(71, dimension.HasArcLeader == true);
+                WritePoint(16, dimension.ArcLeaderPoint1);
+                WritePoint(17, dimension.ArcLeaderPoint2);
+            }
+
+            void WritePoint(int code, DwgPoint3D? point)
+            {
+                if (point is { } value)
+                {
+                    _dxf.Point(code, value);
+                }
+            }
+        }
+
+        private void WriteLeader(DwgEntity entity, DwgLeaderData leader)
+        {
+            if (leader.Points.Count < 2)
+            {
+                throw Invalid("The leader has fewer than two points.");
+            }
+
+            ulong? annotation = WrittenHandle(leader.AnnotationHandle);
+            Begin(entity, "LEADER", "AcDbLeader");
+            _dxf.Pair(3, Standard);
+            _dxf.Flag(71, leader.HasArrowhead ?? true);
+            _dxf.Pair(72, leader.PathType);
+            _dxf.Pair(73, annotation is null ? 3 : leader.AnnotationType);
+            _dxf.Flag(74, leader.IsHookLineOnXDirection == true);
+            _dxf.Pair(75, 0);
+            if (leader is { TextBoxHeight: { } height, TextBoxWidth: { } width })
+            {
+                _dxf.Pair(40, height);
+                _dxf.Pair(41, width);
+            }
+
+            _dxf.Pair(76, leader.Points.Count);
+            foreach (var point in leader.Points)
+            {
+                _dxf.Point(10, point);
+            }
+
+            if (annotation is ulong target)
+            {
+                _dxf.Handle(340, target);
+            }
+
+            _dxf.Point(211, leader.XDirection ?? new DwgPoint3D(1, 0, 0));
+            Normal(leader.Extrusion);
+            _dxf.Point(212, leader.BlockOffset ?? default);
+            _dxf.Point(213, leader.AnnotationOffset ?? default);
+        }
+
+        private void WriteMultiLeader(DwgEntity entity, DwgMultiLeaderData leader)
+        {
+            var block = ShownBlock(entity);
+            if (leader.Block is not null && block is null)
+            {
+                throw new DxfSkipException(DwgDxfSkipReason.MissingReference, "The block it shows is not in the drawing.");
+            }
+
+            if (_recursive.Contains(entity))
+            {
+                throw Invalid("The leader would make a block contain itself.");
+            }
+
+            Begin(entity, "MULTILEADER", "AcDbMLeader");
+            WriteMultiLeaderContext(leader, block);
+            _dxf.Handle(340, _multiLeaderStyle);
+            _dxf.Pair(90, unchecked((int)leader.OverrideFlags));
+            _dxf.Pair(170, leader.LeaderType);
+            Color(91, leader.LineColor);
+            _dxf.Handle(341, LinetypeHandle(leader.LinetypeHandle));
+            _dxf.Pair(171, leader.LineWeight);
+            _dxf.Flag(290, leader.HasLanding);
+            _dxf.Flag(291, leader.HasDogleg);
+            _dxf.Pair(41, leader.LandingDistance);
+            if (Find(leader.ArrowheadHandle) is { } arrowhead)
+            {
+                _dxf.Handle(342, arrowhead.Record);
+            }
+
+            _dxf.Pair(42, leader.ArrowheadSize);
+            _dxf.Pair(172, leader.ContentType);
+            _dxf.Handle(343, StyleOf(leader.TextStyleHandle).Handle);
+            _dxf.Pair(173, leader.LeftAttachment);
+            _dxf.Pair(95, leader.RightAttachment);
+            _dxf.Pair(174, leader.TextAngleType);
+            _dxf.Pair(175, leader.TextAlignmentType);
+            Color(92, leader.TextColor);
+            _dxf.Flag(292, leader.HasTextFrame);
+            if (block is not null)
+            {
+                _dxf.Handle(344, block.Record);
+            }
+
+            Color(93, leader.BlockColor);
+            _dxf.Point(10, leader.BlockScale);
+            _dxf.Pair(43, leader.BlockRotationRadians);
+            _dxf.Pair(176, leader.BlockConnectionType);
+            _dxf.Flag(293, leader.IsAnnotative);
+            foreach (var label in leader.BlockLabels)
+            {
+                if (WrittenHandle(label.AttributeDefinitionHandle) is ulong definition)
+                {
+                    _dxf.Handle(330, definition);
+                    _dxf.Pair(177, label.Index);
+                    _dxf.Pair(44, label.Width);
+                    _dxf.Text(302, label.Text);
+                }
+            }
+
+            _dxf.Flag(294, leader.IsTextDirectionNegative);
+            _dxf.Pair(178, leader.TextEditorAlignment);
+            _dxf.Pair(179, leader.TextAttachmentPoint);
+            _dxf.Pair(45, leader.Scale);
+        }
+
+        private void WriteMultiLeaderContext(DwgMultiLeaderData leader, Space? block)
+        {
+            _dxf.Pair(300, "CONTEXT_DATA{");
+            _dxf.Pair(40, leader.ContextScale);
+            _dxf.Point(10, leader.ContentBasePoint);
+            _dxf.Pair(41, leader.TextHeight);
+            _dxf.Pair(140, leader.ContextArrowheadSize);
+            _dxf.Pair(145, leader.LandingGap);
+            _dxf.Pair(174, leader.ContextLeftAttachment);
+            _dxf.Pair(175, leader.ContextRightAttachment);
+            _dxf.Pair(176, leader.ContextTextAlignment);
+            _dxf.Pair(177, leader.ContextBlockConnectionType);
+            _dxf.Flag(290, leader.Text is not null);
+            if (leader.Text is { } text)
+            {
+                string label = EncodeMText(text.Label);
+                if (Utf8.GetByteCount(label) > TextGroupByteLimit)
+                {
+                    throw Invalid("The text is longer than a DXF string can be.");
+                }
+
+                _dxf.Pair(304, label);
+                _dxf.Point(11, text.Normal);
+                _dxf.Handle(340, StyleOf(text.StyleHandle).Handle);
+                _dxf.Point(12, text.Location);
+                _dxf.Point(13, text.Direction);
+                _dxf.Pair(42, text.RotationRadians);
+                _dxf.Pair(43, text.Width);
+                _dxf.Pair(44, text.Height);
+                _dxf.Pair(45, text.LineSpacingFactor);
+                _dxf.Pair(170, text.LineSpacingStyle);
+                Color(90, text.Color);
+                _dxf.Pair(171, text.Alignment);
+                _dxf.Pair(172, text.FlowDirection);
+                Color(91, text.BackgroundColor);
+                _dxf.Pair(141, text.BackgroundScale);
+                _dxf.Pair(92, unchecked((int)text.BackgroundTransparency));
+                _dxf.Flag(291, text.HasBackgroundFill);
+                _dxf.Flag(292, text.HasBackgroundMask);
+                _dxf.Pair(173, text.ColumnType);
+                _dxf.Flag(293, text.IsHeightAutomatic);
+                _dxf.Pair(142, text.ColumnWidth);
+                _dxf.Pair(143, text.ColumnGutter);
+                _dxf.Flag(294, text.IsColumnFlowReversed);
+                foreach (double size in text.ColumnSizes)
+                {
+                    _dxf.Pair(144, size);
+                }
+
+                _dxf.Flag(295, text.HasWordBreak);
+            }
+
+            _dxf.Flag(296, leader.Block is not null);
+            if (leader.Block is { } content && block is not null)
+            {
+                _dxf.Handle(341, block.Record);
+                _dxf.Point(14, content.Normal);
+                _dxf.Point(15, content.Location);
+                _dxf.Point(16, content.Scale);
+                _dxf.Pair(46, content.RotationRadians);
+                Color(93, content.Color);
+                foreach (double value in content.Transform)
+                {
+                    _dxf.Pair(47, value);
+                }
+            }
+
+            _dxf.Point(110, leader.BasePoint);
+            _dxf.Point(111, leader.BaseDirection);
+            _dxf.Point(112, leader.BaseVertical);
+            _dxf.Flag(297, leader.IsNormalReversed);
+            foreach (var root in leader.Roots)
+            {
+                _dxf.Pair(302, "LEADER{");
+                _dxf.Flag(290, root.IsContentValid);
+                _dxf.Flag(291, true);
+                _dxf.Point(10, root.ConnectionPoint);
+                _dxf.Point(11, root.Direction);
+                foreach (var gap in root.Breaks)
+                {
+                    _dxf.Point(12, gap.Start);
+                    _dxf.Point(13, gap.End);
+                }
+
+                _dxf.Pair(90, root.LeaderIndex);
+                _dxf.Pair(40, root.LandingDistance);
+                foreach (var line in root.Lines)
+                {
+                    _dxf.Pair(304, "LEADER_LINE{");
+                    foreach (var point in line.Points)
+                    {
+                        _dxf.Point(10, point);
+                    }
+
+                    foreach (var segment in line.Breaks)
+                    {
+                        _dxf.Pair(90, segment.SegmentIndex);
+                        foreach (var gap in segment.Breaks)
+                        {
+                            _dxf.Point(11, gap.Start);
+                            _dxf.Point(12, gap.End);
+                        }
+                    }
+
+                    _dxf.Pair(91, line.LineIndex);
+                    _dxf.Pair(305, "}");
+                }
+
+                _dxf.Pair(303, "}");
+            }
+
+            _dxf.Pair(301, "}");
+        }
+
+        // The packed value holds the colour method in its high byte, in DXF as in DWG.
+        private void Color(int code, DwgStoredColor color) => _dxf.Pair(code, unchecked((int)color.PackedColor));
+
+        private ulong LinetypeHandle(ulong? source)
+        {
+            string name = _linetypesByHandle.GetValueOrDefault(source ?? 0, BuiltInLinetype(ByLayer));
+            return _linetypes.Find(l => l.Name == name).Handle;
+        }
+
+        private void WriteHatch(DwgEntity entity, DwgHatchData hatch)
+        {
+            bool isSolid = hatch.IsSolidFill || hatch.IsGradient;
+            if (hatch.Loops.Count == 0 || (!isSolid && hatch.PatternLines is not { Count: > 0 }))
+            {
+                throw Invalid("The hatch has no boundary or no pattern lines.");
+            }
+
+            // Associative only when every boundary entity is in the file.
+            bool isAssociative = hatch.IsAssociative
+                && hatch.Loops.All(l => l.BoundaryHandles is { } handles && handles.All(h => WrittenHandle(h) is not null));
+            Begin(entity, "HATCH", "AcDbHatch");
+            _dxf.Vector(10, 0, 0, hatch.Elevation);
+            if (!IsUsableNormal(hatch.Extrusion))
+            {
+                throw Invalid("The extrusion direction is not usable.");
+            }
+
+            WriteUnitDirection(_dxf, 210, hatch.Extrusion.X, hatch.Extrusion.Y, hatch.Extrusion.Z);
+            _dxf.Text(2, isSolid || hatch.PatternName.Length == 0 ? "SOLID" : hatch.PatternName);
+            _dxf.Flag(70, isSolid);
+            _dxf.Flag(71, isAssociative);
+            _dxf.Pair(91, hatch.Loops.Count);
+            foreach (var loop in hatch.Loops)
+            {
+                WriteHatchLoop(loop);
+                var sources = isAssociative ? loop.BoundaryHandles! : [];
+                _dxf.Pair(97, sources.Count);
+                foreach (ulong source in sources)
+                {
+                    _dxf.Handle(330, WrittenHandle(source)!.Value);
+                }
+            }
+
+            _dxf.Pair(75, hatch.Style);
+            _dxf.Pair(76, hatch.PatternType ?? 1);
+            if (!isSolid)
+            {
+                WriteHatchPattern(hatch);
+            }
+
+            if (hatch.PixelSize is { } pixelSize)
+            {
+                _dxf.Pair(47, pixelSize);
+            }
+
+            var seeds = hatch.SeedPoints ?? [];
+            _dxf.Pair(98, seeds.Count);
+            foreach (var seed in seeds)
+            {
+                _dxf.Point(10, seed);
+            }
+
+            if (hatch is { IsGradient: true, Gradient: { } gradient })
+            {
+                WriteGradient(gradient);
+            }
+        }
+
+        private void WriteHatchLoop(DwgHatchLoop loop)
+        {
+            if (loop.Vertices is { } vertices)
+            {
+                _dxf.Pair(92, (int)(loop.Flags | 2));
+                bool hasBulge = vertices.Any(v => v.Bulge != 0);
+                _dxf.Flag(72, hasBulge);
+                _dxf.Flag(73, loop.IsClosed);
+                _dxf.Pair(93, vertices.Count);
+                foreach (var vertex in vertices)
+                {
+                    _dxf.Point(10, new DwgPoint2D(vertex.X, vertex.Y));
+                    if (hasBulge)
+                    {
+                        _dxf.Pair(42, vertex.Bulge);
+                    }
+                }
+
+                return;
+            }
+
+            var edges = loop.Edges ?? throw Invalid("A boundary path has no stored edges.");
+            _dxf.Pair(92, (int)(loop.Flags & ~2u));
+            _dxf.Pair(93, edges.Count);
+            foreach (var edge in edges)
+            {
+                switch (edge)
+                {
+                    case DwgHatchLineEdge line:
+                        _dxf.Pair(72, 1);
+                        _dxf.Point(10, line.Start);
+                        _dxf.Point(11, line.End);
+                        break;
+                    case DwgHatchArcEdge arc:
+                        // DXF mirrors the angles of a clockwise edge in the same way as DWG.
+                        _dxf.Pair(72, 2);
+                        _dxf.Point(10, arc.Center);
+                        _dxf.Pair(40, arc.Radius);
+                        _dxf.Angle(50, arc.StartAngleRadians);
+                        _dxf.Angle(51, arc.EndAngleRadians);
+                        _dxf.Flag(73, arc.IsCounterClockwise);
+                        break;
+                    case DwgHatchEllipseEdge ellipse:
+                        _dxf.Pair(72, 3);
+                        _dxf.Point(10, ellipse.Center);
+                        _dxf.Point(11, ellipse.MajorAxisEndPoint);
+                        _dxf.Pair(40, ellipse.AxisRatio);
+                        _dxf.Angle(50, ellipse.StartAngleRadians);
+                        _dxf.Angle(51, ellipse.EndAngleRadians);
+                        _dxf.Flag(73, ellipse.IsCounterClockwise);
+                        break;
+                    case DwgHatchSplineEdge spline:
+                        WriteHatchSpline(spline);
+                        break;
+                }
+            }
+        }
+
+        private void WriteHatchSpline(DwgHatchSplineEdge spline)
+        {
+            bool isRational = spline.IsRational && spline.Weights is not null;
+            _dxf.Pair(72, 4);
+            _dxf.Pair(94, spline.Degree);
+            _dxf.Flag(73, isRational);
+            _dxf.Flag(74, spline.IsPeriodic);
+            _dxf.Pair(95, spline.Knots.Count);
+            _dxf.Pair(96, spline.ControlPoints.Count);
+            foreach (double knot in spline.Knots)
+            {
+                _dxf.Pair(40, knot);
+            }
+
+            for (int i = 0; i < spline.ControlPoints.Count; i++)
+            {
+                _dxf.Point(10, spline.ControlPoints[i]);
+                if (isRational)
+                {
+                    _dxf.Pair(42, spline.Weights![i]);
+                }
+            }
+        }
+
+        private void WriteHatchPattern(DwgHatchData hatch)
+        {
+            _dxf.Angle(52, hatch.AngleRadians);
+            _dxf.Pair(41, hatch.ScaleSpacing);
+            _dxf.Flag(77, hatch.IsDouble == true);
+            _dxf.Pair(78, hatch.PatternLines!.Count);
+            foreach (var line in hatch.PatternLines)
+            {
+                _dxf.Angle(53, line.AngleRadians);
+                _dxf.Pair(43, line.BasePoint.X);
+                _dxf.Pair(44, line.BasePoint.Y);
+                _dxf.Pair(45, line.Offset.X);
+                _dxf.Pair(46, line.Offset.Y);
+                _dxf.Pair(79, line.DashLengths.Count);
+                foreach (double dash in line.DashLengths)
+                {
+                    _dxf.Pair(49, dash);
+                }
+            }
+        }
+
+        private void WriteGradient(DwgHatchGradient gradient)
+        {
+            _dxf.Pair(450, 1);
+            _dxf.Pair(451, 0);
+            _dxf.Pair(460, gradient.AngleRadians);
+            _dxf.Pair(461, gradient.Shift);
+            _dxf.Flag(452, gradient.IsSingleColor);
+            _dxf.Pair(462, gradient.Tint);
+            _dxf.Pair(453, gradient.Stops.Count);
+            foreach (var stop in gradient.Stops)
+            {
+                _dxf.Pair(463, stop.Position);
+                if (stop.ColorIndex is >= 1 and <= 255)
+                {
+                    _dxf.Pair(63, stop.ColorIndex); // for readers without true colours; not always stored
+                }
+
+                _dxf.Pair(421, (int)stop.Rgb);
+            }
+
+            _dxf.Text(470, gradient.Name);
+        }
+    }
+}
