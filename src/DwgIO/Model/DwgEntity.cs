@@ -111,7 +111,8 @@ public sealed class DwgEntity
     /// <item><description><see cref="DwgEntityKind.Ellipse"/>: <c>[cx, cy, cz, mx, my, mz, ratio, startRad, endRad, nx, ny, nz]</c></description></item>
     /// <item><description><see cref="DwgEntityKind.Solid"/> / <see cref="DwgEntityKind.Face3d"/>: <c>[x1, y1, z1, x2, y2, z2, x3, y3, z3, x4, y4, z4]</c></description></item>
     /// <item><description><see cref="DwgEntityKind.Ray"/> / <see cref="DwgEntityKind.XLine"/>: <c>[x, y, z, dx, dy, dz]</c></description></item>
-    /// <item><description><see cref="DwgEntityKind.Text"/>: <c>[x, y, elevation, height, rotationRad, widthFactor, obliqueRad, horizontalAlignment, verticalAlignment]</c></description></item>
+    /// <item><description><see cref="DwgEntityKind.Text"/> / <see cref="DwgEntityKind.Attrib"/> / <see cref="DwgEntityKind.AttDef"/>: <c>[x, y, elevation, height, rotationRad, widthFactor, obliqueRad, horizontalAlignment, verticalAlignment]</c>;
+    ///     the anchor is <see cref="TextAlignmentPoint"/> for justified text other than aligned or fit, otherwise the insertion point</description></item>
     /// <item><description><see cref="DwgEntityKind.MText"/>: <c>[x, y, z, height, rotationRad, rectWidth, attachment]</c></description></item>
     /// </list>
     /// Null for non-decoded kinds.
@@ -192,8 +193,18 @@ public sealed class DwgEntity
     internal DwgSplineDefinition? SplineDefinition { get; init; }
 
     // Keep the raw positions separate from the display anchor in Geometry.
-    // Only TEXT entities allocate the raw placement.
+    // Only TEXT, ATTRIB and ATTDEF entities allocate the raw placement.
     internal DwgTextPlacement? TextPlacement { get; init; }
+
+    /// <summary>Stored TEXT, ATTRIB or ATTDEF insertion point in object coordinates (see <see cref="TextExtrusion"/>),
+    /// or null for other entities.</summary>
+    public DwgPoint3D? TextInsertionPoint => TextPlacement?.Insert;
+
+    /// <summary>Stored alignment point of justified TEXT, ATTRIB or ATTDEF in object coordinates, or null when the
+    /// horizontal and vertical justification are both the default (left, baseline).</summary>
+    public DwgPoint3D? TextAlignmentPoint =>
+        // The geometry holds the two justification codes as whole numbers.
+        Geometry is { Length: >= 9 } g && ((int)g[7] | (int)g[8]) != 0 ? TextPlacement?.Alignment : null;
 
     /// <summary>Stored VERTEX_3D role flags, read while the vertex is folded into its owning 3D polyline.</summary>
     internal byte Vertex3dFlags { get; init; }
@@ -211,19 +222,35 @@ public sealed class DwgEntity
     /// <summary>Whether the common DWG entity visibility flag hides this entity.</summary>
     public bool IsInvisible { get; init; }
 
-    /// <summary>Whether the entity belongs directly to model space.</summary>
+    /// <summary>
+    /// Whether the entity is in model space, in the paper space of a layout or in a block definition. A vertex or
+    /// attribute is where the entity that owns it is.
+    /// </summary>
+    public DwgSpace Space { get; internal set; }
+
+    /// <summary>Whether the entity is stored as belonging directly to model space; see also <see cref="Space"/>.</summary>
     public bool IsModelSpace { get; init; } = true;
 
     private readonly ulong? _explicitOwnerHandle;
 
-    /// <summary>Owner object for an entity with an explicit owner, or INSERT/MINSERT owning an ATTRIB.</summary>
+    /// <summary>
+    /// Handle of the owner: the <c>BLOCK_RECORD</c> in <see cref="DwgDocument.Blocks"/> that holds the entity, or for a
+    /// vertex or attribute the entity it belongs to. The stored handle is returned even when the drawing has no such
+    /// object. Null when no owner is known.
+    /// </summary>
     public ulong? OwnerHandle
     {
-        get => _explicitOwnerHandle ?? AttributeOwnerHandle;
+        get => _explicitOwnerHandle ?? AttributeOwnerHandle ?? SpaceOwnerHandle;
         init => _explicitOwnerHandle = value;
     }
 
     internal ulong? AttributeOwnerHandle { get; set; }
+
+    /// <summary>The model or active paper space record of an entity that states its space instead of an owner.</summary>
+    internal ulong? SpaceOwnerHandle { get; set; }
+
+    /// <summary>The common references of the record with their kinds. Null when the entity was not decoded from a record.</summary>
+    internal Internal.Parsing.EntityHandles? CommonHandles { get; init; }
 
     internal ulong[]? OwnedAttributeHandles { get; init; }
 
@@ -286,6 +313,21 @@ public sealed class DwgEntity
     /// <summary>Handle of the referenced colour-book DBCOLOR object when present. Its RGB value is not decoded here.</summary>
     public ulong? ColorBookHandle { get; init; }
 
+    /// <summary>Where the entity takes its linetype from; null when the entity was not read from a drawing.</summary>
+    public DwgLinetypeSource? LinetypeSource { get; internal set; }
+
+    /// <summary>
+    /// The assigned linetype from <see cref="DwgDocument.Linetypes"/>. This is the <c>ByLayer</c> or <c>ByBlock</c>
+    /// linetype when the entity inherits it; see <see cref="EffectiveLinetype"/>. Null when it cannot be resolved.
+    /// </summary>
+    public DwgLinetypeInfo? Linetype { get; internal set; }
+
+    /// <summary>
+    /// The linetype after resolving <c>ByLayer</c> to the linetype of <see cref="Layer"/>; null when that cannot be
+    /// resolved. <c>ByBlock</c> is kept, because the linetype then depends on the block reference.
+    /// </summary>
+    public DwgLinetypeInfo? EffectiveLinetype { get; internal set; }
+
     /// <summary>DXF 48 linetype scale from the common preamble.</summary>
     public double LineTypeScale { get; init; }
 
@@ -295,6 +337,10 @@ public sealed class DwgEntity
 
     /// <summary>Resolved handle of the entity's <c>LAYER</c> table record, when decoded.</summary>
     public ulong? LayerHandle { get; init; }
+
+    /// <summary>The entity's layer from <see cref="DwgDocument.Layers"/>; null when <see cref="LayerHandle"/> does not lead
+    /// to a decoded layer or layers were not read.</summary>
+    public DwgLayerInfo? Layer { get; init; }
 
     /// <summary>Name of the entity's layer, resolved from <see cref="DwgDocument.Layers"/> when decoded.</summary>
     public string? LayerName { get; init; }
@@ -311,7 +357,9 @@ public sealed class DwgEntity
     /// <summary>Effective 24-bit true colour: uses entity true colour, else resolves BYLAYER (256) to <see cref="LayerTrueColorRgb"/>.</summary>
     public uint? EffectiveTrueColorRgb => TrueColorRgb ?? (ColorIndex == 256 ? LayerTrueColorRgb : null);
 
-    /// <summary>Raw text payload for <see cref="DwgEntityKind.Text"/> and <see cref="DwgEntityKind.MText"/> entities.</summary>
+    /// <summary>Stored text of <see cref="DwgEntityKind.Text"/>, <see cref="DwgEntityKind.MText"/>,
+    /// <see cref="DwgEntityKind.Attrib"/>, <see cref="DwgEntityKind.AttDef"/> (the default value) and
+    /// <see cref="DwgEntityKind.Dimension"/> (the override) entities, with any formatting codes.</summary>
     public string? Text { get; init; }
 
     /// <summary>Human-readable text for <see cref="DwgEntityKind.Text"/>, <see cref="DwgEntityKind.MText"/>,
@@ -320,6 +368,7 @@ public sealed class DwgEntity
     public string? PlainText => Text is null ? null : Kind switch
     {
         DwgEntityKind.MText or DwgEntityKind.Dimension => StripMTextFormatting(Text),
+        _ when Attrib is { HasMTextValue: true } => StripMTextFormatting(Text),
         _ => DecodeCadEscapes(Text),
     };
 
@@ -346,15 +395,37 @@ public sealed class DwgEntity
             DwgEntityKind.Ray or DwgEntityKind.XLine when Geometry is { Length: 6 } g =>
                 string.Create(CultureInfo.InvariantCulture, $"{TypeName} {Handle:X}: p=({g[0]:F3},{g[1]:F3},{g[2]:F3}) d=({g[3]:F3},{g[4]:F3},{g[5]:F3})"),
             DwgEntityKind.Text or DwgEntityKind.MText or DwgEntityKind.Attrib or DwgEntityKind.AttDef when Geometry is { Length: >= 4 } g =>
-                string.Create(CultureInfo.InvariantCulture, $"{TypeName} {Handle:X}: ({g[0]:F3},{g[1]:F3},{g[2]:F3}) h={g[3]:F3} \"{PlainText}\""),
+                string.Create(CultureInfo.InvariantCulture, $"{TypeName} {Handle:X}: ({g[0]:F3},{g[1]:F3},{g[2]:F3}) h={g[3]:F3} \"{SingleLine(PlainText)}\""),
             DwgEntityKind.Dimension when Dimension is { } dim =>
-                string.Create(CultureInfo.InvariantCulture, $"{TypeName} {Handle:X}: m={dim.ActualMeasurement:F3} \"{PlainText}\""),
+                string.Create(CultureInfo.InvariantCulture, $"{TypeName} {Handle:X}: m={dim.ActualMeasurement:F3} \"{SingleLine(PlainText)}\""),
             DwgEntityKind.Leader when Geometry is { Length: >= 4 } g =>
                 string.Create(CultureInfo.InvariantCulture, $"LEADER {Handle:X}: {(g.Length - 1) / 3} vertices"),
             DwgEntityKind.Hatch when Hatch is { } hatch =>
                 string.Create(CultureInfo.InvariantCulture, $"HATCH {Handle:X}: {(hatch.IsGradient ? "GRADIENT" : hatch.IsSolidFill ? "SOLID" : hatch.PatternName)} ({hatch.Loops.Count} loops)"),
             _ => $"{TypeName} {Handle:X}",
         };
+
+    // The summary is one line, so stored breaks and tabs are shown as escapes.
+    private static string? SingleLine(string? text)
+    {
+        if (text is null || !text.Any(char.IsControl))
+        {
+            return text;
+        }
+
+        var sb = new System.Text.StringBuilder(text.Length + 8);
+        foreach (char c in text)
+        {
+            switch (c)
+            {
+                case '\n': sb.Append("\\n"); break;
+                case '\t': sb.Append("\\t"); break;
+                default: sb.Append(char.IsControl(c) ? ' ' : c); break;
+            }
+        }
+
+        return sb.ToString();
+    }
 
     private static string DecodeCadEscapes(string raw)
     {
@@ -438,7 +509,8 @@ public sealed class DwgEntity
 
     private static string StripMTextFormatting(string raw)
     {
-        if (raw.IndexOf('\\') < 0 && raw.IndexOf('{') < 0 && raw.IndexOf('}') < 0 && raw.IndexOf("%%", StringComparison.Ordinal) < 0)
+        if (raw.IndexOf('\\') < 0 && raw.IndexOf('{') < 0 && raw.IndexOf('}') < 0 && raw.IndexOf('^') < 0
+            && raw.IndexOf("%%", StringComparison.Ordinal) < 0)
         {
             return raw;
         }
@@ -463,6 +535,19 @@ public sealed class DwgEntity
                 continue;
             }
 
+            // Control characters are stored as a caret pair, and a literal caret as caret-space.
+            if (c == '^' && i + 1 < raw.Length && raw[i + 1] is 'I' or 'J' or 'M' or ' ')
+            {
+                switch (raw[++i])
+                {
+                    case 'I': sb.Append('\t'); break;
+                    case 'J': sb.Append('\n'); break;
+                    case ' ': sb.Append('^'); break;
+                }
+
+                continue;
+            }
+
             if (c != '\\' || i + 1 >= raw.Length)
             {
                 sb.Append(c);
@@ -480,7 +565,14 @@ public sealed class DwgEntity
             switch (next)
             {
                 case 'P':
+                case 'N': // column break
+                case 'X': // dimension line separator
                     sb.Append('\n');
+                    i++;
+                    break;
+                case 'M' when i + 2 < raw.Length && raw[i + 2] == '+':
+                    // A multibyte character escape, not a command ending in ';'. It is left as stored.
+                    sb.Append("\\M");
                     i++;
                     break;
                 case 'p':
@@ -568,6 +660,12 @@ public sealed class DwgEntity
                 // Both fraction layouts share the same plain-text representation.
                 output.Append('/');
                 hasSeparator = true;
+
+                // The space of a "^ " pair belongs to the caret, not to the lower text.
+                if (c == '^' && i + 1 < raw.Length && raw[i + 1] == ' ')
+                {
+                    i++;
+                }
             }
             else
             {

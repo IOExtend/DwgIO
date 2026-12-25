@@ -1,3 +1,5 @@
+using DwgIO.Internal.Parsing;
+
 namespace DwgIO.Model;
 
 /// <summary>
@@ -37,6 +39,15 @@ public sealed class DwgLayerInfo
 
     /// <summary>Decoded lineweight in hundredths of a millimetre, or -1 (BYLAYER), -2 (BYBLOCK), -3 (DEFAULT).</summary>
     public short LineWeight { get; init; } = -3;
+
+    /// <summary>Offset of the record in the object stream, which tells copies left by incremental saves apart.</summary>
+    internal long StreamOffset { get; init; }
+
+    /// <summary>True when the layer comes from an external reference.</summary>
+    internal bool IsXrefDependent { get; init; }
+
+    /// <summary>The linetype, plot style and material of the layer; null when the layer was not read from a drawing.</summary>
+    internal LayerReferences? References { get; init; }
 
     /// <summary>True when the layer is both switched on and not frozen.</summary>
     public bool IsVisible => IsOn && !IsFrozen;

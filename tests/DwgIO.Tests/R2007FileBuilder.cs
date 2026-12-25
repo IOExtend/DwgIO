@@ -13,6 +13,13 @@ internal sealed class R2007FileBuilder
     public const int FirstPageOffset = 0x480;
     public const ulong RandomSeed = 0x0123456789abcdef;
 
+    // The header stores the page map and section map seeds spread over a 64-bit value and the data seed as it is.
+    public const ulong PageMapSeedField = 1UL << 5;
+    public const ulong PageMapSeed = 0x200;
+    public const ulong SectionMapSeedField = 1UL << 59;
+    public const ulong SectionMapSeed = 0x001;
+    public const ulong DataSeed = 0x2a5;
+
     private readonly List<Section> _sections = [];
 
     /// <summary>Stored bytes of a page and the bytes they decompress to; equal arrays mean no compression.</summary>
@@ -63,8 +70,8 @@ internal sealed class R2007FileBuilder
                 Append(sectionMap, page.Offset, 0xf800, (ulong)pages.Count + 2,
                     page.DeclaredSize ?? (ulong)page.Plain.Length,
                     page.DeclaredStoredSize ?? (ulong)page.Stored.Length,
-                    page.Checksum ?? R2007Checksum.PageChecksum(page.Plain, 0),
-                    page.Crc ?? R2007Checksum.PageCrc(page.Stored, 0));
+                    page.Checksum ?? R2007Checksum.PageChecksum(page.Plain, DataSeed),
+                    page.Crc ?? R2007Checksum.PageCrc(page.Stored, DataSeed));
             }
         }
 
@@ -178,19 +185,22 @@ internal sealed class R2007FileBuilder
     {
         var header = new byte[0x110];
         Set(header, 0x08, (ulong)file.Length);
-        Set(header, 0x10, R2007Checksum.PageCrc(pageMap, 0));
+        Set(header, 0x10, R2007Checksum.PageCrc(pageMap, PageMapSeed));
         Set(header, 0x18, 1);
+        Set(header, 0x20, PageMapSeedField);
         Set(header, 0x40, 1);
         Set(header, 0x50, (ulong)pageMap.Length);
         Set(header, 0x58, (ulong)pageMap.Length);
         Set(header, 0x60, (ulong)pageMap.Length / 16);
-        Set(header, 0x80, R2007Checksum.PageCrc(pageMap, 0));
-        Set(header, 0xa8, R2007Checksum.PageCrc(sectionMap, 0));
+        Set(header, 0x80, R2007Checksum.PageCrc(pageMap, PageMapSeed));
+        Set(header, 0xa8, R2007Checksum.PageCrc(sectionMap, SectionMapSeed));
         Set(header, 0xb0, (ulong)sectionMap.Length);
         Set(header, 0xc0, 2);
         Set(header, 0xc8, (ulong)sectionMap.Length);
-        Set(header, 0xd0, R2007Checksum.PageCrc(sectionMap, 0));
+        Set(header, 0xd0, R2007Checksum.PageCrc(sectionMap, SectionMapSeed));
         Set(header, 0xd8, 1);
+        Set(header, 0xe0, SectionMapSeedField);
+        Set(header, 0xf0, DataSeed);
         Set(header, 0x100, RandomSeed);
         EditHeader?.Invoke(header);
         Set(header, 0x108, R2007Checksum.HeaderCrc(header));

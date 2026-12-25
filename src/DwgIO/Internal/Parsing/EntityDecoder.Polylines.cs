@@ -1,0 +1,250 @@
+using DwgIO.Internal.Container;
+using DwgIO.Model;
+
+namespace DwgIO.Internal.Parsing;
+
+// LWPOLYLINE, POLYLINE and VERTEX bodies.
+internal static partial class EntityDecoder
+{
+    private static (DwgEntityKind, double[]) DecodeLwPolyline(BitReaderMsb reader, int year, int dataEndBit,
+        out DwgPoint3D? extrusion, out DwgLwPolylineAppearance? appearance)
+    {
+        uint flags = reader.ReadPackedShort();
+        double constantWidth = (flags & 0x04) != 0 ? reader.ReadPackedDouble() : 0;
+        double elevation = (flags & 0x08) != 0 ? reader.ReadPackedDouble() : 0.0;
+        double thickness = (flags & 0x02) != 0 ? reader.ReadPackedDouble() : 0;
+
+        extrusion = (flags & 0x01) != 0 ? ReadPackedPoint3d(reader) : null;
+
+        uint pointCount = reader.ReadPackedInt();
+        uint bulgeCount = (flags & 0x10) != 0 ? reader.ReadPackedInt() : 0;
+        uint vertexIdCount = (flags & 0x400) != 0 && year >= 2010 ? reader.ReadPackedInt() : 0;
+        uint widthCount = (flags & 0x20) != 0 ? reader.ReadPackedInt() : 0;
+
+        if (pointCount > MaxPolylineVertices || bulgeCount > MaxPolylineVertices ||
+            vertexIdCount > MaxPolylineVertices || widthCount > MaxPolylineVertices)
+        {
+            throw new DwgException($"LWPOLYLINE vertex count ({pointCount}) exceeds safety cap.");
+        }
+
+        var xs = new double[pointCount];
+        var ys = new double[pointCount];
+        for (int i = 0; i < (int)pointCount; i++)
+        {
+            if (i == 0)
+            {
+                xs[0] = reader.ReadRawDouble();
+                ys[0] = reader.ReadRawDouble();
+            }
+            else
+            {
+                xs[i] = reader.ReadDoubleWithDefault(xs[i - 1]);
+                ys[i] = reader.ReadDoubleWithDefault(ys[i - 1]);
+            }
+        }
+
+        var bulges = new double[pointCount];
+        for (int i = 0; i < (int)bulgeCount; i++)
+        {
+            double bulge = reader.ReadPackedDouble();
+            if (i < bulges.Length)
+            {
+                bulges[i] = bulge;
+            }
+        }
+
+        // Vertex identifiers follow the bulges, then come start/end width pairs. The DXF
+        // writer needs the full width array to keep each pair attached to its own vertex.
+        DwgPoint2D[]? widths = null;
+        if (widthCount != 0 && widthCount == pointCount)
+        {
+            widths = TryReadLwPolylineWidths(reader, (int)vertexIdCount, (int)pointCount, dataEndBit);
+        }
+
+        // Do not substitute a constant width for a width array that was not decoded.
+        if (widthCount != 0 && widths is null)
+            constantWidth = 0;
+        bool linetypeGeneration = (flags & 0x100) != 0;
+        appearance = constantWidth != 0 || thickness != 0 || widths is not null || linetypeGeneration
+            ? new(constantWidth, thickness, widths, linetypeGeneration) : null;
+
+        bool isClosed = (flags & 0x200) != 0;
+        var payload = new double[2 + (int)pointCount * 3];
+        payload[0] = isClosed ? 1.0 : 0.0;
+        payload[1] = elevation;
+        for (int i = 0; i < (int)pointCount; i++)
+        {
+            int offset = 2 + i * 3;
+            payload[offset] = xs[i];
+            payload[offset + 1] = ys[i];
+            payload[offset + 2] = bulges[i];
+        }
+
+        return (DwgEntityKind.Polyline, payload);
+    }
+
+    private static DwgPoint2D[]? TryReadLwPolylineWidths(BitReaderMsb reader, int vertexIdCount, int pointCount,
+        int dataEndBit)
+    {
+        try
+        {
+            if (reader.PositionBit > dataEndBit)
+            {
+                return null;
+            }
+
+            for (int i = 0; i < vertexIdCount; i++)
+            {
+                _ = reader.ReadPackedInt();
+                if (reader.PositionBit > dataEndBit)
+                {
+                    return null;
+                }
+            }
+
+            var widths = new DwgPoint2D[pointCount];
+            for (int i = 0; i < widths.Length; i++)
+            {
+                double startWidth = reader.ReadPackedDouble();
+                double endWidth = reader.ReadPackedDouble();
+                if (reader.PositionBit > dataEndBit)
+                {
+                    return null;
+                }
+
+                widths[i] = new(startWidth, endWidth);
+            }
+
+            return widths;
+        }
+        catch (DwgException)
+        {
+            // A truncated vertex-ID or width array must not discard the already decoded centerline.
+            return null;
+        }
+    }
+
+    private static (DwgEntityKind, double[]) DecodePolyline2d(BitReaderMsb reader, int year, int dataEndBit,
+        out DwgPoint3D? extrusion, out double thickness, out DwgPoint2D? defaultWidths,
+        out uint? storedFlags, out uint? curveType, out uint ownedVertexCount, out bool ownedVertexCountComplete)
+    {
+        uint flags = reader.ReadPackedShort();
+        storedFlags = flags;
+        curveType = reader.ReadPackedShort();
+        double startWidth = reader.ReadPackedDouble();
+        double endWidth = reader.ReadPackedDouble();
+        defaultWidths = startWidth == 0 && endWidth == 0 ? null : new DwgPoint2D(startWidth, endWidth);
+        thickness = ReadThickness(reader);
+        double elevation = reader.ReadPackedDouble();
+        var normal = ReadExtrusion(reader);
+        extrusion = normal[0] == 0 && normal[1] == 0 && normal[2] == 1
+            ? null : new DwgPoint3D(normal[0], normal[1], normal[2]);
+        ownedVertexCount = 0;
+        ownedVertexCountComplete = true;
+        if (year >= 2004)
+        {
+            ownedVertexCount = reader.ReadPackedInt();
+            if (reader.PositionBit > dataEndBit)
+            {
+                // An incomplete count can borrow bits from the handle stream; keep record order as the fallback.
+                ownedVertexCount = 0;
+                ownedVertexCountComplete = false;
+            }
+        }
+
+        return (DwgEntityKind.Polyline, [(flags & 1) != 0 ? 1.0 : 0.0, elevation]);
+    }
+
+    private static (DwgEntityKind, double[]) DecodeVertex2d(BitReaderMsb reader, int year, int dataEndBit,
+        out DwgPoint2D? widths, out byte? flags)
+    {
+        void EnsureWithinBody()
+        {
+            if (reader.PositionBit > dataEndBit)
+            {
+                throw new DwgException("VERTEX_2D body crosses the handle stream boundary.");
+            }
+        }
+
+        flags = reader.ReadRawByte();
+        EnsureWithinBody();
+        double x = reader.ReadPackedDouble();
+        EnsureWithinBody();
+        double y = reader.ReadPackedDouble();
+        EnsureWithinBody();
+        double z = reader.ReadPackedDouble();
+        EnsureWithinBody();
+        double startWidth = reader.ReadPackedDouble();
+        EnsureWithinBody();
+        // A negative first width encodes the same positive value at both ends.
+        double endWidth = startWidth < 0 ? -startWidth : reader.ReadPackedDouble();
+        EnsureWithinBody();
+        widths = new DwgPoint2D(Math.Abs(startWidth), endWidth);
+
+        double bulge = reader.ReadPackedDouble();
+        EnsureWithinBody();
+        if (year >= 2010)
+        {
+            _ = reader.ReadPackedInt(); // vertex id
+            EnsureWithinBody();
+        }
+
+        _ = reader.ReadPackedDouble(); // tangent dir
+        EnsureWithinBody();
+        return (DwgEntityKind.Unknown, [x, y, z, bulge]);
+    }
+
+    private static (DwgEntityKind, double[]) DecodePolyline3d(BitReaderMsb reader, int year, int dataEndBit,
+        out uint ownedVertexCount, out bool fitted)
+    {
+        byte splineFlags = reader.ReadRawByte();
+        byte flags = reader.ReadRawByte();
+        // The stored curve type bits mark curve-fit (5) and spline-fit (6) paths.
+        fitted = (splineFlags & 0x03) != 0;
+        ownedVertexCount = year >= 2004 ? reader.ReadPackedInt() : 0;
+        if (year >= 2004 && reader.PositionBit > dataEndBit)
+        {
+            throw new DwgException("POLYLINE_3D owned vertex count crosses the handle stream boundary.");
+        }
+
+        return (DwgEntityKind.Polyline3d, [(flags & 1) != 0 ? 1.0 : 0.0]);
+    }
+
+    private static (DwgEntityKind, double[]) DecodeVertex3d(BitReaderMsb reader, int dataEndBit,
+        bool handleStreamUnreadable, out byte roleFlags)
+    {
+        roleFlags = 0;
+        if (handleStreamUnreadable)
+        {
+            // Without the record's own handle-stream size there is no way to tell where the position ends.
+            throw new DwgException("VERTEX_3D handle stream size is missing or larger than the record.");
+        }
+
+        roleFlags = reader.ReadRawByte(); // DXF 70 vertex role flags.
+        double x = reader.ReadPackedDouble();
+        double y = reader.ReadPackedDouble();
+        double z = reader.ReadPackedDouble();
+        if (reader.PositionBit > dataEndBit)
+        {
+            throw new DwgException("VERTEX_3D position crosses the handle stream boundary.");
+        }
+
+        return (DwgEntityKind.Unknown, [x, y, z, 0.0]);
+    }
+
+    private static void ReadPolylineHandles(HandleStreamReader handles, uint ownedVertexCount,
+        bool ownedVertexCountComplete, ref OwnedVertexList ownedVertexList)
+    {
+        // DWG R2004+: vertex ownership references are in drawing order, then SEQEND.
+        // Read and validate them even below the two-vertex rendering minimum.
+        if (ownedVertexCountComplete && ownedVertexCount <= MaxPolylineVertices && ownedVertexCount < handles.MaxRemaining)
+        {
+            ulong[] vertices = ReadTargets(handles, ownedVertexCount);
+            ulong terminator = handles.Read().Target;
+            if (terminator != 0)
+            {
+                ownedVertexList = new(vertices, terminator, Failed: false);
+            }
+        }
+    }
+}
