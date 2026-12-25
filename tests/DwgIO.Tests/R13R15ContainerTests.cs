@@ -327,61 +327,98 @@ public class R13R15ContainerTests
     }
 
     [Fact]
-    public void R2000TableRecords_HaveNoExtensionDictionaryFlag()
+    public void Open_R2000_ReadsTheTablesAndBlocks()
     {
-        var layer = new RecordBitWriter();
-        WriteTableRecordStart(layer, LayerParser.LayerTypeCode, 0x40, "Walls");
-        layer.WritePackedShortRaw(0x0011);  // frozen, plottable
-        layer.WritePackedShortRaw(80);      // colour
-        var layerInfo = LayerParser.Parse(Info(layer, 0x40), layer.ToArray(), year: 2000, codepage: 30);
-        Assert.Equal(("Walls", 80, true, true), (layerInfo.Name, layerInfo.ColorIndex, layerInfo.IsFrozen, layerInfo.IsPlottable));
-
-        var block = new RecordBitWriter();
-        int sizeBit = WriteTableRecordStart(block, BlockRecordParser.BlockRecordTypeCode, 0x41, "Door");
-        block.WriteBits(0b01000, 5);        // has attributes
-        block.WriteBits(0b010101, 6);       // base point (1, 1, 1)
-        block.PatchRawUInt32(sizeBit, (uint)block.BitsUsed);
-        foreach (ulong reference in new ulong[] { 1, 2, 0x50 }) // owner, extension dictionary, layout
+        var builder = new FlatDrawingBuilder("AC1015", 3);
+        builder.AddSection(0, new byte[4]);
+        builder.AddSection(1, new byte[4]);
+        builder.AddObjectRecord(0x01, BlockControl.TypeCode, data => data.WriteBits(0x101, 10), 0, 0, 0x43, 0x41, 0); // one entry, model space
+        builder.AddObjectRecord(0x02, SymbolTableParser.LayerControlTypeCode, data => data.WriteBits(0x101, 10), 0, 0, 0x10); // one entry
+        builder.AddObjectRecord(0x10, LayerParser.LayerTypeCode, data =>
         {
-            block.WriteHandle(5, 1, reference);
-        }
+            WriteEntryName(data, "Walls");
+            data.WritePackedShortRaw(0x0011);   // frozen, plottable
+            data.WritePackedShortRaw(80);       // colour
+        }, 0x02, 0, 0, 0, 0x15);                // owner, extension dictionary, xref block, plot style, linetype
+        builder.AddObjectRecord(0x15, SymbolTableParser.LinetypeTypeCode, data =>
+        {
+            WriteEntryName(data, "Dashed");
+            WriteText(data, "Dashes");
+            data.WriteTwoBits(1);               // pattern length 1.0
+            data.WriteRawByte((byte)'A');
+            data.WriteRawByte(0);               // no dashes
+        }, 0, 0, 0);
+        builder.AddObjectRecord(0x16, SymbolTableParser.StyleTypeCode, data =>
+        {
+            WriteEntryName(data, "Notes");
+            data.WriteBits(0, 2);               // not a shape file, not vertical
+            data.WriteBits(0b100110, 6);        // height 0, width factor 1, oblique angle 0
+            data.WriteRawByte(0);               // generation flags
+            data.WriteTwoBits(1);               // last height 1
+            WriteText(data, "arial.ttf");
+            WriteText(data, "");
+        }, 0, 0, 0);
+        builder.AddObjectRecord(0x41, BlockRecordParser.BlockRecordTypeCode, data =>
+        {
+            WriteEntryName(data, "*Model_Space");
+            data.WriteBits(0b01000, 5);         // has attributes
+            data.WriteBits(0b010101, 6);        // base point (1, 1, 1)
+            WriteText(data, "");                // xref path
+            data.WriteRawByte(1);               // one INSERT
+            data.WriteRawByte(0);
+        }, 0x01, 0, 0, 0x44, 0x45, 0x46, 0x47, 0x48, 0x50); // ..., BLOCK, first, last, ENDBLK, insert, layout
+        builder.AddObjectRecord(0x43, BlockRecordParser.BlockRecordTypeCode, data =>
+        {
+            WriteEntryName(data, "Ref");
+            data.WriteBits(0b00100, 5);         // external reference, loaded
+            data.WriteBits(0b101010, 6);        // base point (0, 0, 0)
+            WriteText(data, "ref.dwg");
+            data.WriteRawByte(0);
+        }, 0x01, 0, 0, 0x49, 0x4A, 0);          // an external reference names no first and last entity
+        builder.AddMap();
 
-        var blockInfo = BlockRecordParser.Parse(Info(block, 0x41), block.ToArray(), 2000, 30, new HashSet<ulong> { 2, 0x50 });
-        Assert.Equal(("Door", true, 0x50ul), (blockInfo.Name, blockInfo.HasAttributes, blockInfo.LayoutHandle));
-        Assert.Equal(new DwgPoint3D(1, 1, 1), blockInfo.BasePoint);
+        var doc = Open(builder.Build(), new DwgReaderOptions
+        {
+            ReadHeader = false, ReadMetadata = false, ReadClasses = false, ReadEntities = false, VerifyChecksums = true, Strict = true,
+        });
+
+        var layer = Assert.Single(doc.Layers);
+        Assert.Equal(("Walls", 80, true, true), (layer.Name, layer.ColorIndex, layer.IsFrozen, layer.IsPlottable));
+        Assert.Equal(0x15ul, layer.References!.Linetype!.Value.Target);
+        var linetype = Assert.Single(doc.Linetypes);
+        Assert.Equal(("Dashed", "Dashes"), (linetype.Name, linetype.Description));
+        var style = Assert.Single(doc.TextStyles);
+        Assert.Equal(("Notes", "arial.ttf"), (style.Name, style.FontFile));
+
+        Assert.Equal(["*Model_Space", "Ref"], doc.Blocks.Select(b => b.Name));
+        Assert.Equal((true, DwgSpace.Model), (doc.Blocks[0].HasAttributes, doc.Blocks[0].Space));
+        Assert.Equal(new DwgPoint3D(1, 1, 1), doc.Blocks[0].BasePoint);
+        Assert.Equal((true, true, "ref.dwg"), (doc.Blocks[1].IsXref, doc.Blocks[1].IsLoaded, doc.Blocks[1].XrefPath));
+        var model = doc.BlockTable.Records[0];
+        Assert.Equal((0x44ul, 0x47ul), (model.BeginBlock!.Value.Target, model.EndBlock!.Value.Target));
+        Assert.Equal([0x48ul], model.Inserts.Select(r => r.Target));
+        Assert.Equal(0x50ul, model.Layout!.Value.Target);
+        var external = doc.BlockTable.Records[1];
+        Assert.Equal((0x49ul, 0x4Aul), (external.BeginBlock!.Value.Target, external.EndBlock!.Value.Target));
     }
 
-    /// <summary>Writes a table record up to its cross-reference fields; returns the bit of the object size.</summary>
-    private static int WriteTableRecordStart(RecordBitWriter record, ushort typeCode, ulong handle, string name)
+    /// <summary>Writes the name and the cross-reference fields a table record starts with.</summary>
+    private static void WriteEntryName(RecordBitWriter record, string name)
     {
-        record.WritePackedShortRaw(typeCode);
-        int sizeBit = record.BitsUsed;
-        record.WriteRawUInt32(0);
-        record.WriteHandle(0, 1, handle);
-        record.WriteTwoBits(2);             // no extended data
-        record.WriteTwoBits(2);             // no reactors
-        record.WritePackedShortRaw((ushort)name.Length);
-        foreach (char c in name)
-        {
-            record.WriteRawByte((byte)c);
-        }
-
+        WriteText(record, name);
         record.WriteBit(false);             // 64-flag
         record.WriteTwoBits(2);             // xref index
         record.WriteBit(false);             // xref dependent
-        return sizeBit;
     }
 
-    private static DwgObjectInfo Info(RecordBitWriter record, ulong handle) => new()
+    private static void WriteText(RecordBitWriter record, string text)
     {
-        StreamOffset = 0,
-        SizeBytes = (uint)record.BytesUsed,
-        TypeCode = 0,
-        Handle = handle,
-        StreamHandle = new DwgHandle(0, 1, handle),
-        BitsStart = 0,
-        BitsLength = record.BytesUsed,
-    };
+        record.WritePackedShortRaw((ushort)text.Length);
+        foreach (char c in text)
+        {
+            record.WriteRawByte((byte)c);
+        }
+    }
 
     /// <summary>Opens a drawing of one good record (2A) and whatever <paramref name="change"/> adds.</summary>
     private static DwgDocument OpenWithMap(Action<FlatDrawingBuilder> change)

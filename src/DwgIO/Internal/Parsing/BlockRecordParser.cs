@@ -1,130 +1,110 @@
-using DwgIO.Internal.Container;
 using DwgIO.Model;
 
 namespace DwgIO.Internal.Parsing;
 
 /// <summary>
-/// Parses <c>BLOCK_RECORD</c> (<c>0x31</c>) table records from <c>AcDb:AcDbObjects</c> into <see cref="DwgBlockInfo"/>.
+/// Parses <c>BLOCK_RECORD</c> (<c>0x31</c>) table records from <c>AcDb:AcDbObjects</c> into <see cref="BlockRecord"/>.
 /// </summary>
 internal static class BlockRecordParser
 {
     public const ushort BlockRecordTypeCode = 0x31;
 
-    public static DwgBlockInfo Parse(
+    /// <param name="info">Inventory entry of the record.</param>
+    /// <param name="stream">The decompressed <c>AcDb:AcDbObjects</c> section.</param>
+    /// <param name="year">Release year of the drawing (R2000 or later).</param>
+    /// <param name="codepage">Codepage of the inline strings (before R2007).</param>
+    /// <param name="knownLayoutHandles">The layouts of the drawing; <see cref="DwgBlockInfo.LayoutHandle"/> is one of these or null.</param>
+    /// <exception cref="DwgException">The name, flags or base point cannot be read. Damaged references do not throw.</exception>
+    public static BlockRecord Parse(
         DwgObjectInfo info,
         byte[] stream,
         int year,
         ushort codepage,
-        IReadOnlySet<ulong>? knownLayoutHandles = null)
+        IReadOnlySet<ulong> knownLayoutHandles)
     {
-        var reader = new BitReaderMsb(stream[info.BitsStart..(info.BitsStart + info.BitsLength)]);
-        ulong handleStreamBits = ObjectRecordPreamble.ReadUpToHandle(reader, year, info.BitsLength * 8);
+        var record = ObjectRecord.Open(info, stream, year, codepage);
+        var data = record.Data;
+        string name = record.ReadString();
+        bool isXrefDependent = ObjectRecordPreamble.ReadTableEntryXrefFields(data, year);
+        bool isAnonymous = data.ReadBit();
+        bool hasAttributes = data.ReadBit();
+        bool isXref = data.ReadBit();
+        bool isXrefOverlay = data.ReadBit();
+        bool isUnloaded = year >= 2000 && data.ReadBit(); // 0 for a loaded external reference and for any other block
+        bool isExternal = isXref || isXrefOverlay;
+        uint ownedCount = year < 2004 || isExternal ? 0 : data.ReadPackedInt(); // nor stored for an external reference
+        var basePoint = new DwgPoint3D(data.ReadPackedDouble(), data.ReadPackedDouble(), data.ReadPackedDouble());
+        string? xrefPath = isXref ? record.ReadString() : null;
 
-        EntityDecoder.SkipExtendedData(reader);
-        uint reactorCount = reader.ReadPackedInt();
-        bool noXdic = year >= 2004 && reader.ReadBit(); // R13-R2000 always store the reference
-        if (year >= 2013)
-        {
-            _ = reader.ReadBit(); // has AcDs binary data
-        }
-
-        var strings = RecordStringStream.Open(info, stream, year, codepage, handleStreamBits, reader.PositionBit, "BLOCK_RECORD");
-        string name = strings.Read(reader, "BLOCK_RECORD", year);
-
-        _ = ObjectRecordPreamble.ReadTableEntryXrefFields(reader, year);
-        bool isAnonymous = reader.ReadBit();
-        bool hasAttributes = reader.ReadBit();
-        bool isXref = reader.ReadBit();
-        bool isXrefOverlay = reader.ReadBit();
-        bool isLoaded = year >= 2000 && reader.ReadBit();
-
-        uint ownedCount = year >= 2004 ? reader.ReadPackedInt() : 0U;
-        var basePoint = new DwgPoint3D(
-            reader.ReadPackedDouble(), reader.ReadPackedDouble(), reader.ReadPackedDouble());
-        string? xrefPath = isXref ? strings.Read(reader, "BLOCK_RECORD", year) : null;
-
-        var (ownedHandles, layoutHandle) = ReadHandles(
-            reader, info, year, handleStreamBits, reactorCount, noXdic, ownedCount, knownLayoutHandles);
-
-        return new DwgBlockInfo
-        {
-            Handle = info.Handle,
-            Name = name,
-            IsAnonymous = isAnonymous,
-            HasAttributes = hasAttributes,
-            IsXref = isXref,
-            IsXrefOverlay = isXrefOverlay,
-            IsLoaded = isLoaded,
-            XrefPath = string.IsNullOrWhiteSpace(xrefPath) ? null : xrefPath,
-            BasePoint = basePoint,
-            LayoutHandle = layoutHandle,
-            OwnedEntityHandles = ownedHandles,
-        };
-    }
-
-    private static (List<ulong> OwnedHandles, ulong? LayoutHandle) ReadHandles(
-        BitReaderMsb reader,
-        DwgObjectInfo info,
-        int year,
-        ulong handleStreamBits,
-        uint reactorCount,
-        bool noXdic,
-        uint ownedCount,
-        IReadOnlySet<ulong>? knownLayoutHandles)
-    {
-        var owned = new List<ulong>();
-        if (ObjectRecordPreamble.HasHandleStreamPosition(year))
-        {
-            if (handleStreamBits == 0 || handleStreamBits > (ulong)info.BitsLength * 8)
-            {
-                return (owned, null);
-            }
-
-            reader.SeekBit(info.BitsLength * 8 - (int)handleStreamBits);
-        }
-
-        var allHandles = new List<ulong>();
+        var handles = record.Handles;
+        HandleReference? beginBlock = null;
+        HandleReference[] owned = [];
+        HandleReference? endBlock = null;
+        HandleReference[] inserts = [];
+        HandleReference? layout = null;
         try
         {
-            while (reader.RemainingBits >= 8)
+            _ = handles.Read(HandleReferenceKind.HardPointer); // null in every drawing seen
+            beginBlock = handles.Read(HandleReferenceKind.HardOwner);
+            if (year < 2004 && !isExternal)
             {
-                allHandles.Add(reader.ReadHandle().ResolveTarget(info.Handle));
+                // Before R2004 the record names the first and the last entity, not every owned one.
+                _ = handles.Read(HandleReferenceKind.SoftPointer);
+                _ = handles.Read(HandleReferenceKind.SoftPointer);
             }
+
+            owned = handles.ReadMany(ownedCount, HandleReferenceKind.HardOwner);
+            endBlock = handles.Read(HandleReferenceKind.HardOwner);
+
+            if (!isXref)
+            {
+                _ = record.ReadString(); // the path is stored, empty, for the other blocks too
+            }
+
+            inserts = handles.ReadMany(ReadInsertCount(data), HandleReferenceKind.SoftPointer);
+            layout = handles.Read(HandleReferenceKind.HardPointer);
         }
         catch (DwgException)
         {
-            // Return whatever handles were read cleanly.
+            // Keep what was read cleanly; without the layout the record is not complete.
         }
 
-        int skip = 1 + (int)Math.Min(reactorCount, (uint)allHandles.Count) + (noXdic ? 0 : 1);
-        if (year == 2004)
+        return new BlockRecord
         {
-            // AC1018 stores a NULL pointer and the BLOCK begin handle before the owned entity handles.
-            skip += 2;
-        }
-
-        for (int i = 0; i < (int)ownedCount && skip + i < allHandles.Count; i++)
-        {
-            ulong h = allHandles[skip + i];
-            if (h != 0)
+            Info = new DwgBlockInfo
             {
-                owned.Add(h);
-            }
-        }
+                Handle = info.Handle,
+                Name = name,
+                IsAnonymous = isAnonymous,
+                HasAttributes = hasAttributes,
+                IsXref = isXref,
+                IsXrefOverlay = isXrefOverlay,
+                IsLoaded = (isXref || isXrefOverlay) && !isUnloaded,
+                XrefPath = string.IsNullOrWhiteSpace(xrefPath) ? null : xrefPath,
+                BasePoint = basePoint,
+                LayoutHandle = layout is { } l && knownLayoutHandles.Contains(l.Target) ? l.Target : null,
+                OwnedEntityHandles = [.. owned.Where(r => !r.IsNull).Select(r => r.Target)],
+            },
+            CommonHandles = record.CommonHandles,
+            IsXrefDependent = isXrefDependent,
+            BeginBlock = beginBlock,
+            OwnedEntities = owned,
+            EndBlock = endBlock,
+            Inserts = inserts,
+            Layout = layout,
+            IsComplete = layout is not null,
+        };
+    }
 
-        ulong? layoutHandle = null;
-        if (knownLayoutHandles is not null)
+    /// <summary>The count is stored in unary: one non-zero byte per INSERT, then a zero byte.</summary>
+    private static uint ReadInsertCount(Container.BitReaderMsb data)
+    {
+        uint count = 0;
+        while (data.ReadRawByte() != 0)
         {
-            for (int i = allHandles.Count - 1; i >= skip; i--)
-            {
-                if (allHandles[i] != 0 && knownLayoutHandles.Contains(allHandles[i]))
-                {
-                    layoutHandle = allHandles[i];
-                    break;
-                }
-            }
+            count++;
         }
 
-        return (owned, layoutHandle);
+        return count;
     }
 }

@@ -133,6 +133,34 @@ internal sealed class FlatDrawingBuilder
         AddBytes(BitConverter.GetBytes(DwgCrc.Crc16(0xC0C1, record)));
     }
 
+    /// <summary>
+    /// Appends an R2000 non-entity record without reactors: <paramref name="writeData"/> writes the type's own
+    /// fields, then come the references. The record has no extension dictionary flag, so the first reference is
+    /// the owner and the second the dictionary.
+    /// </summary>
+    public void AddObjectRecord(ulong handle, ushort typeCode, Action<RecordBitWriter> writeData, params ulong[] references)
+    {
+        Map.Add((handle, Position));
+        var body = new RecordBitWriter();
+        body.WritePackedShortRaw(typeCode);
+        int sizeBit = body.BitsUsed;
+        body.WriteRawUInt32(0); // object size in bits
+        body.WriteHandle(0, 1, handle);
+        body.WriteTwoBits(2);   // no extended data
+        body.WriteTwoBits(2);   // no reactors
+        writeData(body);
+        body.PatchRawUInt32(sizeBit, (uint)body.BitsUsed);
+        foreach (ulong reference in references)
+        {
+            body.WriteHandle(4, 1, reference);
+        }
+
+        byte[] payload = body.ToArray();
+        byte[] record = [(byte)payload.Length, 0, .. payload];
+        AddBytes(record);
+        AddBytes(BitConverter.GetBytes(DwgCrc.Crc16(0xC0C1, record)));
+    }
+
     /// <summary>Stores <see cref="Map"/> as locator record 2: one block of pairs and the empty end block.</summary>
     public void AddMap()
     {

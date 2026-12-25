@@ -14,12 +14,19 @@ internal sealed class RecordStringStream
     private readonly int _stringEndBit;
     private readonly Encoding _encoding;
 
-    private RecordStringStream(BitReaderMsb? stringReader, int stringEndBit, Encoding encoding)
+    private RecordStringStream(BitReaderMsb? stringReader, int stringEndBit, Encoding encoding, int bodyEndBit)
     {
+        BodyEndBit = bodyEndBit;
         _stringReader = stringReader;
         _stringEndBit = stringEndBit;
         _encoding = encoding;
     }
+
+    /// <summary>
+    /// Bit position, from the start of the record payload, at which the type-specific data ends: the start of the
+    /// string stream, or the has-strings bit when there is none, or the start of the handle stream (R2004).
+    /// </summary>
+    public int BodyEndBit { get; }
 
     public static RecordStringStream Open(
         DwgObjectInfo info,
@@ -31,12 +38,12 @@ internal sealed class RecordStringStream
         string recordLabel)
     {
         Encoding encoding = MetadataByteCursor.GetEncoding(codepage);
+        long totalPayloadBits = info.BitsLength * 8L;
         if (year < 2007)
         {
-            return new RecordStringStream(null, 0, encoding);
+            return new RecordStringStream(null, 0, encoding, (int)(totalPayloadBits - (long)handleStreamBits));
         }
 
-        long totalPayloadBits = info.BitsLength * 8L;
         if (handleStreamBits > (ulong)totalPayloadBits || totalPayloadBits - (long)handleStreamBits < 17)
         {
             throw new DwgException($"{recordLabel} {info.Handle:X}: invalid R2007+ string/handle stream framing.");
@@ -48,7 +55,7 @@ internal sealed class RecordStringStream
         tailReader.SeekBit(dataEndBit - 1);
         if (!tailReader.ReadBit())
         {
-            return new RecordStringStream(null, 0, encoding);
+            return new RecordStringStream(null, 0, encoding, dataEndBit - 1);
         }
 
         var lenReader = new BitReaderMsb(slice);
@@ -77,7 +84,7 @@ internal sealed class RecordStringStream
 
         var stringReader = new BitReaderMsb(slice);
         stringReader.SeekBit(stringStart);
-        return new RecordStringStream(stringReader, stringEndBit, encoding);
+        return new RecordStringStream(stringReader, stringEndBit, encoding, stringStart);
     }
 
     public string Read(BitReaderMsb dataReader, string context, int year)

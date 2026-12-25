@@ -12,7 +12,7 @@ change in any release and is visible only to the test project through `Internals
 
 | Type | Use |
 |---|---|
-| `DwgDocument` | Opens a drawing (`Open` / `OpenAsync` from path or stream) and gives `SourcePath` (null for streams), `Path`, `Version`, file and container headers, header variables (`HeaderVariables`), `Layers`, section catalog, metadata, handle map, object inventory, entities and `Diagnostics`. `ReadSection(name)` returns decompressed section bytes; `ReleaseSectionBuffers()` drops retained raw buffers; `SaveJson` / `ToJson` write JSON. |
+| `DwgDocument` | Opens a drawing (`Open` / `OpenAsync` from path or stream) and gives `SourcePath` (null for streams), `Path`, `Version`, file and container headers, header variables (`HeaderVariables`), the tables `Layers`, `Linetypes`, `TextStyles` and `Blocks`, section catalog, metadata, handle map, object inventory, entities and `Diagnostics`. `ReadSection(name)` returns decompressed section bytes; `ReleaseSectionBuffers()` drops retained raw buffers; `SaveJson` / `ToJson` write JSON. |
 | `DwgReaderOptions` | What `Open` reads and enforces: `ReadSectionMap`, `ReadSummaryInfo`, `ReadMetadata`, `ReadHeader`, `ReadClasses`, `ReadObjects`, `ReadLayers`, `ReadEntities`, `VerifyChecksums`, `Strict` (throws on diagnostics), `ReleaseSectionBuffers`, `MaxFileBytes`, `MaxSectionBytes`, `MaxDecompressedBytes`, `MaxObjectCount`, `Progress` and `DiagnosticOutput`. |
 | `DwgReadProgress` | Synchronous phase updates (`Phase`, `Completed`, `Total`) delivered via `DwgReaderOptions.Progress`. |
 | `DwgExitCodes` | Standard CLI exit codes (`Ok = 0`, `Usage = 1`, `FileNotFound = 2`, `UnsupportedVersion = 3`, `ParseError = 4`, `NoPreview = 5`). |
@@ -38,7 +38,10 @@ change in any release and is visible only to the test project through `Internals
 | `DwgObjectInfo`, `DwgHandle` | One record of the object stream: offset, size, type code (`TypeName` resolves fixed names and `AcDb:Classes` names) and handle. |
 | `DwgClassInfo` | One class definition from `AcDb:Classes` (codes 500+): `ClassNumber`, `AppName`, `CppClassName`, `DxfName`, `ItemClassId`, `IsEntity`, `InstanceCount`. |
 | `DwgLayerInfo` | One layer record (`0x33`) from `AcDb:AcDbObjects`: `Handle`, `Name`, `ColorIndex`, `TrueColorRgb`, `IsFrozen`, `IsOff`/`IsOn`, `IsLocked`, `IsPlottable`, `LineWeight` and `IsVisible`. |
-| `DwgEntity`, `DwgEntityKind` | A decoded entity with its handle, type, colour (`ColorIndex`, `TrueColorRgb`, optional `ColorBookHandle` identifying a referenced DBCOLOR object without resolving its RGB, and BYLAYER-resolved `EffectiveColorIndex`/`EffectiveTrueColorRgb`), layer (`LayerHandle`, `LayerName`), linetype scale (`LineTypeScale`; finite positive non-default values also in native JSON and DXF), decoded lineweight (`LineWeight`, nullable), LINE/POINT signed thickness and extrusion direction (`LinePointThickness`, `LinePointExtrusion`), POINT display rotation in radians (`PointRotation`), `IsModelSpace` and stored `IsInvisible` flags, `Text`/`PlainText` and decoded `Geometry` for LINE, CIRCLE, ARC, POINT, LWPOLYLINE, ELLIPSE, SOLID/TRACE, 3DFACE, RAY, XLINE, TEXT, MTEXT, ATTRIB and ATTDEF. |
+| `DwgLinetypeInfo`, `DwgLinetypeDash` | One linetype record (`0x39`): `Handle`, `Name`, `Description`, `PatternLength` and the `Dashes` with their length and optional text or shape. `ByLayer` and `ByBlock` are listed like any other linetype. |
+| `DwgTextStyleInfo` | One text style record (`0x35`): `Handle`, `Name`, `FontFile`, `BigFontFile`, `FixedHeight`, `WidthFactor`, `ObliqueAngleRadians` and orientation flags. `IsShapeFile` marks a shape file loaded for linetypes. |
+| `DwgBlockInfo`, `DwgSpace` | One block record (`0x31`): `Handle`, `Name`, base point, external reference data, `LayoutHandle`, `OwnedEntityHandles` and `Space` (`Model`, `Paper`, `BlockDefinition` or `Unknown`). `IsLoaded` is true for an external reference that the host does not mark as unloaded; it does not check the referenced file. |
+| `DwgEntity`, `DwgEntityKind` | A decoded entity with its handle, type, colour (`ColorIndex`, `TrueColorRgb`, optional `ColorBookHandle` identifying a referenced DBCOLOR object without resolving its RGB, and BYLAYER-resolved `EffectiveColorIndex`/`EffectiveTrueColorRgb`), layer (`Layer`, `LayerHandle`, `LayerName`), linetype (`Linetype`, `EffectiveLinetype`, `LinetypeSource`), owner and space (`OwnerHandle`, `Space`), linetype scale (`LineTypeScale`; finite positive non-default values also in native JSON and DXF), decoded lineweight (`LineWeight`, nullable), LINE/POINT signed thickness and extrusion direction (`LinePointThickness`, `LinePointExtrusion`), POINT display rotation in radians (`PointRotation`), `IsModelSpace` and stored `IsInvisible` flags, `Text`/`PlainText` and decoded `Geometry` for LINE, CIRCLE, ARC, POINT, LWPOLYLINE, ELLIPSE, SOLID/TRACE, 3DFACE, RAY, XLINE, TEXT, MTEXT, ATTRIB and ATTDEF. |
 | `DwgDocument.AppInfoHistory` | Decompressed bytes of `AcDb:AppInfoHistory` when available. May contain personal data. |
 | `DwgDocument.AppInfoHistoryInfo` | Entry count and recorded application version for the recognized UTF-16 AppInfoDataList variant. It is null, with a diagnostic, when the stored pages do not cover the declared section size. Embedded history properties are not included in JSON or CLI summaries. |
 | `DwgRevHistory` | The save references of `AcDb:RevHistory`: layout version pair and one value per recorded save. |
@@ -66,6 +69,22 @@ stored insertion point, and `TextAlignmentPoint` is non-null only for justified 
 
 For a SPLINE defined by control points, the reader adds interior knots that can form corners to the uniform
 sample grid. If the combined sample set would exceed the point budget, the reader keeps the uniform grid.
+
+### Layer, linetype, owner and space of an entity
+
+`Layer` and `Linetype` are entries of `DwgDocument.Layers` and `DwgDocument.Linetypes`. `Linetype` is what is
+assigned to the entity, so it can be the `ByLayer` or `ByBlock` entry; `LinetypeSource` tells the cases apart.
+`EffectiveLinetype` replaces `ByLayer` by the linetype of the layer. It keeps `ByBlock`, because that linetype
+depends on the block reference.
+
+`OwnerHandle` is the block record that holds the entity, or for a vertex or attribute the entity it belongs to.
+`Space` tells whether the entity is in model space, on a sheet or in a block definition. Do not use block names
+for this: AutoCAD can store `*Paper_Space` as the name of every sheet. `IsModelSpace` is the stored flag and
+is false for vertices and attributes that have an owner of their own.
+
+A reference that leads to no decoded record does not throw: `Layer`, `Linetype` and `EffectiveLinetype` are
+then null and `Space` is `Unknown`, while `LayerHandle` and `OwnerHandle` keep the stored handle. With
+`ReadLayers` off, `Layer` is null, as is the effective linetype of entities that inherit it from the layer.
 
 ### Entity payloads and compatibility
 
@@ -142,8 +161,9 @@ DwgJsonExporter.WriteFile(doc, "drawing.json", DwgJsonExportOptions.Default);
 ```
 
 The export has the objects `file`, `version`, `containerHeader`, `summaryInfo`, `appInfo`, `preview`, `fileDepList`
-and `objects`, the numbers `pageCount` and `entityCount`, the `entities` array and the `sections` array. An object whose data the drawing does not hold is left
-out. In `objects`, `byType` keeps hexadecimal keys and `byTypeName` gives the same counts by readable name.
+and `objects`, the arrays `layers` and `blocks`, the numbers `pageCount` and `entityCount`, the `entities` array and the `sections` array. An object whose data the drawing does not hold is left
+out. Each entry of `blocks` has `handle`, `name`, `space`, `isAnonymous`, `isXref`, `entityCount` and, for a
+model or paper space block, `layoutHandle`. In `objects`, `byType` keeps hexadecimal keys and `byTypeName` gives the same counts by readable name.
 When history bytes are available, `appInfoHistory` reports `size`. It also reports `entryCount` for a recognized list and `recordedVersion` if that list contains a version entry. The summary omits embedded property data; `IncludeSectionContents` is a separate, explicit option that can include the raw section bytes.
 
 ## Partial DXF export (`DwgIO.Dxf`)
