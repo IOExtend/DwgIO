@@ -8,6 +8,9 @@ API between minor releases.
 
 ### Fixed
 
+- Preserve literal MTEXT escapes for backslashes, braces and nonbreaking spaces in DXF,
+  including across Unicode chunk boundaries; other formatting remains unsupported.
+
 - Read object text whole in AutoCAD 2007 and later drawings when the record holds 2,047 or more
   UTF-16 characters; previously such text could be decoded as a fragment.
 
