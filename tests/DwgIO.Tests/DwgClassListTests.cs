@@ -2,6 +2,7 @@ using System.Buffers.Binary;
 using System.Text;
 using System.Text.Json;
 using DwgIO.Cli;
+using DwgIO.Internal.Cipher;
 using DwgIO.Internal.Container;
 using DwgIO.Internal.Parsing;
 using DwgIO.Model;
@@ -179,6 +180,122 @@ public sealed class DwgClassListTests
         Assert.Contains("  WIPEOUT: 2", output.ToString(), StringComparison.Ordinal);
         Assert.Contains("  Class_999: 1", output.ToString(), StringComparison.Ordinal);
     }
+
+    [Fact]
+    public void EntityDecodeDiagnosticsNameClassCodedEntitiesAndKeepFixedCodesUnchanged()
+    {
+        var stream = new RecordBitWriter();
+        stream.WriteRawUInt32(0x0DCA); // object stream marker
+        WriteTruncatedEntity(stream, 501, handle: 1); // WIPEOUT class, an entity
+        WriteTruncatedEntity(stream, 0x13, handle: 2); // LINE, a fixed entity code
+
+        var document = OpenSyntheticObjectStream(stream.ToArray(), Section(2018, TwoClasses));
+
+        Assert.Empty(document.Entities);
+        Assert.Equal(2, document.Diagnostics.Count);
+        Assert.Contains(document.Diagnostics,
+            diagnostic => diagnostic.Contains("(type 0x1F5 WIPEOUT)", StringComparison.Ordinal));
+        string fixedCode = Assert.Single(document.Diagnostics,
+            diagnostic => diagnostic.Contains("(type 0x13)", StringComparison.Ordinal));
+        Assert.DoesNotContain("WIPEOUT", fixedCode, StringComparison.Ordinal);
+    }
+
+    private static void WriteTruncatedEntity(RecordBitWriter stream, ushort typeCode, ulong handle)
+    {
+        stream.WriteRecord(record =>
+        {
+            record.WriteRawByte(0x00); // R2010+ handle-stream size (no handles)
+            record.WriteTwoBits(2); // object type as two little-endian bytes
+            record.WriteRawByte((byte)typeCode);
+            record.WriteRawByte((byte)(typeCode >> 8));
+            record.WriteHandle(code: 0, count: 1, value: handle);
+        });
+    }
+
+    private static DwgDocument OpenSyntheticObjectStream(byte[] objectStream, byte[] classSection)
+    {
+        var fileHeader = Header("AC1032", 2018);
+        byte[] classPage = DataPage(classSection, fileOffset: 0);
+        byte[] objectPage = DataPage(objectStream, fileOffset: classPage.Length);
+        var container = new R2004Container
+        {
+            Header = new DwgContainerHeader
+            {
+                FileHeader = fileHeader,
+                SecurityFlags = 0,
+                SummaryInfoOffset = 0,
+                VbaProjectOffset = 0,
+                FileId = "AcFssFcAJMB",
+                LastPageNumber = 0,
+                LastPageEndOffset = 0,
+                BackupHeaderOffset = 0,
+                GapCount = 0,
+                PageCount = 0,
+                PageMapPageNumber = 0,
+                PageMapOffset = 0,
+                SectionMapPageNumber = 0,
+                PageTableLength = 0,
+                GapTableLength = 0,
+                StoredCrc32 = 0,
+                HeaderCrcValid = true,
+            },
+            PageMap = new PageMap
+            {
+                Entries =
+                [
+                    new PageMapEntry { Number = 1, Size = (uint)classPage.Length, FileOffset = 0, IsGap = false },
+                    new PageMapEntry { Number = 2, Size = (uint)objectPage.Length, FileOffset = (ulong)classPage.Length, IsGap = false },
+                ],
+            },
+            SectionMap = new SectionMap
+            {
+                Sections =
+                [
+                    SectionEntryForPage("AcDb:Classes", pageNumber: 1, sectionId: 1, classSection.Length),
+                    SectionEntryForPage("AcDb:AcDbObjects", pageNumber: 2, sectionId: 2, objectStream.Length),
+                ],
+            },
+            MaxDecompressedBytes = 1L << 30,
+        };
+
+        return new DwgDocument(
+            "synthetic.dwg",
+            container,
+            fileHeader,
+            new DwgReaderOptions
+            {
+                ReadSummaryInfo = false,
+                ReadMetadata = false,
+                ReadHeader = false,
+                ReadClasses = true,
+                ReadObjects = true,
+                ReadEntities = true,
+            },
+            [.. classPage, .. objectPage]);
+    }
+
+    private static byte[] DataPage(byte[] payload, int fileOffset)
+    {
+        var page = new byte[0x20 + payload.Length];
+        BinaryPrimitives.WriteUInt32LittleEndian(page, DataPageHeader.ExpectedPageType);
+        BinaryPrimitives.WriteUInt32LittleEndian(page.AsSpan(8), (uint)payload.Length);
+        BinaryPrimitives.WriteUInt32LittleEndian(page.AsSpan(12), (uint)page.Length);
+        payload.CopyTo(page.AsSpan(0x20));
+        DwgCipher.UnmaskPageHeader(page.AsSpan(0, 0x20), (uint)fileOffset);
+        return page;
+    }
+
+    private static SectionEntry SectionEntryForPage(string name, uint pageNumber, uint sectionId, int length) => new()
+    {
+        Name = name,
+        Size = (ulong)length,
+        PageCount = 1,
+        MaxPageSize = (uint)length,
+        Compression = 1,
+        SectionId = sectionId,
+        Encryption = 0,
+        Pages = [new PageRef { PageNumber = pageNumber, DataSize = (uint)length, StartOffset = 0 }],
+    };
 
     private static DwgFileHeader Header(string magic, int year) => new()
     {
