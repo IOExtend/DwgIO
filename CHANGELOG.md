@@ -43,8 +43,7 @@ API between minor releases.
   drawings; previously it pointed to another object, so scenes left the block out. The attribute and
   vertex lists of such entities are read correctly too, so a polyline keeps its stored vertex order.
 
-- Preserve R2007 MTEXT indexed colour changes in DXF; malformed commands and true-colour
-  formatting remain unsupported.
+- Preserve R2007 MTEXT indexed colour changes in DXF; malformed commands remain unsupported.
 
 - Preserve complete 24-bit MTEXT true-colour changes in R2007 DXF without rewriting the stored text.
   Out-of-range and incomplete colour commands remain unsupported.
