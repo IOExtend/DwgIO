@@ -15,6 +15,9 @@ API between minor releases.
 
 ### Fixed
 
+- Preserve MTEXT underline and overline commands in DXF without changing paragraph layout;
+  strike-through and other rich formatting remain unsupported.
+
 - `$CECOLOR` of R2004 and later drawings is the colour the header stores (256 = BYLAYER for a default
   drawing), not the unused index 0.
 
@@ -26,9 +29,6 @@ API between minor releases.
   produces a diagnostic instead of empty strings or partial values.
 
 - `inspect` prints `Current layer: not set` when the header stores no layer reference.
-
-- Preserve MTEXT underline and overline commands in DXF without changing paragraph layout;
-  strike-through and other rich formatting remain unsupported.
 
 - Preserve literal MTEXT escapes for backslashes, braces and nonbreaking spaces in DXF,
   including across Unicode chunk boundaries; other formatting remains unsupported.
