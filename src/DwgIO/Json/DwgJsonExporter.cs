@@ -192,6 +192,11 @@ public static partial class DwgJsonExporter
             nonFiniteHeaderValues += WriteNumberOrNull(writer, "ceLtScale", headerVariables.CeLtScale);
             nonFiniteHeaderValues += WriteNumberOrNull(writer, "dimScale", headerVariables.DimScale);
             writer.WriteNumber("ceColorIndex", headerVariables.CeColorIndex);
+            if (headerVariables.CeTrueColorRgb is { } ceTrueColor)
+            {
+                writer.WriteString("ceTrueColorRgb", $"#{ceTrueColor:X6}");
+            }
+
             writer.WriteNumber("ceLWeight", headerVariables.CeLWeight);
             nonFiniteHeaderValues += WritePoint3D(writer, "insBase", headerVariables.InsBase);
             nonFiniteHeaderValues += WritePoint3D(writer, "extMin", headerVariables.ExtMin);
@@ -213,12 +218,6 @@ public static partial class DwgJsonExporter
                 writer.WriteBoolean("pLimCheck", true);
             }
 
-            if (nonFiniteHeaderValues > 0)
-            {
-                options.ReportDiagnostic?.Invoke(
-                    $"headerVariables: {nonFiniteHeaderValues} non-finite value(s) written as null");
-            }
-
             writer.WriteString("createdUtc", headerVariables.CreatedUtc?.ToString("O"));
             writer.WriteString("modifiedUtc", headerVariables.ModifiedUtc?.ToString("O"));
             writer.WriteNumber("handseed", headerVariables.Handseed);
@@ -227,6 +226,15 @@ public static partial class DwgJsonExporter
             writer.WriteString("versionGuid", headerVariables.VersionGuid);
             writer.WriteString("hyperlinkBase", headerVariables.HyperlinkBase);
             WriteHeaderHandles(writer, headerVariables.Handles);
+            // The map repeats the typed values above, so its count already includes theirs.
+            nonFiniteHeaderValues = Math.Max(nonFiniteHeaderValues,
+                WriteHeaderVariableMap(writer, headerVariables.Variables));
+            if (nonFiniteHeaderValues > 0)
+            {
+                options.ReportDiagnostic?.Invoke(
+                    $"headerVariables: {nonFiniteHeaderValues} non-finite value(s) written as null");
+            }
+
             writer.WriteEndObject();
         }
 
@@ -577,6 +585,11 @@ public static partial class DwgJsonExporter
                 writer.WriteEndObject();
             }
 
+            if (entity.Kind == DwgEntityKind.Insert)
+            {
+                WriteBlockReference(writer, entity);
+            }
+
             if (entity.Dimension is { } dim)
             {
                 writer.WriteStartObject("dimension");
@@ -694,6 +707,48 @@ public static partial class DwgJsonExporter
         writer.Flush();
     }
 
+    // INSERT and MINSERT: block name, placement and attribute values. Each ATTRIB also keeps its own entry in
+    // "entities", which the handle identifies.
+    private static void WriteBlockReference(Utf8JsonWriter writer, DwgEntity entity)
+    {
+        if (entity.BlockName is { } blockName)
+        {
+            writer.WriteString("block", blockName);
+        }
+
+        if (entity.Insert is { } insert)
+        {
+            writer.WriteStartObject("insert");
+            // A non-finite value is written as null; "geometry" holds the same values and reports them.
+            WritePoint3D(writer, "insertionPoint", insert.InsertionPoint);
+            WritePoint3D(writer, "scale", insert.Scale);
+            WriteNumberOrNull(writer, "rotation", insert.Rotation);
+            WritePoint3D(writer, "extrusion", insert.Extrusion);
+            if (entity.TypeCode == 0x08)
+            {
+                writer.WriteNumber("columnCount", insert.ColumnCount);
+                writer.WriteNumber("rowCount", insert.RowCount);
+                WriteNumberOrNull(writer, "columnSpacing", insert.ColumnSpacing);
+                WriteNumberOrNull(writer, "rowSpacing", insert.RowSpacing);
+            }
+
+            writer.WriteEndObject();
+        }
+
+        writer.WriteStartArray("attributes");
+        foreach (var attribute in entity.Attributes)
+        {
+            writer.WriteStartObject();
+            writer.WriteString("handle", attribute.Handle.ToString("X", System.Globalization.CultureInfo.InvariantCulture));
+            writer.WriteString("tag", attribute.Attrib?.Tag);
+            writer.WriteString("value", attribute.Text);
+            writer.WriteEndObject();
+            FlushWhenReady(writer);
+        }
+
+        writer.WriteEndArray();
+    }
+
     // Utf8JsonWriter retains pending bytes until Flush when backed by a Stream.
     private static void FlushWhenReady(Utf8JsonWriter writer)
     {
@@ -745,6 +800,39 @@ public static partial class DwgJsonExporter
                 writer.WriteString(name, handle.ToString("X", System.Globalization.CultureInfo.InvariantCulture));
             }
         }
+    }
+
+    // Every header variable by name. Handles are hex strings and true colours #RRGGBB, as elsewhere in the
+    // export. Returns the number of non-finite values written as null.
+    private static int WriteHeaderVariableMap(Utf8JsonWriter writer, IReadOnlyDictionary<string, object> variables)
+    {
+        var invariant = System.Globalization.CultureInfo.InvariantCulture;
+        int nonFinite = 0;
+        writer.WriteStartObject("variables");
+        foreach (var (name, value) in variables)
+        {
+            switch (value)
+            {
+                case bool flag: writer.WriteBoolean(name, flag); break;
+                case byte number: writer.WriteNumber(name, number); break;
+                case short number: writer.WriteNumber(name, number); break;
+                case int number: writer.WriteNumber(name, number); break;
+                case long number: writer.WriteNumber(name, number); break;
+                case DwgInsUnits units: writer.WriteNumber(name, (ushort)units); break;
+                case double number: nonFinite += WriteNumberOrNull(writer, name, number); break;
+                case DwgPoint2D point: nonFinite += WritePoint2D(writer, name, point); break;
+                case DwgPoint3D point: nonFinite += WritePoint3D(writer, name, point); break;
+                case string text: writer.WriteString(name, text); break;
+                case uint rgb: writer.WriteString(name, $"#{rgb:X6}"); break;
+                case ulong handle: writer.WriteString(name, handle.ToString("X", invariant)); break;
+                case DateTime time: writer.WriteString(name, time.ToString("O", invariant)); break;
+                case TimeSpan duration: writer.WriteString(name, duration.ToString("c", invariant)); break;
+                default: throw new InvalidOperationException($"Header variable {name} has an unexpected type.");
+            }
+        }
+
+        writer.WriteEndObject();
+        return nonFinite;
     }
 
     // Writes the point; a non-finite component is written as null. Returns the number of such components.

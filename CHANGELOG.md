@@ -6,6 +6,13 @@ API between minor releases.
 
 ## [Unreleased]
 
+### Added
+
+- `DwgHeaderVariables.Variables` maps every header variable of R2004 and later drawings by name, and the
+  JSON export writes it as `headerVariables.variables`. The reader now also decodes the camera, loft,
+  geographic location, frame, interference and shadow variables that R2007 and later store after the
+  standard linetypes. `CeTrueColorRgb` / `ceTrueColorRgb` holds a true current colour (#27).
+
 ### Fixed
 
 - Decode the `AcDb:Template` description as UTF-16 in R2007 and later drawings so `$MEASUREMENT`
@@ -33,6 +40,18 @@ API between minor releases.
 
 - Preserve MTEXT underline and overline commands in DXF without changing paragraph layout;
   strike-through and other rich formatting remain unsupported.
+
+- `$CECOLOR` of R2004 and later drawings is the colour the header stores (256 = BYLAYER for a default
+  drawing), not the unused index 0.
+
+- `$CELWEIGHT` uses the codes AutoCAD writes (29 = BYLAYER, 30 = BYBLOCK, 31 = DEFAULT) and gives an
+  explicit lineweight in hundredths of a millimetre instead of its table index. Before, AutoCAD drawings
+  with BYLAYER read as DEFAULT.
+
+- A header whose string stream ends early, or that ends before the R2007 and later tail is complete, now
+  produces a diagnostic instead of empty strings or partial values.
+
+- `inspect` prints `Current layer: not set` when the header stores no layer reference.
 
 - Preserve literal MTEXT escapes for backslashes, braces and nonbreaking spaces in DXF,
   including across Unicode chunk boundaries; other formatting remains unsupported.
@@ -101,6 +120,11 @@ API between minor releases.
 
 ### Added
 
+- Expose INSERT/MINSERT placement and array layout as `DwgEntity.Insert`, their ATTRIB entities as
+  `DwgEntity.Attributes`, and the referenced or stored block name as `DwgEntity.BlockName` (numbered,
+  such as `*U25`, for an anonymous block). A block record, ATTRIB or SEQEND that cannot be found, or a
+  SEQEND owned by another entity, is reported in `DwgDocument.Diagnostics`. Native JSON writes them as
+  `block`, `insert` and `attributes` on each INSERT and MINSERT (#25).
 - Export plain MTEXT paragraphs with their WCS anchors, orientations and stored paragraph layout in DXF, including long Unicode text using group 3/1 chunks.
 
 - Export closed nonperiodic clamped control-point SPLINE curves with the native closure flag and weights (#31).

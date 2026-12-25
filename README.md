@@ -46,7 +46,12 @@ dwgio inspect drawing.dwg --header-only
 ```
 
 When the drawing header is available, `inspect` reports insertion units, stored model-space
-extents (not a new geometry measurement) and the current layer when a handle was decoded.
+extents (not a new geometry measurement) and the current layer: its name and handle, `unresolved` when
+no layer has that handle, or `not set` when the drawing stores no reference.
+
+The library exposes common header variables as properties of `DwgDocument.HeaderVariables` and all
+decoded ones by name in `HeaderVariables.Variables` (`Variables["$LATITUDE"]`); the JSON export writes
+both, the latter as `headerVariables.variables`.
 
 Export metadata, the section catalog and the decoded entities to JSON:
 
@@ -214,6 +219,8 @@ dwgio drawing.dwg - | jq .summaryInfo
 ```
 
 The JSON writer emits the layer table and entity data incrementally, including on standard output.
+Each INSERT and MINSERT entry names its `block`, holds its placement and array layout in `insert` and
+lists its `attributes` with tags and values; see [Public API](docs/public-api.md).
 2D polyline geometry is stored in object coordinates: native JSON includes `polylineExtrusion`
 for a finite non-default plane and `polylineThickness` for finite nonzero signed thickness.
 LWPOLYLINE also includes finite nonzero `polylineConstantWidth` and complete finite
