@@ -105,6 +105,15 @@ stored flag, not effective visibility inherited from a layer, insert, or viewpor
 Hidden entities remain in the JSON inventory. This JSON is a projection, not a complete serialization of the public model: for example,
 `hatch.loopCount` is present, but boundary loops are currently available only through the API.
 
+Native JSON adds three members to each `INSERT` and `MINSERT` entry (`dwgio entities --json` does not):
+
+- `block`: the block name, omitted when the block record does not resolve.
+- `insert`: `insertionPoint` (object coordinates of the extrusion), `scale` and `extrusion` as
+  `{x, y, z}`, and `rotation` in radians; `MINSERT` adds `columnCount`, `rowCount`, `columnSpacing`
+  and `rowSpacing`. These are not rounded, unlike `geometry`; a non-finite number is `null`.
+- `attributes`: `{handle, tag, value}` in reference order, empty when there are none. `value` is the
+  stored text. The `ATTRIB` entry with the same handle holds the rest of the record.
+
 ## JSON export (`DwgIO.Json`)
 
 | Type | Use |

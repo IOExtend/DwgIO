@@ -212,6 +212,8 @@ dwgio drawing.dwg - | jq .summaryInfo
 ```
 
 The JSON writer emits the layer table and entity data incrementally, including on standard output.
+Each INSERT and MINSERT entry names its `block`, holds its placement and array layout in `insert` and
+lists its `attributes` with tags and values; see [Public API](docs/public-api.md).
 2D polyline geometry is stored in object coordinates: native JSON includes `polylineExtrusion`
 for a finite non-default plane and `polylineThickness` for finite nonzero signed thickness.
 LWPOLYLINE also includes finite nonzero `polylineConstantWidth` and complete finite

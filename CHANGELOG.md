@@ -80,8 +80,8 @@ API between minor releases.
 
 - Expose INSERT/MINSERT placement and array layout as `DwgEntity.Insert`, their ATTRIB entities as
   `DwgEntity.Attributes`, and the referenced or stored block name as `DwgEntity.BlockName`. A block
-  record, ATTRIB or SEQEND that cannot be found is reported in `DwgDocument.Diagnostics`; export
-  output is unchanged (#25).
+  record, ATTRIB or SEQEND that cannot be found is reported in `DwgDocument.Diagnostics`. Native JSON
+  writes them as `block`, `insert` and `attributes` on each INSERT and MINSERT (#25).
 - Export plain MTEXT paragraphs with their WCS anchors, orientations and stored paragraph layout in DXF, including long Unicode text using group 3/1 chunks.
 
 - Export closed nonperiodic clamped control-point SPLINE curves with the native closure flag and weights (#31).

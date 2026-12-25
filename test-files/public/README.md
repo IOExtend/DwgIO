@@ -58,6 +58,70 @@ above identify the committed drawings, not all equivalent regenerations. Validat
 geometry with DwgIO before replacing a file, then update the recorded hash. These fixtures exercise
 the independent writer's output, not every DWG writer or entity kind.
 
+### Block references in every supported release
+
+Four original MIT-licensed drawings created for DwgIO #25 with ACadSharp 3.8.35.
+
+| Drawing | DWG release | SHA-256 of the committed file |
+| --- | --- | --- |
+| `block-references-ac1018.dwg` | AC1018 (2004) | `43c5bf2a57947a695f87b7a879c23016cbb05902a22adf79a0e2478351083d3e` |
+| `block-references-ac1024.dwg` | AC1024 (2010) | `2f9289d9e77cee5245757739c1dc3eec5dcdebec872979205e4e0dc5c78f1778` |
+| `block-references-ac1027.dwg` | AC1027 (2013) | `70a755af2ecc97cb81f38d7e936fd1a44e83b91ea9e9a0bc890802d456277050` |
+| `block-references-ac1032.dwg` | AC1032 (2018) | `d3704c07bb998150fa1f86e429d4bf1c468ef2b22186ddbdd453e20cc0b76ef4` |
+
+Each holds the blocks `Symbol` and `Door`, one line each, and three model-space references:
+
+- `INSERT` of Symbol without attributes at (10, 20, 30), scale (2, 3, 4), rotation π/6, normal (0, 0.6, 0.8).
+- `INSERT` of Door at (100, 50, 0) with attributes `MARK` = `D-101` and `SIZE` = `900 x 2100 Ø`.
+- `MINSERT` of Symbol at (0, 100, 0), rotation π/2, 3 columns 7 apart and 2 rows 11 apart, without attributes.
+
+The AC1018 file has the same malformed `AcDb:AppInfo` string as the R2004 primitives. To regenerate with the
+console project above, replace `Program.cs` with:
+
+```csharp
+using ACadSharp;
+using ACadSharp.Entities;
+using ACadSharp.IO;
+using ACadSharp.Tables;
+using CSMath;
+
+foreach (var version in new[] { ACadVersion.AC1018, ACadVersion.AC1024, ACadVersion.AC1027, ACadVersion.AC1032 })
+{
+    var drawing = new CadDocument(version);
+    var symbol = new BlockRecord("Symbol");
+    symbol.Entities.Add(new Line(new XYZ(0, 0, 0), new XYZ(2, 1, 0)));
+    drawing.BlockRecords.Add(symbol);
+    var door = new BlockRecord("Door");
+    door.Entities.Add(new Line(new XYZ(0, 0, 0), new XYZ(9, 0, 0)));
+    drawing.BlockRecords.Add(door);
+
+    drawing.Entities.Add(new Insert(symbol)
+    {
+        InsertPoint = new XYZ(10, 20, 30), Normal = new XYZ(0, 0.6, 0.8),
+        Rotation = Math.PI / 6, XScale = 2, YScale = 3, ZScale = 4,
+    });
+
+    var attributed = new Insert(door) { InsertPoint = new XYZ(100, 50, 0) };
+    attributed.Attributes.Add(new AttributeEntity
+    {
+        Tag = "MARK", Value = "D-101", Height = 2, InsertPoint = new XYZ(100, 55, 0),
+    });
+    attributed.Attributes.Add(new AttributeEntity
+    {
+        Tag = "SIZE", Value = "900 x 2100 \u00D8", Height = 2, InsertPoint = new XYZ(100, 60, 0),
+    });
+    drawing.Entities.Add(attributed);
+
+    drawing.Entities.Add(new Insert(symbol)
+    {
+        InsertPoint = new XYZ(0, 100, 0), Rotation = Math.PI / 2,
+        ColumnCount = 3, RowCount = 2, ColumnSpacing = 7, RowSpacing = 11,
+    });
+
+    DwgWriter.Write($"block-references-{version.ToString().ToLowerInvariant()}.dwg", drawing);
+}
+```
+
 ### Non-zero block base point
 
 `nonzero-block-base-ac1032.dwg` is an original MIT-licensed drawing authored as
