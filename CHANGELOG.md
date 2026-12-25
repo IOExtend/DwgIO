@@ -52,6 +52,9 @@ API between minor releases.
 
 - Leave out the replaced copies of layers in drawings that were saved incrementally, and take the layer name and
   colour of an entity from the current copy.
+- Leave out the replaced copies of entities and layouts in such drawings, so `DwgDocument.Entities`,
+  `DwgDocument.Layouts` and the JSON, scene, SVG and DXF exports no longer show outdated geometry beside the
+  current one.
 - Read external references completely; in AutoCAD 2004 drawings such a block could be missing from
   `DwgDocument.Blocks`.
 - List the entities of a block correctly in `DwgBlockInfo.OwnedEntityHandles` for AutoCAD 2010 and later

@@ -4,7 +4,7 @@ using Xunit.Sdk;
 
 namespace DwgIO.Tests;
 
-/// <summary>Thrown by a test (usually through <see cref="TestFiles"/>) when its input is not available on this machine. A test
+/// <summary>Thrown by a test when it cannot run on this machine (a platform-dependent check, never a missing fixture). A test
 /// marked <see cref="SkippableFactAttribute"/> or <see cref="SkippableTheoryAttribute"/> that throws it is reported as skipped,
 /// with the message as the reason, instead of failed. Plain xunit 2.9 has no runtime skip, hence this small pair.</summary>
 public sealed class SkipException(string reason) : Exception(reason);

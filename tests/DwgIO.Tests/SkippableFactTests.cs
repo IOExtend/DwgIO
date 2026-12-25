@@ -4,8 +4,8 @@ using Xunit.Sdk;
 
 namespace DwgIO.Tests;
 
-/// <summary>A missing private fixture must be reported as a skip, never as a pass and never as a failure: this checks the conversion
-/// the skippable attributes rely on, and the lookup of fixtures.</summary>
+/// <summary>A test that cannot run here must be reported as a skip, never as a pass and never as a failure: this checks the
+/// conversion the skippable attributes rely on. A missing committed fixture, in contrast, is a failure.</summary>
 public class SkippableFactTests
 {
     private sealed class Recorder : IMessageBus
@@ -19,7 +19,7 @@ public class SkippableFactTests
     {
         var type = typeof(SkippableFactTests);
         var collection = new TestCollection(new TestAssembly(Reflector.Wrap(type.Assembly)), null, "stub collection");
-        var method = new TestMethod(new TestClass(collection, Reflector.Wrap(type)), Reflector.Wrap(type.GetMethod(nameof(AMissingFixtureIsASkipExceptionNamingTheVariable))!));
+        var method = new TestMethod(new TestClass(collection, Reflector.Wrap(type)), Reflector.Wrap(type.GetMethod(nameof(AMissingPublicFixtureFailsInsteadOfSkipping))!));
         return new XunitTest(new XunitTestCase(new NullMessageSink(), TestMethodDisplay.Method, TestMethodDisplayOptions.None, method), "stub");
     }
 
@@ -61,10 +61,9 @@ public class SkippableFactTests
     }
 
     [Fact]
-    public void AMissingFixtureIsASkipExceptionNamingTheVariable()
+    public void AMissingPublicFixtureFailsInsteadOfSkipping()
     {
-        var exception = TestFiles.Missing("sub\\no-such-fixture-file.dwg");
-        Assert.Contains(TestFiles.EnvironmentVariable, exception.Message);
-        Assert.Contains("sub/no-such-fixture-file.dwg", exception.Message);
+        var exception = Assert.Throws<FileNotFoundException>(() => TestFiles.PublicDrawing("no-such-fixture-file.dwg"));
+        Assert.Contains("no-such-fixture-file.dwg", exception.Message);
     }
 }

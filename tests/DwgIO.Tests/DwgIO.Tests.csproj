@@ -21,11 +21,19 @@
     <None Include="../../test-files/public/*.dwg"
           Link="PublicFixtures/%(Filename)%(Extension)"
           CopyToOutputDirectory="PreserveNewest" />
-    <!-- In a folder of their own while DwgDocument.Open refuses AC1021: tests open every drawing of PublicFixtures. -->
+    <!-- More R2007 drawings saved by AutoCAD; Ac1021FixtureTests holds their expected values. -->
     <None Include="../../test-files/public/ac1021/*.dwg"
           Link="PublicFixtures/ac1021/%(Filename)%(Extension)"
           CopyToOutputDirectory="PreserveNewest" />
   </ItemGroup>
+
+  <!-- The fixture tests read every drawing in this folder, so a copy whose source is gone must not stay. -->
+  <Target Name="RemoveStalePublicFixtures" AfterTargets="CopyFilesToOutputDirectory">
+    <ItemGroup>
+      <_PublicFixtureCopy Include="$(OutDir)PublicFixtures/*.dwg" />
+    </ItemGroup>
+    <Delete Files="@(_PublicFixtureCopy)" Condition="!Exists('../../test-files/public/%(Filename)%(Extension)')" />
+  </Target>
 
   <ItemGroup>
     <ProjectReference Include="..\..\src\DwgIO\DwgIO.csproj" />
