@@ -6,16 +6,16 @@ These small DWG drawings exercise R2004, R2007, R2010, R2013 and R2018 in CI on 
 
 | Drawing | DWG release | File in the source repository | SHA-256 of the committed file |
 | --- | --- | --- | --- |
-| `autocad-basics-ac1018.dwg` | AC1018 (2004) | `basics-2004.dwg` | `d3f94e574ca9f9de437458a7a89fb91296ecaa387e09738396cb5689f70007a4` |
-| `autocad-basics-ac1021.dwg` | AC1021 (2007) | `basics-2007.dwg` | `56dd45fda9e7c4a402ac67e463b884f8ccf45026c9e2d99f4179b385325c89b7` |
-| `autocad-basics-ac1024.dwg` | AC1024 (2010) | `basics-2010.dwg` | `ab751bf89c31ca171476afa72e91886a5c3f818c0127c876d01a9acb82404c18` |
-| `autocad-basics-ac1027.dwg` | AC1027 (2013) | `basics-2013.dwg` | `876db7cda488178bbcd89641a860bd42bfc1c041735f1e1a2fe368b24c9494e5` |
-| `autocad-basics-ac1032.dwg` | AC1032 (2018) | `basics-2018.dwg` | `ff5d4f5bb5e7c82e455eda79aa6acceda5c7bc97de99e154760b660fdfc2af10` |
+| `autocad-basics-ac1018.dwg` | AC1018 (2004) | `basics-2004.dwg` | `7fb895fd22d058a2376805bf6cb05ca0519f9747f2ff86a1a112b1c559b8dca6` |
+| `autocad-basics-ac1021.dwg` | AC1021 (2007) | `basics-2007.dwg` | `dfbd0dbde722925f7cc138cdad8fab5f8c136afd50a94f04b100a4c7d6e8cc1e` |
+| `autocad-basics-ac1024.dwg` | AC1024 (2010) | `basics-2010.dwg` | `73e298a5a0fbc77b8f00df3ba29c5f21356b51835e836176c4ecc7e896172b63` |
+| `autocad-basics-ac1027.dwg` | AC1027 (2013) | `basics-2013.dwg` | `e35e557e1cd407133031aa1afb3c879fd93465b01aaff785e76b4101907a30bf` |
+| `autocad-basics-ac1032.dwg` | AC1032 (2018) | `basics-2018.dwg` | `b5671676f7669d6f8352915ebbc8452d760da453a80fc96afd4a277b12e3d4c5` |
 
-**Origin:** byte-for-byte copies from
+**Origin:** modified copies of the drawings in
 [005SNN/omd-test-drawings at `5f87134`](https://github.com/005SNN/omd-test-drawings/tree/5f87134a0989ece1da587f134b53192d146ed7b1),
 drawn on purpose as test data in AutoCAD LT 2027 for Mac on 2026-11-29. The repository states that nothing in it
-comes from a real job. **Author:** Raido (GitHub [005SNN](https://github.com/005SNN)).
+comes from a real job. **Author:** GitHub user [005SNN](https://github.com/005SNN).
 
 **Licence:** [CC0 1.0](https://creativecommons.org/publicdomain/zero/1.0/legalcode), public domain, no attribution
 required. The source README says: "Released into the public domain under **CC0 1.0** (`LICENSE`): use them for
@@ -33,10 +33,12 @@ anything, no attribution needed."
 The source repository holds AutoCAD's own DXF of each drawing (`basics-<year>.dxf`), an independent reference for
 expected values. Each DXF was saved after its DWG, so `$HANDSEED` differs.
 
-The drawings keep what AutoCAD stored in them: a preview image of the drawing, the author's login name as "last saved by",
-the author's save path and, in the layout plot settings, a printer configuration path under `C:\Documents and Settings`
-that names another Windows account. The committed copies are byte-for-byte, so they keep all of it; the values are not
-repeated here.
+**Changes to the source files:** the personal metadata that AutoCAD had stored is overwritten with neutral text of
+the same length. The "last saved by" name is `fixture`, the drawing's save path is under `/fixtures/`, and the plot
+configuration path in the layout plot settings is under `C:\fixtures\plotters\`. The checksums covering these bytes
+are recomputed, and in every release but R2004 the changed page of the object section is compressed again. Entities,
+tables, layouts, header variables and the preview image read the same as in the source files. The changed copies have
+not been opened in AutoCAD.
 
 `DwgDocument.Open` refuses the R2007 file; its class table, stored header and raw sections can be read.
 
