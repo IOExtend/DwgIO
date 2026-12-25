@@ -17,14 +17,17 @@ public class DwgFixtureTests
 
     private static readonly string[] SupportedReleases = ["AC1018", "AC1024", "AC1027", "AC1032"];
 
+    // A drawing with one of these headers is checked under its own release, or not at all.
+    private static readonly string[] KnownVersions = [.. SupportedReleases, "AC1012", "AC1014", "AC1015", "AC1021"];
+
     public static IEnumerable<object[]> Releases => SupportedReleases.Select(release => new object[] { release });
 
     /// <summary>Runs <paramref name="check"/> on every fixture of <paramref name="release"/> and fails with one line per
     /// failing file (name only, never the full path). The check returns false when a file legitimately lacks what it
     /// needs (an optional section), but the committed AutoCAD-saved drawing of the release must have it: a missing
-    /// fixture or a check with nothing to check fails instead of being skipped. A file whose header names none of the
-    /// supported releases runs under every release, where a drawing of an unsupported version is ignored, so one
-    /// AC1021 file in the folder does not fail every test.</summary>
+    /// fixture or a check with nothing to check fails instead of being skipped. Drawings of a version the checks do not
+    /// cover are left out, so one AC1021 file in the folder does not fail every test; a file with any other header runs
+    /// under every release, so one that is not a drawing is reported.</summary>
     internal static void CheckAll(string release, Func<string, bool> check, string requirement)
     {
         string required = TestFiles.PublicDrawing($"autocad-basics-{release.ToLowerInvariant()}.dwg");
@@ -35,7 +38,7 @@ public class DwgFixtureTests
             try
             {
                 string magic = ReadMagic(path);
-                if (magic != release && SupportedReleases.Contains(magic)) continue;
+                if (magic != release && KnownVersions.Contains(magic)) continue;
                 bool applies = check(path);
                 if (path == required) requiredChecked = applies;
             }
