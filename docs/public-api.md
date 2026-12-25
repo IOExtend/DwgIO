@@ -120,7 +120,7 @@ When history bytes are available, `appInfoHistory` reports `size`. It also repor
 ## Partial DXF export (`DwgIO.Dxf`)
 
 `DwgDxfExporter.Write(document, stream)` writes UTF-8 ASCII DXF (AC1021) for
-decoded model-space LINE, POINT, CIRCLE, ARC, LWPOLYLINE, plain 2D/3D POLYLINE, SPLINE, ELLIPSE, RAY, XLINE, 3DFACE, SOLID, TRACE, TEXT and short plain MTEXT. It leaves the stream open.
+decoded model-space LINE, POINT, CIRCLE, ARC, LWPOLYLINE, plain 2D/3D POLYLINE, SPLINE, ELLIPSE, RAY, XLINE, 3DFACE, SOLID, TRACE, TEXT and plain MTEXT. It leaves the stream open.
 The result reports the written count and separate counts for non-model-space,
 invalid and unsupported entities. Coordinates stay in drawing units; absent
 or unrepresentable insertion units are marked unitless rather than assumed.
@@ -163,10 +163,11 @@ control characters is counted as invalid, as is text in which an escape would fo
 escape that the source does not contain. Text longer than 2,049 bytes after encoding is counted as invalid.
 ALIGNED and FIT text needs a measurable span between its anchors in both object and world coordinates.
 The exporter also checks the fitted scale and outline reach, including slant, for overflow.
-MTEXT exports a short plain paragraph string (under 250 UTF-8 bytes, including `\P` line breaks),
+MTEXT exports plain paragraph strings (including `\P` line breaks), splitting long text into
+250-character DXF chunks without splitting supplementary Unicode characters. It keeps
 its world-coordinate insertion, baseline, normal, character height, reference width, attachment and
 valid stored direction (1, 3 or 5) and line-spacing style (1 or 2) settings. Formatting and control
-tokens, fields, longer strings and undocumented spacing or direction codes are counted as unsupported
+tokens, fields and undocumented spacing or direction codes are counted as unsupported
 (`UnsupportedByKind[DwgEntityKind.MText]`) rather than truncated; unsafe or non-finite placement and
 invalid layout values are counted as invalid.
 Both text types use the DXF Standard style; original fonts, MTEXT backgrounds/columns and block

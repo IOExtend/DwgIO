@@ -52,9 +52,24 @@ internal sealed class RecordStringStream
         }
 
         var lenReader = new BitReaderMsb(slice);
-        lenReader.SeekBit(dataEndBit - 17);
+        int stringEndBit = dataEndBit - 17;
+        lenReader.SeekBit(stringEndBit);
         int stringBits = lenReader.ReadRawByte() | (lenReader.ReadRawByte() << 8);
-        int stringStart = dataEndBit - 17 - stringBits;
+        if ((stringBits & 0x8000) != 0)
+        {
+            // String streams of at least 32768 bits use a second length word.
+            stringEndBit -= 16;
+            if (stringEndBit < minDataBit)
+            {
+                throw new DwgException($"{recordLabel} {info.Handle:X}: extended string stream length is truncated.");
+            }
+
+            lenReader.SeekBit(stringEndBit);
+            int high = lenReader.ReadRawByte() | (lenReader.ReadRawByte() << 8);
+            stringBits = (stringBits & 0x7FFF) | (high << 15);
+        }
+
+        int stringStart = stringEndBit - stringBits;
         if (stringStart < minDataBit)
         {
             throw new DwgException($"{recordLabel} {info.Handle:X}: string stream start {stringStart} overlaps data bits.");
@@ -62,7 +77,7 @@ internal sealed class RecordStringStream
 
         var stringReader = new BitReaderMsb(slice);
         stringReader.SeekBit(stringStart);
-        return new RecordStringStream(stringReader, dataEndBit - 17, encoding);
+        return new RecordStringStream(stringReader, stringEndBit, encoding);
     }
 
     public string Read(BitReaderMsb dataReader, string context, int year)

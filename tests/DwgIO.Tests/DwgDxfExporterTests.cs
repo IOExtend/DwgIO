@@ -3504,23 +3504,26 @@ public class DwgDxfExporterTests
         var document = DwgDocument.Open(TestFiles.PublicDrawing("mtext-dxf-subset-ac1032.dwg"));
         using var output = new MemoryStream();
         var result = DwgDxfExporter.Write(document, output);
-        Assert.Equal(5, result.Written); // Four paragraphs and one line; rich text and long text remain unsupported.
+        Assert.Equal(6, result.Written); // Five paragraphs and one line; rich text remains unsupported.
         Assert.Equal(0, result.Invalid);
-        Assert.Equal(2, result.UnsupportedByKind[DwgEntityKind.MText]);
+        Assert.Equal(1, result.UnsupportedByKind[DwgEntityKind.MText]);
         string text = Encoding.UTF8.GetString(output.ToArray());
         var labels = Entities(text).Where(e => e[0].Single() == "MTEXT").ToArray();
-        Assert.Equal(4, labels.Length);
+        Assert.Equal(5, labels.Length);
         Assert.Contains("0\r\nSTYLE\r\n", text, StringComparison.Ordinal);
         Assert.Equal("Привет мир\\PВторая строка", labels[0][1].Single());
         Assert.Equal("TILTED\\P\\PSECOND", labels[1][1].Single());
         Assert.Equal("MIRRORED", labels[2][1].Single());
         Assert.Equal("EDGE", labels[3][1].Single());
+        Assert.Equal(new string('X', 250), labels[4][3].Single());
+        Assert.Equal("", labels[4][1].Single());
         var expected = new (double[] Insert, double[] Direction, double[] Normal, double Height, double Width, int Attachment, double Spacing)[]
         {
             ([1, 20, 3], [.6, .8, 0], [0, 0, 1], 2, 42, 5, .75),
             ([51, 20, 3], [0, .8, -.6], [0, .6, .8], 2.5, 27, 9, 1.25),
             ([101, 20, 3], [1, 0, 0], [0, 0, -1], 3, 0, 3, 2),
             ([151, 20, 3], [0, 0, 1], [0, 1, 0], 3.5, 21, 7, 1),
+            ([251, 20, 3], [1, 0, 0], [0, 0, 1], 4.5, 0, 1, 1),
         };
         for (int i = 0; i < labels.Length; i++)
         {
@@ -3600,6 +3603,61 @@ public class DwgDxfExporterTests
     }
 
     [Fact]
+    public void Write_PublicLongMTextPreservesUnicodeAndChunkOrder()
+    {
+        var document = DwgDocument.Open(TestFiles.PublicDrawing("mtext-long-ac1032.dwg"));
+        using var output = new MemoryStream();
+        var result = DwgDxfExporter.Write(document, output);
+        Assert.Equal(10, result.Written);
+        Assert.Equal(0, result.Invalid);
+        Assert.Equal(0, result.UnsupportedByKind.GetValueOrDefault(DwgEntityKind.MText));
+        var entities = Entities(Encoding.UTF8.GetString(output.ToArray()));
+        Assert.Single(entities, e => e[0].Single() == "LINE");
+        var labels = entities.Where(e => e[0].Single() == "MTEXT").ToArray();
+        string[] expected = [
+            new string('A', 249), new string('B', 250), new string('C', 251), new string('D', 500),
+            new string('E', 249) + "\\P" + new string('F', 249), new string('Я', 250), new string('Ю', 251),
+            new string('Ж', 249) + "🙂" + "ZZZZZ", string.Concat(Enumerable.Repeat("🙂", 250)),
+        ];
+        Assert.Equal(expected.Length, labels.Length);
+        for (int i = 0; i < labels.Length; i++)
+        {
+            var label = labels[i];
+            Assert.All(label[3], chunk => Assert.Equal(250, chunk.EnumerateRunes().Count()));
+            Assert.InRange(label[1].Single().EnumerateRunes().Count(), 0, 249);
+            Assert.Equal(expected[i], string.Concat(label[3]) + label[1].Single());
+            Assert.Equal(expected[i].EnumerateRunes().Count() / 250, label[3].Count());
+            Assert.Equal(i * 100, double.Parse(label[10].Single(), CultureInfo.InvariantCulture));
+            Assert.Equal(10, double.Parse(label[20].Single(), CultureInfo.InvariantCulture));
+            Assert.Equal(2, double.Parse(label[40].Single(), CultureInfo.InvariantCulture));
+            Assert.Equal(35, double.Parse(label[41].Single(), CultureInfo.InvariantCulture));
+            Assert.Equal("2", label[73].Single());
+            Assert.Equal("1", label[44].Single());
+        }
+    }
+
+    [Fact]
+    public void Write_LongMTextValidatesWholeStringBeforeEmittingChunks()
+    {
+        string prefix = new string('A', 249);
+        var labels = new[]
+        {
+            PlainMText(prefix + "%%d"),
+            PlainMText(prefix + "%<field>%"),
+            PlainMText(prefix + "\\H2x;word"),
+            PlainMText(prefix + "\ud800"),
+            PlainMText(prefix + "\n"),
+            PlainMText(new string('B', 500), geometry: [double.MaxValue, 0, 0, 2, 0, 2, 1]),
+        };
+        using var output = new MemoryStream();
+        var result = DwgDxfExporter.Write(CreateDrawing(labels), output);
+        Assert.Equal(0, result.Written);
+        Assert.Equal(5, result.UnsupportedByKind[DwgEntityKind.MText]);
+        Assert.Equal(1, result.Invalid);
+        Assert.Empty(Entities(Encoding.UTF8.GetString(output.ToArray())));
+    }
+
+    [Fact]
     public void Write_MTextRejectsInvalidGeometryAndLayout()
     {
         var labels = new[]
@@ -3614,7 +3672,7 @@ public class DwgDxfExporterTests
             PlainMText("A", geometry: [0, 0, 0, -2, 0, 2, 1]),
             PlainMText("A", geometry: [0, 0, 0, 2, 0, -2, 1]),
             PlainMText("A", geometry: [double.MaxValue, 0, 0, 2, 0, 2, 1]),
-            PlainMText(new string('Я', 125)),
+            PlainMText(new string('Я', 250) + "\\H2x;word"),
         };
         using var output = new MemoryStream();
         var result = DwgDxfExporter.Write(CreateDrawing(labels), output);

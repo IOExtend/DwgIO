@@ -2,6 +2,7 @@ using System.Globalization;
 using System.Text;
 using System.Text.Json;
 using System.Xml.Linq;
+using DwgIO.Dxf;
 using DwgIO.Export;
 using DwgIO.Internal.Parsing;
 using DwgIO.Model;
@@ -320,6 +321,80 @@ public class TextEntitiesTests
         Assert.Contains("Room 101\\nArea 42 m1/2 and 3/4", html, StringComparison.Ordinal);
     }
 
+    [Theory]
+    [InlineData(2046)] // The longest text whose string-stream bit count fits in one length word.
+    [InlineData(2047)]
+    [InlineData(2048)]
+    [InlineData(3000)]
+    [InlineData(4095)]
+    [InlineData(16000)]
+    public void DecodeMText_LongStringStreamIsReadAndExportedWhole(int length)
+    {
+        // Numbered words, so a fragment from anywhere in the text differs from the whole.
+        string text = string.Concat(Enumerable.Range(0, length / 6 + 1).Select(i => $"Я{i:D4} "))[..(length - 1)] + "Z";
+        byte[] stream = BuildSyntheticMTextStream(
+            handle: 0x60, x: 10, y: 20, z: 0, xAxisX: 1, xAxisY: 0,
+            rectWidth: 30, textHeight: 2, attachment: 1, textValue: text);
+        var info = new DwgObjectInfo
+        {
+            StreamOffset = 0, SizeBytes = (uint)stream.Length, TypeCode = 0x2C, Handle = 0x60,
+            StreamHandle = new DwgHandle(0, 1, 0x60), BitsStart = 0, BitsLength = stream.Length,
+        };
+
+        var mtext = EntityDecoder.Decode(info, stream, year: 2018);
+
+        Assert.Equal(text, mtext!.Text);
+        var drawing = new DwgDocument(
+            "text.dwg",
+            new DwgFileHeader
+            {
+                Version = DwgVersionInfo.FromMagic("AC1032"u8.ToArray()),
+                MaintenanceVersion = 0,
+                PreviewOffset = 0,
+                Codepage = 30,
+            },
+            [mtext],
+            layers: [new DwgLayerInfo { Handle = 0x3C, Name = "Notes" }]);
+        using var output = new MemoryStream();
+        var result = DwgDxfExporter.Write(drawing, output);
+        Assert.Equal(1, result.Written);
+        Assert.Equal(0, result.Invalid);
+        Assert.Empty(result.UnsupportedByKind);
+        string[] lines = Encoding.UTF8.GetString(output.ToArray()).Split("\r\n");
+        int start = Array.IndexOf(lines, "MTEXT") + 1;
+        Assert.True(start > 0);
+        var exported = new StringBuilder();
+        for (int i = start; lines[i].Trim() != "0"; i += 2)
+        {
+            if (lines[i].Trim() is "1" or "3")
+            {
+                exported.Append(lines[i + 1]);
+            }
+        }
+
+        Assert.Equal(text, exported.ToString());
+    }
+
+    [Fact]
+    public void RecordStringStream_RejectsTruncatedExtendedLength()
+    {
+        var record = new RecordBitWriter();
+        record.WriteBits(0, 23);
+        record.WriteRawByte(0x00);
+        record.WriteRawByte(0x80); // A second length word is announced, but would overlap the data bits.
+        record.WriteBit(true);
+        byte[] stream = record.ToArray();
+        var info = new DwgObjectInfo
+        {
+            StreamOffset = 0, SizeBytes = (uint)stream.Length, TypeCode = 0x2C, Handle = 0x60,
+            StreamHandle = new DwgHandle(0, 1, 0x60), BitsStart = 0, BitsLength = stream.Length,
+        };
+
+        var error = Assert.Throws<DwgException>(() =>
+            RecordStringStream.Open(info, stream, 2018, 30, handleStreamBits: 0, minDataBit: 10, "MTEXT"));
+        Assert.Contains("extended string stream length is truncated", error.Message, StringComparison.Ordinal);
+    }
+
     internal static byte[] BuildSyntheticTextStream(
         bool r2010Plus,
         ulong handle,
@@ -503,6 +578,14 @@ public class TextEntitiesTests
         foreach (bool bit in GetBits(strWriter.ToArray(), stringBits))
         {
             data.WriteBit(bit);
+        }
+
+        if (stringBits >= 0x8000)
+        {
+            int high = stringBits >> 15;
+            data.WriteRawByte((byte)(high & 0xFF));
+            data.WriteRawByte((byte)(high >> 8));
+            stringBits = (stringBits & 0x7FFF) | 0x8000;
         }
 
         data.WriteRawByte((byte)(stringBits & 0xFF));

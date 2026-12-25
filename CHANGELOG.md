@@ -8,6 +8,9 @@ API between minor releases.
 
 ### Fixed
 
+- Read object text whole in AutoCAD 2007 and later drawings when the record holds 2,047 or more
+  UTF-16 characters; previously such text could be decoded as a fragment.
+
 - Preserve stored trace width, sketch increment, fillet radius and chamfer distances/length in
   the API, native JSON and DXF without changing existing geometry.
 
@@ -69,7 +72,7 @@ API between minor releases.
 
 ### Added
 
-- Export short plain MTEXT paragraphs with their WCS anchors, orientations and stored paragraph layout in DXF.
+- Export plain MTEXT paragraphs with their WCS anchors, orientations and stored paragraph layout in DXF, including long Unicode text using group 3/1 chunks.
 
 - Export closed nonperiodic clamped control-point SPLINE curves with the native closure flag and weights (#31).
 

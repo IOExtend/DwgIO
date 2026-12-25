@@ -31,7 +31,7 @@ public static class DwgDxfExporter
 
     /// <summary>
     /// Writes LINE, POINT, CIRCLE, ARC, LWPOLYLINE, plain 2D and 3D POLYLINE, nonperiodic clamped SPLINE, ELLIPSE, RAY, XLINE,
-    /// 3DFACE, SOLID, TRACE, TEXT and short plain MTEXT in drawing units. SPLINE uses the stored control points, knots and weights;
+    /// 3DFACE, SOLID, TRACE, TEXT and plain MTEXT in drawing units. SPLINE uses the stored control points, knots and weights;
     /// closed curves require coincident endpoint control positions; fit-point and periodic splines are not reconstructed.
     /// Curve-fit and spline-fit 3D polylines are reported as unsupported.
     /// Full-turn arcs are written as circles. Near-full arcs whose DXF angles round to the same
@@ -555,17 +555,16 @@ public static class DwgDxfExporter
             && Math.Abs(geometry[1]) + reach <= WorldLimit && Math.Abs(geometry[2]) + reach <= WorldLimit;
     }
 
-    // Unsupported-content checks: formatting and control tokens, excess length and undocumented
+    // Unsupported-content checks: formatting and control tokens and undocumented
     // spacing or direction codes are reported as unsupported, not as invalid geometry.
     private static bool IsSupportedMTextContent(DwgMTextLayout layout, string text)
     {
-        if (layout.DrawingDirection is not (1 or 3 or 5) || layout.LineSpacingStyle is not (1 or 2)
-            || text.Length >= 250)
+        if (layout.DrawingDirection is not (1 or 3 or 5) || layout.LineSpacingStyle is not (1 or 2))
         {
             return false;
         }
 
-        // A first subset: a single short DXF group 1 with plain text and paragraph breaks.
+        // Plain text and paragraph breaks only. Text is validated before writing any chunks.
         // Do not reinterpret fields, font/style commands, Unicode escapes or DXF control tokens.
         if (text.Contains("%%", StringComparison.Ordinal) || text.Contains("%<", StringComparison.Ordinal))
             return false;
@@ -584,7 +583,28 @@ public static class DwgDxfExporter
             remaining = remaining[consumed..];
         }
 
-        return Utf8.GetByteCount(text) < 250;
+        return true;
+    }
+
+    // DXF MTEXT stores full 250-character chunks in group 3 and the remaining
+    // characters (possibly none) in group 1. Count Unicode scalars to keep
+    // supplementary characters intact; paragraph tokens are read after concatenation.
+    private static void WriteMTextChunks(Groups dxf, string text)
+    {
+        const int chunkSize = 250;
+        int start = 0, end = 0, count = 0;
+        foreach (Rune rune in text.EnumerateRunes())
+        {
+            end += rune.Utf16SequenceLength;
+            if (++count == chunkSize)
+            {
+                dxf.Pair(3, text.Substring(start, end - start));
+                start = end;
+                count = 0;
+            }
+        }
+
+        dxf.Pair(1, text[start..]);
     }
 
     private static DwgPoint3D MTextBaseline(DwgEntity entity, double[] geometry) =>
@@ -1291,7 +1311,7 @@ public static class DwgDxfExporter
             dxf.Vector(10, geometry[0], geometry[1], geometry[2]);
             dxf.Pair(40, geometry[3]); dxf.Pair(41, geometry[5]);
             dxf.Pair(71, (int)geometry[6]); dxf.Pair(72, (int)layout.DrawingDirection);
-            dxf.Pair(1, encodedText!); dxf.Pair(7, "Standard");
+            WriteMTextChunks(dxf, encodedText!); dxf.Pair(7, "Standard");
             if (entity.MTextExtrusion is { } normal)
                 WriteUnitDirection(dxf, 210, normal.X, normal.Y, normal.Z);
             var direction = MTextBaseline(entity, geometry);

@@ -757,7 +757,7 @@ The independent readback confirms these scale values. No custom linetype
 pattern is required for this metadata-only fixture.
 
 
-### Short plain MTEXT DXF subset
+### Plain MTEXT DXF subset
 
 `mtext-dxf-subset-ac1032.dwg` (AC1032; SHA-256
 `570e41d1b0014d356ee9334b4242dd3faa0c71e76b6f36d2cc3716e1bf3fded0`)
@@ -765,7 +765,7 @@ was authored from scratch using ezdxf 1.4.5 and ACadSharp 3.8.35 and is MIT-lice
 It contains six MTEXT records and a LINE from (0,0,0) to (4,6,8). Four labels test
 Cyrillic text and paragraph breaks, a tilted baseline with a nonzero Z component,
 an inverted normal, and a vertical plane. The two remaining labels contain an inline
-height command and 250 ASCII characters, outside the short plain-text subset.
+height command (unsupported) and 250 ASCII characters (a full DXF text chunk).
 All labels have insertion Y=20, Z=3, left-to-right drawing direction, exact line spacing,
 and these independently read-back values:
 
@@ -1042,3 +1042,30 @@ for version, values in [("R2010", (1.25, .125, 2.5, 3.75, 4.125, 5.5)),
 Then use `DwgWriter.Write(path, DxfReader.Read(source))` for each source.
 The independent DWG readback verifies all six lengths through the public header API.
 The regression also checks that the existing line, arc, solid and bulged polyline remain unchanged.
+
+### Long plain MTEXT DXF chunks
+
+`mtext-long-ac1032.dwg` (SHA-256
+`0157e558b6d093e7456eae9c49eeca67fd7366030ddf48e38426017757233ac1`)
+is an original MIT-licensed fixture made with ezdxf 1.4.5 and ACadSharp 3.8.35.
+It covers exact chunk boundaries, a paragraph token crossing a boundary, Cyrillic
+and supplementary Unicode characters. Reproduce the source DXF:
+
+```python
+import ezdxf
+
+d = ezdxf.new("R2018")
+d.header["$DIMSTYLE"] = "Standard"
+m = d.modelspace()
+texts = ["A"*249, "B"*250, "C"*251, "D"*500, "E"*249 + r"\P" + "F"*249,
+         "Я"*250, "Ю"*251, "Ж"*249 + "🙂" + "Z"*5, "🙂"*250]
+for i, text in enumerate(texts):
+    m.add_mtext(text, dxfattribs={"insert": (i*100, 10, 0),
+        "char_height": 2, "width": 35, "line_spacing_style": 2,
+        "line_spacing_factor": 1})
+m.add_line((0, 0, 0), (4, 6, 8))
+d.saveas("source.dxf")
+```
+
+Then use `DwgWriter.Write(path, DxfReader.Read(source))`.
+All nine paragraphs were independently read back from DWG and the exported DXF.
