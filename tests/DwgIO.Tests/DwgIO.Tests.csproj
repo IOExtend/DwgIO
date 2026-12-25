@@ -23,6 +23,14 @@
           CopyToOutputDirectory="PreserveNewest" />
   </ItemGroup>
 
+  <!-- The fixture tests read every drawing in this folder, so a copy whose source is gone must not stay. -->
+  <Target Name="RemoveStalePublicFixtures" AfterTargets="CopyFilesToOutputDirectory">
+    <ItemGroup>
+      <_PublicFixtureCopy Include="$(OutDir)PublicFixtures/*.dwg" />
+    </ItemGroup>
+    <Delete Files="@(_PublicFixtureCopy)" Condition="!Exists('../../test-files/public/%(Filename)%(Extension)')" />
+  </Target>
+
   <ItemGroup>
     <ProjectReference Include="..\..\src\DwgIO\DwgIO.csproj" />
     <ProjectReference Include="..\..\src\DwgIO.Scene\DwgIO.Scene.csproj" />

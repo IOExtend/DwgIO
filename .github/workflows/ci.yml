@@ -25,6 +25,8 @@ jobs:
       - run: dotnet restore DwgIO.slnx
       - run: dotnet build DwgIO.slnx -c Release --no-restore
       - run: dotnet test DwgIO.slnx -c Release --no-build
+      - name: List the fixture test results per release
+        run: dotnet test DwgIO.slnx -c Release --no-build --filter "Category=Fixtures" --logger "console;verbosity=normal"
       - name: Test release publishing script
         shell: pwsh
         run: ./tools/test-publish-release.ps1
