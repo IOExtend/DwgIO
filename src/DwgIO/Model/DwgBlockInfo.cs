@@ -23,7 +23,10 @@ public sealed class DwgBlockInfo
     /// <summary>True when the external reference is an overlay rather than an attachment.</summary>
     public bool IsXrefOverlay { get; init; }
 
-    /// <summary>True when an external reference is flagged as loaded in the host file.</summary>
+    /// <summary>
+    /// True for an external reference that the host file does not mark as unloaded; false for an unloaded
+    /// reference and for every other block. It does not say whether the referenced file exists or can be read.
+    /// </summary>
     public bool IsLoaded { get; init; }
 
     /// <summary>Optional external reference file path recorded on the block header.</summary>
