@@ -8,6 +8,9 @@ API between minor releases.
 
 ### Fixed
 
+- Read object text whole in AutoCAD 2007 and later drawings when the record holds 2,047 or more
+  UTF-16 characters; previously such text could be decoded as a fragment.
+
 - Preserve stored trace width, sketch increment, fillet radius and chamfer distances/length in
   the API, native JSON and DXF without changing existing geometry.
 
