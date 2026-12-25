@@ -532,10 +532,9 @@ The model contains two lines, two points, and a solid hatch.
 
 ## The fixture search
 
-For optional fixture checks, `TestFiles` looks in `DWGIO_TEST_FILES`, ancestor `test_files` and
-`test-files/public` folders, and one level of subfolders. Unsupported versions are skipped and counted;
-checks with no eligible drawing are skipped. The required public fixture tests read the files copied into
-the test output at build time. A missing copy fails its test even when no private drawings are configured.
+The fixture checks read the copies of these drawings made in the test output, plus any private drawings; see
+[test fixtures](../../docs/test-fixtures.md). A missing drawing fails its test even when no private folder is
+configured.
 
 ### Owned INSERT attributes
 
