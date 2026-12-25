@@ -1,6 +1,47 @@
 # Redistributable test drawings (#33)
 
-These small DWG drawings exercise R2004, R2010, R2013 and R2018 in CI on Windows, Linux and macOS.
+These small DWG drawings exercise R2004, R2007, R2010, R2013 and R2018 in CI on Windows, Linux and macOS.
+
+## AutoCAD-saved drawings
+
+| Drawing | DWG release | File in the source repository | SHA-256 of the committed file |
+| --- | --- | --- | --- |
+| `autocad-basics-ac1018.dwg` | AC1018 (2004) | `basics-2004.dwg` | `d3f94e574ca9f9de437458a7a89fb91296ecaa387e09738396cb5689f70007a4` |
+| `autocad-basics-ac1021.dwg` | AC1021 (2007) | `basics-2007.dwg` | `56dd45fda9e7c4a402ac67e463b884f8ccf45026c9e2d99f4179b385325c89b7` |
+| `autocad-basics-ac1024.dwg` | AC1024 (2010) | `basics-2010.dwg` | `ab751bf89c31ca171476afa72e91886a5c3f818c0127c876d01a9acb82404c18` |
+| `autocad-basics-ac1027.dwg` | AC1027 (2013) | `basics-2013.dwg` | `876db7cda488178bbcd89641a860bd42bfc1c041735f1e1a2fe368b24c9494e5` |
+| `autocad-basics-ac1032.dwg` | AC1032 (2018) | `basics-2018.dwg` | `ff5d4f5bb5e7c82e455eda79aa6acceda5c7bc97de99e154760b660fdfc2af10` |
+
+**Origin:** byte-for-byte copies from
+[005SNN/omd-test-drawings at `5f87134`](https://github.com/005SNN/omd-test-drawings/tree/5f87134a0989ece1da587f134b53192d146ed7b1),
+drawn on purpose as test data in AutoCAD LT 2027 for Mac on 2026-11-29. The repository states that nothing in it
+comes from a real job. **Author:** Raido (GitHub [005SNN](https://github.com/005SNN)).
+
+**Licence:** [CC0 1.0](https://creativecommons.org/publicdomain/zero/1.0/legalcode), public domain, no attribution
+required. The source README says: "Released into the public domain under **CC0 1.0** (`LICENSE`): use them for
+anything, no attribution needed."
+
+**Contents:** one drawing saved in five releases, in millimetres, layers `0` and `Defpoints`. Model space holds:
+
+- three INSERTs: block `PLAIN` at (20, 20) and at (50, 20) with scale 2 and rotation 30°, block `TAGGED` at (90, 20)
+  with attribute `MARK` = `B7` at (97, 18.5);
+- five LWPOLYLINEs, the last one from (120, 100) to (160, 100) widening from 1 to 3;
+- two HATCHes (`ANSI31` and `SOLID`) and two DIMENSIONs (linear 60, aligned about 67.082);
+- TEXT `BASIC TEXT 2004` at (0, 190) and MTEXT `BASIC MTEXT` at (80, 195), both of height 5 (the text is the same
+  in every release).
+
+The source repository holds AutoCAD's own DXF of each drawing (`basics-<year>.dxf`), an independent reference for
+expected values. Each DXF was saved after its DWG, so `$HANDSEED` differs.
+
+The drawings keep what AutoCAD stored in them: a preview image of the drawing, `raidott` as "last saved by", and the
+author's save path `/Users/raidott/omd-lt/lt-23/public/basics-<year>.dxf`.
+
+`DwgDocument.Open` refuses the R2007 file; its class table, stored header and raw sections can be read.
+
+## Drawings written for DwgIO
+
+**Author:** for the drawings written for DwgIO, the contributor whose commit added the file
+(`git log -- test-files/public/<name>`).
 
 | Drawing | DWG release | SHA-256 of the committed file |
 | --- | --- | --- |
