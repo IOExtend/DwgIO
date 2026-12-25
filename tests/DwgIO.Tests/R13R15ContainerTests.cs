@@ -1,5 +1,6 @@
 using System.Buffers.Binary;
 using System.Text.Json;
+using DwgIO.Cli;
 using DwgIO.Internal.Container;
 using DwgIO.Internal.Parsing;
 using DwgIO.Model;
@@ -433,6 +434,51 @@ public class R13R15ContainerTests
         Assert.Empty(doc.Entities);
         Assert.Empty(Assert.Single(doc.Blocks).OwnedEntityHandles);
         Assert.Contains("block membership is not read", Assert.Single(doc.Diagnostics), StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void Open_AC1015_ReadsStoredHeaderAfterBothPreR2004ViewportHandles()
+    {
+        var sample = new HeaderLayoutTests.HeaderSample
+        {
+            ViewportEntityHeader = 0x77,
+            ViewportEntityHeaderControl = 0x78,
+        };
+        var builder = new FlatDrawingBuilder("AC1015", 3);
+        builder.AddSection(0, HeaderLayoutTests.BuildHeader(2000, sample));
+        builder.AddSection(1, new byte[4]);
+        builder.AddMap();
+        string folder = Path.Combine(Path.GetTempPath(), "dwgio-r2000-header-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(folder);
+        try
+        {
+            string path = Path.Combine(folder, "header.dwg");
+            File.WriteAllBytes(path, builder.Build());
+
+            var opened = Assert.IsType<DwgHeaderVariables>(DwgDocument.Open(path).HeaderVariables);
+            var stored = DwgDocument.ReadStoredHeaderVariables(path);
+            foreach (var header in new[] { opened, stored })
+            {
+                Assert.Equal(0x10UL, header.Handles.CurrentLayer);
+                Assert.Equal(sample.ExtMin, header.ExtMin);
+                Assert.Equal(sample.ExtMax, header.ExtMax);
+                Assert.Equal(0x0DUL, header.Handles.GroupDictionary);
+                Assert.Equal(DwgInsUnits.Millimeters, header.InsUnits);
+            }
+
+            using var output = new StringWriter();
+            using var error = new StringWriter();
+            Assert.Equal(0, Program.Run(["inspect", path, "--header-only"], output, error));
+            Assert.Empty(error.ToString());
+            string report = output.ToString();
+            Assert.Contains("insunits=Millimeters", report, StringComparison.Ordinal);
+            Assert.Contains("Stored model extents: min=(-10, -20, -1)  max=(1852.25, 111.5, 5.25)", report, StringComparison.Ordinal);
+            Assert.Contains("Current layer: (handle=10)", report, StringComparison.Ordinal);
+        }
+        finally
+        {
+            Directory.Delete(folder, recursive: true);
+        }
     }
 
     /// <summary>An R2000 model-space block whose stored sequence links the two LINEs as its members.</summary>
