@@ -181,9 +181,9 @@ public class BlockReferenceLinkingTests
             foreach (var insert in doc.Entities.Where(e => e.Kind == DwgEntityKind.Insert))
             {
                 // An anonymous record is named without the number that its BLOCK record has.
-                string record = blocks[insert.BlockHeaderHandle!.Value].Name;
-                Assert.Equal(record.StartsWith('*') ? definitions[insert.BlockHeaderHandle.Value] : record,
-                    insert.BlockName);
+                ulong handle = insert.BlockHeaderHandle!.Value;
+                string record = blocks[handle].Name;
+                Assert.Equal(record.StartsWith('*') ? definitions[handle] : record, insert.BlockName);
                 Assert.Equal(insert.OwnedAttributeHandles ?? [], insert.Attributes.Select(a => a.Handle));
                 Assert.All(insert.Attributes, a =>
                 {
