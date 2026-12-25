@@ -8,6 +8,13 @@ API between minor releases.
 
 ### Fixed
 
+- Keep the stored insertion and alignment points of justified TEXT, ATTRIB and ATTDEF available
+  in the API and JSON, list their text and attribute data in `dwgio entities --json`, and show
+  annotation samples in `dwgio inspect`, one line per entity.
+
+- Turn MTEXT column and dimension breaks and caret control codes into plain text, keep
+  multibyte character escapes, and drop the stray space in caret tolerance stacks.
+
 - Preserve MTEXT underline and overline commands in DXF without changing paragraph layout;
   strike-through and other rich formatting remain unsupported.
 

@@ -476,6 +476,13 @@ public static partial class DwgJsonExporter
                 WritePoint3D(writer, "textExtrusion", textNormal);
             }
 
+            // Geometry holds only one anchor, so justified text also writes both stored points.
+            if (entity.TextAlignmentPoint is { } textAlignment && entity.TextInsertionPoint is { } textInsertion)
+            {
+                WritePoint3D(writer, "textInsertionPoint", textInsertion);
+                WritePoint3D(writer, "textAlignmentPoint", textAlignment);
+            }
+
             if (entity.MTextExtrusion is { } mtextNormal
                 && double.IsFinite(mtextNormal.X) && double.IsFinite(mtextNormal.Y) && double.IsFinite(mtextNormal.Z))
             {
