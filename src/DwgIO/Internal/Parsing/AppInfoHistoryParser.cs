@@ -18,6 +18,12 @@ internal static class AppInfoHistoryParser
     {
         if (!data.StartsWith(Header))
         {
+            // A payload that stops inside the signature is a cut-off list, not an unknown layout.
+            if (Header.StartsWith(data))
+            {
+                throw new DwgException("AppInfoHistory signature is truncated.");
+            }
+
             return null;
         }
 

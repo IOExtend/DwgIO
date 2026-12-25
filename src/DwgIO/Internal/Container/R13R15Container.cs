@@ -13,7 +13,7 @@ namespace DwgIO.Internal.Container;
 /// offsets are absolute file offsets; the range they span is presented as <c>AcDb:AcDbObjects</c>, and
 /// <see cref="ReadHandleMap"/> converts the offsets to positions in that section, as later releases store them.
 /// </remarks>
-internal sealed class R13R15Container : IDwgContainer
+internal sealed class R13R15Container : ISectionContainer
 {
     /// <summary><see cref="SectionEntry.SectionId"/> of a section that has no locator record.</summary>
     public const uint NoLocatorId = uint.MaxValue;
@@ -60,6 +60,9 @@ internal sealed class R13R15Container : IDwgContainer
 
     /// <inheritdoc/>
     public SectionMap SectionMap { get; }
+
+    /// <inheritdoc/>
+    public int? PageCount => null;
 
     /// <summary>Findings of the parse that do not prevent reading the file.</summary>
     public IReadOnlyList<string> ParseDiagnostics => _parseDiagnostics;

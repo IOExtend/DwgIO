@@ -17,7 +17,7 @@ internal readonly record struct SectionPageLayout(
 /// The parsed R2004-family container: decrypted file header,
 /// page map and section map. Assembles named sections from their pages.
 /// </summary>
-internal sealed class R2004Container : IDwgContainer
+internal sealed class R2004Container : ISectionContainer
 {
     /// <summary>
     /// Some writers declare a section a few bytes larger than its pages can hold.
@@ -50,6 +50,9 @@ internal sealed class R2004Container : IDwgContainer
 
     /// <summary>Named sections and their page lists.</summary>
     public required SectionMap SectionMap { get; init; }
+
+    /// <inheritdoc/>
+    public int? PageCount => PageMap.Count;
 
     /// <summary>Parses the header, page map and section map of an R2004-family file.</summary>
     public static R2004Container Parse(

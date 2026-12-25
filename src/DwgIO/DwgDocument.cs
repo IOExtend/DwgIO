@@ -12,7 +12,7 @@ namespace DwgIO;
 /// </summary>
 public sealed partial class DwgDocument
 {
-    private readonly IDwgContainer? _container;
+    private readonly ISectionContainer? _container;
     private readonly bool _verifyChecksums;
     private readonly List<string> _diagnostics = [];
     private ByteSource? _source; // null for a file that is opened again for each later read, and after release
@@ -25,7 +25,7 @@ public sealed partial class DwgDocument
         string? sourcePath,
         DrawingInput input,
         DwgFileHeader fileHeader,
-        IDwgContainer? container,
+        ISectionContainer? container,
         DwgReaderOptions options)
     {
         Path = path;
@@ -71,9 +71,9 @@ public sealed partial class DwgDocument
                 {
                     AppInfoHistoryInfo = SummarizeAppInfoHistory(history.Data, history.CoveredLength);
                 }
-                RevHistory = TryReadMetadata("AcDb:RevHistory", b => RevHistoryParser.Parse(b));
-                AuxHeader = TryReadMetadata("AcDb:AuxHeader", b => AuxHeaderParser.Parse(b));
-                Template = TryReadMetadata("AcDb:Template", b => TemplateParser.Parse(b, fileHeader.Version.Year, fileHeader.Codepage));
+                RevHistory = TryReadStoredMetadata("AcDb:RevHistory", b => RevHistoryParser.Parse(b));
+                AuxHeader = TryReadStoredMetadata("AcDb:AuxHeader", b => AuxHeaderParser.Parse(b));
+                Template = TryReadStoredMetadata("AcDb:Template", b => TemplateParser.Parse(b, fileHeader.Version.Year, fileHeader.Codepage));
             }
 
             if (options.ReadHeader)
@@ -179,7 +179,7 @@ public sealed partial class DwgDocument
     public DwgContainerHeader? ContainerHeader => (_container as R2004Container)?.Header;
 
     /// <summary>Number of pages in the global page map (R2004-family files only).</summary>
-    public int? PageCount => (_container as R2004Container)?.PageMap.Count;
+    public int? PageCount => _container?.PageCount;
 
     /// <summary>Drawing metadata from <c>AcDb:SummaryInfo</c>, when the section exists (R2004-family files).</summary>
     public DwgSummaryInfo? SummaryInfo { get; }
@@ -317,9 +317,9 @@ public sealed partial class DwgDocument
 
     /// <summary>
     /// Reads the decompressed bytes of a named section directly from a DWG.
-    /// For AC1021 (R2007), only contiguous, unencrypted sections with encoding 4
-    /// are supported. Reed–Solomon parity is checked; CRC validation, error correction,
-    /// and semantic DWG parsing are not performed for that version.
+    /// For AC1021 (R2007), only unencrypted sections are supported. Bytes damaged within the limits of the
+    /// Reed–Solomon code are repaired, and a repair is accepted only when the stored CRC confirms it.
+    /// The section content is not parsed for that version.
     /// </summary>
     public static byte[] ReadRawSection(string path, string name)
     {
@@ -362,10 +362,11 @@ public sealed partial class DwgDocument
         {
             var header = DwgFileHeader.Parse(ReadPrefix(input.Source));
             byte[] bytes;
+            var pages = new List<SectionPageLayout>();
             if (header.Version.Family == DwgContainerFamily.R2007)
             {
                 bytes = R2007Container.Parse(input.Source, options.MaxSectionBytes, options.MaxDecompressedBytes)
-                    .ReadSection(input.Source, name);
+                    .ReadSection(input.Source, name, pages);
             }
             else
             {
@@ -373,13 +374,13 @@ public sealed partial class DwgDocument
                 var container = document._container!;
                 var entry = container.SectionMap.FindByName(name)
                     ?? throw new DwgException($"Section '{name}' not found.");
-                var pages = new List<SectionPageLayout>();
                 bytes = container.ReadSection(input.Source, entry, options.VerifyChecksums, document.AddDiagnostic, pages);
-                // Do not parse the zero-filled remainder if the section's stored pages are short.
-                int stored = CoveredPrefixLength(pages);
-                if (stored < bytes.Length)
-                    bytes = bytes[..stored];
             }
+
+            // Do not parse the zero-filled remainder if the section's stored pages are short.
+            int stored = CoveredPrefixLength(pages);
+            if (stored < bytes.Length)
+                bytes = bytes[..stored];
 
             return HeaderParser.Parse(bytes, header.Version.Year, header.Codepage,
                 maintenanceVersion: header.MaintenanceVersion, requireTrailer: true);
@@ -410,9 +411,10 @@ public sealed partial class DwgDocument
             var header = DwgFileHeader.Parse(ReadPrefix(input.Source));
             if (header.Version.Family == DwgContainerFamily.R2007)
             {
+                var pages = new List<SectionPageLayout>();
                 byte[] bytes = R2007Container.Parse(input.Source, options.MaxSectionBytes, options.MaxDecompressedBytes)
-                    .ReadSection(input.Source, name);
-                return ClassesParser.Parse(bytes, header.Version.Year, header.Codepage, bytes.Length, header.MaintenanceVersion);
+                    .ReadSection(input.Source, name, pages);
+                return ClassesParser.Parse(bytes, header.Version.Year, header.Codepage, CoveredPrefixLength(pages), header.MaintenanceVersion);
             }
 
             return Parse(path, System.IO.Path.GetFullPath(path), input, options)
@@ -746,7 +748,7 @@ public sealed partial class DwgDocument
                 $"{path}: {fileHeader.Version.Release} ({fileHeader.Version.Magic}) is not supported yet: the R2007 container is planned.");
         }
 
-        IDwgContainer? container = null;
+        ISectionContainer? container = null;
         if (input.ReadSectionMap)
         {
             container = fileHeader.Version.Family == DwgContainerFamily.R13R15
@@ -1747,6 +1749,37 @@ public sealed partial class DwgDocument
         }
 
         return TryParseMetadata(sectionName, parse, entry);
+    }
+
+    // For sections whose values must all come from stored pages: a short page leaves a zero-filled remainder
+    // that would parse as real values. A section with no stored page at all is parsed as zeros, because
+    // drawings omit pages that would hold only zeros.
+    private T? TryReadStoredMetadata<T>(string sectionName, Func<byte[], T> parse)
+        where T : class
+    {
+        if (!TryGetReadableSection(sectionName, out var entry))
+        {
+            return null;
+        }
+
+        try
+        {
+            var pageLayout = new List<SectionPageLayout>();
+            byte[] bytes = ReadSectionCore(entry, pageLayout);
+            int covered = CoveredPrefixLength(pageLayout);
+            if (pageLayout.Count > 0 && covered < bytes.Length)
+            {
+                AddDiagnostic($"{sectionName}: the section is truncated; the stored pages cover {covered} of {bytes.Length} declared bytes.");
+                return null;
+            }
+
+            return parse(bytes);
+        }
+        catch (Exception ex) when (IsParseFailure(ex))
+        {
+            AddDiagnostic($"{sectionName}: {ex.Message}");
+            return null;
+        }
     }
 
     private T? TryParseMetadata<T>(string sectionName, Func<byte[], T> parse, SectionEntry entry)

@@ -43,7 +43,7 @@ public sealed class R2007RawSectionTests
             if (damaged)
             {
                 var bytes = File.ReadAllBytes(source);
-                bytes[0x480] ^= 1;
+                bytes.AsSpan(0x480, 100).Fill(0xa5); // more than the parity can repair
                 File.WriteAllBytes(source, bytes);
             }
 
