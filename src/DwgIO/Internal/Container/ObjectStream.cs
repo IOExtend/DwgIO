@@ -96,8 +96,15 @@ internal sealed class ObjectStreamWalker
         if (mapEntries is { Count: > 0 })
         {
             var (offsets, handles) = SortByOffset(mapEntries, start);
-            var listed = ReadListedRecords(offsets, handles);
-            ReadAroundListedRecords(listed, offsets, start, maxRecords);
+            if (offsets.Length > 0)
+            {
+                var listed = ReadListedRecords(offsets, handles);
+                ReadAroundListedRecords(listed, offsets, start, maxRecords);
+            }
+            else
+            {
+                ReadInSequence(start, maxRecords);
+            }
         }
         else
         {

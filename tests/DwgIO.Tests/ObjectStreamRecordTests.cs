@@ -449,6 +449,30 @@ public class ObjectStreamRecordTests
     }
 
     [Fact]
+    public void MapWithOnlyUnusableOffsets_KeepsTheSequenceLikeAnAbsentMap()
+    {
+        var stream = new TestStream();
+        int first = stream.Add(Record(1));
+        int damaged = stream.Add(Damaged(Record(2)));
+        int zero = stream.Add(Record(0));
+        int stop = stream.Add([0xFF, 0x7F, 0x01]);
+        stream.Add(Record(3));
+
+        DwgHandleMapEntry[] entries = [new(1, 0), new(2, (ulong)stream.Length - 2), new(3, (ulong)stream.Length)];
+        var diagnostics = new List<string>();
+        var objects = ObjectStreamWalker.Walk(stream.ToArray(), r2010Plus: true, entries, diagnostics.Add);
+
+        Assert.Equal([(1UL, first), (2UL, damaged), (0UL, zero)], Places(objects));
+        Assert.Equal(
+            [
+                $"object stream: stopped at {stop}: record of 32767 bytes runs past the stream end",
+                $"object stream: 1 records have a wrong CRC and are kept; first: handle 2 at {damaged}",
+            ],
+            diagnostics);
+        Assert.Equal(3, DwgDocument.CountUnreachedObjects(objects, new DwgHandleMap { Entries = entries }));
+    }
+
+    [Fact]
     public void SoundStream_GivesTheSameRecordsWithAndWithoutAMap()
     {
         var stream = new TestStream();
@@ -528,6 +552,24 @@ public class ObjectStreamRecordTests
         Assert.Equal(EntityRecordBuilder.EntityHandle, Assert.Single(doc.Entities).Handle);
         Assert.Contains("wrong CRC and are kept", Assert.Single(doc.Diagnostics), StringComparison.Ordinal);
         Assert.Throws<DwgException>(() => PolylineVertexOrderTests.OpenSyntheticObjectStream(stream, strict: true, handles));
+    }
+
+    [Fact]
+    public void Document_WithOnlyUnusableMapOffsets_KeepsADamagedEntityAndReportsUnreachedEntries()
+    {
+        var stream = PolylineVertexOrderTests.NewObjectStream();
+        int at = stream.BytesUsed;
+        foreach (byte b in Damaged(LineRecord()))
+        {
+            stream.WriteRawByte(b);
+        }
+
+        var doc = PolylineVertexOrderTests.OpenSyntheticObjectStream(stream, handles: HandleSection((0x1F, 2), (0x20, 3)));
+
+        Assert.Equal(EntityRecordBuilder.EntityHandle, Assert.Single(doc.Entities).Handle);
+        Assert.Equal(at, Assert.Single(doc.Objects).StreamOffset);
+        Assert.Contains(doc.Diagnostics, d => d.Contains("wrong CRC and are kept", StringComparison.Ordinal));
+        Assert.Contains(doc.Diagnostics, d => d.Contains("2 of 2 handle-map entries were unreached; first: handle 1F at 2", StringComparison.Ordinal));
     }
 
     [Fact]
