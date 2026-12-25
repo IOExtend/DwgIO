@@ -13,6 +13,8 @@ API between minor releases.
   including ByLayer and ByBlock assignments.
 - `DwgBlockInfo.Space` and `DwgEntity.Space` tell model space, paper space and block definitions apart.
 - The JSON export lists the block records in `blocks`.
+- `DwgEntity.Spline` and the JSON member `spline` give the stored definition of a SPLINE: degree, flags, knots,
+  control points, weights, fit points, tolerances and end tangents (#28).
 
 ### Changed
 
@@ -20,6 +22,11 @@ API between minor releases.
   the block record of that space.
 
 ### Fixed
+
+- Decode SPLINEs defined by fit points; they were left out of `DwgDocument.Entities` with a diagnostic. Scenes
+  and SVG show them as straight segments through the fit points, and DXF export reports them as unsupported (#28).
+- Leave out an ELLIPSE or SPLINE whose data runs past its record or has implausible counts, or a SPLINE of an
+  unknown form, with a diagnostic, instead of decoding unrelated bytes or an empty curve.
 
 - Decode the `AcDb:Template` description as UTF-16 in R2007 and later drawings so `$MEASUREMENT`
   reads the stored unit system instead of bytes from the description.

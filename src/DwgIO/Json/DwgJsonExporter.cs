@@ -560,6 +560,7 @@ public static partial class DwgJsonExporter
             writer.WriteEndObject();
         }
 
+        WriteSpline(writer, entity, options);
         WriteDimension(writer, entity, options);
         WriteHatch(writer, entity, options);
 

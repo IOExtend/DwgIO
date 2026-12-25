@@ -144,7 +144,7 @@ internal static partial class EntityDecoder
         double solidThickness = 0;
         DwgPoint3D? textExtrusion = null;
         DwgTextPlacement? textPlacement = null;
-        DwgSplineDefinition? splineDefinition = null;
+        DwgSplineData? splineData = null;
         DwgPoint3D? mtextXAxis = null;
         DwgPoint3D? mtextExtrusion = null;
         DwgMTextLayout? mtextLayout = null;
@@ -174,8 +174,8 @@ internal static partial class EntityDecoder
             0x1C => WithNoText(DecodeFace3d(reader, out faceInvisibleEdges)),
             0x1F or 0x20 => WithNoText(DecodeSolidOrTrace(reader, out solidExtrusion, out solidThickness)),
             0x22 => DecodeViewport(reader, year, out viewportData, out frozenViewportLayerCount),
-            0x23 => WithNoText(DecodeEllipse(reader)),
-            0x24 => WithNoText(DecodeSpline(reader, year, out splineDefinition)),
+            0x23 => WithNoText(DecodeEllipse(reader, GetStrings().BodyEndBit)),
+            0x24 => WithNoText(DecodeSpline(reader, year, GetStrings().BodyEndBit, out splineData)),
             0x28 or 0x29 => WithNoText(DecodeRayOrXLine(reader, info.TypeCode == 0x28 ? DwgEntityKind.Ray : DwgEntityKind.XLine)),
             0x2C => DecodeMText(reader, GetStrings(), year, out mtextXAxis, out mtextExtrusion, out mtextLayout),
             0x2D => WithNoText(DecodeLeader(reader)),
@@ -245,7 +245,7 @@ internal static partial class EntityDecoder
             SolidThickness = solidThickness,
             TextExtrusion = textExtrusion,
             TextPlacement = textPlacement,
-            SplineDefinition = splineDefinition,
+            Spline = splineData,
             MTextXAxis = mtextXAxis,
             MTextExtrusion = mtextExtrusion,
             MTextLayout = mtextLayout,

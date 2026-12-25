@@ -6,7 +6,18 @@ namespace DwgIO.Internal.Parsing;
 // ELLIPSE and SPLINE bodies.
 internal static partial class EntityDecoder
 {
-    private static (DwgEntityKind, double[]) DecodeEllipse(BitReaderMsb reader)
+    // Spline flags stored since R2013.
+    private const uint SplineFlagFitPoints = 1;
+    private const uint SplineFlagClosed = 4;
+
+    // Knot parameterization code of a record that holds control points and their knots.
+    private const uint CustomKnotParameterization = 15;
+
+    // Smallest encodings of a BD and a 3BD.
+    private const int MinDoubleBits = 2;
+    private const int MinPointBits = 3 * MinDoubleBits;
+
+    internal static (DwgEntityKind, double[]) DecodeEllipse(BitReaderMsb reader, int bodyEndBit)
     {
         double cx = reader.ReadPackedDouble();
         double cy = reader.ReadPackedDouble();
@@ -20,87 +31,136 @@ internal static partial class EntityDecoder
         double ratio = reader.ReadPackedDouble();
         double startAngle = reader.ReadPackedDouble();
         double endAngle = reader.ReadPackedDouble();
+        EnsureWithinBody(reader, bodyEndBit, "ELLIPSE");
         return (DwgEntityKind.Ellipse, [cx, cy, cz, mx, my, mz, ratio, startAngle, endAngle, nx, ny, nz]);
     }
 
-    private static (DwgEntityKind, double[]) DecodeSpline(BitReaderMsb reader, int year, out DwgSplineDefinition? definition)
+    internal static (DwgEntityKind, double[]) DecodeSpline(BitReaderMsb reader, int year, int bodyEndBit,
+        out DwgSplineData spline)
     {
-        definition = null;
         uint scenario = reader.ReadPackedInt();
+        uint? splineFlags = null;
+        uint? knotParameterization = null;
         if (year >= 2013)
         {
-            _ = reader.ReadPackedInt(); // spline flags 1
-            _ = reader.ReadPackedInt(); // knot parameterization
+            splineFlags = reader.ReadPackedInt();
+            knotParameterization = reader.ReadPackedInt();
+
+            // The stored scenario alone is not enough: records with fit points can name the control point scenario.
+            if (knotParameterization == CustomKnotParameterization)
+            {
+                scenario = 1;
+            }
+            else if ((splineFlags & SplineFlagFitPoints) != 0)
+            {
+                scenario = 2;
+            }
         }
 
-        bool closed = false;
-        var pts = new List<(double X, double Y, double Z)>();
-
-        if (scenario == 1)
+        if (scenario is not (1 or 2))
         {
-            int degree = (int)reader.ReadPackedInt();
-            bool rational = reader.ReadBit();
-            closed = reader.ReadBit();
-            bool periodic = reader.ReadBit();
-            double knotTolerance = reader.ReadPackedDouble();
-            double controlTolerance = reader.ReadPackedDouble();
-            uint numKnots = reader.ReadPackedInt();
-            uint numCtrl = reader.ReadPackedInt();
-            bool weighted = reader.ReadBit();
-
-            if (numKnots > MaxPolylineVertices || numCtrl > MaxPolylineVertices)
-            {
-                throw new DwgException($"SPLINE element count ({numCtrl}) exceeds safety cap.");
-            }
-
-            var knots = new double[numKnots];
-            for (int i = 0; i < (int)numKnots; i++)
-            {
-                knots[i] = reader.ReadPackedDouble();
-            }
-
-            var ctrls = new (double X, double Y, double Z, double W)[numCtrl];
-            for (int i = 0; i < (int)numCtrl; i++)
-            {
-                double x = reader.ReadPackedDouble();
-                double y = reader.ReadPackedDouble();
-                double z = reader.ReadPackedDouble();
-                double w = weighted ? reader.ReadPackedDouble() : 1.0;
-                ctrls[i] = (x, y, z, w);
-            }
-
-            definition = new DwgSplineDefinition(degree, rational, closed, periodic, knotTolerance, controlTolerance, knots, ctrls);
-            pts = SplineEvaluator.Evaluate(degree, knots, ctrls, closed);
+            throw new DwgException($"SPLINE scenario {scenario} is not known.");
         }
-        else if (scenario == 2)
+
+        int degree = (int)reader.ReadPackedInt(); // stored ahead of both layouts
+        return scenario == 1
+            ? DecodeControlPointSpline(reader, degree, bodyEndBit, splineFlags, knotParameterization, out spline)
+            : DecodeFitPointSpline(reader, degree, bodyEndBit, splineFlags, knotParameterization, out spline);
+    }
+
+    private static (DwgEntityKind, double[]) DecodeControlPointSpline(BitReaderMsb reader, int degree, int bodyEndBit,
+        uint? splineFlags, uint? knotParameterization, out DwgSplineData spline)
+    {
+        bool rational = reader.ReadBit();
+        bool closed = reader.ReadBit();
+        bool periodic = reader.ReadBit();
+        double knotTolerance = reader.ReadPackedDouble();
+        double controlTolerance = reader.ReadPackedDouble();
+        int knotCount = ReadCount(reader, "SPLINE knot", MinDoubleBits, MaxPolylineVertices, bodyEndBit);
+        int controlCount = ReadCount(reader, "SPLINE control point", MinPointBits, MaxPolylineVertices, bodyEndBit);
+        bool weighted = reader.ReadBit();
+
+        var knots = new double[knotCount];
+        for (int i = 0; i < knotCount; i++)
         {
-            _ = reader.ReadPackedDouble(); // fit tolerance
-            for (int i = 0; i < 6; i++)
-            {
-                _ = reader.ReadPackedDouble(); // start + end tangents
-            }
-
-            uint numFit = reader.ReadPackedInt();
-            if (numFit > MaxPolylineVertices)
-            {
-                throw new DwgException($"SPLINE fit point count ({numFit}) exceeds safety cap.");
-            }
-
-            for (int i = 0; i < (int)numFit; i++)
-            {
-                pts.Add((reader.ReadPackedDouble(), reader.ReadPackedDouble(), reader.ReadPackedDouble()));
-            }
+            knots[i] = reader.ReadPackedDouble();
         }
 
-        var payload = new double[1 + pts.Count * 3];
+        var controlPoints = new DwgPoint3D[controlCount];
+        double[]? weights = weighted ? new double[controlCount] : null;
+        var homogeneous = new (double X, double Y, double Z, double W)[controlCount];
+        for (int i = 0; i < controlCount; i++)
+        {
+            var point = ReadPackedPoint3d(reader);
+            double weight = weighted ? reader.ReadPackedDouble() : 1.0;
+            controlPoints[i] = point;
+            if (weights is not null)
+            {
+                weights[i] = weight;
+            }
+
+            homogeneous[i] = (point.X, point.Y, point.Z, weight);
+        }
+
+        EnsureWithinBody(reader, bodyEndBit, "SPLINE");
+        spline = new DwgSplineData
+        {
+            Degree = degree,
+            IsRational = rational,
+            IsClosed = closed,
+            IsPeriodic = periodic,
+            Knots = knots,
+            ControlPoints = controlPoints,
+            Weights = weights,
+            KnotTolerance = knotTolerance,
+            ControlTolerance = controlTolerance,
+            SplineFlags = splineFlags,
+            KnotParameterization = knotParameterization,
+        };
+
+        var samples = SplineEvaluator.Evaluate(degree, knots, homogeneous, closed);
+        var payload = new double[1 + samples.Count * 3];
         payload[0] = closed ? 1.0 : 0.0;
-        for (int i = 0; i < pts.Count; i++)
+        for (int i = 0; i < samples.Count; i++)
         {
-            int o = 1 + i * 3;
-            payload[o] = pts[i].X;
-            payload[o + 1] = pts[i].Y;
-            payload[o + 2] = pts[i].Z;
+            (payload[1 + i * 3], payload[2 + i * 3], payload[3 + i * 3]) = samples[i];
         }
+
+        return (DwgEntityKind.Spline, payload);
+    }
+
+    private static (DwgEntityKind, double[]) DecodeFitPointSpline(BitReaderMsb reader, int degree, int bodyEndBit,
+        uint? splineFlags, uint? knotParameterization, out DwgSplineData spline)
+    {
+        double fitTolerance = reader.ReadPackedDouble();
+        var startTangent = ReadPackedPoint3d(reader);
+        var endTangent = ReadPackedPoint3d(reader);
+        int fitCount = ReadCount(reader, "SPLINE fit point", MinPointBits, MaxPolylineVertices, bodyEndBit);
+
+        // The curve is not rebuilt from fit points; the display geometry connects them.
+        bool closed = (splineFlags & SplineFlagClosed) is > 0;
+        var fitPoints = new DwgPoint3D[fitCount];
+        var payload = new double[1 + fitCount * 3];
+        payload[0] = closed ? 1.0 : 0.0;
+        for (int i = 0; i < fitCount; i++)
+        {
+            var point = ReadPackedPoint3d(reader);
+            fitPoints[i] = point;
+            (payload[1 + i * 3], payload[2 + i * 3], payload[3 + i * 3]) = (point.X, point.Y, point.Z);
+        }
+
+        EnsureWithinBody(reader, bodyEndBit, "SPLINE");
+        spline = new DwgSplineData
+        {
+            Degree = degree,
+            IsClosed = closed,
+            FitPoints = fitPoints,
+            FitTolerance = fitTolerance,
+            StartTangent = startTangent,
+            EndTangent = endTangent,
+            SplineFlags = splineFlags,
+            KnotParameterization = knotParameterization,
+        };
 
         return (DwgEntityKind.Spline, payload);
     }
