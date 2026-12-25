@@ -29,12 +29,13 @@ public class DwgFixtureTests
     /// fixture or a check with nothing to check fails instead of being skipped. Drawings of a version the checks do not
     /// cover are left out, so one AC1021 file in the folder does not fail every test; a file with any other header runs
     /// under every release, so one that is not a drawing is reported.</summary>
-    internal static void CheckAll(string release, Func<string, bool> check, string requirement)
+    internal static void CheckAll(string release, Func<string, bool> check, string requirement,
+        IEnumerable<string>? files = null)
     {
         string required = TestFiles.PublicDrawing($"autocad-basics-{release.ToLowerInvariant()}.dwg");
         bool requiredChecked = false;
         var failures = new List<string>();
-        foreach (string path in TestFiles.DwgFiles())
+        foreach (string path in files ?? TestFiles.DwgFiles())
         {
             try
             {
@@ -42,10 +43,6 @@ public class DwgFixtureTests
                 if (magic != release && KnownVersions.Contains(magic)) continue;
                 bool applies = check(path);
                 if (path == required) requiredChecked = applies;
-            }
-            catch (DwgUnsupportedVersionException)
-            {
-                // Not a drawing these checks are about.
             }
             catch (Exception ex)
             {
@@ -55,6 +52,24 @@ public class DwgFixtureTests
 
         Assert.True(failures.Count == 0, string.Join(Environment.NewLine, failures));
         Assert.True(requiredChecked, $"{Path.GetFileName(required)} was not checked: it needs {requirement}.");
+    }
+
+    [Fact]
+    public void CheckAll_ReportsFileThatIsNotADrawing()
+    {
+        string path = Path.Join(Path.GetTempPath(), $"not-a-drawing-{Guid.NewGuid():N}.dwg");
+        try
+        {
+            File.WriteAllText(path, "This file is not a DWG drawing.");
+            string required = TestFiles.PublicDrawing("autocad-basics-ac1018.dwg");
+            var error = Assert.Throws<Xunit.Sdk.TrueException>(() => CheckAll("AC1018",
+                file => DwgDocument.Open(file).FileSize > 0, "a readable container", [required, path]));
+            Assert.Contains($"{Path.GetFileName(path)}: DwgUnsupportedVersionException", error.Message);
+        }
+        finally
+        {
+            File.Delete(path);
+        }
     }
 
     private static void CheckAll(string release, Action<string> check) =>
