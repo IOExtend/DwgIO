@@ -611,6 +611,60 @@ public class R13R15ContainerTests
     }
 
     [Theory]
+    [InlineData(false, false)]
+    [InlineData(false, true)]
+    [InlineData(true, false)]
+    [InlineData(true, true)]
+    public void Open_R2000_DoesNotAssignAPaperEntityClaimedByTwoSheets(bool conflict, bool reverseBlockOrder)
+    {
+        var builder = new FlatDrawingBuilder("AC1015", 3);
+        builder.AddSection(0, new byte[4]);
+        builder.AddSection(1, new byte[4]);
+        builder.AddObjectRecord(0x01, BlockControl.TypeCode, data => data.WriteBits(0x101, 10), 0, 0, 0x42, 0, 0x41);
+        builder.AddOwnedLineRecord(0x30, owner: 0, entityMode: 1);
+        builder.AddOwnedLineRecord(0x31, owner: 0, next: 0x32, entityMode: 1);
+        builder.AddOwnedLineRecord(0x32, owner: 0, previous: 0x31, entityMode: 1);
+        ulong firstSheetLine = conflict ? 0x32ul : 0x30ul;
+        ulong[] sheetOrder = reverseBlockOrder ? [0x42, 0x41] : [0x41, 0x42];
+        foreach (ulong sheet in sheetOrder)
+        {
+            if (sheet == 0x41)
+            {
+                builder.AddBlockRecord(sheet, "*Paper_Space", firstSheetLine, firstSheetLine);
+            }
+            else
+            {
+                builder.AddBlockRecord(sheet, "*Paper_Space0", 0x31, 0x32);
+            }
+        }
+
+        builder.Map.Sort((a, b) => a.Handle.CompareTo(b.Handle));
+        builder.AddMap();
+        var doc = Open(builder.Build(), new DwgReaderOptions
+        {
+            ReadHeader = false, ReadMetadata = false, ReadClasses = false, VerifyChecksums = true,
+        });
+
+        Assert.Equal(sheetOrder, doc.Blocks.Select(b => b.Handle));
+        Assert.Equal(conflict ? [] : [0x30ul], doc.Blocks.Single(b => b.Handle == 0x41).OwnedEntityHandles);
+        Assert.Equal(conflict ? [0x31ul] : [0x31ul, 0x32ul], doc.Blocks.Single(b => b.Handle == 0x42).OwnedEntityHandles);
+        Assert.Equal(0x41ul, doc.Entities.Single(e => e.Handle == 0x30).OwnerHandle); // active-sheet fallback if unclaimed
+        Assert.Equal(0x42ul, doc.Entities.Single(e => e.Handle == 0x31).OwnerHandle);
+        var disputed = doc.Entities.Single(e => e.Handle == 0x32);
+        Assert.Equal(DwgSpace.Paper, disputed.Space);
+        Assert.Equal(conflict ? null : 0x42ul, disputed.OwnerHandle);
+        var membershipDiagnostics = doc.Diagnostics.Where(d => d.Contains("ambiguous paper-space membership", StringComparison.Ordinal));
+        if (conflict)
+        {
+            Assert.Contains("32", Assert.Single(membershipDiagnostics), StringComparison.Ordinal);
+        }
+        else
+        {
+            Assert.Empty(membershipDiagnostics);
+        }
+    }
+
+    [Theory]
     [InlineData(true)]
     [InlineData(false)]
     public void VerifyChecksums_DoesNotUseADamagedObjectMap(bool readObjects)

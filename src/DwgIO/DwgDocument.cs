@@ -1410,12 +1410,8 @@ public sealed partial class DwgDocument
         }
 
         LinkOwnedAttributes(entities);
-        if (FileHeader.Version.Year < 2004)
-        {
-            BlockTable.ResolveOwnedEntities(entities, AddDiagnostic);
-        }
-
-        EntityLinker.Link(entities, SymbolTables, BlockTable, HeaderVariables?.Handles);
+        var ambiguousPaperOwners = FileHeader.Version.Year < 2004 ? BlockTable.ResolveOwnedEntities(entities, AddDiagnostic) : null;
+        EntityLinker.Link(entities, SymbolTables, BlockTable, HeaderVariables?.Handles, ambiguousPaperOwners);
         // R13 and R14 block records are not read, which is reported once; their names are not missing one by one.
         LinkBlockReferences(entities, FileHeader.Version.Year < 2000 ? null : Blocks, AddDiagnostic);
         return entities;
