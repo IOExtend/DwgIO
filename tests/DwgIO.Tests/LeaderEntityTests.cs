@@ -530,7 +530,7 @@ public class LeaderEntityTests
         var stream = new RecordBitWriter();
         record.AppendTo(stream);
         string magic = record.Year switch { 2004 => "AC1018", 2010 => "AC1024", 2013 => "AC1027", _ => "AC1032" };
-        return PolylineVertexOrderTests.OpenSyntheticObjectStream(stream, strict, magic);
+        return PolylineVertexOrderTests.OpenSyntheticObjectStream(stream, strict, magic: magic);
     }
 
     private static void AssertType(DwgDocument drawing, string expected, ulong? handle) =>

@@ -737,7 +737,7 @@ public class PolylineChainTests
         }
 
         string magic = year switch { 2004 => "AC1018", 2010 => "AC1024", 2013 => "AC1027", _ => "AC1032" };
-        return PolylineVertexOrderTests.OpenSyntheticObjectStream(stream, strict, magic);
+        return PolylineVertexOrderTests.OpenSyntheticObjectStream(stream, strict, magic: magic);
     }
 
     private static string ToJson(DwgDocument doc, Action<string>? report = null)
