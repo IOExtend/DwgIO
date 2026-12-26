@@ -1279,6 +1279,47 @@ public class DxfDrawingExportTests
     }
 
     [Theory]
+    [InlineData(false, false)]
+    [InlineData(false, true)]
+    [InlineData(true, false)]
+    public void WriteDrawing_KeepsPhysicalEllipseOpeningBeyondOneTurn(bool full, bool reverse)
+    {
+        const double radius = 1e12, first = 6.4;
+        double last = first + Math.Tau - (full ? 0 : 5e-10);
+        var (start, end) = reverse ? (last, first) : (first, last);
+        var (dxf, result) = Export(Drawing(
+            [Entity(0x100, 0x23, "ELLIPSE", DwgEntityKind.Ellipse, [0, 0, 0, radius, 0, 0, 0.5, start, end, 0, 0, 1])]));
+
+        if (reverse)
+        {
+            Assert.Equal(DwgDxfSkipReason.InvalidData, Assert.Single(result.Skipped).Reason);
+            Assert.DoesNotContain(dxf.Records, r => r.Type == "ELLIPSE");
+            return;
+        }
+
+        Assert.Empty(result.Skipped);
+        Assert.Equal(1, result.Written);
+        if (full)
+        {
+            var ellipse = dxf.Single("ELLIPSE");
+            Assert.Equal((0, Math.Tau), (ellipse.Number(41), ellipse.Number(42)));
+            return;
+        }
+
+        var written = dxf.Records.Where(r => r.Type == "ELLIPSE").ToArray();
+        Assert.Equal(2, written.Length);
+        Assert.Equal(0x100UL, written[0].Handle);
+        double chord = Distance(At(start), At(end));
+        Assert.InRange(chord, 250, 260);
+        Assert.InRange(Distance(At(start), At(written[0].Number(41))), 0, 0.01 * chord);
+        Assert.InRange(Distance(At(end), At(written[1].Number(42))), 0, 0.01 * chord);
+        Assert.Equal(written[0].Number(42), written[1].Number(41));
+
+        static DwgPoint2D At(double t) => new(radius * Math.Cos(t), 0.5 * radius * Math.Sin(t));
+        static double Distance(DwgPoint2D a, DwgPoint2D b) => double.Hypot(a.X - b.X, a.Y - b.Y);
+    }
+
+    [Theory]
     [InlineData(0x14, "AcDbOrdinateDimension", 6 | 64 | 128)]
     [InlineData(0x15, "AcDbRotatedDimension", 0 | 128)]
     [InlineData(0x16, "AcDbAlignedDimension", 1 | 128)]
