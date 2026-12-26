@@ -126,9 +126,15 @@ public sealed partial class DwgDocument
                 {
                     options.Progress?.Report(new DwgReadProgress("entities", 0, Objects.Count));
                     Entities = ReadOptionalEntities(current.Values, classesByCode, layersByHandle);
-                    if (_container is R13R15Container && Entities.Count > 0)
+                    if (fileHeader.Version.Year is >= 2000 and < 2004)
                     {
-                        AddDiagnostic("R13-R2000 entity decoding is incomplete: entity layers, block references and geometry may be missing or wrong.");
+                        Layouts = ListBlockViewports(Layouts);
+                    }
+
+                    // R13 and R14 type-specific entity fields are not decoded in full.
+                    if (fileHeader.Version.Year < 2000 && Entities.Count > 0)
+                    {
+                        AddDiagnostic("R13-R14 entity decoding is incomplete: entity layers, block references and geometry may be missing or wrong.");
                     }
 
                     options.Progress?.Report(new DwgReadProgress("entities", Entities.Count, Objects.Count));
@@ -1083,7 +1089,7 @@ public sealed partial class DwgDocument
         var layoutHandles = new HashSet<ulong>();
         foreach (var obj in Objects)
         {
-            if (obj.TypeCode == LayoutParser.LayoutTypeCode)
+            if (LayoutParser.IsLayout(obj))
             {
                 layoutHandles.Add(obj.Handle);
             }
@@ -1175,7 +1181,7 @@ public sealed partial class DwgDocument
         var layouts = new List<DwgLayoutInfo>();
         foreach (var info in objects)
         {
-            if (info.TypeCode != LayoutParser.LayoutTypeCode)
+            if (!LayoutParser.IsLayout(info))
             {
                 continue;
             }
@@ -1191,6 +1197,37 @@ public sealed partial class DwgDocument
         }
 
         return layouts;
+    }
+
+    /// <summary>
+    /// A layout before R2004 lists no viewports: they are the VIEWPORT entities of its block, the sheet one first.
+    /// Gives each layout the references a later release stores: the active viewport (without one, the sheet
+    /// viewport) apart from the list of the others.
+    /// </summary>
+    private List<DwgLayoutInfo> ListBlockViewports(IReadOnlyList<DwgLayoutInfo> layouts)
+    {
+        var viewports = Entities.Where(e => e.Kind == DwgEntityKind.Viewport).Select(e => e.Handle).ToHashSet();
+        var byBlock = new Dictionary<ulong, ulong[]>(); // several layouts of a damaged file may name one block
+        return [.. layouts.Select(layout =>
+        {
+            ulong[] listed = [];
+            if (layout.BlockHeaderHandle is ulong block && !byBlock.TryGetValue(block, out listed!))
+            {
+                listed = BlockTable.Find(block) is { } record ? [.. record.Info.OwnedEntityHandles.Where(viewports.Contains)] : [];
+                byBlock.Add(block, listed);
+            }
+
+            return listed.Length == 0 ? layout : new DwgLayoutInfo
+            {
+                Handle = layout.Handle,
+                Name = layout.Name,
+                BlockHeaderHandle = layout.BlockHeaderHandle,
+                OverallViewportHandle = layout.HasActiveViewport ? layout.OverallViewportHandle : listed[0],
+                ViewportHandles = layout.HasActiveViewport ? listed : new ArraySegment<ulong>(listed, 1, listed.Length - 1),
+                HasActiveViewport = layout.HasActiveViewport,
+                IsModelSpace = layout.IsModelSpace,
+            };
+        })];
     }
 
     private List<DwgEntity> ReadOptionalEntities(
@@ -1241,7 +1278,7 @@ public sealed partial class DwgDocument
                             vertexLists2d[entity.Handle] = ownedVertexList;
                         }
                     }
-                    else if (year >= 2004 && entity.TypeCode == 0x0B && entity.Geometry is { Length: >= 4 } xyz)
+                    else if (entity.TypeCode == 0x0B && entity.Geometry is { Length: >= 4 } xyz)
                     {
                         if (!ownerReadFailed)
                         {
@@ -1307,6 +1344,11 @@ public sealed partial class DwgDocument
             }
         }
 
+        if (year < 2004)
+        {
+            ResolveStoredSequences(entities, vertexLists2d, vertexLists3d);
+        }
+
         if (hasPolylines)
         {
             // A SEQEND without a stored owner is recoverable only when exactly one polyline references it.
@@ -1349,7 +1391,7 @@ public sealed partial class DwgDocument
             for (int i = 0; i < entities.Count; i++)
             {
                 var entity = entities[i];
-                if (year >= 2004 && entity.Kind == DwgEntityKind.Polyline3d)
+                if (entity.Kind == DwgEntityKind.Polyline3d)
                 {
                     if (vertexLists3d.TryGetValue(entity.Handle, out var references))
                     {
@@ -1499,6 +1541,63 @@ public sealed partial class DwgDocument
         // R13 and R14 block records are not read, which is reported once; their names are not missing one by one.
         LinkBlockReferences(entities, FileHeader.Version.Year < 2000 ? null : Blocks, AddDiagnostic, HandleMap);
         return entities;
+    }
+
+    /// <summary>
+    /// Lists the vertices or attributes of each POLYLINE, INSERT and MINSERT of a release before R2004, which names
+    /// only the first and the last one; the ones between are found through the links of the entities.
+    /// </summary>
+    private void ResolveStoredSequences(List<DwgEntity> entities,
+        Dictionary<ulong, EntityDecoder.OwnedVertexList> vertexLists2d,
+        Dictionary<ulong, EntityDecoder.OwnedVertexList> vertexLists3d)
+    {
+        Dictionary<ulong, DwgEntity>? byHandle = null;
+        ILookup<ulong?, ulong>? attributesByOwner = null;
+        var walked = new HashSet<ulong>(); // a member belongs to one sequence, so it is walked once
+        foreach (var owner in entities)
+        {
+            if (owner.StoredSequence is not { } ends)
+            {
+                continue;
+            }
+
+            if (byHandle is null)
+            {
+                byHandle = new Dictionary<ulong, DwgEntity>(entities.Count);
+                foreach (var entity in entities)
+                {
+                    byHandle[entity.Handle] = entity;
+                }
+            }
+
+            IReadOnlyList<ulong> members = [];
+            bool followed = ends switch
+            {
+                (null, null) => owner.TypeCode is not (0x07 or 0x08), // a POLYLINE may hold no vertex
+                ({ } first, { } last) => EntitySequence.TryFollow(
+                    first, last, byHandle, child => EntitySequence.IsOwnedBy(child, owner.Handle) && walked.Add(child.Handle), out members),
+                _ => false,
+            };
+
+            if (owner.TypeCode is 0x07 or 0x08)
+            {
+                if (!followed)
+                {
+                    AddDiagnostic($"entity {owner.Handle:X}: the stored attribute sequence cannot be followed; the attribute list may be incomplete or out of order.");
+                    attributesByOwner ??= entities.Where(e => e.Kind == DwgEntityKind.Attrib).ToLookup(e => e.OwnerHandle, e => e.Handle);
+                    members = [.. attributesByOwner[owner.Handle].Distinct()];
+                }
+
+                owner.OwnedAttributeHandles = [.. members];
+                owner.HasCompleteAttributeList = followed && owner.SeqEndHandle.HasValue;
+            }
+            else if (followed && owner.SeqEndHandle is ulong seqEnd)
+            {
+                // A sequence that cannot be followed is left unlisted: the assembly of the polyline reports it.
+                var lists = owner.TypeCode == 0x0F ? vertexLists2d : vertexLists3d;
+                lists[owner.Handle] = new([.. members], seqEnd, Failed: false);
+            }
+        }
     }
 
     /// <summary>Gives each INSERT and MINSERT its block name and ATTRIB entities by following its handle

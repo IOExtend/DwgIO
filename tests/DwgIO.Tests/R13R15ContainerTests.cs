@@ -228,24 +228,80 @@ public class R13R15ContainerTests
     }
 
     [Fact]
-    public void Open_R2000Entities_ReportsIncompleteEntityDecoding()
+    public void Open_R2000Entities_DecodesWithoutADiagnostic()
     {
         var builder = new FlatDrawingBuilder("AC1015", 3);
         builder.AddSection(0, new byte[4]);
         builder.AddSection(1, new byte[4]);
         builder.AddLineRecord(0x30);
         builder.AddMap();
+        var options = new DwgReaderOptions { ReadHeader = false, ReadMetadata = false, ReadClasses = false, Strict = true };
+
+        var doc = Open(builder.Build(), options);
+
+        Assert.Equal((DwgEntityKind.Line, 0x30ul), (Assert.Single(doc.Entities).Kind, doc.Entities[0].Handle));
+        Assert.Empty(doc.Diagnostics);
+    }
+
+    [Theory]
+    [InlineData(0x50, 0x51)] // the named attributes are not in the drawing
+    [InlineData(0, 0)]       // no attribute is named although attributes follow
+    public void Open_R2000_ReportsAnAttributeSequenceThatCannotBeFollowed(ulong first, ulong last)
+    {
+        var builder = new FlatDrawingBuilder("AC1015", 3);
+        builder.AddSection(0, new byte[4]);
+        builder.AddSection(1, new byte[4]);
+        builder.AddInsertRecord(0x30, block: 0x40, first, last, seqEnd: 0x52);
+        builder.AddMap();
+        var options = new DwgReaderOptions { ReadHeader = false, ReadMetadata = false, ReadClasses = false };
+
+        var doc = Open(builder.Build(), options);
+
+        var insert = Assert.Single(doc.Entities);
+        Assert.Equal(DwgEntityKind.Insert, insert.Kind);
+        Assert.Empty(insert.Attributes);
+        Assert.Contains(
+            "entity 30: the stored attribute sequence cannot be followed; the attribute list may be incomplete or out of order.",
+            doc.Diagnostics);
+    }
+
+    [Fact]
+    public void Open_R14Entities_ReportsIncompleteEntityDecoding()
+    {
+        var builder = new FlatDrawingBuilder("AC1014", 3);
+        builder.AddSection(0, new byte[4]);
+        builder.AddSection(1, new byte[4]);
+        var body = new RecordBitWriter();
+        body.WritePackedShortRaw(0x06); // SEQEND, which has no fields of its own
+        body.WriteHandle(0, 1, 0x30);
+        body.WriteTwoBits(2);           // no extended data
+        body.WriteBit(false);           // no graphics
+        int sizeBit = body.BitsUsed;
+        body.WriteRawUInt32(0);         // object size in bits
+        body.WriteTwoBits(2);           // entity mode: model space
+        body.WriteTwoBits(2);           // no reactors
+        body.WriteBit(true);            // linetype BYLAYER
+        body.WriteBit(true);            // no entity links
+        body.WriteTwoBits(2);           // colour BYBLOCK
+        body.WriteTwoBits(1);           // linetype scale 1.0
+        body.WriteTwoBits(2);           // visible
+        body.PatchRawUInt32(sizeBit, (uint)body.BitsUsed);
+        body.WriteHandle(3, 0, 0);      // extension dictionary
+        body.WriteHandle(5, 0, 0);      // layer
+        byte[] payload = body.ToArray();
+        byte[] record = [(byte)payload.Length, 0, .. payload];
+        builder.Map.Add((0x30, builder.Position));
+        builder.AddBytes(record);
+        builder.AddBytes(BitConverter.GetBytes(DwgCrc.Crc16(0xC0C1, record)));
+        builder.AddMap();
         byte[] file = builder.Build();
-        var readEntities = new DwgReaderOptions { ReadHeader = false, ReadMetadata = false, ReadClasses = false };
+        var options = new DwgReaderOptions { ReadHeader = false, ReadMetadata = false, ReadClasses = false };
 
-        var inventory = Open(file, new DwgReaderOptions { ReadHeader = false, ReadMetadata = false, ReadClasses = false, ReadEntities = false });
-        Assert.Empty(inventory.Entities);
-        Assert.Empty(inventory.Diagnostics);
+        var doc = Open(file, options);
 
-        var doc = Open(file, readEntities);
-        var entity = Assert.Single(doc.Entities);
-        Assert.Equal((DwgEntityKind.Line, 0x30ul), (entity.Kind, entity.Handle));
-        Assert.Contains("incomplete", Assert.Single(doc.Diagnostics), StringComparison.Ordinal);
+        Assert.Equal(0x30ul, Assert.Single(doc.Entities).Handle);
+        Assert.Equal("R13-R14 entity decoding is incomplete: entity layers, block references and geometry may be missing or wrong.",
+            Assert.Single(doc.Diagnostics));
 
         var strict = new DwgReaderOptions { ReadHeader = false, ReadMetadata = false, ReadClasses = false, Strict = true };
         Assert.Contains("incomplete", Assert.Throws<DwgException>(() => Open(file, strict)).Message, StringComparison.Ordinal);
@@ -1338,7 +1394,7 @@ public class R13R15ContainerTests
         Assert.Equal([0x30ul, 0x31ul], block.OwnedEntityHandles);
         Assert.Equal([0x30ul, 0x31ul], doc.Entities.Select(e => e.Handle));
         Assert.All(doc.Entities, e => Assert.Equal(0x41ul, e.OwnerHandle));
-        Assert.Contains("incomplete", Assert.Single(doc.Diagnostics), StringComparison.Ordinal);
+        Assert.Empty(doc.Diagnostics);
 
         using var json = JsonDocument.Parse(doc.ToJson());
         Assert.Equal(2, json.RootElement.GetProperty("blocks")[0].GetProperty("entityCount").GetInt32());

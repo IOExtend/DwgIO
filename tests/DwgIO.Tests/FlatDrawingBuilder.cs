@@ -134,6 +134,47 @@ internal sealed class FlatDrawingBuilder
     }
 
     /// <summary>
+    /// Appends an R2000 model-space INSERT record with attributes, which names its block record, its first and last
+    /// ATTRIB and its SEQEND.
+    /// </summary>
+    public void AddInsertRecord(ulong handle, ulong block, ulong firstAttribute, ulong lastAttribute, ulong seqEnd)
+    {
+        Map.Add((handle, Position));
+        var body = new RecordBitWriter();
+        body.WritePackedShortRaw(0x07);
+        int sizeBit = body.BitsUsed;
+        body.WriteRawUInt32(0); // object size in bits
+        body.WriteHandle(0, 1, handle);
+        body.WriteTwoBits(2);   // no extended data
+        body.WriteBit(false);   // no graphics preview
+        body.WriteTwoBits(2);   // entity mode: model space
+        body.WriteTwoBits(2);   // no reactors
+        body.WriteBit(true);    // no entity links
+        body.WriteTwoBits(2);   // colour BYBLOCK
+        body.WriteTwoBits(1);   // linetype scale 1.0
+        body.WriteTwoBits(0);   // linetype flags
+        body.WriteTwoBits(0);   // plot-style flags
+        body.WriteTwoBits(2);   // not invisible
+        body.WriteRawByte(0);   // lineweight
+        body.WriteBits(0b101010, 6); // insertion point (0, 0, 0)
+        body.WriteTwoBits(3);   // scale (1, 1, 1)
+        body.WriteTwoBits(2);   // rotation 0
+        body.WriteBits(0b101001, 6); // extrusion (0, 0, 1)
+        body.WriteBit(true);    // attributes follow
+        body.PatchRawUInt32(sizeBit, (uint)body.BitsUsed);
+        body.WriteHandle(3, 1, 0);                        // extension dictionary
+        body.WriteHandle(5, 1, 0);                        // layer
+        body.WriteHandle(5, 1, (byte)block);              // block record
+        body.WriteHandle(4, 1, (byte)firstAttribute);
+        body.WriteHandle(4, 1, (byte)lastAttribute);
+        body.WriteHandle(3, 1, (byte)seqEnd);
+        byte[] payload = body.ToArray();
+        byte[] record = [(byte)payload.Length, 0, .. payload];
+        AddBytes(record);
+        AddBytes(BitConverter.GetBytes(DwgCrc.Crc16(0xC0C1, record)));
+    }
+
+    /// <summary>
     /// Appends an R2000 block record named <paramref name="name"/> that names its first and last entities.
     /// </summary>
     public void AddBlockRecord(ulong handle, string name, ulong firstEntity = 0, ulong lastEntity = 0)

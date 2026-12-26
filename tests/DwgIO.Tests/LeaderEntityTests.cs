@@ -17,7 +17,7 @@ public class LeaderEntityTests
     public static TheoryData<int> Years => new() { 2004, 2010, 2013, 2018 };
 
     public static TheoryData<string> Fixtures =>
-        new() { "leaders-ac1018.dwg", "leaders-ac1024.dwg", "leaders-ac1027.dwg", "leaders-ac1032.dwg" };
+        new() { "leaders-ac1015.dwg", "leaders-ac1018.dwg", "leaders-ac1024.dwg", "leaders-ac1027.dwg", "leaders-ac1032.dwg" };
 
     [Theory]
     [MemberData(nameof(Years))]

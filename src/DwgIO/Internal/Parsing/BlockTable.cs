@@ -216,65 +216,15 @@ internal sealed class BlockTable
             return false;
         }
 
-        var resolved = new List<ulong>();
-        var seen = new HashSet<ulong>();
-        ulong current = first.Target;
-        while (seen.Add(current))
+        // Only mode 0 stores an owner. Modes 1 and 2 state the space instead, without naming the paper sheet, and
+        // the owner is assigned after this walk. Mode 3 is reserved: it states neither, so it proves no membership.
+        return EntitySequence.TryFollow(first.Target, last.Target, byHandle, entity => entity.CommonHandles?.Flags.EntityMode switch
         {
-            resolved.Add(current);
-            if (!byHandle.TryGetValue(current, out var entity))
-            {
-                return false;
-            }
-
-            // Only mode 0 stores an owner. Modes 1 and 2 state the space instead, without naming the paper sheet, and
-            // the owner is assigned after this walk. Mode 3 is reserved: it states neither, so it proves no membership.
-            bool belongs = entity.CommonHandles?.Flags.EntityMode switch
-            {
-                0 => entity.OwnerHandle is ulong owner
-                    ? owner == record.Info.Handle
-                    : entity.CommonHandles is { IsOwnerKnown: true },
-                1 => record.Info.Space == DwgSpace.Paper,
-                2 => record.Info.Space == DwgSpace.Model,
-                _ => false,
-            };
-            if (!belongs)
-            {
-                return false;
-            }
-
-            if (current == last.Target)
-            {
-                handles = resolved;
-                return true;
-            }
-
-            if (entity.CommonHandles is not { } common)
-            {
-                return false;
-            }
-
-            if (common.NextEntity is { } next)
-            {
-                if (next.IsNull)
-                {
-                    return false;
-                }
-
-                current = next.Target;
-                continue;
-            }
-
-            // Earlier releases omit the links only when the next entity has the handle right after this one.
-            if (common.Flags.Links != EntityLinkPlacement.None || current == ulong.MaxValue)
-            {
-                return false;
-            }
-
-            current++;
-        }
-
-        return false;
+            0 => EntitySequence.IsOwnedBy(entity, record.Info.Handle),
+            1 => record.Info.Space == DwgSpace.Paper,
+            2 => record.Info.Space == DwgSpace.Model,
+            _ => false,
+        }, out handles);
     }
 
     /// <summary><see cref="DwgSpace.Unknown"/> when there is no such record.</summary>
