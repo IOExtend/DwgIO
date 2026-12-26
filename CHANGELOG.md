@@ -10,6 +10,8 @@ API between minor releases.
 
 - Public test drawings and fixture tests for R13, R14 and R2000 (AC1012, AC1014, AC1015): a US Forest Service
   drawing, a drawing written with ACadSharp and a cleaned copy of an AutoCAD-saved CC0 drawing (#33).
+- Draw complete triangular and quadrilateral polyface meshes in IOScene, retaining source identity and units;
+  paper-space viewports show only visible boundary edges.
 - R13, R14 and R2000 drawings (AC1012, AC1014, AC1015) open instead of failing with
   `DwgUnsupportedVersionException`: the section locators are checked and listed under the section names of
   later releases, and the object map gives the object inventory. R2000 header variables, layers, linetypes, text
@@ -20,7 +22,7 @@ API between minor releases.
   entity decoding reports a diagnostic in `DwgDocument.Diagnostics` (#30).
 - Decode polyface meshes and polygon meshes (`POLYLINE_PFACE`, `POLYLINE_MESH`) with their vertices and faces.
   `DwgEntity.PolyfaceMesh` and `DwgEntity.PolygonMesh` hold the data; the JSON export writes it to `polyfaceMesh`
-  and `polygonMesh`. Scenes and the other exports do not draw these meshes yet.
+  and `polygonMesh`. Polygon meshes are not drawn yet.
 - Open AutoCAD 2007 (AC1021) drawings like the other supported releases: section catalog, metadata, header
   variables, tables, blocks and entities, and every CLI command and export. Bytes damaged within the limits
   of the Reed–Solomon code are repaired and reported in `DwgDocument.Diagnostics`. Files with more than 1024

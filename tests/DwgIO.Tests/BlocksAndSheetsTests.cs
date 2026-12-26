@@ -90,6 +90,155 @@ public class BlocksAndSheetsTests
     }
 
     [Fact]
+    public void PolyfaceInsert_KeepsLocalQuadDiagonalAfterNonuniformScaling()
+    {
+        const ulong model = 0x1F, block = 0x50;
+        var mesh = new DwgEntity
+        {
+            Handle = 0x102, TypeCode = 0x1D, TypeName = "POLYLINE_PFACE", Kind = DwgEntityKind.PolyfaceMesh,
+            IsModelSpace = false, OwnerHandle = block, ColorIndex = 0,
+            PolyfaceMesh = new()
+            {
+                Vertices = [new(0, 0, 0), new(4, 0, 1), new(4, 3, -2), new(0, 3, 0)],
+                Faces = [new(1, 2, 3, 4)],
+            },
+        };
+        var insert = new DwgEntity
+        {
+            Handle = 0x101, TypeCode = 0x07, TypeName = "INSERT", Kind = DwgEntityKind.Insert,
+            OwnerHandle = model, BlockHeaderHandle = block, ColorIndex = 1,
+            Geometry = [10, 5, 0, 1, 1, 10, 0, 0, 0, 1, 1, 1, 0, 0],
+        };
+        var doc = new DwgDocument("mesh.dwg", TestHeader, [mesh, insert], blocks:
+        [
+            new() { Handle = model, Name = "*Model_Space", OwnedEntityHandles = [0x101] },
+            new() { Handle = block, Name = "Mesh", OwnedEntityHandles = [0x102] },
+        ]);
+        var scene = DwgSceneReader.Read(doc, new DwgSceneOptions { ModelKey = "mesh", LengthUnit = "m" }).Document;
+        var geometry = Assert.Single(scene.Geometries);
+        Assert.Equal([new(10, 5, 0), new(14, 5, 10), new(14, 8, -20), new(10, 8, 0)], geometry.Vertices);
+        Assert.Equal([0, 1, 2, 0, 2, 3], geometry.Indices);
+        Assert.Equal(new RgbaColor(255, 0, 0), Assert.Single(scene.Instances).Color);
+    }
+
+    [Theory]
+    [InlineData(false, false)]
+    [InlineData(false, true)]
+    [InlineData(true, false)]
+    [InlineData(true, true)]
+    public void PolyfaceInsert_RejectsReversedRoundedTrianglesButKeepsReflections(bool translate, bool reflect)
+    {
+        const ulong model = 0x1F, block = 0x50;
+        double u = Math.ScaleB(1, -7);
+        var mesh = new DwgEntity
+        {
+            Handle = 0x102, TypeCode = 0x1D, TypeName = "POLYLINE_PFACE", Kind = DwgEntityKind.PolyfaceMesh,
+            IsModelSpace = false, OwnerHandle = block,
+            PolyfaceMesh = new()
+            {
+                Vertices = [new(0, 0, 0), new(2, 0.49 * u, 0), new(3, 0.51 * u, 0), new(1, 0.02 * u, 0)],
+                Faces = [new(1, 2, 3, 4)],
+            },
+        };
+        var insert = new DwgEntity
+        {
+            Handle = 0x101, TypeCode = 0x07, TypeName = "INSERT", Kind = DwgEntityKind.Insert,
+            OwnerHandle = model, BlockHeaderHandle = block,
+            Geometry = [0, translate ? Math.ScaleB(1, 45) : 0, 0, reflect ? -1 : 1, 1, 1, 0, 0, 0, 1, 1, 1, 0, 0],
+        };
+        var doc = new DwgDocument("mesh.dwg", TestHeader, [mesh, insert], blocks:
+        [
+            new() { Handle = model, Name = "*Model_Space", OwnedEntityHandles = [0x101] },
+            new() { Handle = block, Name = "Mesh", OwnedEntityHandles = [0x102] },
+        ]);
+        var scene = DwgSceneReader.Read(doc, new DwgSceneOptions { ModelKey = "mesh", LengthUnit = "m" }).Document;
+        if (translate)
+            Assert.Empty(scene.Geometries);
+        else
+        {
+            var geometry = Assert.Single(scene.Geometries);
+            Assert.Equal([0, 1, 2, 0, 2, 3], geometry.Indices);
+            Assert.Equal(reflect ? 1 : -1, Math.Sign(Vector3d.Cross(geometry.Vertices[1] - geometry.Vertices[0],
+                geometry.Vertices[2] - geometry.Vertices[0]).Z));
+        }
+    }
+
+    [Theory]
+    [InlineData(false, false)]
+    [InlineData(false, true)]
+    [InlineData(true, false)]
+    [InlineData(true, true)]
+    public void PolyfaceInsert_RejectsCoplanarOverlapOfPlacedFold(bool alternate, bool translate)
+    {
+        DwgPoint3D[] corners = alternate
+            ? [new(1, -0.125, 0.5), new(3, -0.25, 0.5), new(2, 0.125, 0.75), new(2, -0.125, 0.25)]
+            : [new(0, 0, 0), new(1, -0.125, 1), new(2, 0, 0), new(1, 0.125, 0.875)];
+        var scene = PlacePolyface(corners, new(1, 2, 3, 4), translate ? Math.ScaleB(1, 53) : 0);
+        if (translate)
+            Assert.Empty(scene.Geometries);
+        else
+        {
+            int[] expected = alternate ? [0, 1, 3, 1, 2, 3] : [0, 1, 2, 0, 2, 3];
+            Assert.Equal(expected, Assert.Single(scene.Geometries).Indices);
+        }
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void PolyfaceInsert_PlanarQuadCanUseOtherDiagonalAfterRounding(bool rotate)
+    {
+        DwgPoint3D[] corners = [new(0, 0, 0), new(1, -Math.ScaleB(1, -10), 0), new(2, 0, 0), new(0, Math.ScaleB(1, -6), 0)];
+        var scene = PlacePolyface(corners, rotate ? new(2, 3, 4, 1) : new(1, 2, 3, 4), Math.ScaleB(1, 45));
+        var geometry = Assert.Single(scene.Geometries);
+        int[] expected = rotate ? [0, 1, 2, 0, 2, 3] : [0, 1, 3, 1, 2, 3];
+        Assert.Equal(expected, geometry.Indices);
+        for (int i = 0; i < geometry.Indices.Count; i += 3)
+        {
+            var a = geometry.Vertices[geometry.Indices[i]];
+            var b = geometry.Vertices[geometry.Indices[i + 1]];
+            var c = geometry.Vertices[geometry.Indices[i + 2]];
+            Assert.Equal(Math.ScaleB(1, -6), Vector3d.Cross(b - a, c - a).Z);
+        }
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void PolyfaceInsert_PreservesTranslatedFractionalGrid(bool tilted)
+    {
+        DwgPoint3D Point(double x, double y) => new(x, y, tilted ? x : 0);
+        DwgPoint3D[] corners = [Point(.03, .07), Point(1.23, .07), Point(1.23, .89), Point(.03, .89)];
+        var scene = PlacePolyface(corners, new(1, 2, 3, 4), 16);
+        var geometry = Assert.Single(scene.Geometries);
+        Assert.Equal([0, 1, 2, 0, 2, 3], geometry.Indices);
+        Assert.Equal(corners.Select(c => new Vector3d(c.X, c.Y + 16, c.Z)), geometry.Vertices);
+    }
+
+    private static SceneDocument PlacePolyface(DwgPoint3D[] corners, DwgPolyfaceFace face, double y)
+    {
+        const ulong model = 0x1F, block = 0x50;
+        var mesh = new DwgEntity
+        {
+            Handle = 0x102, TypeCode = 0x1D, TypeName = "POLYLINE_PFACE", Kind = DwgEntityKind.PolyfaceMesh,
+            IsModelSpace = false, OwnerHandle = block,
+            PolyfaceMesh = new() { Vertices = corners, Faces = [face] },
+        };
+        var insert = new DwgEntity
+        {
+            Handle = 0x101, TypeCode = 0x07, TypeName = "INSERT", Kind = DwgEntityKind.Insert,
+            OwnerHandle = model, BlockHeaderHandle = block,
+            Geometry = [0, y, 0, 1, 1, 1, 0, 0, 0, 1, 1, 1, 0, 0],
+        };
+        var doc = new DwgDocument("mesh.dwg", TestHeader, [mesh, insert], blocks:
+        [
+            new() { Handle = model, Name = "*Model_Space", OwnedEntityHandles = [0x101] },
+            new() { Handle = block, Name = "Mesh", OwnedEntityHandles = [0x102] },
+        ]);
+        return DwgSceneReader.Read(doc, new DwgSceneOptions { ModelKey = "mesh", LengthUnit = "m" }).Document;
+    }
+
+    [Fact]
     public void NestedInserts_ResolveLayerZeroByLayerSeparatelyFromByBlock()
     {
         var doc = DwgDocument.Open(TestFiles.PublicDrawing("nested-block-colors-ac1032.dwg"));
@@ -523,6 +672,34 @@ public class BlocksAndSheetsTests
             Assert.Equal(SceneTopology.Lines, geometry.Topology);
             return geometry.Vertices;
         }
+    }
+
+    [Fact]
+    public void PaperSpaceViewport_PolyfaceUsesOnlyVisibleBoundaryEdges()
+    {
+        var original = DrawingWithViewport(singleFace: [-1, -0.75, 1, 1, -0.75, 1, 1, 0, 1, -1, 0, 1]);
+        var mesh = new DwgEntity
+        {
+            Handle = 0x110, TypeCode = 0x1D, TypeName = "POLYLINE_PFACE", Kind = DwgEntityKind.PolyfaceMesh,
+            IsModelSpace = true, OwnerHandle = 0x1F, LayerName = "Face",
+            PolyfaceMesh = new()
+            {
+                Vertices = [new(-1, -0.75, 1), new(1, -0.75, 1), new(1, 0, 1), new(-1, 0, 1)],
+                Faces = [new(1, -2, -3, -4)],
+            },
+        };
+        var drawing = new DwgDocument("sheets.dwg", TestHeader,
+            [.. original.Entities.Where(e => e.Kind != DwgEntityKind.Face3d), mesh],
+            blocks: original.Blocks, layouts: original.Layouts, layers: original.Layers);
+        var result = DwgSceneReader.Read(drawing, new DwgSceneOptions { ModelKey = "mesh", LengthUnit = "m", IncludePaperSpace = true });
+        var model = Assert.Single(result.Sheets, s => s.IsModelSpace);
+        var modelInstance = Assert.Single(result.Document.Instances, i => model.ElementIds.Contains(i.ElementId));
+        Assert.Equal(6, result.Document.Geometries.Single(g => g.Id == modelInstance.GeometryId).Indices.Count);
+        var sheet = Assert.Single(result.Sheets, s => !s.IsModelSpace);
+        var projected = Assert.Single(result.Document.Instances, i => sheet.ElementIds.Contains(i.ElementId));
+        var edges = result.Document.Geometries.Single(g => g.Id == projected.GeometryId);
+        Assert.Equal(SceneTopology.Lines, edges.Topology);
+        Assert.Equal([new(9, 4.25, 0), new(11, 4.25, 0)], edges.Vertices);
     }
 
     [Theory]
