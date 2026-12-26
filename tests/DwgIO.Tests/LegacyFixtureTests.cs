@@ -177,8 +177,8 @@ public class LegacyFixtureTests
         Assert.Equal((256, -1), (header.CeColorIndex, header.CeLWeight));
         Assert.Equal(".", header.MenuName);
         Assert.Equal("{AEEB0712-6C5E-2040-869E-DE74C28F177E}", header.FingerprintGuid);
-        Assert.NotNull(header.CreatedUtc);
-        Assert.InRange((header.CreatedUtc.Value - new DateTime(2026, 11, 20, 6, 31, 19, DateTimeKind.Utc)).Duration(),
+        var created = Assert.IsType<DateTime>(header.CreatedUtc);
+        Assert.InRange((created - new DateTime(2026, 11, 20, 6, 31, 19, DateTimeKind.Utc)).Duration(),
             TimeSpan.Zero, TimeSpan.FromSeconds(1));
         // One past the highest handle of the object map. The DXF was saved later and has a later seed.
         Assert.Equal(0x5B5ul, header.Handseed);
@@ -244,9 +244,8 @@ public class LegacyFixtureTests
     private static List<ulong> Handles(string ranges)
     {
         var handles = new List<ulong>();
-        foreach (string range in ranges.Split(' ', StringSplitOptions.RemoveEmptyEntries))
+        foreach (string[] ends in ranges.Split(' ', StringSplitOptions.RemoveEmptyEntries).Select(range => range.Split('-')))
         {
-            string[] ends = range.Split('-');
             ulong last = Convert.ToUInt64(ends[^1], 16);
             for (ulong handle = Convert.ToUInt64(ends[0], 16); handle <= last; handle++)
             {
