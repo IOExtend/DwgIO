@@ -1864,6 +1864,7 @@ public static class DwgSceneReader
         var cofactorX = ExactMeshVector.Cross(yAxis, zAxis);
         var cofactorY = ExactMeshVector.Cross(zAxis, xAxis);
         var cofactorZ = ExactMeshVector.Cross(xAxis, yAxis);
+        MeshIntervalFrame? intervalFrame = translationOnly ? null : MeshIntervalFrame.From(transform);
         foreach (var face in mesh.Faces)
         {
             int a = Map(face.Vertex1), b = Map(face.Vertex2), c = Map(face.Vertex3);
@@ -1873,10 +1874,15 @@ public static class DwgSceneReader
                 || !triangle && (d == a || d == b || d == c))
                 return null;
 
-            if (translationOnly && TryFastPolyfaceSplit(localVertices[a], localVertices[b], localVertices[c], localVertices[d],
-                    vertices[a], vertices[b], vertices[c], vertices[d], triangle, unchanged, out bool alternate))
+            bool alternate = false;
+            bool fast = translationOnly
+                ? TryFastPolyfaceSplit(localVertices[a], localVertices[b], localVertices[c], localVertices[d],
+                    vertices[a], vertices[b], vertices[c], vertices[d], triangle, unchanged, out alternate)
+                : TryFilteredSpatialSplit(localVertices[a], localVertices[b], localVertices[c], localVertices[d],
+                    vertices[a], vertices[b], vertices[c], vertices[d], triangle, unchanged, intervalFrame);
+            if (fast)
             {
-                // Reliable projected signs also establish winding after positive unit scaling.
+                // The filters prove the local split and winding of the placed triangles.
                 if (triangle)
                     indices.AddRange([a, b, c]);
                 else if (alternate)
@@ -1914,7 +1920,12 @@ public static class DwgSceneReader
                         else if (SameWinding(abc, acd, thirdAxis) || SameWinding(abd, bcd, thirdAxis))
                             axis = thirdAxis;
                     }
-                    bool firstValid = SameWinding(abc, acd, axis);
+                    // Even if all coordinate projections fail, a sharply folded A-C
+                    // split is a surface when its triangles span different planes.
+                    // They meet only along their common edge. Coplanar crossing faces
+                    // still have no valid split, and placement must preserve the fold.
+                    bool firstValid = SameWinding(abc, acd, axis)
+                        || (!SameWinding(abd, bcd, axis) && !ExactMeshVector.Cross(abc, acd).IsZero);
                     if (firstValid && PreservesPair(abc, acd,
                             ExactMeshVector.Normal(placed.A, placed.B, placed.C),
                             ExactMeshVector.Normal(placed.A, placed.C, placed.D)))
@@ -2008,7 +2019,7 @@ public static class DwgSceneReader
 
     // For translation-only placement, ordinary well-conditioned faces can be decided
     // by conservative sign filters, including ordinary conversion to metres.
-    // All uncertain signs and changes to the linear transform use exact arithmetic.
+    // Other placements use the spatial interval filter. Uncertain signs use exact arithmetic.
     private static bool TryFastPolyfaceSplit(Vector3d a, Vector3d b, Vector3d c, Vector3d d,
         Vector3d pa, Vector3d pb, Vector3d pc, Vector3d pd, bool triangle, bool unchanged, out bool alternate)
     {
@@ -2071,11 +2082,12 @@ public static class DwgSceneReader
     // A tied dominant axis is harmless if every possible dominant axis agrees.
     // This admits tilted planar grids without accepting uncertain winding.
     private static bool TryFilteredSpatialSplit(Vector3d a, Vector3d b, Vector3d c, Vector3d d,
-        Vector3d pa, Vector3d pb, Vector3d pc, Vector3d pd, bool triangle, bool unchanged)
+        Vector3d pa, Vector3d pb, Vector3d pc, Vector3d pd, bool triangle, bool unchanged,
+        MeshIntervalFrame? intervalFrame = null)
     {
         var first = MeshIntervalVector.Normal(a, b, c);
         var placedFirst = unchanged ? first : MeshIntervalVector.Normal(pa, pb, pc);
-        if (!MeshIntervalVector.Dot(first, placedFirst).Positive)
+        if (!MeshIntervalVector.Dot(intervalFrame?.ApplyNormal(first) ?? first, placedFirst).Positive)
             return false;
         if (triangle)
             return true;
@@ -2089,7 +2101,7 @@ public static class DwgSceneReader
             return false;
         var placedSecond = unchanged ? second : MeshIntervalVector.Normal(pa, pc, pd);
         // A strictly positive dot product also excludes coplanar opposing triangles.
-        return MeshIntervalVector.Dot(second, placedSecond).Positive
+        return MeshIntervalVector.Dot(intervalFrame?.ApplyNormal(second) ?? second, placedSecond).Positive
             && MeshIntervalVector.Dot(placedFirst, placedSecond).Positive;
 
         bool Agrees(MeshInterval u, MeshInterval v, MeshInterval sum) =>
@@ -2117,18 +2129,33 @@ public static class DwgSceneReader
 
     private readonly record struct MeshIntervalVector(MeshInterval X, MeshInterval Y, MeshInterval Z)
     {
-        private static MeshIntervalVector Point(Vector3d p) => new(new(p.X, p.X), new(p.Y, p.Y), new(p.Z, p.Z));
+        public static MeshIntervalVector Point(Vector3d p) => new(new(p.X, p.X), new(p.Y, p.Y), new(p.Z, p.Z));
         public static MeshIntervalVector operator +(MeshIntervalVector a, MeshIntervalVector b) =>
             new(a.X + b.X, a.Y + b.Y, a.Z + b.Z);
         public static MeshIntervalVector operator -(MeshIntervalVector a, MeshIntervalVector b) =>
             new(a.X - b.X, a.Y - b.Y, a.Z - b.Z);
-        public static MeshIntervalVector Normal(Vector3d a, Vector3d b, Vector3d c)
-        {
-            var u = Point(b) - Point(a);
-            var v = Point(c) - Point(a);
-            return new(u.Y * v.Z - u.Z * v.Y, u.Z * v.X - u.X * v.Z, u.X * v.Y - u.Y * v.X);
-        }
+        public static MeshIntervalVector operator *(MeshIntervalVector a, MeshInterval b) =>
+            new(a.X * b, a.Y * b, a.Z * b);
+        public static MeshIntervalVector Cross(MeshIntervalVector u, MeshIntervalVector v) =>
+            new(u.Y * v.Z - u.Z * v.Y, u.Z * v.X - u.X * v.Z, u.X * v.Y - u.Y * v.X);
+        public static MeshIntervalVector Normal(Vector3d a, Vector3d b, Vector3d c) =>
+            Cross(Point(b) - Point(a), Point(c) - Point(a));
         public static MeshInterval Dot(MeshIntervalVector a, MeshIntervalVector b) => a.X * b.X + a.Y * b.Y + a.Z * b.Z;
+    }
+
+    // Form the same cofactor matrix as the exact normal comparison, once per mesh.
+    // Cofactors, rather than the linear map itself, also preserve reflected winding.
+    private readonly record struct MeshIntervalFrame(MeshIntervalVector X, MeshIntervalVector Y, MeshIntervalVector Z)
+    {
+        public static MeshIntervalFrame From(Affine3d frame)
+        {
+            var x = MeshIntervalVector.Point(frame.XAxis);
+            var y = MeshIntervalVector.Point(frame.YAxis);
+            var z = MeshIntervalVector.Point(frame.ZAxis);
+            return new(MeshIntervalVector.Cross(y, z), MeshIntervalVector.Cross(z, x), MeshIntervalVector.Cross(x, y));
+        }
+
+        public MeshIntervalVector ApplyNormal(MeshIntervalVector normal) => X * normal.X + Y * normal.Y + Z * normal.Z;
     }
 
     // Binary64 coordinates are exact dyadic rationals. Express each group in a common
