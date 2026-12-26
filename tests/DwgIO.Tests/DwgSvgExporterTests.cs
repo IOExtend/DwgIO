@@ -3107,6 +3107,59 @@ public class DwgSvgExporterTests
         }
     }
 
+    [Fact]
+    public void Write_ArcFallbackKeepsOtherVisibleArc()
+    {
+        var svg = System.Xml.Linq.XDocument.Parse(WriteToString(CreateDocument(
+            AxisLine(1, false, 33554442, 33554442.25, 16777220.375),
+            AxisLine(2, true, 1048583.375, 1048685.125, 33554442.625),
+            Entity(3, DwgEntityKind.Arc, "ARC", [33554444.375, 16777217.25, 0, .5, Math.PI / 2, 3 * Math.PI / 2]),
+            Entity(4, DwgEntityKind.Arc, "ARC", [33554443, 1048586.375, 0, .5, Math.PI / 2, 3 * Math.PI / 2]))));
+        var arcs = svg.Descendants(XName("path")).Select(p => p.Attribute("d")!.Value.Split(' ')).ToArray();
+        Assert.Equal(2, arcs.Length);
+        Assert.True(PathChordVisible(arcs[1]));
+    }
+
+    [Fact]
+    public void Write_ArcFallbackKeepsOtherVisibleLine()
+    {
+        var svg = System.Xml.Linq.XDocument.Parse(WriteToString(CreateDocument(
+            AxisLine(1, false, 33554421, 33554422, 16777219.625),
+            AxisLine(2, true, 1048572.25, 1048674, 33554421.5),
+            AxisLine(3, false, 1048572.875, 1048573.875, 1048572),
+            Entity(4, DwgEntityKind.Arc, "ARC", [33554423.125, 16777223.25, 0, .75, -3.485204350076177, 1.129009859883832]),
+            Entity(5, DwgEntityKind.Arc, "ARC", [33554421.375, 1048571.25, 0, .75, -3.485204350076177, 1.129009859883832]))));
+        var lines = svg.Descendants(XName("line")).ToArray();
+        Assert.Equal(1, RenderedLength(lines[2], "x"));
+    }
+
+    [Fact]
+    public void Write_RebasedFrameKeepsExistingConstructionGapWithUnrelatedEndpoints()
+    {
+        var svg = System.Xml.Linq.XDocument.Parse(WriteToString(CreateDocument(
+            AxisLine(1, false, 33554438.5, 33554438.75, 16777225),
+            AxisLine(2, true, 1048571, 1048671.25, 33554434.875),
+            AxisLine(3, false, 1048571.5, 1048571.75, 1048571.5),
+            Entity(4, DwgEntityKind.XLine, "XLINE", [33554438.5, 16777229.25, 0, 1, 0, 0]),
+            Entity(5, DwgEntityKind.XLine, "XLINE", [33554438.5, 16777230.0625, 0, 1, 0, 0]),
+            Entity(6, DwgEntityKind.XLine, "XLINE", [33554438.5, 1048571.0625, 0, 1, 0, 0]))));
+        var lines = svg.Descendants(XName("line")).ToArray();
+        Assert.Equal(.8125, Math.Abs((double)(float)Parse(lines[3].Attribute("y1")!.Value)
+            - (float)Parse(lines[4].Attribute("y1")!.Value)));
+    }
+
+    private static bool PathChordVisible(string[] arc)
+    {
+        static float Read(string token)
+        {
+            double value = Parse(token);
+            double integer = Math.Truncate(value);
+            return (float)integer + (float)(value - integer);
+        }
+
+        return Read(arc[^2]) != Read(arc[1]) || Read(arc[^1]) != Read(arc[2]);
+    }
+
     [Theory]
     [InlineData(0)]
     [InlineData(19_996)]
