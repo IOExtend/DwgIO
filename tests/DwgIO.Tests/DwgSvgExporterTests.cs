@@ -731,6 +731,83 @@ public class DwgSvgExporterTests
         Assert.Equal("-30", (string?)text.Attribute("y"));
     }
 
+    [Theory]
+    [InlineData(0, 2)]
+    [InlineData(33554432, 1)]
+    [InlineData(33554432, 2)]
+    public void Write_WidthScaleDoesNotCollapseShortLine(double start, double factor)
+    {
+        double far = start + 16776700.5;
+        var label = new DwgEntity
+        {
+            Handle = 3,
+            TypeCode = 1,
+            TypeName = "TEXT",
+            Kind = DwgEntityKind.Text,
+            Geometry = [far, 0, 0, 101, 0, factor, 0, 0, 0],
+            Text = "DOOR",
+        };
+        var svg = System.Xml.Linq.XDocument.Parse(WriteToString(CreateDocument(
+            Entity(1, DwgEntityKind.Line, "LINE", [start, 0, 0, start + 1, 0, 0]),
+            Entity(2, DwgEntityKind.Line, "LINE", [start, 0, 0, far, 0, 0]), label)));
+        var lines = svg.Descendants(XName("line")).ToArray();
+        Assert.Equal(2, lines.Length);
+        var shortLine = lines[0];
+        float x1 = (float)Parse(shortLine.Attribute("x1")!.Value);
+        float x2 = (float)Parse(shortLine.Attribute("x2")!.Value);
+        Assert.Equal(1, (double)x2 - x1);
+        if (factor != 1)
+            Assert.StartsWith("matrix(2 0 0 1 ", (string?)Assert.Single(svg.Descendants(XName("text"))).Attribute("transform"));
+    }
+
+    [Theory]
+    [InlineData(1.35e308, 0)]
+    [InlineData(1.45e308, 0)]
+    [InlineData(1.45e308, Math.PI / 4)]
+    public void Write_WidthScaleWithUnusablePaddedBoundsKeepsTheDrawing(double factor, double oblique)
+    {
+        var line = Entity(1, DwgEntityKind.Line, "LINE", [0, 2, 0, 10, 2, 0]);
+        var label = new DwgEntity
+        {
+            Handle = 2,
+            TypeCode = 1,
+            TypeName = "TEXT",
+            Kind = DwgEntityKind.Text,
+            Geometry = [0, 0, 0, 1, 0, factor, oblique, 0, 0],
+            Text = "W",
+        };
+        string output = WriteToString(CreateDocument(line, label));
+        label.Geometry![5] = 1;
+        Assert.Equal(WriteToString(CreateDocument(line, label)), output);
+    }
+
+    [Fact]
+    public void Write_WidthScaleWithUnusableCombinedBoundsKeepsTheDrawing()
+    {
+        var line = Entity(1, DwgEntityKind.Line, "LINE", [0, 2, 0, 10, 2, 0]);
+        var left = new DwgEntity
+        {
+            Handle = 2,
+            TypeCode = 1,
+            TypeName = "TEXT",
+            Kind = DwgEntityKind.Text,
+            Geometry = [0, 0, 0, 1, 0, 8e307, 0, 0, 0],
+            Text = "W",
+        };
+        var right = new DwgEntity
+        {
+            Handle = 3,
+            TypeCode = 1,
+            TypeName = "TEXT",
+            Kind = DwgEntityKind.Text,
+            Geometry = [0, 0, 0, 1, 0, 8e307, 0, 2, 0],
+            Text = "W",
+        };
+        string output = WriteToString(CreateDocument(line, left, right));
+        left.Geometry![5] = right.Geometry![5] = 1;
+        Assert.Equal(WriteToString(CreateDocument(line, left, right)), output);
+    }
+
     [Fact]
     public void Write_DoesNotRoundNarrowTextWidthAxisToZero()
     {
