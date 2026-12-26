@@ -1827,16 +1827,31 @@ public static class DwgSvgExporter
         }
 
         if (losing is null) return frame;
-        // Rebase only an axis that loses its extent. The line's other coordinate can
-        // pull an unrelated short line on that axis onto a rounding boundary.
-        var candidate = new SvgPosition(
+        // Rebase only an axis that loses its extent, or take the line's origin on
+        // both axes. The other coordinate can pull an unrelated short line onto a
+        // rounding boundary, but it can also keep one that only shares the first
+        // line's coordinate. Keep whichever candidate preserves more line extents.
+        var twoAxis = new SvgPosition(
+            frame.X == 0 ? losing.Start.X : frame.X,
+            frame.Y == 0 ? losing.Start.Y : frame.Y,
+            losing.Start.Scale);
+        var oneAxis = new SvgPosition(
             losesX ? losing.Start.X : frame.X,
             losesY ? losing.Start.Y : frame.Y,
             losing.Start.Scale);
-        // Keep the candidate only when short-line extents are no worse on either axis.
-        var before = ShortLineExtentError(shapes, frame);
-        var after = ShortLineExtentError(shapes, candidate);
-        return after.X <= before.X && after.Y <= before.Y ? candidate : frame;
+        var best = frame;
+        var bestError = ShortLineExtentError(shapes, frame);
+        foreach (var candidate in new[] { twoAxis, oneAxis })
+        {
+            var error = ShortLineExtentError(shapes, candidate);
+            // Keep the candidate only when short-line extents are no worse on either axis.
+            if (error.X > bestError.X || error.Y > bestError.Y) continue;
+            if (error.X == bestError.X && error.Y == bestError.Y) continue;
+            best = candidate;
+            bestError = error;
+        }
+
+        return best;
 
         static (double X, double Y) ShortLineExtentError(List<SvgShape> shapes, SvgPosition frame)
         {

@@ -3014,6 +3014,18 @@ public class DwgSvgExporterTests
         Assert.Equal(1, Math.Abs((double)(float)Parse(lines[2].Attribute("y2")!.Value) - (float)Parse(lines[2].Attribute("y1")!.Value)));
     }
 
+    [Fact]
+    public void Write_DistantShortLinesKeepBothAxesInTheFrame()
+    {
+        var svg = System.Xml.Linq.XDocument.Parse(WriteToString(CreateDocument(
+            Entity(1, DwgEntityKind.Line, "LINE", [33554432, 8388608.5, 0, 33554433, 8388608.5, 0]),
+            Entity(2, DwgEntityKind.Line, "LINE", [33554432, 8388608.75, 0, 33554432, 8388609.25, 0]))));
+        var lines = svg.Descendants(XName("line")).ToArray();
+        Assert.Equal(2, lines.Length);
+        Assert.Equal(1, (double)(float)Parse(lines[0].Attribute("x2")!.Value) - (float)Parse(lines[0].Attribute("x1")!.Value));
+        Assert.Equal(0.5, Math.Abs((double)(float)Parse(lines[1].Attribute("y2")!.Value) - (float)Parse(lines[1].Attribute("y1")!.Value)));
+    }
+
     [Theory]
     [InlineData(0)]
     [InlineData(15)]
