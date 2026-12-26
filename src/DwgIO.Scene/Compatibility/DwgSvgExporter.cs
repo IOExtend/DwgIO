@@ -1810,17 +1810,52 @@ public static class DwgSvgExporter
     private static SvgPosition LineOrigin(List<SvgShape> shapes, SvgPosition frame, double width, double height)
     {
         if (frame.X != 0 && frame.Y != 0) return frame;
+        SvgLine? losing = null;
+        bool losesX = false, losesY = false;
         foreach (var line in shapes.OfType<SvgLine>())
         {
             var start = line.Start.Scaled;
             var end = line.End.Scaled;
-            if ((frame.X == 0 && LosesLineAxis(start.X, end.X, width)) ||
-                (frame.Y == 0 && LosesLineAxis(start.Y, end.Y, height)))
-                return new(frame.X == 0 ? line.Start.X : frame.X,
-                    frame.Y == 0 ? line.Start.Y : frame.Y, line.Start.Scale);
+            losesX = frame.X == 0 && LosesLineAxis(start.X, end.X, width);
+            losesY = frame.Y == 0 && LosesLineAxis(start.Y, end.Y, height);
+            if (!losesX && !losesY) continue;
+            losing = line;
+            break;
         }
 
-        return frame;
+        if (losing is null) return frame;
+        // Rebase only an axis that loses its extent. The line's other coordinate can
+        // pull an unrelated short line on that axis onto a rounding boundary.
+        var candidate = new SvgPosition(
+            losesX ? losing.Start.X : frame.X,
+            losesY ? losing.Start.Y : frame.Y,
+            losing.Start.Scale);
+        // Keep the candidate only when short-line extents are no worse on either axis.
+        var before = ShortLineExtentError(shapes, frame);
+        var after = ShortLineExtentError(shapes, candidate);
+        return after.X <= before.X && after.Y <= before.Y ? candidate : frame;
+
+        static (double X, double Y) ShortLineExtentError(List<SvgShape> shapes, SvgPosition frame)
+        {
+            double x = 0, y = 0;
+            foreach (var line in shapes.OfType<SvgLine>())
+            {
+                var (startX, startY) = line.Start.RelativeTo(frame);
+                var (endX, endY) = line.End.RelativeTo(frame);
+                x += ExtentError(startX, endX);
+                y += ExtentError(startY, endY);
+            }
+
+            return (x, y);
+
+            // A renderer reads each endpoint in single precision before drawing the line.
+            static double ExtentError(double from, double to)
+            {
+                double renderedFrom = (float)from, renderedTo = (float)to;
+                return double.IsFinite(renderedFrom) && double.IsFinite(renderedTo)
+                    ? Math.Abs(renderedTo - renderedFrom - (to - from)) : double.PositiveInfinity;
+            }
+        }
     }
 
     // Comparing candidate frames costs a pass over every shape each, so very large drawings keep the baseline.
