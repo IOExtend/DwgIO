@@ -97,6 +97,8 @@ public static partial class DwgDxfExporter
         private readonly HashSet<DwgEntity> _erased = new(ReferenceEqualityComparer.Instance);
         private HashSet<ulong> _mapped = [];
         private bool _hasCompleteMap;
+        private readonly Dictionary<ushort, DwgClassInfo> _classes = [];
+        private CurrentRecords? _records;
         private readonly Dictionary<ulong, DwgEntity> _parents = [];
         private readonly Dictionary<ulong, List<DwgEntity>> _attributes = [];
 
@@ -126,6 +128,11 @@ public static partial class DwgDxfExporter
             _styleNames = new(escapeSupplementaryCharacters);
             _blockNames = new(escapeSupplementaryCharacters);
             _entitiesByHandle = CurrentRecords.SelectEntities(document.Entities, document.HandleMap);
+            foreach (var definition in document.Classes)
+            {
+                _classes.TryAdd(definition.ClassNumber, definition);
+            }
+
             FindCurrentEntities();
             ulong highest = 0xFF;
             foreach (ulong handle in document.Objects.Select(o => o.Handle).Concat(document.Entities.Select(e => e.Handle))
@@ -276,8 +283,9 @@ public static partial class DwgDxfExporter
             var listed = new HashSet<ulong>();
             foreach (ulong handle in handles)
             {
-                if (!listed.Add(handle) || SequenceChild(insert, handle) is not { Kind: DwgEntityKind.Attrib } attribute
-                    || attribute.OwnerHandle != insert.Handle)
+                if (!listed.Add(handle)
+                    || !(IsUndecodedMember(handle, isAttribute: true)
+                        || (SequenceChild(insert, handle) is { Kind: DwgEntityKind.Attrib } attribute && attribute.OwnerHandle == insert.Handle)))
                 {
                     return null;
                 }
@@ -285,6 +293,20 @@ public static partial class DwgDxfExporter
 
             return listed;
         }
+
+        private CurrentRecords Records => _records ??= new(_document.Objects, _document.HandleMap);
+
+        /// <summary>
+        /// Whether a listed handle is a current record that could not be decoded. It is still a member of the list, unless
+        /// the inventory knows that its type cannot be one.
+        /// </summary>
+        private bool IsUndecodedMember(ulong handle, bool isAttribute) =>
+            _mapped.Contains(handle) && !_entitiesByHandle.ContainsKey(handle)
+            && (!Records.TryGetValue(handle, out var record)
+                || (isAttribute ? record.TypeCode == 0x02
+                    // ATTRIB, BLOCK, ENDBLK, SEQEND and the vertices are not listed by a block.
+                    : DwgObjectTypes.IsEntityInDrawing(record.TypeCode, _classes)
+                        && record.TypeCode is not (0x02 or (>= 0x04 and <= 0x06) or (>= 0x0A and <= 0x0E))));
 
         private bool IsUnmapped(DwgEntity entity) => _hasCompleteMap && entity.Handle != 0 && !_mapped.Contains(entity.Handle);
 
@@ -331,25 +353,17 @@ public static partial class DwgDxfExporter
                 }
             }
 
-            var classes = new Dictionary<ushort, DwgClassInfo>();
-            foreach (var definition in _document.Classes)
-            {
-                classes.TryAdd(definition.ClassNumber, definition);
-            }
-
             // The reader only decodes the selected record, but the report also accounts for displaced copies.
             var decodedSuperseded = _superseded.Where(e => e.StreamOffset.HasValue).Select(e => (e.Handle, e.StreamOffset)).ToHashSet();
-            CurrentRecords? current = null;
             foreach (var record in _document.Objects)
             {
-                if (!DwgObjectTypes.IsEntityInDrawing(record.TypeCode, classes)
+                if (!DwgObjectTypes.IsEntityInDrawing(record.TypeCode, _classes)
                     || (_entitiesByHandle.TryGetValue(record.Handle, out var decoded) && decoded.StreamOffset == record.StreamOffset)
                     || decodedSuperseded.Contains((record.Handle, record.StreamOffset)))
                 {
                     continue;
                 }
-                current ??= new CurrentRecords(_document.Objects, _document.HandleMap);
-                bool displaced = current.TryGetValue(record.Handle, out var selected) && !ReferenceEquals(record, selected);
+                bool displaced = Records.TryGetValue(record.Handle, out var selected) && !ReferenceEquals(record, selected);
                 // A synthetic entity can have an inventory entry but no source offset.
                 if (!displaced && decoded is { StreamOffset: null })
                 {

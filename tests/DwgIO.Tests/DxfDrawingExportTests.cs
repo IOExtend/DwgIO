@@ -1217,8 +1217,10 @@ public class DxfDrawingExportTests
             ? new DwgHatchArcEdge(new(0, 0), radius, start, end, ccw)
             : new DwgHatchEllipseEdge(new(0, 0), new(radius, 0), minor, start, end, ccw);
         var line = new DwgHatchLineEdge(At(end), At(start));
-        var (dxf, result) = Export(Drawing([Hatch(0x100, new DwgHatchLoop { Edges = [curve, line], BoundaryHandles = [0] },
-            [new(0, new(0, 0), new(0, 1), [])], 0)]));
+        var drawing = Drawing([Hatch(0x100, new DwgHatchLoop { Edges = [curve, line], BoundaryHandles = [0] },
+            [new(0, new(0, 0), new(0, 1), [])], 0)]);
+        var (dxf, result) = Export(drawing);
+        DxfRoundTripTests.Compare(drawing);
 
         Assert.Empty(result.Skipped);
         var record = dxf.Single("HATCH");
@@ -1484,6 +1486,40 @@ public class DxfDrawingExportTests
         Assert.Equal(2, dxf.Records.Count(r => r.Type == "LINE"));
         var skipped = Assert.Single(result.Skipped);
         Assert.Equal((0x101UL, DwgDxfSkipReason.Erased), (skipped.Handle, skipped.Reason));
+    }
+
+    [Theory]
+    [InlineData(0x13, true)] // a LINE that was not decoded is still a member
+    [InlineData(null, true)] // the inventory does not have it either
+    [InlineData(0x2A, false)] // a DICTIONARY is not a member
+    [InlineData(0x05, false)] // nor is an ENDBLK
+    public void WriteDrawing_InfersErasureNextToAListedRecordThatWasNotDecoded(int? undecodedType, bool isErased)
+    {
+        DwgObjectInfo[] objects = undecodedType is int type
+            ? [new() { Handle = 0x101, TypeCode = (ushort)type, StreamOffset = 0, SizeBytes = 1, StreamHandle = new(0, 2, 0x101), BitsStart = 0, BitsLength = 8 }] : [];
+        var (_, result) = Export(Drawing([Line(0x100, 0, 0), Line(0x102, 2, 0)],
+            blocks: [Block(Model, "*Model_Space", DwgSpace.Model, 0x100, 0x101)], objects: objects, mapped: [Model, 0x100, 0x101]));
+
+        Assert.Equal(isErased, result.Skipped.Any(s => s.Handle == 0x102 && s.Reason == DwgDxfSkipReason.Erased));
+        Assert.Equal(isErased ? 1 : 2, result.Written);
+    }
+
+    [Fact]
+    public void WriteDrawing_InfersAttributeErasureNextToAListedAttributeThatWasNotDecoded()
+    {
+        var stream = new RecordBitWriter();
+        AppendInsert(stream, 3, 1, 0x77);
+        AppendAttribute(stream, "deleted");
+        int offset = stream.BytesUsed;
+        new EntityRecordBuilder(2018, 0x02, handle: 0x77, ownerHandle: 0x70).Build().AppendTo(stream); // no body
+        new EntityRecordBuilder(2018, 0x06, handle: 0x72, ownerHandle: 0x70).Build().AppendTo(stream);
+        var drawing = OpenAttributeDrawing(stream, HandleMapTests.CheckedBlock((0x70, 0), (7, offset)));
+        Assert.DoesNotContain(drawing.Entities, e => e.Handle == 0x77);
+
+        var (insert, result) = ReopenInsert(drawing);
+
+        Assert.Empty(insert.Children);
+        Assert.Contains(result.Skipped, s => s.Handle == 0x71 && s.Reason == DwgDxfSkipReason.Erased);
     }
 
     [Theory]

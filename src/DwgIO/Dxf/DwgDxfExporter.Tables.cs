@@ -265,10 +265,11 @@ public static partial class DwgDxfExporter
                     order.TryAdd(handle, order.Count);
                 }
 
-                // Trust absence only if the readable slots all name members of this block.
+                // Trust absence only if every slot names a member of this block, or one that could not be decoded.
                 if (space.Info is { HasOwnedEntityList: true } info && _mapped.Contains(info.Handle)
                     && (order.Count == 0 || space.Entities.Count(e => order.ContainsKey(e.Handle)
-                        && (e.OwnerHandle is null || e.OwnerHandle == info.Handle)) == order.Count))
+                        && (e.OwnerHandle is null || e.OwnerHandle == info.Handle))
+                        + order.Keys.Count(h => IsUndecodedMember(h, isAttribute: false)) == order.Count))
                 {
                     _erased.UnionWith(space.Entities.Where(e => (e.OwnerHandle is null || e.OwnerHandle == info.Handle)
                         && !order.ContainsKey(e.Handle) && IsUnmapped(e)));
