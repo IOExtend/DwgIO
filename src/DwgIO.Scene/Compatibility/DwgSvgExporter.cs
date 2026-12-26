@@ -51,40 +51,34 @@ public static class DwgSvgExporter
 
         var shapes = Collect(document, options);
         double strokePadding = StrokePadding(shapes, options.StrokeWidth);
-        var (frame, minX, minY, width, height, margin) = SelectViewport(shapes, strokePadding);
-        bool usable = PaddedViewportUsable(minX, minY, width, height, margin);
-        if (shapes.Any(s => s is SvgText { HasWidthScale: true }) &&
-            (!usable || shapes.OfType<SvgLine>().Any(line => LosesExtent(
-                default, line.End.RelativeTo(line.Start), line.Start.RelativeTo(frame), line.End.RelativeTo(frame)))))
+        // The stored width is a glyph transform, not a reason to move the shared
+        // drawing origin. Choose the same frame as the unscaled drawing so text
+        // width cannot change the coordinate precision of other geometry
+        // (including short line lengths, arc chords, and translated paths).
+        var unscaled = shapes.Any(s => s is SvgText { HasWidthScale: true })
+            ? shapes.Select(s => s is SvgText { Unscaled: { } label } ? label : s).ToList()
+            : shapes;
+        var original = SelectViewport(unscaled, strokePadding);
+        var (frame, minX, minY, width, height, margin) = original;
+        if (!ReferenceEquals(shapes, unscaled))
         {
-            // Width estimates can change the shared line/viewport precision budget.
-            // Compare with the unscaled drawing only when the new frame loses an axis, or
-            // when the aggregate padded bounds are unusable.
-            var unscaled = shapes.Select(s => s is SvgText { Unscaled: { } label } ? label : s).ToList();
-            var original = SelectViewport(unscaled, strokePadding);
-            if (usable && shapes.OfType<SvgLine>().Any(line => LosesExtent(
-                line.Start.RelativeTo(original.Frame), line.End.RelativeTo(original.Frame),
-                line.Start.RelativeTo(frame), line.End.RelativeTo(frame))))
-            {
-                // Reject the frame, not the width factor: use the line-preserving origin
-                // and recompute the widened text bounds there.
-                frame = original.Frame;
-                (minX, minY, width, height) = ViewBox(shapes, frame);
-                margin = Margin(width, height, strokePadding);
-                usable = PaddedViewportUsable(minX, minY, width, height, margin);
-            }
+            // The label's real anchor in this frame also has to be representable.
+            for (int i = 0; i < shapes.Count; i++)
+                if (shapes[i] is SvgText { HasWidthScale: true } label && !HasUsableTextBounds(label, frame))
+                    shapes[i] = unscaled[i];
 
-            if (!usable)
+            (minX, minY, width, height) = ViewBox(shapes, frame);
+            margin = Margin(width, height, strokePadding);
+            if (!PaddedViewportRenderable(minX, minY, width, height, margin))
             {
-                // Individually finite labels may still overflow the drawing's padded span.
-                // Retain the drawing and the original label placement in that case.
+                // Individually usable labels may still overflow the combined padded
+                // viewport. Retain the original drawing and readable labels instead.
                 shapes = unscaled;
                 (frame, minX, minY, width, height, margin) = original;
-                usable = PaddedViewportUsable(minX, minY, width, height, margin);
             }
         }
 
-        if (!usable)
+        if (!PaddedViewportUsable(minX, minY, width, height, margin))
         {
             throw new ArgumentException("Drawing extents at this scale exceed the SVG coordinate range.", nameof(options));
         }
@@ -651,10 +645,13 @@ public static class DwgSvgExporter
                                     Projection = (a * g[5], b * g[5], c, d),
                                     Unscaled = label,
                                 };
-                                // Validate the actual projected ink box, including the margin,
-                                // both at the anchor and in world coordinates. The nominal glyph
-                                // run alone can be finite while its overhang or padding overflows.
-                                if (HasUsableTextBounds(candidate, candidate.Position) && HasUsableTextBounds(candidate, default))
+                                // Matrix baseline coefficients are serialized in round-trip form,
+                                // but an SVG renderer may read them as floats. Do not scale a
+                                // readable label into a zero or infinite baseline. Check its
+                                // padded ink box at the anchor; the selected frame is checked later.
+                                double svgA = RoundedMatrix(a * g[5]), svgB = RoundedMatrix(b * g[5]);
+                                if (IsUsable(svgA, svgB) && (svgA != 0 || svgB != 0) &&
+                                    HasUsableTextBounds(candidate, candidate.Position))
                                     label = candidate;
                             }
                         }
@@ -1606,6 +1603,16 @@ public static class DwgSvgExporter
 
     private static bool PaddedViewportUsable(double minX, double minY, double width, double height, double margin)
         => IsUsable(minX - margin, minY - margin, width + 2 * margin, height + 2 * margin);
+
+    // A finite double viewBox can still be discarded by a renderer reading floats.
+    // Apply this stricter check only to the new width-scale operation.
+    private static bool PaddedViewportRenderable(double minX, double minY, double width, double height, double margin)
+    {
+        double svgWidth = Rounded(width + 2 * margin), svgHeight = Rounded(height + 2 * margin);
+        return svgWidth > 0 && svgHeight > 0 &&
+            IsUsable(Rounded(minX - margin), Rounded(minY - margin), svgWidth, svgHeight,
+                Rounded(minX + width + margin), Rounded(minY + height + margin));
+    }
 
     private static (SvgPosition Frame, double MinX, double MinY, double Width, double Height, double Margin) SelectViewport(
         List<SvgShape> shapes, double strokePadding)
@@ -2700,8 +2707,8 @@ public static class DwgSvgExporter
         var (minX, minY, maxX, maxY) = TextBounds(label, frame);
         double width = maxX - minX, height = maxY - minY;
         double margin = Margin(width, height, 0);
-        return PaddedViewportUsable(minX, minY, width, height, margin)
-            && IsUsable(maxX + margin, maxY + margin);
+        return PaddedViewportRenderable(minX, minY, width, height, margin)
+            && IsUsable(Rounded(maxX + margin), Rounded(maxY + margin));
     }
 
     private static (double MinX, double MinY, double Width, double Height) ViewBox(
