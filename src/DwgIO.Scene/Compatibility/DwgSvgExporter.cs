@@ -1691,8 +1691,45 @@ public static class DwgSvgExporter
 
         // Don't keep a newly collapsed chord just because the scorer didn't find
         // a candidate that improves the chosen frame without worsening anything else.
-        return original != frame && shapes.OfType<SvgArc>().Any(arc => Collapsed(arc, frame) && !Collapsed(arc, original))
-            && HasUsableBounds(original) ? original : frame;
+        if (original == frame || !shapes.OfType<SvgArc>().Any(arc => Collapsed(arc, frame) && !Collapsed(arc, original))
+            || !HasUsableBounds(original))
+            return frame;
+
+        // For a drawing of finite lines and arcs, a half-pixel phase shift can keep
+        // the recovered chord without rounding the distant end of a line differently.
+        // Try it only when the old origin changes a line's extent by a pixel or more.
+        if (shapes.All(s => s is SvgLine or SvgArc) && !KeepsLineLengths(original))
+        {
+            double halfPixel = .5 / original.Scale;
+            foreach (var candidate in new[]
+            {
+                original with { Y = original.Y + halfPixel },
+                original with { Y = original.Y - halfPixel },
+                original with { X = original.X + halfPixel },
+                original with { X = original.X - halfPixel },
+            })
+            {
+                if (RecoversArcs(candidate) && KeepsLines(candidate) && KeepsLineLengths(candidate))
+                    return candidate;
+            }
+        }
+        return original;
+
+        bool KeepsLineLengths(SvgPosition candidate) => shapes.OfType<SvgLine>().All(line =>
+        {
+            var a = line.Start.RelativeTo(candidate);
+            var b = line.End.RelativeTo(candidate);
+            var da = line.Start.RelativeTo(frame);
+            var db = line.End.RelativeTo(frame);
+            return NoWorse(a.X, b.X, da.X, db.X) && NoWorse(a.Y, b.Y, da.Y, db.Y);
+        });
+
+        static bool NoWorse(double a, double b, double beforeA, double beforeB)
+        {
+            double originalError = Math.Abs(SvgDelta(beforeA, beforeB) - (beforeB - beforeA));
+            double error = Math.Abs(SvgDelta(a, b) - (b - a));
+            return error < 1 || error <= originalError;
+        }
 
         bool RecoversArcs(SvgPosition candidate)
         {
@@ -1720,7 +1757,22 @@ public static class DwgSvgExporter
         static bool Collapsed(SvgArc arc, SvgPosition at)
         {
             var (x1, y1, x2, y2) = ArcEndpoints(InViewport(arc, at));
-            return SvgDelta(x1, x2) is 0 && SvgDelta(y1, y2) is 0;
+            return (SvgDelta(x1, x2) is 0 && SvgDelta(y1, y2) is 0)
+                || (ReadPathCoordinate(x1) == ReadPathCoordinate(x2) && ReadPathCoordinate(y1) == ReadPathCoordinate(y2));
+        }
+
+        static float ReadPathCoordinate(double value)
+        {
+            // Chromium path data rounds the integral part of a plain decimal before
+            // adding its fraction. Unlike a single float conversion this can merge
+            // adjacent endpoints on opposite sides of a rounding boundary.
+            string token = Num(value);
+            int point = token.IndexOf('.');
+            if (point < 0 || token.Contains('E') || token.Contains('e'))
+                return ParseSvgFloat(token);
+            float integral = float.Parse(token.AsSpan(0, point), CultureInfo.InvariantCulture);
+            float fraction = float.Parse(token.AsSpan(point), CultureInfo.InvariantCulture);
+            return integral + (token[0] == '-' ? -fraction : fraction);
         }
     }
 
@@ -1931,7 +1983,24 @@ public static class DwgSvgExporter
 
         // An origin at one end can stretch the runs at the other; the middle halves the largest coordinate.
         double middle = (float)((ends[0] / 2 + ends[^1] / 2) * scale) / scale;
-        return double.IsFinite(middle) && Wins(Measure(middle)) ? middle : origin;
+        if (double.IsFinite(middle))
+        {
+            var measured = Measure(middle);
+            if (Wins(measured)) (origin, best) = (middle, measured);
+        }
+
+        // A subpixel gap may need the origin near one end, where a half-pixel
+        // shift aligns the distant endpoints. Keep it only if all runs and gaps
+        // still meet the existing accuracy test.
+        if (unmoved.Closed > 0 && !best.WithinPixel && best.Collapsed == 0 && best.Closed == 0)
+        {
+            double halfPixel = .5 / scale;
+            double shifted = origin + halfPixel;
+            if (double.IsFinite(shifted) && Measure(shifted).WithinPixel) return shifted;
+            shifted = origin - halfPixel;
+            if (double.IsFinite(shifted) && Measure(shifted).WithinPixel) return shifted;
+        }
+        return origin;
 
         // Move only to save lines or gaps, or to lose nothing at all; other trades stay where they are.
         bool Wins((int Collapsed, int Closed, bool WithinPixel) candidate) =>
@@ -1950,7 +2019,7 @@ public static class DwgSvgExporter
                 stretched |= Off(from, to);
             }
 
-            // Neighbouring coordinates, whichever lines they belong to: a pixel apart must stay apart.
+            // Distinguish a collapsed representable gap from a subpixel error in its size.
             double first = ends[0];
             float shown = Read(first);
             for (int i = 1; i < ends.Length; i++)
@@ -1961,7 +2030,7 @@ public static class DwgSvgExporter
                 {
                     (first, shown) = (ends[i], read);
                 }
-                else if (Math.Abs((ends[i] - first) * scale) >= 1)
+                else if (Math.Abs((ends[i] - first) * scale) >= 1e-6)
                 {
                     closed++;
                     first = ends[i];
