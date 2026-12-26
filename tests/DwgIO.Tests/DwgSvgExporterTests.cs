@@ -675,6 +675,211 @@ public class DwgSvgExporterTests
     }
 
     [Theory]
+    [InlineData(DwgEntityKind.Text, 2, 0, 0, false, 2, 0, 0, 1)]
+    [InlineData(DwgEntityKind.Text, 0.5, Math.PI / 2, 0, false, 0, -0.5, 1, 0)]
+    [InlineData(DwgEntityKind.Attrib, 2, 0, Math.PI / 4, true, -2, 0, 1, -0.8)]
+    [InlineData(DwgEntityKind.Text, 2, Math.PI / 2, Math.PI / 4, false, 0, -2, 1, 1)]
+    public void Write_PreservesSingleLineWidthFactorBeforeSlantAndPlaneProjection(DwgEntityKind kind,
+        double width, double rotation, double oblique, bool tilted, double a, double b, double c, double d)
+    {
+        var label = new DwgEntity
+        {
+            Handle = 1, TypeCode = (ushort)(kind == DwgEntityKind.Attrib ? 2 : 1), TypeName = kind.ToString(), Kind = kind,
+            Geometry = [20, 30, 0, 24, rotation, width, oblique, 2, 0], Text = new string('W', 20),
+            TextExtrusion = tilted ? new DwgPoint3D(0, 0.6, 0.8) : null,
+        };
+        var svg = System.Xml.Linq.XDocument.Parse(WriteToString(CreateDocument(label)));
+        var text = Assert.Single(svg.Descendants(XName("text")));
+        var transform = Assert.IsType<string>((string?)text.Attribute("transform"));
+        Assert.StartsWith("matrix(", transform);
+        var m = transform[7..^1].Split(' ').Select(Parse).ToArray();
+        double anchorX = tilted ? -20 : 20, anchorY = tilted ? 24 : -30;
+        var expected = new[] { a, b, c, d, anchorX, anchorY };
+        for (int j = 0; j < expected.Length; j++) Assert.Equal(expected[j], m[j], 6);
+        Assert.Equal("0", (string?)text.Attribute("x"));
+        Assert.Equal("0", (string?)text.Attribute("y"));
+        Assert.Equal("end", (string?)text.Attribute("text-anchor"));
+        var box = svg.Root!.Attribute("viewBox")!.Value.Split(' ').Select(Parse).ToArray();
+        foreach (double x in new[] { -456.0, 0.0 })
+            foreach (double y in new[] { -24.0, 0.0 })
+            {
+                Assert.InRange(anchorX + a * x + c * y, box[0], box[0] + box[2]);
+                Assert.InRange(anchorY + b * x + d * y, box[1], box[1] + box[3]);
+            }
+    }
+
+    [Theory]
+    [InlineData(DwgEntityKind.Text, 0, 0)]
+    [InlineData(DwgEntityKind.Text, -2, 0)]
+    [InlineData(DwgEntityKind.Text, double.NaN, 0)]
+    [InlineData(DwgEntityKind.Text, 1, 0)]
+    [InlineData(DwgEntityKind.Text, double.MaxValue, 0)]
+    [InlineData(DwgEntityKind.MText, 2, 0)]
+    [InlineData(DwgEntityKind.Text, 2, 3)]
+    [InlineData(DwgEntityKind.Text, 2, 5)]
+    public void Write_KeepsUnitWidthInvalidWidthsAndMTextBoxWidthsUnscaled(DwgEntityKind kind, double width, int alignment)
+    {
+        var label = new DwgEntity
+        {
+            Handle = 1, TypeCode = 1, TypeName = kind.ToString(), Kind = kind,
+            Geometry = [20, 30, 0, 20, 0, width, 0, alignment, 0], Text = "Text",
+        };
+        var svg = System.Xml.Linq.XDocument.Parse(WriteToString(CreateDocument(label)));
+        var text = Assert.Single(svg.Descendants(XName("text")));
+        Assert.Null(text.Attribute("transform"));
+        Assert.Equal("20", (string?)text.Attribute("x"));
+        Assert.Equal("-30", (string?)text.Attribute("y"));
+    }
+
+    [Theory]
+    [InlineData(0, 2)]
+    [InlineData(33554432, 1)]
+    [InlineData(33554432, 2)]
+    public void Write_WidthScaleDoesNotCollapseShortLine(double start, double factor)
+    {
+        double far = start + 16776700.5;
+        var label = new DwgEntity
+        {
+            Handle = 3,
+            TypeCode = 1,
+            TypeName = "TEXT",
+            Kind = DwgEntityKind.Text,
+            Geometry = [far, 0, 0, 101, 0, factor, 0, 0, 0],
+            Text = "DOOR",
+        };
+        var svg = System.Xml.Linq.XDocument.Parse(WriteToString(CreateDocument(
+            Entity(1, DwgEntityKind.Line, "LINE", [start, 0, 0, start + 1, 0, 0]),
+            Entity(2, DwgEntityKind.Line, "LINE", [start, 0, 0, far, 0, 0]), label)));
+        var lines = svg.Descendants(XName("line")).ToArray();
+        Assert.Equal(2, lines.Length);
+        var shortLine = lines[0];
+        float x1 = (float)Parse(shortLine.Attribute("x1")!.Value);
+        float x2 = (float)Parse(shortLine.Attribute("x2")!.Value);
+        Assert.Equal(1, (double)x2 - x1);
+        if (factor != 1)
+            Assert.StartsWith("matrix(2 0 0 1 ", (string?)Assert.Single(svg.Descendants(XName("text"))).Attribute("transform"));
+    }
+
+    [Theory]
+    [InlineData(0, 2)]
+    [InlineData(33554432, 1)]
+    [InlineData(33554432, 2)]
+    public void Write_WidthScaleDoesNotChangeArcChord(double start, double factor)
+    {
+        double far = start + 16776700.5;
+        var label = new DwgEntity
+        {
+            Handle = 3,
+            TypeCode = 1,
+            TypeName = "TEXT",
+            Kind = DwgEntityKind.Text,
+            Geometry = [far, 0, 0, 101, 0, factor, 0, 0, 0],
+            Text = "DOOR",
+        };
+        var svg = System.Xml.Linq.XDocument.Parse(WriteToString(CreateDocument(
+            Entity(1, DwgEntityKind.Line, "LINE", [start, 0, 0, far, 0, 0]),
+            Entity(2, DwgEntityKind.Arc, "ARC", [start + 2.5, 0, 0, 1, Math.PI / 3, 2 * Math.PI / 3]), label)));
+        var arc = Assert.Single(svg.Descendants(XName("path"))).Attribute("d")!.Value.Split(' ');
+        Assert.Equal(1, Math.Abs((double)(float)Parse(arc[^2]) - (float)Parse(arc[1])), 6);
+        Assert.Equal((float)Parse(arc[2]), (float)Parse(arc[^1]));
+        Assert.Equal(1, (float)Parse(arc[4]));
+        if (factor != 1)
+            Assert.StartsWith("matrix(2 0 0 1 ", (string?)Assert.Single(svg.Descendants(XName("text"))).Attribute("transform"));
+    }
+
+    [Theory]
+    [InlineData(0, 2)]
+    [InlineData(33554432, 1)]
+    [InlineData(33554432, 2)]
+    public void Write_WidthScaleDoesNotStretchShortLine(double start, double factor)
+    {
+        double far = start + 16776701.5;
+        var label = new DwgEntity
+        {
+            Handle = 3,
+            TypeCode = 1,
+            TypeName = "TEXT",
+            Kind = DwgEntityKind.Text,
+            Geometry = [far, 0, 0, 102, 0, factor, 0, 0, 0],
+            Text = "DOOR",
+        };
+        var svg = System.Xml.Linq.XDocument.Parse(WriteToString(CreateDocument(
+            Entity(1, DwgEntityKind.Line, "LINE", [start, 0, 0, start + 1, 0, 0]),
+            Entity(2, DwgEntityKind.Line, "LINE", [start, 0, 0, far, 0, 0]), label)));
+        var lines = svg.Descendants(XName("line")).ToArray();
+        Assert.Equal(2, lines.Length);
+        Assert.Equal(1, (double)(float)Parse(lines[0].Attribute("x2")!.Value) - (float)Parse(lines[0].Attribute("x1")!.Value));
+    }
+
+    [Theory]
+    [InlineData(2.2e38, 0)]
+    [InlineData(1e-50, 0)]
+    [InlineData(1e-50, Math.PI / 4)]
+    [InlineData(1.35e308, 0)]
+    [InlineData(1.45e308, 0)]
+    [InlineData(1.45e308, Math.PI / 4)]
+    public void Write_WidthScaleWithUnusablePaddedBoundsKeepsTheDrawing(double factor, double oblique)
+    {
+        var line = Entity(1, DwgEntityKind.Line, "LINE", [0, 2, 0, 10, 2, 0]);
+        var label = new DwgEntity
+        {
+            Handle = 2,
+            TypeCode = 1,
+            TypeName = "TEXT",
+            Kind = DwgEntityKind.Text,
+            Geometry = [0, 0, 0, 1, 0, factor, oblique, 0, 0],
+            Text = "W",
+        };
+        string output = WriteToString(CreateDocument(line, label));
+        label.Geometry![5] = 1;
+        Assert.Equal(WriteToString(CreateDocument(line, label)), output);
+    }
+
+    [Theory]
+    [InlineData(8e307)]
+    [InlineData(1.5e38)]
+    public void Write_WidthScaleWithUnusableCombinedBoundsKeepsTheDrawing(double factor)
+    {
+        var line = Entity(1, DwgEntityKind.Line, "LINE", [0, 2, 0, 10, 2, 0]);
+        var left = new DwgEntity
+        {
+            Handle = 2,
+            TypeCode = 1,
+            TypeName = "TEXT",
+            Kind = DwgEntityKind.Text,
+            Geometry = [0, 0, 0, 1, 0, factor, 0, 0, 0],
+            Text = "W",
+        };
+        var right = new DwgEntity
+        {
+            Handle = 3,
+            TypeCode = 1,
+            TypeName = "TEXT",
+            Kind = DwgEntityKind.Text,
+            Geometry = [0, 0, 0, 1, 0, factor, 0, 2, 0],
+            Text = "W",
+        };
+        string output = WriteToString(CreateDocument(line, left, right));
+        left.Geometry![5] = right.Geometry![5] = 1;
+        Assert.Equal(WriteToString(CreateDocument(line, left, right)), output);
+    }
+
+    [Fact]
+    public void Write_DoesNotRoundNarrowTextWidthAxisToZero()
+    {
+        var label = new DwgEntity
+        {
+            Handle = 1, TypeCode = 1, TypeName = "TEXT", Kind = DwgEntityKind.Text,
+            Geometry = [0, 0, 0, 1e7, 0, 1e-7, 0, 0, 0], Text = "W",
+        };
+        var svg = System.Xml.Linq.XDocument.Parse(WriteToString(CreateDocument(label)));
+        var text = Assert.Single(svg.Descendants(XName("text")));
+        var m = Assert.IsType<string>((string?)text.Attribute("transform"))[7..^1].Split(' ').Select(Parse).ToArray();
+        Assert.Equal(1e-7, m[0]);
+        Assert.Equal(1, m[3]);
+    }
+
+    [Theory]
     [InlineData(DwgEntityKind.Text, Math.PI / 4, 0, false, 1, 0, -1, 1)]
     [InlineData(DwgEntityKind.Text, 7 * Math.PI / 4, 0, false, 1, 0, 1, 1)]
     [InlineData(DwgEntityKind.Text, Math.PI / 4, Math.PI / 2, false, 0, -1, 1, 1)]

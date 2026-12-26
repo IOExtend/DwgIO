@@ -50,22 +50,35 @@ public static class DwgSvgExporter
         }
 
         var shapes = Collect(document, options);
-        (double minX, double minY, double width, double height) = ViewBox(shapes, default);
         double strokePadding = StrokePadding(shapes, options.StrokeWidth);
-        double margin = Margin(width, height, strokePadding);
-        var frame = ViewportOrigin(shapes, minX - margin, minY - margin, width, height, margin, strokePadding);
-        if (frame.Scaled == default)
-            frame = FallbackOrigin(shapes, minX, minY, width, height, margin, strokePadding);
-        if (shapes.Any(s => s is SvgPath { ScoreViewportOrigin: true }))
-            frame = ScoredViewportOrigin(shapes, frame, width, height, margin, strokePadding);
-
-        if (frame.Scaled != default)
+        // The stored width is a glyph transform, not a reason to move the shared
+        // drawing origin. Choose the same frame as the unscaled drawing so text
+        // width cannot change the coordinate precision of other geometry
+        // (including short line lengths, arc chords, and translated paths).
+        var unscaled = shapes.Any(s => s is SvgText { HasWidthScale: true })
+            ? shapes.Select(s => s is SvgText { Unscaled: { } label } ? label : s).ToList()
+            : shapes;
+        var original = SelectViewport(unscaled, strokePadding);
+        var (frame, minX, minY, width, height, margin) = original;
+        if (!ReferenceEquals(shapes, unscaled))
         {
+            // The label's real anchor in this frame also has to be representable.
+            for (int i = 0; i < shapes.Count; i++)
+                if (shapes[i] is SvgText { HasWidthScale: true } label && !HasUsableTextBounds(label, frame))
+                    shapes[i] = unscaled[i];
+
             (minX, minY, width, height) = ViewBox(shapes, frame);
             margin = Margin(width, height, strokePadding);
+            if (!PaddedViewportRenderable(minX, minY, width, height, margin))
+            {
+                // Individually usable labels may still overflow the combined padded
+                // viewport. Retain the original drawing and readable labels instead.
+                shapes = unscaled;
+                (frame, minX, minY, width, height, margin) = original;
+            }
         }
 
-        if (!IsUsable(minX - margin, minY - margin, width + 2 * margin, height + 2 * margin))
+        if (!PaddedViewportUsable(minX, minY, width, height, margin))
         {
             throw new ArgumentException("Drawing extents at this scale exceed the SVG coordinate range.", nameof(options));
         }
@@ -194,7 +207,10 @@ public static class DwgSvgExporter
                     if (label.Projection is { } projection)
                     {
                         // Apply the plane axes at the local origin so rounding them cannot shift the anchor.
-                        writer.WriteAttributeString("transform", FormattableString.Invariant($"matrix({Num(projection.A)} {Num(projection.B)} {Num(projection.C)} {Num(projection.D)} {Num(labelX)} {Num(labelY)})"));
+                        // A narrow glyph scale must not round its horizontal axis to zero.
+                        string a = label.HasWidthScale && projection.A != 0 ? projection.A.ToString("R", CultureInfo.InvariantCulture) : Num(projection.A);
+                        string b = label.HasWidthScale && projection.B != 0 ? projection.B.ToString("R", CultureInfo.InvariantCulture) : Num(projection.B);
+                        writer.WriteAttributeString("transform", FormattableString.Invariant($"matrix({a} {b} {Num(projection.C)} {Num(projection.D)} {Num(labelX)} {Num(labelY)})"));
                     }
                     else if (Math.Abs(label.RotationRad) > 1e-6)
                     {
@@ -335,6 +351,8 @@ public static class DwgSvgExporter
     {
         public (double A, double B, double C, double D)? Projection { get; init; }
         public bool HasObliqueShear { get; init; }
+        public SvgText? Unscaled { get; init; }
+        public bool HasWidthScale => Unscaled is not null;
         public double LineSpacing { get; init; } = 1.25;
     }
 
@@ -592,7 +610,7 @@ public static class DwgSvgExporter
                             break;
                         }
 
-                        shapes.Add(new SvgText(
+                        var label = new SvgText(
                             new(x, y, scale),
                             g[3] * scale,
                             g[4],
@@ -609,7 +627,36 @@ public static class DwgSvgExporter
                             LineSpacing = entity.Kind == DwgEntityKind.MText &&
                                 entity.MTextLayout is { DrawingDirection: 1, LineSpacingStyle: 2, LineSpacingFactor: >= 0.25 and <= 4 } layout
                                 ? layout.LineSpacingFactor * (5.0 / 3.0) : 1.25,
-                        });
+                        };
+                        // TEXT and ATTRIB store a relative glyph width, unlike MTEXT's box width.
+                        // Scale the local baseline axis before the oblique shear and rotation.
+                        // Aligned/Fit modes instead depend on their two-point placement.
+                        if (entity.Kind is DwgEntityKind.Text or DwgEntityKind.Attrib && g.Length >= 6 &&
+                            (g.Length < 8 || g[7] is not (3 or 5)) &&
+                            g[5] > 0 && g[5] != 1 && double.IsFinite(g[5]) &&
+                            double.IsFinite(g[3] * scale * Math.Max(1, plain.Length) * g[5]))
+                        {
+                            var (a, b, c, d) = projection ??
+                                (Math.Cos(g[4]), -Math.Sin(g[4]), Math.Sin(g[4]), Math.Cos(g[4]));
+                            if (IsUsable(a * g[5], b * g[5]))
+                            {
+                                var candidate = label with
+                                {
+                                    Projection = (a * g[5], b * g[5], c, d),
+                                    Unscaled = label,
+                                };
+                                // Matrix baseline coefficients are serialized in round-trip form,
+                                // but an SVG renderer may read them as floats. Do not scale a
+                                // readable label into a zero or infinite baseline. Check its
+                                // padded ink box at the anchor; the selected frame is checked later.
+                                double svgA = RoundedMatrix(a * g[5]), svgB = RoundedMatrix(b * g[5]);
+                                if (IsUsable(svgA, svgB) && (svgA != 0 || svgB != 0) &&
+                                    HasUsableTextBounds(candidate, candidate.Position))
+                                    label = candidate;
+                            }
+                        }
+
+                        shapes.Add(label);
                     }
 
                     break;
@@ -1552,6 +1599,39 @@ public static class DwgSvgExporter
         double first = ParseSvgFloat(Num(min)) - viewMin;
         double last = ParseSvgFloat(Num(min + size)) - viewMin;
         return first >= padding && viewSize - last >= padding;
+    }
+
+    private static bool PaddedViewportUsable(double minX, double minY, double width, double height, double margin)
+        => IsUsable(minX - margin, minY - margin, width + 2 * margin, height + 2 * margin);
+
+    // A finite double viewBox can still be discarded by a renderer reading floats.
+    // Apply this stricter check only to the new width-scale operation.
+    private static bool PaddedViewportRenderable(double minX, double minY, double width, double height, double margin)
+    {
+        double svgWidth = Rounded(width + 2 * margin), svgHeight = Rounded(height + 2 * margin);
+        return svgWidth > 0 && svgHeight > 0 &&
+            IsUsable(Rounded(minX - margin), Rounded(minY - margin), svgWidth, svgHeight,
+                Rounded(minX + width + margin), Rounded(minY + height + margin));
+    }
+
+    private static (SvgPosition Frame, double MinX, double MinY, double Width, double Height, double Margin) SelectViewport(
+        List<SvgShape> shapes, double strokePadding)
+    {
+        var (minX, minY, width, height) = ViewBox(shapes, default);
+        double margin = Margin(width, height, strokePadding);
+        var frame = ViewportOrigin(shapes, minX - margin, minY - margin, width, height, margin, strokePadding);
+        if (frame.Scaled == default)
+            frame = FallbackOrigin(shapes, minX, minY, width, height, margin, strokePadding);
+        if (shapes.Any(s => s is SvgPath { ScoreViewportOrigin: true }))
+            frame = ScoredViewportOrigin(shapes, frame, width, height, margin, strokePadding);
+
+        if (frame.Scaled != default)
+        {
+            (minX, minY, width, height) = ViewBox(shapes, frame);
+            margin = Margin(width, height, strokePadding);
+        }
+
+        return (frame, minX, minY, width, height, margin);
     }
 
     private static SvgPosition FallbackOrigin(
@@ -2584,6 +2664,53 @@ public static class DwgSvgExporter
         }
     }
 
+    private static (double MinX, double MinY, double MaxX, double MaxY) TextBounds(SvgText label, SvgPosition frame)
+    {
+        var (labelX, labelY) = label.Position.RelativeTo(frame);
+        var textBounds = TextPlacement.EstimateBounds(
+            labelX, labelY, label.Height, label.Projection is null ? label.RotationRad : 0, label.Text, label.Column, label.Row, label.LineSpacing);
+        if (label.HasObliqueShear || label.HasWidthScale)
+        {
+            // Ink can extend past the alignment-resolved box; shearing and width
+            // scaling magnify that overhang. Bound the run by one em per character, from
+            // the same anchor side, and add the overhang on every side.
+            double inkWidth = Math.Max(textBounds.MaxX - textBounds.MinX,
+                label.Height * label.Text.Split('\n').Max(line => line.Length));
+            double overhang = label.Height * TextInkOverhang;
+            textBounds.MinX = labelX - inkWidth * label.Column / 2 - overhang;
+            textBounds.MaxX = labelX + inkWidth * (1 - label.Column / 2.0) + overhang;
+            textBounds.MinY -= overhang;
+            textBounds.MaxY += overhang;
+        }
+
+        if (label.Projection is not { } m)
+            return textBounds;
+
+        double minX = double.PositiveInfinity, minY = double.PositiveInfinity;
+        double maxX = double.NegativeInfinity, maxY = double.NegativeInfinity;
+        foreach (double x in new[] { textBounds.MinX, textBounds.MaxX })
+            foreach (double y in new[] { textBounds.MinY, textBounds.MaxY })
+            {
+                double dx = x - labelX, dy = y - labelY;
+                double px = labelX + m.A * dx + m.C * dy, py = labelY + m.B * dx + m.D * dy;
+                minX = Math.Min(minX, px);
+                minY = Math.Min(minY, py);
+                maxX = Math.Max(maxX, px);
+                maxY = Math.Max(maxY, py);
+            }
+
+        return (minX, minY, maxX, maxY);
+    }
+
+    private static bool HasUsableTextBounds(SvgText label, SvgPosition frame)
+    {
+        var (minX, minY, maxX, maxY) = TextBounds(label, frame);
+        double width = maxX - minX, height = maxY - minY;
+        double margin = Margin(width, height, 0);
+        return PaddedViewportRenderable(minX, minY, width, height, margin)
+            && IsUsable(Rounded(maxX + margin), Rounded(maxY + margin));
+    }
+
     private static (double MinX, double MinY, double Width, double Height) ViewBox(
         List<SvgShape> shapes, SvgPosition frame)
     {
@@ -2632,37 +2759,9 @@ public static class DwgSvgExporter
                     Expand(marker.X, marker.Y);
                     break;
                 case SvgText label:
-                    var (labelX, labelY) = label.Position.RelativeTo(frame);
-                    var textBounds = TextPlacement.EstimateBounds(
-                        labelX, labelY, label.Height, label.Projection is null ? label.RotationRad : 0, label.Text, label.Column, label.Row, label.LineSpacing);
-                    if (label.HasObliqueShear)
-                    {
-                        // Ink can extend past the alignment-resolved box, and shearing moves
-                        // that overhang sideways. Bound the run by one em per character, from
-                        // the same anchor side, and add the overhang on every side.
-                        double inkWidth = Math.Max(textBounds.MaxX - textBounds.MinX,
-                            label.Height * label.Text.Split('\n').Max(line => line.Length));
-                        double overhang = label.Height * TextInkOverhang;
-                        textBounds.MinX = labelX - inkWidth * label.Column / 2 - overhang;
-                        textBounds.MaxX = labelX + inkWidth * (1 - label.Column / 2.0) + overhang;
-                        textBounds.MinY -= overhang;
-                        textBounds.MaxY += overhang;
-                    }
-
-                    if (label.Projection is { } m)
-                    {
-                        foreach (double x in new[] { textBounds.MinX, textBounds.MaxX })
-                            foreach (double y in new[] { textBounds.MinY, textBounds.MaxY })
-                            {
-                                double dx = x - labelX, dy = y - labelY;
-                                Expand(labelX + m.A * dx + m.C * dy, labelY + m.B * dx + m.D * dy);
-                            }
-                    }
-                    else
-                    {
-                        Expand(textBounds.MinX, textBounds.MinY);
-                        Expand(textBounds.MaxX, textBounds.MaxY);
-                    }
+                    var textBounds = TextBounds(label, frame);
+                    Expand(textBounds.MinX, textBounds.MinY);
+                    Expand(textBounds.MaxX, textBounds.MaxY);
                     break;
             }
         }

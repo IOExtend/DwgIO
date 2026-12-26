@@ -73,6 +73,8 @@ API between minor releases.
 
 ### Fixed
 
+- Apply stored nonunit TEXT and ATTRIB width factors in model-space SVG, including the projected label bounds.
+
 - The handle map now ends at its empty end block. Bytes that an earlier, longer map left behind it no longer
   cause false `handle map:` diagnostics (which made `Strict` opening fail), add rows that are not in the map or
   make `DwgHandleMap.Find` throw on a duplicate handle. Block checksums are now verified, and a map without
