@@ -678,6 +678,7 @@ public static class DwgSceneReader
                 AddAnnotation(dimensionLabel, dimensionBaseline, recordForViewports, layers);
             }
 
+            List<(int From, int To)>? polyfaceEdges = recordForViewports && entity.Kind == DwgEntityKind.PolyfaceMesh ? [] : null;
             (SceneTopology topology, Vector3d[] vertices, IReadOnlyList<int> indices)? built = entity.Kind switch
             {
                 DwgEntityKind.Line when entity.Geometry is { Length: 6 } g =>
@@ -711,6 +712,8 @@ public static class DwgSceneReader
                     BuildQuad(g, WithOcs(transform, entity.SolidExtrusion), scale, bowtieOrder: true),
                 DwgEntityKind.Face3d when entity.Geometry is { Length: 12 } g =>
                     BuildQuad(g, transform, scale, bowtieOrder: false),
+                DwgEntityKind.PolyfaceMesh when entity.PolyfaceMesh is { } mesh =>
+                    BuildPolyface(mesh, transform, scale, polyfaceEdges),
                 _ => null,
             };
 
@@ -774,6 +777,12 @@ public static class DwgSceneReader
                     var to = vertices[Math.Min((edge + 1) % 4, vertices.Length - 1)];
                     if (from != to) _modelSegments.Add((from, to, instanceColor, entity.LayerName, layers));
                 }
+            }
+
+            if (polyfaceEdges is not null)
+            {
+                foreach (var (from, to) in polyfaceEdges)
+                    _modelSegments.Add((built.Value.vertices[from], built.Value.vertices[to], instanceColor, entity.LayerName, layers));
             }
 
             // SOLID and TRACE are planar fills; 3DFACE remains a boundary-only sheet projection.
@@ -1828,6 +1837,106 @@ public static class DwgSceneReader
         Vector3d[] vertices = bowtieOrder ? [p0, p1, p3, p2] : [p0, p1, p2, p3];
         int[] indices = [0, 1, 2, 0, 2, 3];
         return (SceneTopology.Triangles, vertices, indices);
+    }
+
+    private static (SceneTopology, Vector3d[], IReadOnlyList<int>)? BuildPolyface(
+        DwgPolyfaceMeshData mesh, Affine3d transform, double scale, List<(int From, int To)>? edges)
+    {
+        if (mesh.Faces.Count == 0 || mesh.Vertices.Count == 0)
+            return null;
+
+        // Compact to referenced vertices; unused control points must not enlarge the scene bounds.
+        var remap = new Dictionary<int, int>();
+        var vertices = new List<Vector3d>();
+        var localVertices = new List<Vector3d>();
+        var indices = new List<int>();
+        foreach (var face in mesh.Faces)
+        {
+            int a = Map(face.Vertex1), b = Map(face.Vertex2), c = Map(face.Vertex3);
+            int d = face.Vertex4 == 0 ? c : Map(face.Vertex4);
+            if (a < 0 || b < 0 || c < 0 || d < 0)
+                return null;
+
+            if (c == d)
+            {
+                if (!TryNormal(localVertices, a, b, c, out _) || !TryNormal(vertices, a, b, c, out _))
+                    return null;
+                indices.AddRange([a, b, c]);
+            }
+            else if (TryNormal(localVertices, a, b, c, out var first) && TryNormal(localVertices, a, c, d, out var second)
+                && Vector3d.Dot(first, second) >= 0)
+            {
+                if (!TryNormal(vertices, a, b, c, out _) || !TryNormal(vertices, a, c, d, out _))
+                    return null;
+                indices.AddRange([a, b, c, a, c, d]);
+            }
+            else if (TryNormal(localVertices, a, b, d, out first) && TryNormal(localVertices, b, c, d, out second)
+                && Vector3d.Dot(first, second) >= 0)
+            {
+                // A concave quad may require its other diagonal to avoid reversed triangles.
+                if (!TryNormal(vertices, a, b, d, out _) || !TryNormal(vertices, b, c, d, out _))
+                    return null;
+                indices.AddRange([a, b, d, b, c, d]);
+            }
+            else
+            {
+                return null;
+            }
+
+            // Signs control only the outgoing wire edges, not the filled surface.
+            AddEdge(a, b, face.Vertex1);
+            AddEdge(b, c, face.Vertex2);
+            if (c != d)
+                AddEdge(c, d, face.Vertex3);
+            AddEdge(d, a, face.Vertex4 == 0 ? face.Vertex3 : face.Vertex4);
+        }
+
+        return (SceneTopology.Triangles, vertices.ToArray(), indices);
+
+        int Map(short index)
+        {
+            int source = Math.Abs((int)index) - 1;
+            if ((uint)source >= (uint)mesh.Vertices.Count)
+                return -1;
+            if (remap.TryGetValue(source, out int mapped))
+                return mapped;
+
+            var p = mesh.Vertices[source];
+            var local = new Vector3d(p.X, p.Y, p.Z);
+            var vertex = transform.Apply(local) * scale;
+            if (!IsFinite(vertex))
+                return -1;
+            remap.Add(source, mapped = vertices.Count);
+            vertices.Add(vertex);
+            localVertices.Add(local);
+            return mapped;
+        }
+
+        // Choose a diagonal in mesh coordinates, not after an INSERT's nonuniform scaling.
+        static bool TryNormal(List<Vector3d> points, int a, int b, int c, out Vector3d normal)
+        {
+            // Scale the two edge vectors before crossing to avoid squaring drawing units.
+            var u = points[b] - points[a];
+            var v = points[c] - points[a];
+            double us = MaxComponent(u), vs = MaxComponent(v);
+            normal = default;
+            if (!(us > 0) || !(vs > 0) || !double.IsFinite(us) || !double.IsFinite(vs))
+                return false;
+            normal = Vector3d.Cross(u / us, v / vs);
+            double ns = MaxComponent(normal);
+            if (!(ns > 0) || !double.IsFinite(ns))
+                return false;
+            normal /= ns;
+            return IsFinite(normal);
+        }
+
+        static double MaxComponent(Vector3d v) => Math.Max(Math.Abs(v.X), Math.Max(Math.Abs(v.Y), Math.Abs(v.Z)));
+
+        void AddEdge(int from, int to, short signed)
+        {
+            if (signed > 0 && from != to)
+                edges?.Add((from, to));
+        }
     }
 
     private static Vector3d[] LineVertices(double[] g) => [new(g[0], g[1], g[2]), new(g[3], g[4], g[5])];
