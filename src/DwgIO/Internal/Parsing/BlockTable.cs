@@ -180,7 +180,15 @@ internal sealed class BlockTable
                 return false;
             }
 
-            if (entity.OwnerHandle is ulong owner && owner != record.Info.Handle)
+            // Only mode 0 stores an owner. Modes 1 and 2 state the space instead, without naming the paper sheet, and
+            // the owner is assigned after this walk.
+            bool belongs = entity.CommonHandles?.Flags.EntityMode switch
+            {
+                1 => record.Info.Space == DwgSpace.Paper,
+                2 => record.Info.Space == DwgSpace.Model,
+                _ => entity.OwnerHandle is not ulong owner || owner == record.Info.Handle,
+            };
+            if (!belongs)
             {
                 return false;
             }

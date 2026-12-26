@@ -485,6 +485,32 @@ public class R13R15ContainerTests
         Assert.Equal(members.Length, json.RootElement.GetProperty("blocks")[0].GetProperty("entityCount").GetInt32());
     }
 
+    [Theory]
+    [InlineData("*Model_Space", 2u, true)]
+    [InlineData("*Paper_Space", 1u, true)]
+    [InlineData("*Paper_Space0", 1u, true)]  // the mode does not name the sheet
+    [InlineData("Part", 2u, false)]
+    [InlineData("Part", 1u, false)]
+    [InlineData("*Model_Space", 1u, false)]
+    [InlineData("*Paper_Space", 2u, false)]
+    public void Open_R2000_ChecksTheEntityModeAgainstTheSpaceOfTheBlock(string name, uint entityMode, bool belongs)
+    {
+        var builder = new FlatDrawingBuilder("AC1015", 3);
+        builder.AddSection(0, new byte[4]);
+        builder.AddSection(1, new byte[4]);
+        builder.AddOwnedLineRecord(0x30, owner: 0x41, next: 0x33);
+        builder.AddOwnedLineRecord(0x31, owner: 0x41, previous: 0x33);
+        builder.AddOwnedLineRecord(0x33, owner: 0x41, previous: 0x30, next: 0x31, entityMode: entityMode);
+        builder.AddBlockRecord(0x41, name, firstEntity: 0x30, lastEntity: 0x31);
+        builder.AddMap();
+
+        var doc = Open(builder.Build(), new DwgReaderOptions { ReadHeader = false, ReadMetadata = false, ReadClasses = false });
+
+        ulong[] members = belongs ? [0x30, 0x33, 0x31] : [0x30, 0x31];
+        Assert.Equal(members, Assert.Single(doc.Blocks).OwnedEntityHandles);
+        Assert.Equal(!belongs, doc.Diagnostics.Any(d => d.StartsWith("block 41: the stored entity sequence", StringComparison.Ordinal)));
+    }
+
     [Fact]
     public void Open_R2000_ReportsABlockWhoseOnlyEntityIsMissing()
     {
