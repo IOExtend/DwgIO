@@ -979,6 +979,36 @@ public class R13R15ContainerTests
         Assert.Equal(file[start..(strayOffset + 100)], container.ReadSection(new MemoryByteSource(file), section));
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void LocateObjects_ScansRecordPrefixesInBoundedWindows(bool gap)
+    {
+        const int records = 30_000;
+        var builder = new FlatDrawingBuilder("AC1015", 3);
+        builder.AddSection(0, new byte[4]);
+        builder.AddSection(1, new byte[4]);
+        int first = builder.Position;
+        for (int i = 0; i < records; i++)
+        {
+            builder.AddRecord((ulong)(0x30 + i), 0x13);
+        }
+        int end = builder.Position;
+        if (gap)
+        {
+            builder.AddBytes(0); // one unused byte before the next section
+        }
+        builder.AddMap();
+        byte[] file = builder.Build();
+
+        var source = new CountingSource(new MemoryByteSource(file));
+        var container = R13R15Container.Parse(source, verifyChecksums: false);
+        Assert.Equal((ulong)(end - first), container.SectionMap.FindByName("AcDb:AcDbObjects")!.Size);
+        Assert.Empty(container.ParseDiagnostics);
+        int readsInArea = source.Reads.Count(r => r.Offset < end && r.Offset + r.Count > first);
+        Assert.InRange(readsInArea, 1, gap ? records / 10 : 20);
+    }
+
     [Fact]
     public void VerifyChecksums_BadInnerRecordDoesNotShortenTheObjectArea()
     {

@@ -666,11 +666,13 @@ internal sealed class R13R15Container : ISectionContainer
         }
 
         // Probe only the size prefix for records that cannot reach beyond the current end. The payload
-        // reads needed to confirm extensions share the existing catalog checksum budget.
+        // reads needed to confirm extensions share the existing catalog checksum budget. Nearby prefixes
+        // are served from bounded windows so a scan does not seek once per mapped offset.
+        var windowed = new WindowedByteSource(source);
         for (int i = lastUsable - 1; i >= 0 && end < maxEnd && entries[i].Offset >= (ulong)minOffset; i--)
         {
             var entry = entries[i];
-            var (candidateEnd, handle) = ObjectStreamWalker.ReadFrame(source, (int)entry.Offset, hasObjectSize,
+            var (candidateEnd, handle) = ObjectStreamWalker.ReadFrame(windowed, (int)entry.Offset, hasObjectSize,
                 minEndExclusive: end, maxEndInclusive: maxEnd);
             if (handle == entry.Handle && checksums.Check(entry, candidateEnd) == true)
             {
@@ -784,6 +786,31 @@ internal sealed class R13R15Container : ISectionContainer
         sections.Add(entry);
         offsets.Add(entry, offset);
         return entry;
+    }
+
+    /// <summary>Serves small reads from bounded aligned windows, so nearby record prefixes share one read.</summary>
+    private sealed class WindowedByteSource(ByteSource inner) : ByteSource
+    {
+        private const int WindowSize = 4096;
+        private const int Overshoot = 64; // a header read can straddle the end of its window
+        private readonly byte[] _window = new byte[WindowSize + Overshoot];
+        private long _windowStart;
+        private int _windowLength;
+
+        public override long Length => inner.Length;
+
+        protected override void ReadCore(long offset, Span<byte> destination)
+        {
+            long start = offset - offset % WindowSize;
+            if (start != _windowStart || _windowLength == 0)
+            {
+                _windowStart = start;
+                _windowLength = (int)Math.Min(_window.Length, Length - start);
+                inner.Read(start, _window.AsSpan(0, _windowLength));
+            }
+
+            _window.AsSpan((int)(offset - _windowStart), destination.Length).CopyTo(destination);
+        }
     }
 
     /// <summary>
