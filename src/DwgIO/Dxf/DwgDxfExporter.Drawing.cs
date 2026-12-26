@@ -230,17 +230,13 @@ public static partial class DwgDxfExporter
                 _attributes[insert.Handle] = [.. insert.Attributes.Where(a => !_superseded.Contains(a)).Distinct()];
             }
 
+            var verifiedLists = new Dictionary<ulong, HashSet<ulong>?>();
             foreach (var entity in _entities)
             {
                 if (entity.Kind == DwgEntityKind.Attrib && ParentOf(entity) is { Kind: DwgEntityKind.Insert, Handle: not 0 } insert
                     && !_attributes[insert.Handle].Contains(entity))
                 {
-                    bool omittedByOwner = insert.OwnedAttributeHandles is { } handles
-                        ? insert.HasCompleteAttributeList && !handles.Contains(entity.Handle)
-                            && insert.SeqEndHandle is ulong seqEnd && SequenceChild(insert, seqEnd) is { Kind: DwgEntityKind.SeqEnd } terminator
-                            && terminator.OwnerHandle == insert.Handle
-                        : insert.Insert is { HasAttributes: false };
-                    if (omittedByOwner && _mapped.Contains(insert.Handle) && IsUnmapped(entity))
+                    if (_mapped.Contains(insert.Handle) && IsUnmapped(entity) && OmittedByInsert(insert, entity.Handle))
                     {
                         _erased.Add(entity); // neither the block reference nor the handle map lists it
                     }
@@ -250,6 +246,44 @@ public static partial class DwgDxfExporter
                     }
                 }
             }
+
+            bool OmittedByInsert(DwgEntity insert, ulong handle)
+            {
+                if (insert.OwnedAttributeHandles is not { } handles)
+                {
+                    return insert.Insert is { HasAttributes: false };
+                }
+
+                if (!verifiedLists.TryGetValue(insert.Handle, out var listed))
+                {
+                    listed = VerifyAttributeList(insert, handles);
+                    verifiedLists.Add(insert.Handle, listed);
+                }
+
+                return listed is not null && !listed.Contains(handle);
+            }
+        }
+
+        private HashSet<ulong>? VerifyAttributeList(DwgEntity insert, ulong[] handles)
+        {
+            if (!insert.HasCompleteAttributeList || insert.SeqEndHandle is not ulong seqEnd
+                || SequenceChild(insert, seqEnd) is not { Kind: DwgEntityKind.SeqEnd } terminator
+                || terminator.OwnerHandle != insert.Handle)
+            {
+                return null;
+            }
+
+            var listed = new HashSet<ulong>();
+            foreach (ulong handle in handles)
+            {
+                if (!listed.Add(handle) || SequenceChild(insert, handle) is not { Kind: DwgEntityKind.Attrib } attribute
+                    || attribute.OwnerHandle != insert.Handle)
+                {
+                    return null;
+                }
+            }
+
+            return listed;
         }
 
         private bool IsUnmapped(DwgEntity entity) => _hasCompleteMap && entity.Handle != 0 && !_mapped.Contains(entity.Handle);

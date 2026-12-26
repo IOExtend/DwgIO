@@ -1441,30 +1441,35 @@ public class DxfDrawingExportTests
     }
 
     [Theory]
-    [InlineData((byte)3, 1, 0x70, true)]
-    [InlineData((byte)7, 1, 0x70, true)] // unassigned reference code, not evidence of erasure
-    [InlineData((byte)3, 0, 0x70, true)] // only the count changes; the claimed SEQEND is an ATTRIB
-    [InlineData((byte)0, 0, 0x75, true)] // this SEQEND belongs to another owner
-    [InlineData((byte)0, 0, 0x70, false)] // explicitly empty list with a valid SEQEND
-    public void WriteDrawing_RequiresAReadableAttributeListToInferErasure(byte referenceCode, byte count, ulong seqEndOwner, bool retained)
+    [InlineData((byte)3, 1, 0x71, 0x70, true)]
+    [InlineData((byte)7, 1, 0x71, 0x70, true)] // unassigned reference code, not evidence of erasure
+    [InlineData((byte)3, 0, 0x71, 0x70, true)] // only the count changes; the claimed SEQEND is an ATTRIB
+    [InlineData((byte)3, 1, 0, 0x70, true)] // null slot
+    [InlineData((byte)3, 1, 0x72, 0x70, true)] // member slot points to SEQEND
+    [InlineData((byte)3, 1, 0x74, 0x70, true)] // target does not exist
+    [InlineData((byte)3, 1, 0x73, 0x70, false)] // a different, valid ATTRIB is listed
+    [InlineData((byte)3, 2, 0x73, 0x70, true)] // the same valid ATTRIB is listed twice
+    [InlineData((byte)3, 1, 0x76, 0x70, true)] // the listed ATTRIB belongs to a different INSERT
+    [InlineData((byte)0, 0, 0, 0x75, true)] // this SEQEND belongs to another owner
+    [InlineData((byte)0, 0, 0, 0x70, false)] // explicitly empty list with a valid SEQEND
+    public void WriteDrawing_RequiresAConsistentAttributeListToInferErasure(byte referenceCode, byte count, ulong target,
+        ulong seqEndOwner, bool retained)
     {
         var stream = new RecordBitWriter();
-        AppendInsert(stream, referenceCode, count);
+        AppendInsert(stream, referenceCode, count, target);
         AppendAttribute(stream, "value");
+        if (target == 0x73)
+            AppendAttribute(stream, "listed", handle: target);
+        if (target == 0x76)
+            AppendAttribute(stream, "other", handle: target, owner: 0x75);
         new EntityRecordBuilder(2018, 0x06, handle: 0x72, ownerHandle: seqEndOwner).Build().AppendTo(stream);
         var drawing = OpenAttributeDrawing(stream, HandleMapTests.CheckedBlock((0x70, 0)));
         var (insert, result) = ReopenInsert(drawing);
 
-        if (retained)
-        {
-            var attribute = Assert.Single(insert.Children);
-            Assert.Equal(0x71UL, attribute.Handle);
-            Assert.Equal("value", attribute.Value(1));
-        }
-        else
-        {
-            Assert.Empty(insert.Children);
-        }
+        var expected = new List<(ulong?, string)>();
+        if (target == 0x73) expected.Add((target, "listed"));
+        if (retained) expected.Add((0x71, "value"));
+        Assert.Equal(expected, insert.Children.Select(a => (a.Handle, a.Value(1))));
         Assert.Equal(!retained, result.Skipped.Any(s => s.Handle == 0x71 && s.Reason == DwgDxfSkipReason.Erased));
     }
 
@@ -1512,7 +1517,7 @@ public class DxfDrawingExportTests
             objects: decoded.Objects.ToArray(), handleMap: decoded.HandleMap);
     }
 
-    private static void AppendInsert(RecordBitWriter stream, byte referenceCode, byte count = 1)
+    private static void AppendInsert(RecordBitWriter stream, byte referenceCode, byte count = 1, ulong target = 0x71)
     {
         var record = new EntityRecordBuilder(2018, 0x07, handle: 0x70, ownerHandle: Model);
         var body = record.Body;
@@ -1526,14 +1531,15 @@ public class DxfDrawingExportTests
         record.AddHandle(5, Door);
         if (referenceCode != 0)
         {
-            record.AddHandle(referenceCode, 0x71);
+            record.AddHandle(referenceCode, target);
+            if (count == 2) record.AddHandle(referenceCode, target);
         }
         record.AddHandle(3, 0x72).Build().AppendTo(stream);
     }
 
-    private static void AppendAttribute(RecordBitWriter stream, string value, ulong handle = 0x71)
+    private static void AppendAttribute(RecordBitWriter stream, string value, ulong handle = 0x71, ulong owner = 0x70)
     {
-        var record = new EntityRecordBuilder(2018, 0x02, handle: handle, ownerHandle: 0x70);
+        var record = new EntityRecordBuilder(2018, 0x02, handle: handle, ownerHandle: owner);
         var body = record.Body;
         body.WriteRawByte(0xFF); // omit all optional text placement fields
         body.WriteRawDouble(0);

@@ -402,10 +402,10 @@ entity never stops the export. Skipped are types without a decoder, damaged or i
 spline-fit 3D polylines, references to missing blocks, references that make a block contain itself, older copies left
 by incremental saves, and deleted entities whose records the file still holds. For multiple decoded copies of an
 entity, the handle map identifies the current copy when its offset matches; otherwise the last copy is used.
-A recovered entity is classified as deleted only when a complete handle map and a fully readable owner list
-both omit it. This also applies to an INSERT's attribute list: an invalid reference does not prove that another
-attribute was deleted. The block's references must reach the end of its handle stream, and an INSERT's stored SEQEND
-must belong to that INSERT. Inconsistent references do not prevent recovery; readable references still determine order.
+A recovered entity is classified as deleted only when a complete handle map and a verified owner list both omit it.
+Each slot must name a distinct member of that block or a distinct ATTRIB of that INSERT; an explicitly empty list is valid.
+The block's references must reach the end of its handle stream, and an INSERT's stored SEQEND must belong to that INSERT.
+Inconsistent references do not prevent recovery; readable references still determine order.
 
 Not kept, because the reader does not decode it: dimension styles and multileader styles (dimensions and leaders refer to
 a style `Standard`, which has the current dimension variables of the drawing, the current arrowhead blocks and the
