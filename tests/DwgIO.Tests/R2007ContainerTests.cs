@@ -19,7 +19,7 @@ public sealed class R2007ContainerTests
 
     private static byte[] Sample(int length) => [.. Enumerable.Range(0, length).Select(i => (byte)((i * 11) + (i >> 8)))];
 
-    private static R2007FileBuilder StandardFile() => new R2007FileBuilder()
+    private static R2007FileBuilder StandardFile(R2007FileBuilder? builder = null) => (builder ?? new R2007FileBuilder())
         .Add(new Section("AcDb:Pages", 250 + 100 + 700, Interleaved,
             new Page(350, Sample(700)),
             new Page(0, CompressedPairs, Pairs)))
@@ -61,6 +61,27 @@ public sealed class R2007ContainerTests
         Assert.Equal(Sample(600), container.ReadSection(new MemoryByteSource(file), plain, verifyChecksums: true, diagnostics.Add, layout));
         Assert.Equal([new(0, 600, builder.Placement[4].Offset, true)], layout);
         Assert.Empty(container.ReadSection(new MemoryByteSource(file), container.SectionMap.Sections[2]));
+        Assert.Empty(diagnostics);
+    }
+
+    [Fact]
+    public void AppliesTheStoredCrcSeeds()
+    {
+        byte[] file = StandardFile(new R2007FileBuilder
+        {
+            DataSeed = 0x123456789abcdef0,
+            PageMapSeed = 0x2c7,
+            SectionMapSeed = 0x139,
+        }).Build();
+        var diagnostics = new List<string>();
+        var container = Parse(file, verify: true, diagnostics);
+
+        foreach (var (name, expected) in new[] { ("AcDb:Pages", StandardPages), ("AcDb:Plain", Sample(600)) })
+        {
+            var entry = container.SectionMap.FindByName(name)!;
+            Assert.Equal(expected, container.ReadSection(new MemoryByteSource(file), entry, verifyChecksums: true, diagnostics.Add));
+        }
+
         Assert.Empty(diagnostics);
     }
 
@@ -149,6 +170,26 @@ public sealed class R2007ContainerTests
     }
 
     [Theory]
+    [InlineData(-1, 0, "file header")]
+    [InlineData(0, 0x10, "page map")]
+    [InlineData(0, 0x80, "page map")]
+    [InlineData(1, 0xd0, "section map")]
+    [InlineData(1, 0xa8, "section map")]
+    public void RejectsARepairOfTheHeaderOrAMapThatTheCrcDoesNotConfirm(int page, int crcField, string place)
+    {
+        var builder = page < 0 ? StandardFile(new R2007FileBuilder { HeaderCrc = 1 }) : Edited(crcField, 1);
+        byte[] file = builder.Build();
+        var diagnostics = new List<string>();
+        Parse(file, diagnostics: diagnostics);
+        Assert.Contains(place, Assert.Single(diagnostics), StringComparison.Ordinal);
+
+        file[page < 0 ? R2007FileBuilder.HeaderOffset : builder.Placement[page].Offset] ^= 0x55;
+
+        var error = Assert.Throws<DwgException>(() => Parse(file));
+        Assert.Contains($"{place} failed CRC verification", error.Message, StringComparison.Ordinal);
+    }
+
+    [Theory]
     [InlineData(0x08, 1UL)] // file size
     [InlineData(0x18, 0UL)] // page map repeat count
     [InlineData(0x18, ulong.MaxValue)]
@@ -177,6 +218,7 @@ public sealed class R2007ContainerTests
     [Theory]
     [InlineData(ulong.MaxValue, 0UL, 300UL, 300UL)] // section size
     [InlineData(1UL << 40, 0UL, 300UL, 300UL)]
+    [InlineData((1UL << 20) + 300, 1UL << 20, 300UL, 300UL)] // valid, but above the section limit
     [InlineData(299UL, 0UL, 300UL, 300UL)]
     [InlineData(300UL, 1UL, 300UL, 300UL)] // page offset
     [InlineData(300UL, ulong.MaxValue, 300UL, 300UL)]
@@ -192,10 +234,93 @@ public sealed class R2007ContainerTests
                 .Add(new Section("AcDb:Test", size, (ulong)encoding,
                     new Page(offset, Sample(300)) { DeclaredSize = pageSize, DeclaredStoredSize = storedSize }))
                 .Build();
-            var container = Parse(file);
 
-            Assert.Throws<DwgException>(() => container.ReadSection(new MemoryByteSource(file), "AcDb:Test"));
+            Assert.Throws<DwgException>(() => Parse(file).ReadSection(new MemoryByteSource(file), "AcDb:Test"));
         }
+    }
+
+    [Theory]
+    [InlineData(0UL, false)]
+    [InlineData(1UL, true)]
+    public void LimitsTheBytesOfAllSectionsThatNoPageCovers(ulong excess, bool rejected)
+    {
+        const ulong half = 8 * 1024 * 1024;
+
+        // The second section has a gap before, between and after its pages.
+        byte[] file = new R2007FileBuilder()
+            .Add(new Section("AcDb:Empty", half, Interleaved))
+            .Add(new Section("AcDb:Gaps", half + 500 + excess, Interleaved, new Page(5000, Sample(200)), new Page(1000, Sample(300))))
+            .Build();
+
+        if (rejected)
+        {
+            var error = Assert.Throws<DwgException>(() => Parse(file));
+            Assert.Contains("no stored page covers", error.Message, StringComparison.Ordinal);
+        }
+        else
+        {
+            Assert.Equal(2, Parse(file).SectionMap.Sections.Count);
+        }
+    }
+
+    [Theory]
+    [InlineData(0UL, false)]
+    [InlineData(1UL, true)]
+    public void LimitsTheDeclaredBytesOfAllSectionsByTheFileLength(ulong excess, bool rejected)
+    {
+        // The fields have a fixed width, so the declared sizes do not change the file length.
+        ulong limit = (16 * 1024 * 1024) + (64 * (ulong)Declaring(0, 0).Length);
+        byte[] file = Declaring(limit / 2, limit - (limit / 2) + excess);
+
+        if (rejected)
+        {
+            var error = Assert.Throws<DwgException>(() => Parse(file));
+            Assert.Contains("the limit for a file of", error.Message, StringComparison.Ordinal);
+        }
+        else
+        {
+            Assert.Equal(2, Parse(file).SectionMap.Sections.Count);
+        }
+    }
+
+    [Fact]
+    public void RejectsDeclaredSizesWhoseSumOverflows()
+    {
+        byte[] file = Declaring(1000, ulong.MaxValue - 500);
+
+        var error = Assert.Throws<DwgException>(() => Parse(file));
+        Assert.Contains("the limit for a file of", error.Message, StringComparison.Ordinal);
+    }
+
+    // Two sections, each covered by one page that declares all of it.
+    private static byte[] Declaring(ulong first, ulong second) => new R2007FileBuilder()
+        .Add(new Section("AcDb:First", first, Interleaved, new Page(0, Sample(100)) { DeclaredSize = first }))
+        .Add(new Section("AcDb:Second", second, Interleaved, new Page(0, Sample(100)) { DeclaredSize = second }))
+        .Build();
+
+    [Fact]
+    public void LimitsTheNumberOfSections()
+    {
+        var builder = new R2007FileBuilder();
+        for (int i = 0; i < 1024; i++)
+        {
+            builder.Add(new Section($"S{i}", 0, Interleaved));
+        }
+
+        Assert.Equal(1024, Parse(builder.Build()).SectionMap.Sections.Count);
+
+        byte[] file = builder.Add(new Section("Last", 0, Interleaved)).Build();
+        var error = Assert.Throws<DwgException>(() => Parse(file));
+        Assert.Contains("more than 1024 sections", error.Message, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void RejectsASecondUnnamedSection()
+    {
+        byte[] file = StandardFile().Add(new Section("", 0, Interleaved)).Build();
+
+        var error = Assert.Throws<DwgException>(() => Parse(file));
+        Assert.Contains("unnamed", error.Message, StringComparison.Ordinal);
     }
 
     [Fact]

@@ -11,7 +11,7 @@ using Xunit;
 namespace DwgIO.Tests;
 
 /// <summary>Field values, inconsistent-list diagnostics and name resolution of <c>AcDb:Classes</c>,
-/// over synthetic sections in the inline-string (R2004) and string-stream (R2010+) layouts.</summary>
+/// over synthetic sections in the inline-string (R2004) and string-stream (R2007+) layouts.</summary>
 public sealed class DwgClassListTests
 {
     private const ushort Entity = 0x1F2;
@@ -331,6 +331,55 @@ public sealed class DwgClassListTests
         Codepage = 30,
     };
 
+    [Theory]
+    [InlineData(10)]
+    [InlineData(1500)] // the string stream needs its second length word
+    public void R2007NamesComeFromTheStringStream(int nameLength)
+    {
+        Entry[] entries =
+        [
+            new(500, 0x0481, NonEntity, new string('п', nameLength), "AcDbМасштаб", "SCALE"),
+            new(501, 0x0FFF, Entity, "図面", "AcDbWipeout", "WIPEOUT"),
+        ];
+        var diagnostics = new List<string>();
+
+        var classes = Parse(Section(2007, entries), 2007, diagnostics);
+
+        Assert.Empty(diagnostics);
+        Assert.Equal(
+            entries.Select(e => (e.Number, e.ProxyFlags, e.ItemClassId, e.AppName, e.CppClassName, e.DxfName)),
+            classes.Select(c => (c.ClassNumber, c.ProxyFlags, c.ItemClassId, c.AppName, c.CppClassName, c.DxfName)));
+    }
+
+    [Fact]
+    public void R2007ClassListWithoutStringsKeepsTheNumbers()
+    {
+        var classes = Parse(Section(2007, TwoClasses, writeStrings: false), 2007, []);
+
+        Assert.Equal([500, 501], classes.Select(c => (int)c.ClassNumber));
+        Assert.All(classes, c => Assert.Equal(string.Empty, c.AppName + c.CppClassName + c.DxfName));
+    }
+
+    [Theory]
+    [InlineData(0x7FFF)] // starts before the data
+    [InlineData(0xFFFF)] // the second length word is made of text
+    [InlineData(8)] // too short for the names
+    public void R2007DamagedStringLengthIsRejected(int length)
+    {
+        byte[] section = Section(2007, TwoClasses);
+        var bits = new RecordBitWriter();
+        foreach (byte b in section.AsSpan(20))
+        {
+            bits.WriteRawByte(b);
+        }
+
+        int sizeInBits = BinaryPrimitives.ReadInt32LittleEndian(section.AsSpan(20));
+        bits.PatchBits(sizeInBits - 17, (ulong)((length & 0xFF) << 8 | length >> 8), 16);
+        bits.ToArray().CopyTo(section, 20);
+
+        Assert.Throws<DwgException>(() => Parse(section, 2007, []));
+    }
+
     private static void AssertParsesOrRejects(byte[] section, int year)
     {
         try
@@ -397,6 +446,13 @@ public sealed class DwgClassListTests
                 }
 
                 int stringBits = data.BitsUsed - start;
+                if (stringBits >= 0x8000)
+                {
+                    data.WriteRawByte((byte)(stringBits >> 15));
+                    data.WriteRawByte((byte)(stringBits >> 23));
+                    stringBits = (stringBits & 0x7FFF) | 0x8000;
+                }
+
                 data.WriteRawByte((byte)stringBits);
                 data.WriteRawByte((byte)(stringBits >> 8));
             }

@@ -9,7 +9,7 @@ public class RecordHandleTests
 {
     private const ulong Record = 0x50;
 
-    public static TheoryData<int> SupportedYears => new() { 2004, 2010, 2013, 2018 };
+    public static TheoryData<int> SupportedYears => new() { 2004, 2007, 2010, 2013, 2018 };
 
     [Theory]
     [InlineData(0, 0x3C, 0x3C, (int)HandleReferenceKind.HardPointer)] // no stored kind: the field's kind applies
