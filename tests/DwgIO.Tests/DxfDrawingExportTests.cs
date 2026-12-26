@@ -546,6 +546,22 @@ public class DxfDrawingExportTests
         };
     }
 
+    [Theory]
+    [InlineData(true, @"10\\U+00B0\PLabel", @"10\U+00B0 Label")]
+    [InlineData(true, @"10\U+00B0\PLabel", "10° Label")]
+    [InlineData(true, @"10°\PLabel", "10° Label")]
+    [InlineData(false, @"10\U+00B0 Label", "10° Label")]
+    public void WriteDrawing_DoesNotDecodeFlattenedAttributeTextAgain(bool multiline, string value, string expected)
+    {
+        var entity = MultilineAttributeTests.DecodeAttDef(value, multiline);
+        Assert.Equal(expected, entity.PlainText!.ReplaceLineEndings(" "));
+        var (dxf, result) = Export(Drawing([entity], blocks:
+            [Block(entity.OwnerHandle!.Value, "Label", DwgSpace.BlockDefinition, entity.Handle)]));
+
+        Assert.Empty(result.Skipped);
+        Assert.Equal(expected, dxf.Single("ATTDEF")[1]);
+    }
+
     [Fact]
     public void WriteDrawing_WritesAttDefWithPromptTagAndAngle()
     {

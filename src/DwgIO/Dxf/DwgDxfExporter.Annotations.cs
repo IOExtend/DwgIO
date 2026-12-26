@@ -29,12 +29,13 @@ public static partial class DwgDxfExporter
 
             string type = entity.Kind == DwgEntityKind.Attrib ? "ATTRIB" : "ATTDEF";
 
-            // A multiline attribute has MTEXT codes, which a single-line value would show.
+            // PlainText already interpreted the multiline formatting, including escaped literal backslashes.
             string text = attribute.HasMTextValue ? (entity.PlainText ?? "").ReplaceLineEndings(" ") : entity.Text ?? "";
             geometry = [.. geometry];
             geometry[5] = geometry[5] > 0 ? geometry[5] : 1.0;
             placement = placement with { GenerationFlags = placement.GenerationFlags & 6 };
-            if (!geometry.All(double.IsFinite) || !IsValidTextLine(text, placement, geometry, entity.TextExtrusion, out string? encoded))
+            if (!geometry.All(double.IsFinite) || !IsValidTextLine(text, placement, geometry, entity.TextExtrusion, out string? encoded,
+                decodeEscapes: !attribute.HasMTextValue))
             {
                 throw Invalid("The text content or placement cannot be safely represented in DXF.");
             }
