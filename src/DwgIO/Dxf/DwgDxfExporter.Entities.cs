@@ -9,9 +9,7 @@ public static partial class DwgDxfExporter
         private void WriteEntities(Space space)
         {
             _viewports = 1; // Reserve ID 1 even when the sheet's overall viewport is missing.
-            var overall = space.OverallViewportHandle is > 0
-                ? space.Entities.Find(e => e.Kind == DwgEntityKind.Viewport && e.Handle == space.OverallViewportHandle)
-                : null;
+            var overall = space.SheetViewport;
             if (overall is not null)
             {
                 Emit(overall);
@@ -163,7 +161,7 @@ public static partial class DwgDxfExporter
                     WriteHatch(entity, Require(entity.Hatch, "boundary"));
                     break;
                 case DwgEntityKind.Viewport:
-                    WriteViewport(entity, Require(entity.Viewport, "view"), entity.Handle != 0 && entity.Handle == space.OverallViewportHandle);
+                    WriteViewport(entity, Require(entity.Viewport, "view"), entity == space.SheetViewport);
                     break;
                 default:
                     throw new DxfSkipException(DwgDxfSkipReason.NotDecoded, "This entity type is not decoded.");

@@ -734,6 +734,34 @@ public class DxfDrawingExportTests
             : new[] { (floating, "2"), (secondFloating, "3") }, viewports.Select(v => (v.Handle, v[69])));
     }
 
+    [Theory]
+    [InlineData(0x40, true)] // the sheet itself was active last
+    [InlineData(0x41, true)] // a floating viewport was
+    [InlineData(0x41, false)] // the layout does not list its viewports
+    [InlineData(0, true)] // no viewport was active
+    public void WriteDrawing_TellsTheSheetViewportFromTheLastActiveOne(int active, bool hasList)
+    {
+        const ulong sheet = 0x40, floating = 0x41, secondFloating = 0x42;
+        ulong[] order = hasList ? [floating, sheet, secondFloating] : [sheet, floating, secondFloating];
+        ulong[] list = [sheet, floating, secondFloating];
+        var (dxf, result) = Export(Drawing(order.Select(handle => new DwgEntity
+        {
+            Handle = handle, TypeCode = 0x22, TypeName = "VIEWPORT", Kind = DwgEntityKind.Viewport,
+            OwnerHandle = Paper, IsModelSpace = false,
+            Viewport = new() { Center = new(5, 6, 0), Width = 10, Height = 8, ViewHeight = 20 },
+        }).ToArray(), blocks: [Block(Paper, "*Paper_Space", DwgSpace.Paper, order)],
+            layouts: [new() { Handle = 0x44, Name = "Sheet", BlockHeaderHandle = Paper,
+                OverallViewportHandle = active == 0 ? sheet : (ulong)active, // the reader leaves out an empty reference
+                ViewportHandles = !hasList ? [] : active == 0 ? list[1..] : list }]));
+
+        AssertStructure(dxf);
+        Assert.Empty(result.Skipped);
+        Assert.Equal([(sheet, "1"), (floating, "2"), (secondFloating, "3")],
+            dxf.In("ENTITIES").Where(r => r.Type == "VIEWPORT").Select(v => (v.Handle, v[69])));
+        var layout = dxf.Records.Single(r => r.Type == "LAYOUT" && r.Handle == 0x44);
+        Assert.Equal(active == 0 ? [] : [active.ToString("X", CultureInfo.InvariantCulture)], layout.Values(331));
+    }
+
     [Fact]
     public void WriteDrawing_WritesPolyfaceMeshVerticesAndFaces()
     {
