@@ -172,6 +172,7 @@ public class BlockReferenceRecordTests
         foreach (string path in TestFiles.PublicDrawings())
         {
             var doc = DwgDocument.Open(path);
+            if (doc.Version.Family == DwgContainerFamily.R13R15) continue; // entity data is incomplete (#30)
             var records = doc.Objects.Where(o => o.TypeCode is >= 0x04 and <= 0x08).ToArray();
             var entities = doc.Entities.ToDictionary(e => e.Handle);
             var blocks = doc.Blocks.ToDictionary(b => b.Handle);

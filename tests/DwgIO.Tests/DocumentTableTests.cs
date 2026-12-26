@@ -269,6 +269,7 @@ public class DocumentTableTests
                 continue;
             }
 
+            if (doc.Version.Family == DwgContainerFamily.R13R15) continue; // entity data is incomplete (#30)
             releases.Add(doc.Version.Year);
             var layers = doc.Layers.ToHashSet();
             Assert.Equal(layers.Count, layers.Select(l => l.Handle).Distinct().Count());

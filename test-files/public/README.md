@@ -1,6 +1,6 @@
 # Redistributable test drawings (#33)
 
-These small DWG drawings exercise R2004, R2007, R2010, R2013 and R2018 in CI on Windows, Linux and macOS.
+These small DWG drawings exercise every release from R13 to R2018 in CI on Windows, Linux and macOS.
 
 ## AutoCAD-saved drawings
 
@@ -41,6 +41,88 @@ tables, layouts, header variables and the preview image read the same as in the 
 not been opened in AutoCAD.
 
 More R2007 drawings are described under [AutoCAD 2007 drawings](#autocad-2007-drawings-ac1021).
+
+## R13, R14 and R2000 drawings
+
+Entity data of these releases is not decoded reliably yet (#30), so they have their own drawings. The tests check
+what is read: the container, the object inventory and the classes, and for R2000 the header variables and tables
+(`LegacyFixtureTests` and the per-release checks in `DwgFixtureTests`).
+
+| Drawing | DWG release | SHA-256 of the committed file |
+| --- | --- | --- |
+| `usfs-bar-graph-ac1012.dwg` | AC1012 (R13) | `b2807babf7922b8dc66c0d3a010c225e2812180f0871bb3854ec3342dc7ee463` |
+| `inventory-ac1014.dwg` | AC1014 (R14) | `df9a0d4364998e371ecd0f1ec041af64bf5bf1b8c9d2ddc68f81d4ff6c9a02b3` |
+| `autocad-plan-ac1015.dwg` | AC1015 (2000) | `d7efafab2859f8e2a2bf3973114e151ac7867c297ea9866083b60e77cca6eaa0` |
+
+### R13: US Forest Service drawing
+
+**Origin:** `HM000009.DWG` ("BAR GRAPH") of the road construction drawings of the US Forest Service, Region 6,
+unchanged, from the
+[Internet Archive copy](https://web.archive.org/web/20170621040923id_/https://www.fs.fed.us/.ftproot/pub/acad/dev/roads/HM000009.DWG)
+of the agency's download folder. It was last saved on 1996-12-16, before AutoCAD Release 14 shipped.
+
+**Licence:** a work of the US federal government, which is not subject to copyright in the United States
+(17 U.S.C. §105). The agency's
+[download page](https://web.archive.org/web/20011118124709/http://www.fs.fed.us:80/.ftproot/pub/acad/dev/roads/roadscon.htm)
+lists the file and says of the drawings: "These drawings are created in AutoCad Ver 13 and Ver 14. They are public
+property and are not for sale. They are made available for professional use by engineers qualified to adapt these
+drawings to local conditions. The user accepts full liability for their use."
+
+**Contents:** layers `0`, `BORDER`, `TEXT`, `GRAPH` and `BLOCKS`; text styles `STANDARD` and `SIMPLEX`; no classes.
+Model space holds one 2D POLYLINE, 63 LINE, 3 TRACE and 11 TEXT: a drawing border, four scale bars and the title
+block texts (title, drawing number, date and sheet fields). It names no person.
+
+**Where the expected values come from:** the section sizes and handles from the file's own locator table and object
+map, and the records by handle from ACadSharp 3.8.35 and the type codes stored in them. ACadSharp lists the TRACE
+records as `Solid`.
+
+### R14: written for DwgIO
+
+**Origin and licence:** created from scratch for DwgIO #33 with ACadSharp 3.8.35, distributed under
+[DwgIO's MIT licence](../../LICENSE). It has not been opened in AutoCAD.
+
+**Contents:** layers `0` and `Walls` (colour 1); text styles `Standard` and `Notes` (`romans.shx`, width 0.8); a block
+`Mark` with one circle of radius 2; one line from (1, 2, 3) to (4, 6, 8) on `Walls` in model space; six classes.
+ACadSharp 3.8.35 does not link R14 entities to each other (it reads back only the first of several in a block), so
+model space and the block hold one entity each. To regenerate with the console project described under
+[Drawings written for DwgIO](#drawings-written-for-dwgio):
+
+```csharp
+using ACadSharp;
+using ACadSharp.Entities;
+using ACadSharp.IO;
+using ACadSharp.Tables;
+using CSMath;
+
+var drawing = new CadDocument(ACadVersion.AC1014);
+var walls = new Layer("Walls") { Color = new Color(1) };
+drawing.Layers.Add(walls);
+drawing.TextStyles.Add(new TextStyle("Notes") { Filename = "romans.shx", Width = 0.8 });
+var mark = new BlockRecord("Mark");
+mark.Entities.Add(new Circle(new XYZ(0, 0, 0), 2));
+drawing.BlockRecords.Add(mark);
+drawing.Entities.Add(new Line(new XYZ(1, 2, 3), new XYZ(4, 6, 8)) { Layer = walls });
+DwgWriter.Write("inventory-ac1014.dwg", drawing);
+```
+
+### R2000: AutoCAD-saved drawing
+
+**Origin:** a modified copy of `omd-plan-2000.dwg` from
+[005SNN/omd-test-drawings at `5f87134`](https://github.com/005SNN/omd-test-drawings/tree/5f87134a0989ece1da587f134b53192d146ed7b1)
+(SHA-256 of the source file: `95c0fdf4d33a94b90004b7b651ce3f1f7c3a60294de0a828b422336771f4c4d9`), saved as R2000 by AutoCAD LT 2027 for Mac. **Author:** GitHub user
+[005SNN](https://github.com/005SNN). **Licence:** CC0 1.0, as for the [AutoCAD-saved drawings](#autocad-saved-drawings).
+
+**Changes to the source file:** the "last saved by" name is overwritten with `fixture`, and the folders of the stored
+save path with `/fixtures/...`, at the same length. The CRCs of the two changed records are recomputed; 46 bytes
+differ. The changed copy has not been opened in AutoCAD.
+
+**Contents:** a floor plan in millimetres: layers `0`, `A-WALL`, `A-DIMS`, `A-VPORT` and `Defpoints`; model space
+holds an LWPOLYLINE, 3 LINE, a CIRCLE, a SOLID and 8 DIMENSION; the layout has three VIEWPORT records; 19 classes.
+
+**Where the expected values come from:** AutoCAD's own DXF of the drawing, `omd-plan-2000.dxf` in the source
+repository (SHA-256 `3caaa4dcfa672a4f0957da7a678ec8f185a0ab1ca73f95fc6a2e92baf55e9f87`, not committed). It was saved after the DWG, so its `$HANDSEED`, `$VERSIONGUID` and the
+handles of the objects AutoCAD creates while saving differ. The section sizes and the full handle list come from the
+file's locator table and object map, and the class numbers follow the order of the DXF class list.
 
 ## Drawings written for DwgIO
 

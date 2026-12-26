@@ -298,6 +298,7 @@ public class RecordHandleTests
                 continue;
             }
 
+            if (document.Version.Family == DwgContainerFamily.R13R15) continue; // entity data is incomplete (#30)
             int year = document.Version.Year;
             releases.Add(year);
             byte[] stream = document.ReadSection("AcDb:AcDbObjects");

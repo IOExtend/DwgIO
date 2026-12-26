@@ -7,8 +7,8 @@ namespace DwgIO.Tests;
 
 /// <summary>
 /// Smoke tests against committed public and optional private DWG files located by <see cref="TestFiles"/>.
-/// Each test runs once per supported release, checks every file of that release and reports all failing
-/// files at once.
+/// Each test runs once per release it applies to, checks every file of that release and reports all failing
+/// files at once. Releases without full entity support (R13 to R2000) take only the tests that list them.
 /// </summary>
 [Trait("Category", "Fixtures")]
 public class DwgFixtureTests
@@ -21,23 +21,38 @@ public class DwgFixtureTests
     private const string R2004Dimensions = "dimensions-ac1018.dwg";
     private const string R2004Hatches = "hatches-ac1018.dwg";
 
+    internal const string R13Drawing = "usfs-bar-graph-ac1012.dwg";
+    internal const string R14Drawing = "inventory-ac1014.dwg";
+    internal const string R2000Drawing = "autocad-plan-ac1015.dwg";
+
     private static readonly string[] SupportedReleases = ["AC1018", "AC1021", "AC1024", "AC1027", "AC1032"];
 
+    // The committed drawing each of these releases must have; the others have autocad-basics-<release>.dwg.
+    private static readonly Dictionary<string, string> LegacyDrawings = new()
+    {
+        ["AC1012"] = R13Drawing,
+        ["AC1014"] = R14Drawing,
+        ["AC1015"] = R2000Drawing,
+    };
+
     // A drawing with one of these headers is checked under its own release, or not at all.
-    private static readonly string[] KnownVersions = [.. SupportedReleases, "AC1012", "AC1014", "AC1015"];
+    private static readonly string[] KnownVersions = [.. SupportedReleases, .. LegacyDrawings.Keys];
 
     public static IEnumerable<object[]> Releases => SupportedReleases.Select(release => new object[] { release });
 
+    public static IEnumerable<object[]> ReleasesFromR13 => KnownVersions.Select(release => new object[] { release });
+
     /// <summary>Runs <paramref name="check"/> on every fixture of <paramref name="release"/> and fails with one line per
     /// failing file (name only, never the full path). The check returns false when a file legitimately lacks what it
-    /// needs (an optional section), but the committed AutoCAD-saved drawing of the release must have it: a missing
-    /// fixture or a check with nothing to check fails instead of being skipped. Drawings of a version the checks do not
-    /// cover are left out, so one R2000 file in the folder does not fail every test; a file with any other header runs
-    /// under every release, so one that is not a drawing is reported.</summary>
+    /// needs (an optional section), but the committed drawing required for the release must have it: a missing
+    /// fixture or a check with nothing to check fails instead of being skipped. A drawing of another known release
+    /// is left out; a file with any other header runs under every release, so one that is not a drawing is
+    /// reported.</summary>
     internal static void CheckAll(string release, Func<string, bool> check, string requirement,
         IEnumerable<string>? files = null)
     {
-        string required = TestFiles.PublicDrawing($"autocad-basics-{release.ToLowerInvariant()}.dwg");
+        string required = TestFiles.PublicDrawing(
+            LegacyDrawings.GetValueOrDefault(release) ?? $"autocad-basics-{release.ToLowerInvariant()}.dwg");
         bool requiredChecked = false;
         var failures = new List<string>();
         foreach (string path in files ?? TestFiles.DwgFiles())
@@ -193,7 +208,7 @@ public class DwgFixtureTests
     });
 
     [Theory]
-    [MemberData(nameof(Releases))]
+    [MemberData(nameof(ReleasesFromR13))]
     public void ReadSection_AcDbHeader_Decodes(string release) => CheckAll(release, path =>
     {
         var doc = DwgDocument.Open(path);
@@ -205,26 +220,34 @@ public class DwgFixtureTests
     });
 
     [Theory]
-    [MemberData(nameof(Releases))]
+    [MemberData(nameof(ReleasesFromR13))]
     public void CrcVerification_PassesOnRealFiles(string release) => CheckAll(release, path =>
     {
         var doc = DwgDocument.Open(path, new DwgReaderOptions { VerifyChecksums = true });
 
-        // The R2007 container throws on a header CRC mismatch when checksums are verified.
-        Assert.True(doc.Version.Family == DwgContainerFamily.R2007 || doc.ContainerHeader!.HeaderCrcValid, "header CRC mismatch");
+        // The R2007 container throws on a header CRC mismatch when checksums are verified, and the R13 to R2000
+        // container on a locator table mismatch.
+        Assert.True(doc.Version.Family is DwgContainerFamily.R2007 or DwgContainerFamily.R13R15
+            || doc.ContainerHeader!.HeaderCrcValid, "header CRC mismatch");
         doc.ReadSection("AcDb:Header");
         doc.ReadSection("AcDb:Classes");
+        if (doc.Version.Family == DwgContainerFamily.R13R15)
+        {
+            // A wrong object map or record CRC does not throw: what it covers is left out of the inventory.
+            Assert.Equal(DwgDocument.Open(path).Objects.Count, doc.Objects.Count);
+        }
     });
 
     [Theory]
-    [MemberData(nameof(Releases))]
+    [MemberData(nameof(ReleasesFromR13))]
     public void ClassCodedObjects_ResolveToAClass(string release) => CheckAll(release, path =>
     {
         var doc = DwgDocument.Open(path);
         var codes = doc.Objects.Select(o => o.TypeCode).Where(code => code >= 500).Distinct().ToArray();
         if (codes.Length == 0 || !HasReadableSection(doc, "AcDb:Classes"))
         {
-            return false;
+            // The committed R13 drawing has no custom class, so there is nothing it has to resolve.
+            return release == "AC1012";
         }
 
         var numbers = doc.Classes.Select(c => c.ClassNumber).ToHashSet();
@@ -285,7 +308,7 @@ public class DwgFixtureTests
     }, "a readable AcDb:AppInfo section");
 
     [Theory]
-    [MemberData(nameof(Releases))]
+    [MemberData(nameof(ReleasesFromR13))]
     public void HandleMap_AndObjectInventory_AreConsistent(string release) => CheckAll(release, path =>
     {
         var doc = DwgDocument.Open(path);
@@ -330,7 +353,7 @@ public class DwgFixtureTests
     }, "a readable AcDb:AppInfoHistory section");
 
     [Theory]
-    [MemberData(nameof(Releases))]
+    [MemberData(nameof(ReleasesFromR13))]
     public void Preview_HasImageWhenSectionPresent(string release) => CheckAll(release, path =>
     {
         var doc = DwgDocument.Open(path);

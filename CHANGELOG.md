@@ -8,6 +8,8 @@ API between minor releases.
 
 ### Added
 
+- Public test drawings and fixture tests for R13, R14 and R2000 (AC1012, AC1014, AC1015): a US Forest Service
+  drawing, a drawing written with ACadSharp and a cleaned copy of an AutoCAD-saved CC0 drawing (#33).
 - R13, R14 and R2000 drawings (AC1012, AC1014, AC1015) open instead of failing with
   `DwgUnsupportedVersionException`: the section locators are checked and listed under the section names of
   later releases, and the object map gives the object inventory. R2000 header variables, layers, linetypes, text

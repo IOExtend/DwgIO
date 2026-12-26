@@ -5,8 +5,9 @@ handle map, object stream and metadata parsing) and run everywhere. The fixture 
 default use the committed [public drawings](https://github.com/IOExtend/DwgIO/blob/main/test-files/public/README.md),
 so they run without any setup, in CI on Windows, Linux and macOS. They cover R2004, R2010, R2013 and R2018 with both
 purpose-written drawings and drawings saved by AutoCAD LT (CC0), and R2007 with drawings saved by AutoCAD, most of
-them in `test-files/public/ac1021`. Private fixtures still belong in the ignored test
-folder or outside the repository.
+them in `test-files/public/ac1021`. R13 has a US Forest Service drawing (public domain), R14 a purpose-written one and
+R2000 a drawing saved by AutoCAD LT (CC0). Private fixtures still belong in the ignored test folder or outside the
+repository.
 
 ## Committed fixtures
 
@@ -18,6 +19,11 @@ The checks in `DwgFixtureTests`, and the similar ones for annotation text and st
 release (AC1018, AC1021, AC1024, AC1027, AC1032). The `autocad-basics-ac10xx.dwg` drawing of that release must be present and
 have what the check looks at, such as a preview or a summary section.
 
+Entity data of R13 to R2000 (AC1012, AC1014, AC1015) is not decoded reliably yet, so these releases take only the
+checks of what is read: the header section, checksums, classes, object inventory, preview and stream input. Their
+required drawings are `usfs-bar-graph-ac1012.dwg`, `inventory-ac1014.dwg` and `autocad-plan-ac1015.dwg`, whose
+contents `LegacyFixtureTests` checks one by one; for R2000 that includes the header variables and tables.
+
 ## Private drawings
 
 The same per-release checks also take drawings from these folders, in addition to the committed ones:
@@ -26,8 +32,9 @@ The same per-release checks also take drawings from these folders, in addition t
 - a folder `test_files` in the repository root (or in any parent of the test binary folder).
 
 Every `*.dwg` file directly in such a folder or in one level of subfolders is used, whatever its name, under the
-release its header names. Drawings without full entity support (AC1012 to AC1015) are ignored. A private drawing
-may lack an optional section; one that cannot be read, or a file that is not a drawing, fails the test and is named.
+release its header names. R13 to R2000 drawings are checked as far as described above; the tests of entity data
+leave them out. A private drawing may lack an optional section; one that cannot be read, or a file that is not a
+drawing, fails the test and is named.
 Private drawings can only add failures: they do not stand in for a committed one.
 
 The AC1018 primitives, symbol table, block-reference, curve, leader, dimension, hatch and polyline fixtures contain a
