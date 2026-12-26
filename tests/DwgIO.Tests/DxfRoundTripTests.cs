@@ -238,6 +238,25 @@ public class DxfRoundTripTests
         new RoundTrip(document, result, dxf).Compare();
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void CircularEntities_ReadBackInWorldCoordinates(bool nearCutoff)
+    {
+        DwgPoint3D? normal = nearCutoff ? new(0.015625000000000007, 0.015625, 0.9997558295653994) : null;
+        var arc = new DwgEntity
+        {
+            Handle = 0x100, TypeCode = 0x11, TypeName = "ARC", Kind = DwgEntityKind.Arc,
+            Geometry = [0, 0, 1e8, 100, 0, Math.PI / 2], CircularExtrusion = normal, ColorIndex = 256,
+        };
+        var circle = new DwgEntity
+        {
+            Handle = 0x101, TypeCode = 0x12, TypeName = "CIRCLE", Kind = DwgEntityKind.Circle,
+            Geometry = [0, 0, 1e8, 100], CircularExtrusion = normal, ColorIndex = 256,
+        };
+        Compare(DxfDrawingExportTests.Drawing([arc, circle]), expectedEntities: 2);
+    }
+
     [Fact]
     public void OwnerList_ReadsBackAsOrderedPrefixBeforeMapListedGeometry()
     {
@@ -451,18 +470,24 @@ public class DxfRoundTripTests
             }
 
             Assert.InRange(Math.Abs(PhaseGap(sourceStart, start)), 0, roundoff);
+            if (!ellipse)
+                Near(CircularPoint(Point(g, 0), CircularNormal(entity), g[3], sourceStart), CircularPoint(first, start));
             double actualSweep = Sweep(start, end);
             Assert.True(actualSweep > 0);
             if (second is not null)
             {
                 double nextStart = Start(second), nextEnd = End(second);
                 Assert.InRange(Math.Abs(PhaseGap(end, nextStart)), 0, roundoff);
+                if (!ellipse)
+                    Near(CircularPoint(first, end), CircularPoint(second, nextStart));
                 double nextSweep = Sweep(nextStart, nextEnd);
                 Assert.True(nextSweep > 0);
                 actualSweep += nextSweep;
                 end = nextEnd;
             }
             Assert.InRange(Math.Abs(PhaseGap(sourceEnd, end)), 0, roundoff);
+            if (!ellipse)
+                Near(CircularPoint(Point(g, 0), CircularNormal(entity), g[3], sourceEnd), CircularPoint(second ?? first, end));
             Assert.InRange(Math.Abs(Sweep(sourceStart, sourceEnd) - actualSweep), 0, roundoff);
 
             double Start(DxfEntity piece) => ellipse ? piece.Double(41) : piece.Double(50) * (Math.PI / 180);
@@ -488,7 +513,7 @@ public class DxfRoundTripTests
                     Near(Point(g, 0), written.Point(10));
                     break;
                 case DwgEntityKind.Circle or DwgEntityKind.Arc:
-                    Near(Point(g, 0), written.Point(10));
+                    Near(WorldPoint(Point(g, 0), CircularNormal(entity)), WorldPoint(written.Point(10), CircularNormal(written)));
                     Near(g[3], written.Double(40));
                     break;
                 case DwgEntityKind.Ellipse:
@@ -588,6 +613,22 @@ public class DxfRoundTripTests
                     Assert.Fail($"No coordinate comparison for {entity.Kind}.");
                     break;
             }
+        }
+
+        private static DxfPoint CircularNormal(DwgEntity entity) => Point(entity.CircularExtrusion ?? new DwgPoint3D(0, 0, 1));
+
+        private static DxfPoint CircularNormal(DxfEntity entity) => entity.Has(210) ? entity.Point(210) : new(0, 0, 1);
+
+        private static DxfPoint CircularPoint(DxfEntity entity, double angle) =>
+            CircularPoint(entity.Point(10), CircularNormal(entity), entity.Double(40), angle);
+
+        private static DxfPoint CircularPoint(DxfPoint center, DxfPoint normal, double radius, double angle) =>
+            WorldPoint(new(center.X + radius * Math.Cos(angle), center.Y + radius * Math.Sin(angle), center.Z), normal);
+
+        private static DxfPoint WorldPoint(DxfPoint point, DxfPoint normal)
+        {
+            var (x, y, z) = DwgDxfExporterTests.OcsToWorld(normal.X, normal.Y, normal.Z, point.X, point.Y, point.Z);
+            return new(x, y, z);
         }
 
         private static void CompareText(DwgEntity entity, DxfEntity written)
