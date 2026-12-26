@@ -773,7 +773,7 @@ public class DxfDrawingExportTests
             Block(Paper, "*Paper_Space", DwgSpace.Paper, active ? order : []),
             Block(otherPaper, "*Paper_Space0", DwgSpace.Paper, active ? [] : order),
         ], layouts: [new() { Handle = 0x44, Name = "Sheet", BlockHeaderHandle = sheet, OverallViewportHandle = overall,
-            ViewportHandles = [floating, secondFloating] }]));
+            ViewportHandles = [floating, secondFloating], HasActiveViewport = false }]));
 
         Assert.Empty(result.Skipped);
         var viewports = dxf.In(active ? "ENTITIES" : "BLOCKS").Where(r => r.Type == "VIEWPORT");
@@ -784,9 +784,10 @@ public class DxfDrawingExportTests
     [Theory]
     [InlineData(0x40, true)] // the sheet itself was active last
     [InlineData(0x41, true)] // a floating viewport was
+    [InlineData(0x41, true, true)] // the fixed reference is not repeated in the list
     [InlineData(0x41, false)] // the layout does not list its viewports
     [InlineData(0, true)] // no viewport was active
-    public void WriteDrawing_TellsTheSheetViewportFromTheLastActiveOne(int active, bool hasList)
+    public void WriteDrawing_TellsTheSheetViewportFromTheLastActiveOne(int active, bool hasList, bool sheetOnly = false)
     {
         const ulong sheet = 0x40, floating = 0x41, secondFloating = 0x42;
         ulong[] order = hasList ? [floating, sheet, secondFloating] : [sheet, floating, secondFloating];
@@ -799,7 +800,8 @@ public class DxfDrawingExportTests
         }).ToArray(), blocks: [Block(Paper, "*Paper_Space", DwgSpace.Paper, order)],
             layouts: [new() { Handle = 0x44, Name = "Sheet", BlockHeaderHandle = Paper,
                 OverallViewportHandle = active == 0 ? sheet : (ulong)active, // the reader leaves out an empty reference
-                ViewportHandles = !hasList ? [] : active == 0 ? list[1..] : list }]));
+                ViewportHandles = !hasList ? [] : sheetOnly ? [sheet] : active == 0 ? list[1..] : list,
+                HasActiveViewport = active != 0 }]));
 
         AssertStructure(dxf);
         Assert.Empty(result.Skipped);
@@ -807,6 +809,24 @@ public class DxfDrawingExportTests
             dxf.In("ENTITIES").Where(r => r.Type == "VIEWPORT").Select(v => (v.Handle, v[69])));
         var layout = dxf.Records.Single(r => r.Type == "LAYOUT" && r.Handle == 0x44);
         Assert.Equal(active == 0 ? [] : [active.ToString("X", CultureInfo.InvariantCulture)], layout.Values(331));
+    }
+
+    [Fact]
+    public void WriteDrawing_DoesNotGuessTheSheetViewportFromAmbiguousGeometryAndNoOrder()
+    {
+        const ulong active = 0x41, other = 0x40;
+        var (dxf, result) = Export(Drawing(new[] { active, other }.Select(handle => new DwgEntity
+        {
+            Handle = handle, TypeCode = 0x22, TypeName = "VIEWPORT", Kind = DwgEntityKind.Viewport,
+            OwnerHandle = Paper, IsModelSpace = false,
+            Viewport = new() { Center = new(5, 6, 0), ViewCenter = new(5, 6), Width = 10, Height = 8, ViewHeight = 8 },
+        }).ToArray(), blocks: [Block(Paper, "*Paper_Space", DwgSpace.Paper)],
+            layouts: [new() { Handle = 0x44, Name = "Sheet", BlockHeaderHandle = Paper, OverallViewportHandle = active }]));
+
+        Assert.Empty(result.Skipped);
+        Assert.Equal([(active, "2"), (other, "3")],
+            dxf.In("ENTITIES").Where(r => r.Type == "VIEWPORT").Select(v => (v.Handle, v[69])));
+        Assert.Equal(["41"], dxf.Records.Single(r => r.Handle == 0x44).Values(331));
     }
 
     [Theory]

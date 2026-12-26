@@ -283,23 +283,30 @@ public static partial class DwgDxfExporter
                 return;
             }
 
-            // The reader gives the first reference that is not empty apart from the others. When it does not come again
-            // among them, no viewport was active and it is the start of the list.
             var viewports = space.Entities.Where(e => e.Kind == DwgEntityKind.Viewport && e.Handle != 0).ToList();
             ulong? first = layout.OverallViewportHandle;
-            if (layout.ViewportHandles.Count > 0)
+            // The reader separates the first nonempty reference from the rest. With an empty fixed slot, that
+            // reference is already the first list entry; otherwise it is active even if not repeated in the list.
+            space.LastActiveViewport = layout.HasActiveViewport ? first : null;
+            if ((!layout.HasActiveViewport && first is not null) || layout.ViewportHandles.Count > 0)
             {
-                bool isActive = layout.HasActiveViewport && first is ulong handle && layout.ViewportHandles.Contains(handle);
-                space.LastActiveViewport = isActive ? first : null;
-                ulong? sheet = isActive ? layout.ViewportHandles[0] : first;
+                ulong? sheet = layout.HasActiveViewport ? layout.ViewportHandles[0] : first;
                 space.SheetViewport = viewports.Find(v => v.Handle == sheet);
                 return;
             }
 
-            // Many layouts have no list. The sheet viewport then is the first one of the block, and its view is the sheet.
-            space.LastActiveViewport = layout.HasActiveViewport ? first : null;
-            space.SheetViewport = viewports.Find(v => ShowsItsSheet(v.Viewport))
-                ?? (viewports.Exists(v => v.Handle == first) ? viewports[0] : null);
+            // Without a layout list, the sheet is the first viewport in the block's stored order. Object-stream
+            // order is not a substitute: more than one viewport can show its paper coordinates at 1:1.
+            if (space.Info is { OwnedEntityHandles.Count: > 0 } block && viewports.Count > 0
+                && block.OwnedEntityHandles.Contains(viewports[0].Handle))
+            {
+                space.SheetViewport = viewports[0];
+                return;
+            }
+
+            var matches = viewports.Where(v => ShowsItsSheet(v.Viewport)).Take(2).ToArray();
+            space.SheetViewport = matches.Length == 1 ? matches[0]
+                : viewports.Count == 1 && viewports[0].Handle == first ? viewports[0] : null;
 
             static bool ShowsItsSheet(DwgViewportData? view) =>
                 view is { Height: > 0 }
