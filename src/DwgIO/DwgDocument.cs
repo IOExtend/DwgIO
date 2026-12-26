@@ -1409,17 +1409,19 @@ public sealed partial class DwgDocument
         }
 
         EntityLinker.Link(entities, SymbolTables, BlockTable, HeaderVariables?.Handles);
-        LinkBlockReferences(entities, Blocks, AddDiagnostic);
+        // R13 and R14 block records are not read, which is reported once; their names are not missing one by one.
+        LinkBlockReferences(entities, FileHeader.Version.Year < 2000 ? null : Blocks, AddDiagnostic);
         return entities;
     }
 
     /// <summary>Gives each INSERT and MINSERT its block name and ATTRIB entities by following its handle
-    /// references. Run after <see cref="LinkOwnedAttributes"/>, which settles the ATTRIB owners.</summary>
+    /// references. Run after <see cref="LinkOwnedAttributes"/>, which settles the ATTRIB owners.
+    /// <paramref name="blocks"/> is null when the block records were not read.</summary>
     internal static void LinkBlockReferences(IReadOnlyList<DwgEntity> entities,
-        IReadOnlyList<DwgBlockInfo> blocks, Action<string> report)
+        IReadOnlyList<DwgBlockInfo>? blocks, Action<string> report)
     {
-        var blockNames = new Dictionary<ulong, string>(blocks.Count);
-        foreach (var block in blocks)
+        var blockNames = new Dictionary<ulong, string>(blocks?.Count ?? 0);
+        foreach (var block in blocks ?? [])
         {
             blockNames.TryAdd(block.Handle, block.Name);
         }
@@ -1458,7 +1460,7 @@ public sealed partial class DwgDocument
                         ? numbered
                         : name;
             }
-            else
+            else if (blocks is not null)
             {
                 report($"entity {insert.Handle:X}: block record {blockHandle:X} not found");
             }

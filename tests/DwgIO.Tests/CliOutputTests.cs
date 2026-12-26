@@ -274,4 +274,43 @@ public class CliOutputTests
             Directory.Delete(folder, recursive: true);
         }
     }
+
+    [Fact]
+    public void Run_R2000InspectAndScene_ReportEveryDiagnosticOnStandardError()
+    {
+        var builder = new FlatDrawingBuilder("AC1015", 3);
+        builder.AddSection(0, new byte[4]);
+        builder.AddSection(1, new byte[4]);
+        builder.AddOwnedLineRecord(0x30, owner: 0x40);
+        for (ulong block = 0x40; block < 0x47; block++)
+        {
+            builder.AddBlockRecord(block, $"B{block:X}", firstEntity: 0x30, lastEntity: 0x3F); // no such last entity
+        }
+
+        builder.AddMap();
+        string folder = Path.Combine(Path.GetTempPath(), "dwgio-r2000-cli-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(folder);
+        try
+        {
+            string path = Path.Combine(folder, "lines.dwg");
+            File.WriteAllBytes(path, builder.Build());
+            foreach (string[] args in new[] { new[] { "inspect", path }, ["scene", path, Path.Combine(folder, "scene.json")] })
+            {
+                using var output = new StringWriter();
+                using var error = new StringWriter();
+                Assert.Equal(0, Program.Run(args, output, error));
+                Assert.Contains("block 46: the stored entity sequence", error.ToString(), StringComparison.Ordinal);
+                Assert.Contains("R13-R2000 entity decoding is incomplete", error.ToString(), StringComparison.Ordinal);
+                Assert.DoesNotContain("R13-R2000 entity decoding is incomplete", output.ToString(), StringComparison.Ordinal);
+                if (args[0] == "inspect")
+                {
+                    Assert.Contains("pages=n/a", output.ToString(), StringComparison.Ordinal);
+                }
+            }
+        }
+        finally
+        {
+            Directory.Delete(folder, recursive: true);
+        }
+    }
 }

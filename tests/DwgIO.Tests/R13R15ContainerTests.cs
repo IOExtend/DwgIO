@@ -422,6 +422,27 @@ public class R13R15ContainerTests
         Assert.Equal(2, json.RootElement.GetProperty("blocks")[0].GetProperty("entityCount").GetInt32());
     }
 
+    [Theory]
+    [InlineData(0x33, 0x41, new ulong[] { 0x30, 0x33, 0x31 }, false)] // intact, and not in file order
+    [InlineData(0x35, 0x41, new ulong[] { 0x30, 0x31, 0x33 }, true)]  // the first link names a missing entity
+    [InlineData(0x33, 0x42, new ulong[] { 0x30, 0x31 }, true)]        // a linked entity belongs to another block
+    public void Open_R2000_ReportsABrokenBlockSequence(ulong firstLink, ulong middleOwner, ulong[] members, bool broken)
+    {
+        var builder = new FlatDrawingBuilder("AC1015", 3);
+        builder.AddSection(0, new byte[4]);
+        builder.AddSection(1, new byte[4]);
+        builder.AddOwnedLineRecord(0x30, owner: 0x41, next: firstLink);
+        builder.AddOwnedLineRecord(0x31, owner: 0x41, previous: 0x33);
+        builder.AddOwnedLineRecord(0x33, owner: middleOwner, previous: 0x30, next: 0x31);
+        builder.AddBlockRecord(0x41, "*Model_Space", firstEntity: 0x30, lastEntity: 0x31);
+        builder.AddMap();
+
+        var doc = Open(builder.Build(), new DwgReaderOptions { ReadHeader = false, ReadMetadata = false, ReadClasses = false });
+
+        Assert.Equal(members, Assert.Single(doc.Blocks).OwnedEntityHandles);
+        Assert.Equal(broken, doc.Diagnostics.Any(d => d.StartsWith("block 41: the stored entity sequence", StringComparison.Ordinal)));
+    }
+
     [Fact]
     public void Open_R2000_WithoutEntities_ReportsUnreadBlockMembership()
     {

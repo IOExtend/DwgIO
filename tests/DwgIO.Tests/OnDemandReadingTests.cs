@@ -287,6 +287,31 @@ public sealed class OnDemandReadingTests : IDisposable
             $"The gap added {gapStream.BytesRead - plain.BytesRead} bytes to the metadata-only open.");
     }
 
+    [Fact]
+    public void Open_R2000MetadataOnly_DoesNotReadEveryRecord()
+    {
+        var builder = new FlatDrawingBuilder("AC1015", 3);
+        builder.AddSection(0, new byte[4]);
+        builder.AddSection(1, new byte[4]);
+        int start = builder.Position;
+        for (ulong handle = 0x30; handle < 0x30 + 1000; handle++)
+        {
+            builder.AddRecord(handle, 0x13);
+        }
+
+        int end = builder.Position;
+        builder.Map.Reverse(); // the last map entry is not the last record
+        builder.AddMap();
+        string path = Path.Combine(_folder.FullName, "flat-many.dwg");
+        File.WriteAllBytes(path, builder.Build());
+
+        using var stream = new CountingStream(path);
+        var document = DwgDocument.Open(stream, path, new DwgReaderOptions { ReadObjects = false });
+
+        Assert.Equal(end - start, document.Sections.Single(s => s.Name == "AcDb:AcDbObjects").Size);
+        Assert.True(stream.Reads < 50, $"{stream.Reads} reads.");
+    }
+
     private sealed class CountingStream(string path) : FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read)
     {
         public int? FailAfterReads { get; init; }

@@ -141,6 +141,7 @@ internal sealed class BlockTable
             byHandle[entity.Handle] = entity;
         }
 
+        ILookup<ulong?, ulong>? byOwner = null; // only needed when a sequence is broken
         foreach (var record in Records)
         {
             if (record.Info.OwnedEntityHandles.Count > 0 || !record.NamesOwnedEntities)
@@ -148,30 +149,16 @@ internal sealed class BlockTable
                 continue;
             }
 
-            if (TryResolveOwnedEntities(record, byHandle, out var handles)
-                || (handles = ResolveOwnedByOwner(record, entities)).Count > 0)
+            if (!TryResolveOwnedEntities(record, byHandle, out var handles))
             {
-                record.Info.SetOwnedEntityHandles(handles);
+                byOwner ??= entities.Where(e => e.Kind is not (DwgEntityKind.Block or DwgEntityKind.EndBlk))
+                    .ToLookup(e => e.OwnerHandle, e => e.Handle);
+                handles = [.. byOwner[record.Info.Handle]];
+                report($"block {record.Info.Handle:X}: the stored entity sequence cannot be followed; the entity list may be incomplete or out of order.");
             }
-            else
-            {
-                report($"block {record.Info.Handle:X}: entity membership could not be resolved from the stored first and last entities.");
-            }
-        }
-    }
 
-    private static List<ulong> ResolveOwnedByOwner(BlockRecord record, IReadOnlyList<DwgEntity> entities)
-    {
-        var handles = new List<ulong>();
-        foreach (var entity in entities)
-        {
-            if (entity.OwnerHandle == record.Info.Handle && entity.Kind is not (DwgEntityKind.Block or DwgEntityKind.EndBlk))
-            {
-                handles.Add(entity.Handle);
-            }
+            record.Info.SetOwnedEntityHandles(handles);
         }
-
-        return handles;
     }
 
     private static bool TryResolveOwnedEntities(BlockRecord record, Dictionary<ulong, DwgEntity> byHandle, out IReadOnlyList<ulong> handles)
@@ -188,13 +175,19 @@ internal sealed class BlockTable
         while (seen.Add(current))
         {
             resolved.Add(current);
+            byHandle.TryGetValue(current, out var entity);
+            if (entity?.OwnerHandle is ulong owner && owner != record.Info.Handle)
+            {
+                return false;
+            }
+
             if (current == last.Target)
             {
                 handles = resolved;
                 return true;
             }
 
-            if (!byHandle.TryGetValue(current, out var entity) || entity.CommonHandles is not { } common)
+            if (entity?.CommonHandles is not { } common)
             {
                 return false;
             }
