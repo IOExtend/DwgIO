@@ -3058,21 +3058,53 @@ public class DwgSvgExporterTests
     }
 
     [Theory]
-    [InlineData(0)]
-    [InlineData(-8912898)]
-    public void Write_RebasedFrameKeepsTheGapBetweenClippedConstructionLines(double dy)
+    [InlineData(0, 1)]
+    [InlineData(-8912898, 1)]
+    [InlineData(0, .5)]
+    [InlineData(-8912898, .5)]
+    [InlineData(0, .25)]
+    [InlineData(-8912898, .25)]
+    public void Write_RebasedFrameKeepsTheGapBetweenClippedConstructionLines(double dy, double gap)
     {
         var svg = System.Xml.Linq.XDocument.Parse(WriteToString(CreateDocument(
             AxisLine(1, false, 33554432, 33554433, 16777220 + dy),
             AxisLine(2, true, 1048576.5 + dy, 1048677.5 + dy, 33554432),
             Entity(3, DwgEntityKind.XLine, "XLINE", [33554432, 16777220 + dy, 0, 1, 0, 0]),
-            Entity(4, DwgEntityKind.XLine, "XLINE", [33554432, 16777221 + dy, 0, 1, 0, 0]))));
+            Entity(4, DwgEntityKind.XLine, "XLINE", [33554432, 16777220 + gap + dy, 0, 1, 0, 0]))));
         var lines = svg.Descendants(XName("line")).ToArray();
         Assert.Equal(4, lines.Length);
         Assert.Equal(1, RenderedLength(lines[0], "x"));
         Assert.Equal(101, RenderedLength(lines[1], "y"));
-        Assert.Equal(1, Math.Abs((double)(float)Parse(lines[3].Attribute("y1")!.Value)
-            - (float)Parse(lines[2].Attribute("y1")!.Value)));
+        double actual = Math.Abs((double)(float)Parse(lines[3].Attribute("y1")!.Value)
+            - (float)Parse(lines[2].Attribute("y1")!.Value));
+        if (dy == 0 || gap >= .5)
+            Assert.Equal(gap, actual);
+        else
+            Assert.InRange(actual, .25, .5); // At the shifted origin the gap is already visible, but rounds to half pixels.
+    }
+
+    [Fact]
+    public void Write_RebasedArcSurvivesSeparateIntegerAndFractionRounding()
+    {
+        var svg = System.Xml.Linq.XDocument.Parse(WriteToString(CreateDocument(
+            AxisLine(1, false, 33554432, 33554433, 16777220),
+            AxisLine(2, true, 1048576.5, 1048677.5, 33554432),
+            Entity(3, DwgEntityKind.Arc, "ARC", [33554435, 16777221, 0, 1, -Math.PI / 6, Math.PI / 6]))));
+        var lines = svg.Descendants(XName("line")).ToArray();
+        Assert.Equal(1, RenderedLength(lines[0], "x"));
+        Assert.Equal(101, RenderedLength(lines[1], "y"));
+        var arc = Assert.Single(svg.Descendants(XName("path"))).Attribute("d")!.Value.Split(' ');
+        AssertUnitArcChord(svg);
+        double dx = (double)ReadPathNumber(arc[^2]) - ReadPathNumber(arc[1]);
+        double dy = (double)ReadPathNumber(arc[^1]) - ReadPathNumber(arc[2]);
+        Assert.Equal(1, double.Hypot(dx, dy), 5);
+
+        static float ReadPathNumber(string token)
+        {
+            double value = Parse(token);
+            double integer = Math.Truncate(value);
+            return (float)integer + (float)(value - integer);
+        }
     }
 
     [Theory]
