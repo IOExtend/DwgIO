@@ -1651,8 +1651,10 @@ public static class DwgSvgExporter
         // frame changed so a line or text anchor does not erase it.
         if (shapes.Any(s => s is SvgPath { ScoreViewportOrigin: true })
             || (frame.Scaled != default && shapes.Any(s => s is SvgArc)))
-            frame = ScoredViewportOrigin(shapes, frame, width, height, margin, strokePadding)
-                ?? KeepArcChords(shapes, frame, strokePadding);
+        {
+            var scored = ScoredViewportOrigin(shapes, frame, width, height, margin, strokePadding);
+            frame = KeepArcChords(shapes, scored ?? frame, strokePadding, searchSkipped: scored is null);
+        }
 
         (double minX, double minY, width, height) = ViewBox(shapes, frame);
         margin = Margin(width, height, strokePadding);
@@ -1661,31 +1663,66 @@ public static class DwgSvgExporter
 
     // The frame chosen from the drawing's bounds alone, before any scored search.
     private static (SvgPosition Frame, double Width, double Height, double Margin) UnscoredViewport(
-        List<SvgShape> shapes, double strokePadding, bool wideInk)
+        List<SvgShape> shapes, double strokePadding, bool wideInk, bool firstLineOrigin = false)
     {
         var (minX, minY, width, height) = ViewBox(shapes, default, wideInk);
         double margin = Margin(width, height, strokePadding);
-        var frame = ViewportOrigin(shapes, minX - margin, minY - margin, width, height, margin, strokePadding);
+        var frame = ViewportOrigin(shapes, minX - margin, minY - margin, width, height, margin, strokePadding, firstLineOrigin);
         if (frame.Scaled == default)
             frame = FallbackOrigin(shapes, minX, minY, width, height, margin, strokePadding);
         return (frame, width, height, margin);
     }
 
-    // Without a scored search, a frame that draws ARCs as points gives way to the one
-    // selected with full text bounds, if that one draws more of them.
-    private static SvgPosition KeepArcChords(List<SvgShape> shapes, SvgPosition frame, double strokePadding)
+    // The scorer protects the frame it starts from, which may already have lost an ARC.
+    // Keep the former origin available, and try just two extra candidates when the
+    // full search was skipped. Neither needs the scorer's joins or overlap checks.
+    private static SvgPosition KeepArcChords(List<SvgShape> shapes, SvgPosition frame, double strokePadding, bool searchSkipped)
     {
-        int collapsed = CollapsedArcs(shapes, frame);
-        if (collapsed == 0) return frame;
-        var full = UnscoredViewport(shapes, strokePadding, wideInk: true).Frame;
-        return CollapsedArcs(shapes, full) < collapsed ? full : frame;
-    }
+        var collapsed = shapes.OfType<SvgArc>().FirstOrDefault(arc => Collapsed(arc, frame));
+        if (collapsed is null) return frame;
 
-    private static int CollapsedArcs(List<SvgShape> shapes, SvgPosition frame) => shapes.OfType<SvgArc>().Count(arc =>
-    {
-        var (x1, y1, x2, y2) = ArcEndpoints(InViewport(arc, frame));
-        return SvgDelta(x1, x2) is 0 && SvgDelta(y1, y2) is 0;
-    });
+        var original = UnscoredViewport(shapes, strokePadding, wideInk: true, firstLineOrigin: true).Frame;
+        if (searchSkipped)
+        {
+            if (RecoversArcs(collapsed.Center) && KeepsLines(collapsed.Center)) return collapsed.Center;
+            var full = UnscoredViewport(shapes, strokePadding, wideInk: true).Frame;
+            if (RecoversArcs(full) && KeepsLines(full)) return full;
+        }
+
+        // Don't keep a newly collapsed chord just because the scorer didn't find
+        // a candidate that improves the chosen frame without worsening anything else.
+        return original != frame && shapes.OfType<SvgArc>().Any(arc => Collapsed(arc, frame) && !Collapsed(arc, original))
+            && HasUsableBounds(original) ? original : frame;
+
+        bool RecoversArcs(SvgPosition candidate)
+        {
+            if (candidate == frame) return false;
+            bool recovers = false;
+            foreach (var arc in shapes.OfType<SvgArc>())
+            {
+                bool before = Collapsed(arc, frame), after = Collapsed(arc, candidate);
+                if (after && (!before || !Collapsed(arc, original))) return false;
+                recovers |= before && !after;
+            }
+            return recovers && HasUsableBounds(candidate);
+        }
+
+        bool HasUsableBounds(SvgPosition candidate)
+        {
+            var (x, y, width, height) = ViewBox(shapes, candidate);
+            return PaddedViewportUsable(x, y, width, height, Margin(width, height, strokePadding));
+        }
+
+        bool KeepsLines(SvgPosition candidate) => !shapes.OfType<SvgLine>().Any(line => LosesExtent(
+            line.Start.RelativeTo(frame), line.End.RelativeTo(frame),
+            line.Start.RelativeTo(candidate), line.End.RelativeTo(candidate)));
+
+        static bool Collapsed(SvgArc arc, SvgPosition at)
+        {
+            var (x1, y1, x2, y2) = ArcEndpoints(InViewport(arc, at));
+            return SvgDelta(x1, x2) is 0 && SvgDelta(y1, y2) is 0;
+        }
+    }
 
     private static SvgPosition FallbackOrigin(
         List<SvgShape> shapes, double minX, double minY, double width, double height, double margin, double strokePadding)
@@ -1713,7 +1750,8 @@ public static class DwgSvgExporter
     }
 
     private static SvgPosition ViewportOrigin(
-        List<SvgShape> shapes, double minX, double minY, double drawingWidth, double drawingHeight, double margin, double strokePadding)
+        List<SvgShape> shapes, double minX, double minY, double drawingWidth, double drawingHeight, double margin, double strokePadding,
+        bool firstLineOrigin = false)
     {
         double width = drawingWidth + 2 * margin, height = drawingHeight + 2 * margin;
         double svgMinX = ParseSvgFloat(Num(minX)), svgMinY = ParseSvgFloat(Num(minY));
@@ -1830,12 +1868,13 @@ public static class DwgSvgExporter
             }
         }
 
-        SvgPosition WithLineOrigin(SvgPosition frame) => LineOrigin(shapes, frame, width, height);
+        SvgPosition WithLineOrigin(SvgPosition frame) => LineOrigin(shapes, frame, width, height, strokePadding, firstLineOrigin);
     }
 
     // A flat path may need only one axis. Leave the other available for
     // line endpoints that would round together before viewport translation.
-    private static SvgPosition LineOrigin(List<SvgShape> shapes, SvgPosition frame, double width, double height)
+    private static SvgPosition LineOrigin(
+        List<SvgShape> shapes, SvgPosition frame, double width, double height, double strokePadding, bool firstLineOrigin = false)
     {
         if (frame.X is not 0 && frame.Y is not 0) return frame;
         SvgLine? losing = null;
@@ -1852,11 +1891,26 @@ public static class DwgSvgExporter
         }
 
         if (losing is null) return frame;
-        // A renderer rounds X and Y separately, so each free axis gets its own origin.
-        var lines = shapes.OfType<SvgLine>().ToArray();
         double x = frame.X, y = frame.Y, scale = losing.Start.Scale;
-        if (x is 0) x = AxisOrigin(Array.ConvertAll(lines, l => (l.Start.X, l.End.X)), losing.Start.X, scale);
-        if (y is 0) y = AxisOrigin(Array.ConvertAll(lines, l => (l.Start.Y, l.End.Y)), losing.Start.Y, scale);
+        if (firstLineOrigin) return new(x is 0 ? losing.Start.X : x, y is 0 ? losing.Start.Y : y, scale);
+
+        var runs = shapes.OfType<SvgLine>().Select(l => (X1: l.Start.X, Y1: l.Start.Y, X2: l.End.X, Y2: l.End.Y)).ToList();
+        // Construction anchors need not be on screen. Compare the runs that will actually be
+        // drawn, so rebasing does not trade a good finite line for a closed construction-line gap.
+        if (shapes.Any(s => s is SvgConstructionLine))
+        {
+            var (minX, minY, w, h) = ViewBox(shapes, default);
+            double pad = Margin(w, h, strokePadding);
+            foreach (var line in shapes.OfType<SvgConstructionLine>())
+            {
+                if (ClipConstructionLine(line, default, minX - pad, minY - pad, minX + w + pad, minY + h + pad) is { } clip
+                    && IsUsable(clip.X1 / scale, clip.Y1 / scale, clip.X2 / scale, clip.Y2 / scale))
+                    runs.Add((clip.X1 / scale, clip.Y1 / scale, clip.X2 / scale, clip.Y2 / scale));
+            }
+        }
+        // A renderer rounds X and Y separately, so each free axis gets its own origin.
+        if (x is 0) x = AxisOrigin(runs.Select(l => (l.X1, l.X2)).ToArray(), losing.Start.X, scale);
+        if (y is 0) y = AxisOrigin(runs.Select(l => (l.Y1, l.Y2)).ToArray(), losing.Start.Y, scale);
         return new(x, y, scale);
     }
 
@@ -1953,7 +2007,7 @@ public static class DwgSvgExporter
         int bestTotal = baselineScore.Sum();
         // The frames tried share a work limit, so a drawing with many shapes tries fewer of them.
         int frames = Math.Max(MinFrames, FrameWorkLimit / shapes.Count);
-        foreach (var candidate in CandidateOrigins(shapes, baseline, drawingWidth, drawingHeight, margin).Take(frames))
+        foreach (var candidate in CandidateOrigins(shapes, baseline, drawingWidth, drawingHeight, margin, strokePadding).Take(frames))
         {
             if (ScoreFrame(shapes, candidate, strokePadding, baselineScore, reference) is not { } score) continue;
             int total = score.Sum();
@@ -1989,7 +2043,7 @@ public static class DwgSvgExporter
     private const int MaxCandidateOrigins = 12;
 
     private static IEnumerable<SvgPosition> CandidateOrigins(
-        List<SvgShape> shapes, SvgPosition baseline, double drawingWidth, double drawingHeight, double margin)
+        List<SvgShape> shapes, SvgPosition baseline, double drawingWidth, double drawingHeight, double margin, double strokePadding)
     {
         double width = drawingWidth + 2 * margin, height = drawingHeight + 2 * margin;
         var seen = new HashSet<SvgPosition> { Normalize(baseline) };
@@ -2010,7 +2064,7 @@ public static class DwgSvgExporter
             foreach (var axes in new[] { origin, origin with { Y = 0 }, origin with { X = 0 } })
             {
                 // A line or circle can claim an axis the origin leaves free.
-                var filled = CircleOrigin(shapes, drawingWidth, drawingHeight, LineOrigin(shapes, axes, width, height));
+                var filled = CircleOrigin(shapes, drawingWidth, drawingHeight, LineOrigin(shapes, axes, width, height, strokePadding));
                 foreach (var candidate in new[] { Normalize(axes), Normalize(filled) })
                 {
                     if (seen.Add(candidate)) yield return candidate;
