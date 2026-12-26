@@ -675,6 +675,78 @@ public class DwgSvgExporterTests
     }
 
     [Theory]
+    [InlineData(DwgEntityKind.Text, 2, 0, 0, false, 2, 0, 0, 1)]
+    [InlineData(DwgEntityKind.Text, 0.5, Math.PI / 2, 0, false, 0, -0.5, 1, 0)]
+    [InlineData(DwgEntityKind.Attrib, 2, 0, Math.PI / 4, true, -2, 0, 1, -0.8)]
+    [InlineData(DwgEntityKind.Text, 2, Math.PI / 2, Math.PI / 4, false, 0, -2, 1, 1)]
+    public void Write_PreservesSingleLineWidthFactorBeforeSlantAndPlaneProjection(DwgEntityKind kind,
+        double width, double rotation, double oblique, bool tilted, double a, double b, double c, double d)
+    {
+        var label = new DwgEntity
+        {
+            Handle = 1, TypeCode = (ushort)(kind == DwgEntityKind.Attrib ? 2 : 1), TypeName = kind.ToString(), Kind = kind,
+            Geometry = [20, 30, 0, 24, rotation, width, oblique, 2, 0], Text = new string('W', 20),
+            TextExtrusion = tilted ? new DwgPoint3D(0, 0.6, 0.8) : null,
+        };
+        var svg = System.Xml.Linq.XDocument.Parse(WriteToString(CreateDocument(label)));
+        var text = Assert.Single(svg.Descendants(XName("text")));
+        var transform = Assert.IsType<string>((string?)text.Attribute("transform"));
+        Assert.StartsWith("matrix(", transform);
+        var m = transform[7..^1].Split(' ').Select(Parse).ToArray();
+        double anchorX = tilted ? -20 : 20, anchorY = tilted ? 24 : -30;
+        var expected = new[] { a, b, c, d, anchorX, anchorY };
+        for (int j = 0; j < expected.Length; j++) Assert.Equal(expected[j], m[j], 6);
+        Assert.Equal("0", (string?)text.Attribute("x"));
+        Assert.Equal("0", (string?)text.Attribute("y"));
+        Assert.Equal("end", (string?)text.Attribute("text-anchor"));
+        var box = svg.Root!.Attribute("viewBox")!.Value.Split(' ').Select(Parse).ToArray();
+        foreach (double x in new[] { -456.0, 0.0 })
+            foreach (double y in new[] { -24.0, 0.0 })
+            {
+                Assert.InRange(anchorX + a * x + c * y, box[0], box[0] + box[2]);
+                Assert.InRange(anchorY + b * x + d * y, box[1], box[1] + box[3]);
+            }
+    }
+
+    [Theory]
+    [InlineData(DwgEntityKind.Text, 0, 0)]
+    [InlineData(DwgEntityKind.Text, -2, 0)]
+    [InlineData(DwgEntityKind.Text, double.NaN, 0)]
+    [InlineData(DwgEntityKind.Text, 1, 0)]
+    [InlineData(DwgEntityKind.Text, double.MaxValue, 0)]
+    [InlineData(DwgEntityKind.MText, 2, 0)]
+    [InlineData(DwgEntityKind.Text, 2, 3)]
+    [InlineData(DwgEntityKind.Text, 2, 5)]
+    public void Write_KeepsUnitWidthInvalidWidthsAndMTextBoxWidthsUnscaled(DwgEntityKind kind, double width, int alignment)
+    {
+        var label = new DwgEntity
+        {
+            Handle = 1, TypeCode = 1, TypeName = kind.ToString(), Kind = kind,
+            Geometry = [20, 30, 0, 20, 0, width, 0, alignment, 0], Text = "Text",
+        };
+        var svg = System.Xml.Linq.XDocument.Parse(WriteToString(CreateDocument(label)));
+        var text = Assert.Single(svg.Descendants(XName("text")));
+        Assert.Null(text.Attribute("transform"));
+        Assert.Equal("20", (string?)text.Attribute("x"));
+        Assert.Equal("-30", (string?)text.Attribute("y"));
+    }
+
+    [Fact]
+    public void Write_DoesNotRoundNarrowTextWidthAxisToZero()
+    {
+        var label = new DwgEntity
+        {
+            Handle = 1, TypeCode = 1, TypeName = "TEXT", Kind = DwgEntityKind.Text,
+            Geometry = [0, 0, 0, 1e7, 0, 1e-7, 0, 0, 0], Text = "W",
+        };
+        var svg = System.Xml.Linq.XDocument.Parse(WriteToString(CreateDocument(label)));
+        var text = Assert.Single(svg.Descendants(XName("text")));
+        var m = Assert.IsType<string>((string?)text.Attribute("transform"))[7..^1].Split(' ').Select(Parse).ToArray();
+        Assert.Equal(1e-7, m[0]);
+        Assert.Equal(1, m[3]);
+    }
+
+    [Theory]
     [InlineData(DwgEntityKind.Text, Math.PI / 4, 0, false, 1, 0, -1, 1)]
     [InlineData(DwgEntityKind.Text, 7 * Math.PI / 4, 0, false, 1, 0, 1, 1)]
     [InlineData(DwgEntityKind.Text, Math.PI / 4, Math.PI / 2, false, 0, -1, 1, 1)]
