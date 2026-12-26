@@ -23,9 +23,10 @@ public class DwgFixtureTests
 
     internal const string R13Drawing = "usfs-bar-graph-ac1012.dwg";
     internal const string R14Drawing = "inventory-ac1014.dwg";
-    internal const string R2000Drawing = "autocad-plan-ac1015.dwg";
+    internal const string R2000Drawing = "floor-plan-ac1015.dwg";
 
-    private static readonly string[] SupportedReleases = ["AC1018", "AC1021", "AC1024", "AC1027", "AC1032"];
+    private static readonly string[] ReleasesWithMetadataSections = ["AC1018", "AC1021", "AC1024", "AC1027", "AC1032"];
+    private static readonly string[] SupportedReleases = ["AC1015", .. ReleasesWithMetadataSections];
 
     // The committed drawing each of these releases must have; the others have autocad-basics-<release>.dwg.
     private static readonly Dictionary<string, string> LegacyDrawings = new()
@@ -36,9 +37,12 @@ public class DwgFixtureTests
     };
 
     // A drawing with one of these headers is checked under its own release, or not at all.
-    private static readonly string[] KnownVersions = [.. SupportedReleases, .. LegacyDrawings.Keys];
+    private static readonly string[] KnownVersions = [.. SupportedReleases, "AC1012", "AC1014"];
 
     public static IEnumerable<object[]> Releases => SupportedReleases.Select(release => new object[] { release });
+
+    /// <summary>The releases from R2004 on: R2000 drawings have no summary or application information sections.</summary>
+    public static IEnumerable<object[]> MetadataReleases => ReleasesWithMetadataSections.Select(release => new object[] { release });
 
     public static IEnumerable<object[]> ReleasesFromR13 => KnownVersions.Select(release => new object[] { release });
 
@@ -193,18 +197,17 @@ public class DwgFixtureTests
         var doc = DwgDocument.Open(path);
 
         Assert.True(doc.FileSize > 0);
-        Assert.NotEqual(DwgContainerFamily.R13R15, doc.Version.Family);
         Assert.NotEmpty(doc.Sections);
-        if (doc.Version.Family == DwgContainerFamily.R2007)
+        if (doc.Version.Family is DwgContainerFamily.R2007 or DwgContainerFamily.R13R15)
         {
-            Assert.Null(doc.ContainerHeader); // its header has another layout
+            Assert.Null(doc.ContainerHeader); // R2007 has a header of another layout, R13 to R2000 have none
         }
         else
         {
             Assert.Equal("AcFssFcAJMB", doc.ContainerHeader?.FileId);
         }
 
-        Assert.True(doc.PageCount > 0);
+        Assert.True(doc.PageCount > 0 || doc.Version.Family == DwgContainerFamily.R13R15); // R13 to R2000 have no pages
     });
 
     [Theory]
@@ -258,7 +261,7 @@ public class DwgFixtureTests
     }, "an object with a class type code");
 
     [Theory]
-    [MemberData(nameof(Releases))]
+    [MemberData(nameof(MetadataReleases))]
     public void SummaryInfo_ParsesWhenPresent(string release) => CheckAll(release, path =>
     {
         var doc = DwgDocument.Open(path);
@@ -276,7 +279,7 @@ public class DwgFixtureTests
     }, "a readable AcDb:SummaryInfo section");
 
     [Theory]
-    [MemberData(nameof(Releases))]
+    [MemberData(nameof(MetadataReleases))]
     public void AppInfo_IdentifiesProducer(string release) => CheckAll(release, path =>
     {
         var doc = DwgDocument.Open(path);
@@ -339,7 +342,7 @@ public class DwgFixtureTests
     });
 
     [Theory]
-    [MemberData(nameof(Releases))]
+    [MemberData(nameof(MetadataReleases))]
     public void AppInfoHistory_PreservesTheRawSection(string release) => CheckAll(release, path =>
     {
         var doc = DwgDocument.Open(path, new DwgReaderOptions { ReadObjects = false });

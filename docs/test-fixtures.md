@@ -20,8 +20,9 @@ release (AC1018, AC1021, AC1024, AC1027, AC1032). The `autocad-basics-ac10xx.dwg
 have what the check looks at, such as a preview or a summary section.
 
 Entity data of R13 to R2000 (AC1012, AC1014, AC1015) is not decoded reliably yet, so these releases take only the
-checks of what is read: the header section, checksums, classes, object inventory, preview and stream input. Their
-required drawings are `usfs-bar-graph-ac1012.dwg`, `inventory-ac1014.dwg` and `autocad-plan-ac1015.dwg`, whose
+checks of what is read: the section map, header section, checksums, classes, object inventory, preview and stream
+input. R13, R14 and R2000 take no metadata tests; R2000 drawings have no summary or application information sections.
+Their required drawings are `usfs-bar-graph-ac1012.dwg`, `inventory-ac1014.dwg` and `floor-plan-ac1015.dwg`, whose
 contents `LegacyFixtureTests` checks one by one; for R2000 that includes the header variables and tables.
 
 ## Private drawings

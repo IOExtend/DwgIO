@@ -52,7 +52,7 @@ what is read: the container, the object inventory and the classes, and for R2000
 | --- | --- | --- |
 | `usfs-bar-graph-ac1012.dwg` | AC1012 (R13) | `b2807babf7922b8dc66c0d3a010c225e2812180f0871bb3854ec3342dc7ee463` |
 | `inventory-ac1014.dwg` | AC1014 (R14) | `df9a0d4364998e371ecd0f1ec041af64bf5bf1b8c9d2ddc68f81d4ff6c9a02b3` |
-| `autocad-plan-ac1015.dwg` | AC1015 (2000) | `d7efafab2859f8e2a2bf3973114e151ac7867c297ea9866083b60e77cca6eaa0` |
+| `floor-plan-ac1015.dwg` | AC1015 (2000) | `d7efafab2859f8e2a2bf3973114e151ac7867c297ea9866083b60e77cca6eaa0` |
 
 ### R13: US Forest Service drawing
 
