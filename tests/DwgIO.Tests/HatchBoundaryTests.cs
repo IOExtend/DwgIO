@@ -174,6 +174,27 @@ public class HatchBoundaryTests
         Assert.Equal(100 - 36 + 4, area, precision: 9);
     }
 
+    [Fact]
+    public void ATruncatedTailKeepsTheStyleItRead()
+    {
+        EntityRecordBuilder Nested(Action<RecordBitWriter>? tail) => Hatch(2018, solid: true, w =>
+        {
+            Int(w, 2);
+            SquarePath(w, 0, 10, 1);
+            SquarePath(w, 2, 8, 16);
+        }, tail: tail, style: 2);
+
+        var control = Nested(null).Build().Decode();
+        var messages = new List<string>();
+        var truncated = Nested(w => Short(w, 2)).Build().Decode(report: messages.Add);
+
+        Assert.StartsWith("HATCH fields after the boundary were not read completely: ", Assert.Single(messages), StringComparison.Ordinal);
+        Assert.Equal(2, truncated.Hatch!.Style);
+        Assert.Null(truncated.Hatch.PatternType);
+        Assert.Equal(100, HatchFillArea(control), precision: 9);
+        Assert.Equal(HatchFillArea(control), HatchFillArea(truncated), precision: 9);
+    }
+
     [Theory]
     [InlineData(0)]
     [InlineData(5)]
@@ -360,6 +381,32 @@ public class HatchBoundaryTests
         Assert.Equal([0x123ul, 0x124ul], hatch.Loops[0].BoundaryHandles!);
         Assert.Null(hatch.Loops[1].BoundaryHandles);
         Assert.Equal("HATCH boundary object references were not read completely.", Assert.Single(messages));
+    }
+
+    [Theory]
+    [MemberData(nameof(Years))]
+    public void AnInvalidBoundaryReferenceIsReported(int year)
+    {
+        static EntityRecord Record(int year, byte code, ulong value) => Hatch(year, solid: true, w =>
+        {
+            Int(w, 2);
+            SquarePath(w, 0, 10, 1, handles: 2);
+            SquarePath(w, 2, 8, 1, handles: 1);
+        }, associative: true).AddHandle(code, value).AddHandle(5, 0xA2).AddHandle(5, 0xA3).Build();
+        var messages = new List<string>();
+
+        var hatch = Record(year, 7, 0xA1).Decode(report: messages.Add).Hatch!; // an unassigned reference code
+
+        Assert.Equal("HATCH boundary object references were not read completely.", Assert.Single(messages));
+        Assert.Null(hatch.Loops[0].BoundaryHandles);
+        Assert.Equal([0xA3ul], hatch.Loops[1].BoundaryHandles!);
+        Assert.All(hatch.Loops, loop => Assert.Equal(5, loop.Points.Count));
+        messages.Clear();
+
+        var withNull = Record(year, 5, 0).Decode(report: messages.Add).Hatch!;
+
+        Assert.Empty(messages);
+        Assert.Equal([0ul, 0xA2ul], withNull.Loops[0].BoundaryHandles!);
     }
 
     [Fact]
@@ -840,6 +887,20 @@ public class HatchBoundaryTests
     {
         Assert.Equal(expected.X, actual.X, tolerance: 1e-9);
         Assert.Equal(expected.Y, actual.Y, tolerance: 1e-9);
+    }
+
+    private static double HatchFillArea(DwgEntity entity)
+    {
+        var scene = DwgSceneReader.Read(Document(entity), new DwgSceneOptions { LengthUnit = "m", ModelKey = "hatch" });
+        var fill = Assert.Single(scene.Document.Geometries, g => g.Topology == SceneTopology.Triangles);
+        double area = 0;
+        for (int i = 0; i < fill.Indices.Count; i += 3)
+        {
+            var (a, b, c) = (fill.Vertices[fill.Indices[i]], fill.Vertices[fill.Indices[i + 1]], fill.Vertices[fill.Indices[i + 2]]);
+            area += Math.Abs((b.X - a.X) * (c.Y - a.Y) - (b.Y - a.Y) * (c.X - a.X)) / 2;
+        }
+
+        return area;
     }
 
     /// <summary>Puts the decoded hatch into model space; the record itself belongs to a block.</summary>

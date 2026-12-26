@@ -9,7 +9,7 @@ public class EntityRecordBuilderTests
     private const byte LinearDimension = 0x15;
     private const ulong BlockHandle = 0x1A2B;
 
-    public static TheoryData<int> Years => new() { 2004, 2010, 2013, 2018 };
+    public static TheoryData<int> Years => new() { 2004, 2007, 2010, 2013, 2018 };
 
     [Theory]
     [MemberData(nameof(Years))]

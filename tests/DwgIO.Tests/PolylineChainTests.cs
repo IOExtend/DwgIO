@@ -122,6 +122,70 @@ public class PolylineChainTests
     }
 
     [Theory]
+    [InlineData(3, false)]
+    [InlineData(4, true)]
+    public void AnUnsmoothedPolygonMeshNeedsOneVertexPerGridPosition(int vertexCount, bool valid)
+    {
+        ulong[] references = [.. Enumerable.Range(0, vertexCount).Select(i => 0x51UL + (ulong)i), SeqEnd];
+        var records = new List<EntityRecord>
+        {
+            Header(2018, PolygonMesh, (uint)vertexCount, references, flags: 1, curveType: 0, m: 2, n: 2, mDensity: 2, nDensity: 2),
+        };
+        for (int i = 0; i < vertexCount; i++)
+        {
+            records.Add(Vertex(2018, 0x0C, references[i], Parent, i));
+        }
+
+        records.Add(End(2018, Parent));
+
+        if (valid)
+        {
+            var doc = Open(2018, records, strict: true);
+            var mesh = Assert.Single(doc.Entities, e => e.Handle == Parent).PolygonMesh!;
+            Assert.Equal((2, 2), (mesh.MVertexCount, mesh.NVertexCount));
+            Assert.Equal(4, mesh.Vertices.Count);
+        }
+        else
+        {
+            var doc = Open(2018, records);
+            Assert.Contains("incomplete or inconsistent polygon mesh vertices", Assert.Single(doc.Diagnostics), StringComparison.Ordinal);
+            var entity = Assert.Single(doc.Entities, e => e.Handle == Parent);
+            Assert.Null(entity.PolygonMesh);
+            Assert.Throws<DwgException>(() => Open(2018, records, strict: true));
+        }
+    }
+
+    [Theory]
+    [InlineData(1, 0UL, 1)]
+    [InlineData(2, 0UL, 0)] // nothing tells which of the two meshes owns the vertices
+    [InlineData(2, Parent, 1)] // the stored owner does
+    public void AMeshVertexWithoutOwnerNeedsASingleClaimingMesh(int meshes, ulong vertexOwner, int assembled)
+    {
+        const ulong Second = 0x60, SecondSeqEnd = 0x6F;
+        ulong[] vertices = [0x51, 0x52, 0x53, 0x54];
+        EntityRecord Grid(ulong handle, ulong seqEnd) => Header(
+            2018, PolygonMesh, 4, [.. vertices, seqEnd], flags: 0, curveType: 0, m: 2, n: 2, handle: handle);
+        List<EntityRecord> records =
+            [Grid(Parent, SeqEnd), .. vertices.Select((handle, i) => Vertex(2018, 0x0C, handle, vertexOwner, i)), End(2018, Parent)];
+        if (meshes == 2)
+        {
+            records.Add(Grid(Second, SecondSeqEnd));
+            records.Add(new EntityRecordBuilder(2018, 0x06, SecondSeqEnd, Second).Build());
+        }
+
+        var doc = Open(2018, records);
+
+        Assert.Equal(assembled, doc.Entities.Count(e => e.PolygonMesh is not null));
+        Assert.Equal(meshes - assembled, doc.Diagnostics.Count);
+        Assert.All(doc.Diagnostics,
+            d => Assert.EndsWith("incomplete or inconsistent polygon mesh vertices", d, StringComparison.Ordinal));
+        if (assembled < meshes)
+        {
+            Assert.Throws<DwgException>(() => Open(2018, records, strict: true));
+        }
+    }
+
+    [Theory]
     [MemberData(nameof(YearsAndChains))]
     public void VerticesAreListedAsVertices(int year, ushort type)
     {
@@ -532,9 +596,10 @@ public class PolylineChainTests
         return records;
     }
 
-    private static EntityRecord Header(int year, ushort type, uint ownedCount, IEnumerable<ulong> references)
+    private static EntityRecord Header(int year, ushort type, uint ownedCount, IEnumerable<ulong> references,
+        int flags = 37, int curveType = 6, int m = 2, int n = 3, int mDensity = 8, int nDensity = 9, ulong handle = Parent)
     {
-        var builder = new EntityRecordBuilder(year, type);
+        var builder = new EntityRecordBuilder(year, type, handle);
         var w = builder.Body;
         switch (type)
         {
@@ -554,7 +619,7 @@ public class PolylineChainTests
                 WriteShorts(w, 40000, 7);
                 break;
             default:
-                WriteShorts(w, 37, 6, 2, 3, 8, 9);
+                WriteShorts(w, flags, curveType, m, n, mDensity, nDensity);
                 break;
         }
 
@@ -672,7 +737,7 @@ public class PolylineChainTests
         }
 
         string magic = year switch { 2004 => "AC1018", 2010 => "AC1024", 2013 => "AC1027", _ => "AC1032" };
-        return PolylineVertexOrderTests.OpenSyntheticObjectStream(stream, strict, magic);
+        return PolylineVertexOrderTests.OpenSyntheticObjectStream(stream, strict, magic: magic);
     }
 
     private static string ToJson(DwgDocument doc, Action<string>? report = null)

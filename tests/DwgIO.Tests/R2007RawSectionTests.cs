@@ -17,11 +17,10 @@ public sealed class R2007RawSectionTests
         + "c0OnoHzc4PjndpGJ47XF5f4BeX/7knCcCOMwYTGHybllEH9nxNfRSpcz2zbdLPx+MtPDADaRqP2gAcAAA==";
 
     [Fact]
-    public void Extract_ReadsRawBytesWithoutEnablingNormalOpen()
+    public void Extract_ReadsRawBytesOfAnUnknownSection()
     {
         WithFixture((source, target) =>
         {
-            Assert.Throws<DwgUnsupportedVersionException>(() => DwgDocument.Open(source));
             var missingClassTable = Assert.Throws<DwgException>(() => DwgDocument.ReadClassTable(source));
             Assert.Contains("AcDb:Classes", missingClassTable.Message, StringComparison.Ordinal);
             Assert.Equal("not geometry"u8.ToArray(), DwgDocument.ReadRawSection(source, "AcDb:Test"));
@@ -43,7 +42,7 @@ public sealed class R2007RawSectionTests
             if (damaged)
             {
                 var bytes = File.ReadAllBytes(source);
-                bytes[0x480] ^= 1;
+                bytes.AsSpan(0x480, 100).Fill(0xa5); // more than the parity can repair
                 File.WriteAllBytes(source, bytes);
             }
 

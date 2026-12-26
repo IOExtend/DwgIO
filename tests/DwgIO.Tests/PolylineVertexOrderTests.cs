@@ -993,6 +993,29 @@ public class PolylineVertexOrderTests
         Assert.Equal(expectedWeight.ToString(CultureInfo.InvariantCulture), records[0][370].Single());
     }
 
+    /// <summary>An incremental save appends the new copy of a record and leaves the replaced one in the stream.</summary>
+    [Fact]
+    public void ReplacedCopiesOfEntitiesAreLeftOut()
+    {
+        ulong[] children = [0x51, 0x52, 0x53, 0x54];
+        var stream = NewObjectStream();
+        WriteLegacyPolyline2d(stream, 0x50, 0, childHandles: children, storedFlags: 0, layer: 0);
+        WriteLegacyVertex2d(stream, 0x51, 0x50, 9, 9, 0);
+        WriteLegacyVertex2d(stream, 0x52, 0x50, 4, 2, -0.15);
+        WriteLegacyVertex2d(stream, 0x53, 0x50, 4, 3, 0.25);
+        WriteSeqEnd(stream, 0x54, 0x50);
+        WriteLegacyVertex2d(stream, 0x51, 0x50, 1, 2, 0.4);
+        WriteLegacyPolyline2d(stream, 0x50, 0, childHandles: children, storedFlags: 1, layer: 0);
+
+        var doc = OpenSyntheticObjectStream(stream, strict: true);
+
+        Assert.Equal([0x52UL, 0x53, 0x54, 0x51, 0x50], doc.Entities.Select(e => e.Handle));
+        // The polyline's vertex list, not the place of the new copy in the stream, orders the vertices.
+        var polyline = doc.Entities[^1];
+        Assert.Equal([1, 5, 1, 2, 0.4, 4, 2, -0.15, 4, 3, 0.25], polyline.Geometry!);
+        Assert.Equal(children, polyline.Polyline2dChildHandles);
+    }
+
     private static void AssertRecordOrderReported(DwgDocument doc, params ulong[] handles) =>
         Assert.Equal(
             handles.Select(h => $"entity {h:X}: incomplete or inconsistent 2D polyline vertices, using record order"),
@@ -1385,26 +1408,42 @@ public class PolylineVertexOrderTests
     private static void WriteSeqEnd(RecordBitWriter stream, ulong handle, ulong owner) =>
         WriteEntityRecord(stream, 0x06, handle, owner, 0x22, _ => { }, []);
 
-    internal static DwgDocument OpenSyntheticObjectStream(RecordBitWriter stream, bool strict = false, string magic = "AC1032")
+    /// <summary>Opens a drawing that holds only the object stream and, if given, an AcDb:Handles section.</summary>
+    internal static DwgDocument OpenSyntheticObjectStream(
+        RecordBitWriter stream, bool strict = false, byte[]? handles = null, string magic = "AC1032")
     {
-        byte[] objectBytes = stream.ToArray();
-        var page = new byte[0x20 + objectBytes.Length];
-        BinaryPrimitives.WriteUInt32LittleEndian(page, DataPageHeader.ExpectedPageType);
-        BinaryPrimitives.WriteUInt32LittleEndian(page.AsSpan(8), (uint)objectBytes.Length);
-        DwgCipher.UnmaskPageHeader(page.AsSpan(0, 0x20), 0);
-        objectBytes.CopyTo(page.AsSpan(0x20));
-
-        var entry = new SectionEntry
+        var file = new List<byte>();
+        var pages = new List<PageMapEntry>();
+        var sections = new List<SectionEntry>();
+        AddSection("AcDb:AcDbObjects", stream.ToArray());
+        if (handles is not null)
         {
-            Name = "AcDb:AcDbObjects",
-            Size = (ulong)objectBytes.Length,
-            PageCount = 1,
-            MaxPageSize = (uint)objectBytes.Length,
-            Compression = 1,
-            SectionId = 1,
-            Encryption = 0,
-            Pages = [new PageRef { PageNumber = 1, DataSize = (uint)objectBytes.Length, StartOffset = 0 }],
-        };
+            AddSection("AcDb:Handles", handles);
+        }
+
+        void AddSection(string name, byte[] content)
+        {
+            int number = pages.Count + 1;
+            var page = new byte[0x20 + content.Length];
+            BinaryPrimitives.WriteUInt32LittleEndian(page, DataPageHeader.ExpectedPageType);
+            BinaryPrimitives.WriteUInt32LittleEndian(page.AsSpan(4), (uint)number);
+            BinaryPrimitives.WriteUInt32LittleEndian(page.AsSpan(8), (uint)content.Length);
+            DwgCipher.UnmaskPageHeader(page.AsSpan(0, 0x20), (uint)file.Count);
+            content.CopyTo(page.AsSpan(0x20));
+            pages.Add(new PageMapEntry { Number = number, Size = (uint)page.Length, FileOffset = (ulong)file.Count, IsGap = false });
+            sections.Add(new SectionEntry
+            {
+                Name = name,
+                Size = (ulong)content.Length,
+                PageCount = 1,
+                MaxPageSize = (uint)content.Length,
+                Compression = 1,
+                SectionId = (uint)number,
+                Encryption = 0,
+                Pages = [new PageRef { PageNumber = (uint)number, DataSize = (uint)content.Length, StartOffset = 0 }],
+            });
+            file.AddRange(page);
+        }
 
         var fileHeader = new DwgFileHeader
         {
@@ -1438,9 +1477,9 @@ public class PolylineVertexOrderTests
             },
             PageMap = new PageMap
             {
-                Entries = [new PageMapEntry { Number = 1, Size = (uint)page.Length, FileOffset = 0, IsGap = false }],
+                Entries = pages,
             },
-            SectionMap = new SectionMap { Sections = [entry] },
+            SectionMap = new SectionMap { Sections = sections },
             MaxDecompressedBytes = 1L << 30,
         };
 
@@ -1456,7 +1495,7 @@ public class PolylineVertexOrderTests
                 ReadClasses = false,
                 Strict = strict,
             },
-            page);
+            [.. file]);
     }
 
     private static Dictionary<ulong, EntityDecoder.Vertex3d> Vertices() => new()

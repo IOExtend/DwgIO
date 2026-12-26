@@ -1,6 +1,51 @@
 # Redistributable test drawings (#33)
 
-These small DWG drawings exercise R2004, R2010, R2013 and R2018 in CI on Windows, Linux and macOS.
+These small DWG drawings exercise R2004, R2007, R2010, R2013 and R2018 in CI on Windows, Linux and macOS.
+
+## AutoCAD-saved drawings
+
+| Drawing | DWG release | File in the source repository | SHA-256 of the committed file |
+| --- | --- | --- | --- |
+| `autocad-basics-ac1018.dwg` | AC1018 (2004) | `basics-2004.dwg` | `7fb895fd22d058a2376805bf6cb05ca0519f9747f2ff86a1a112b1c559b8dca6` |
+| `autocad-basics-ac1021.dwg` | AC1021 (2007) | `basics-2007.dwg` | `dfbd0dbde722925f7cc138cdad8fab5f8c136afd50a94f04b100a4c7d6e8cc1e` |
+| `autocad-basics-ac1024.dwg` | AC1024 (2010) | `basics-2010.dwg` | `73e298a5a0fbc77b8f00df3ba29c5f21356b51835e836176c4ecc7e896172b63` |
+| `autocad-basics-ac1027.dwg` | AC1027 (2013) | `basics-2013.dwg` | `e35e557e1cd407133031aa1afb3c879fd93465b01aaff785e76b4101907a30bf` |
+| `autocad-basics-ac1032.dwg` | AC1032 (2018) | `basics-2018.dwg` | `b5671676f7669d6f8352915ebbc8452d760da453a80fc96afd4a277b12e3d4c5` |
+
+**Origin:** modified copies of the drawings in
+[005SNN/omd-test-drawings at `5f87134`](https://github.com/005SNN/omd-test-drawings/tree/5f87134a0989ece1da587f134b53192d146ed7b1),
+drawn on purpose as test data in AutoCAD LT 2027 for Mac on 2026-11-29. The repository states that nothing in it
+comes from a real job. **Author:** GitHub user [005SNN](https://github.com/005SNN).
+
+**Licence:** [CC0 1.0](https://creativecommons.org/publicdomain/zero/1.0/legalcode), public domain, no attribution
+required. The source README says: "Released into the public domain under **CC0 1.0** (`LICENSE`): use them for
+anything, no attribution needed."
+
+**Contents:** one drawing saved in five releases, in millimetres, layers `0` and `Defpoints`. Model space holds:
+
+- three INSERTs: block `PLAIN` at (20, 20) and at (50, 20) with scale 2 and rotation 30°, block `TAGGED` at (90, 20)
+  with attribute `MARK` = `B7` at (97, 18.5);
+- five LWPOLYLINEs, the last one from (120, 100) to (160, 100) widening from 1 to 3;
+- two HATCHes (`ANSI31` and `SOLID`) and two DIMENSIONs (linear 60, aligned about 67.082);
+- TEXT `BASIC TEXT 2004` at (0, 190) and MTEXT `BASIC MTEXT` at (80, 195), both of height 5 (the text is the same
+  in every release).
+
+The source repository holds AutoCAD's own DXF of each drawing (`basics-<year>.dxf`), an independent reference for
+expected values. Each DXF was saved after its DWG, so `$HANDSEED` differs.
+
+**Changes to the source files:** the personal metadata that AutoCAD had stored is overwritten with neutral text of
+the same length. The "last saved by" name is `fixture`, the drawing's save path is under `/fixtures/`, and the plot
+configuration path in the layout plot settings is under `C:\fixtures\plotters\`. The checksums covering these bytes
+are recomputed, and in every release but R2004 the changed page of the object section is compressed again. Entities,
+tables, layouts, header variables and the preview image read the same as in the source files. The changed copies have
+not been opened in AutoCAD.
+
+More R2007 drawings are described under [AutoCAD 2007 drawings](#autocad-2007-drawings-ac1021).
+
+## Drawings written for DwgIO
+
+**Author:** for the drawings written for DwgIO, the contributor whose commit added the file
+(`git log -- test-files/public/<name>`).
 
 | Drawing | DWG release | SHA-256 of the committed file |
 | --- | --- | --- |
@@ -545,10 +590,9 @@ The model contains two lines, two points, and a solid hatch.
 
 ## The fixture search
 
-For optional fixture checks, `TestFiles` looks in `DWGIO_TEST_FILES`, ancestor `test_files` and
-`test-files/public` folders, and one level of subfolders. Unsupported versions are skipped and counted;
-checks with no eligible drawing are skipped. The required public fixture tests read the files copied into
-the test output at build time. A missing copy fails its test even when no private drawings are configured.
+The fixture checks read the copies of these drawings made in the test output, plus any private drawings; see
+[test fixtures](../../docs/test-fixtures.md). A missing drawing fails its test even when no private folder is
+configured.
 
 ### Owned INSERT attributes
 
@@ -1656,7 +1700,8 @@ d.saveas('source.dxf')
 ```
 
 Then use `DwgWriter.Write(path, DxfReader.Read(source))`. The 22 source strings
-were independently read back; 11 supported labels and one line are retained.
+were independently read back; 12 supported labels (including the `rgb` case with a true-colour command)
+and one line are retained.
 
 ### Polylines and polyline meshes
 
@@ -1723,3 +1768,88 @@ foreach (var version in new[] { ACadVersion.AC1018, ACadVersion.AC1032 })
 ```
 
 The AC1018 file has the malformed `AcDb:AppInfo` string of the other R2004 fixtures.
+
+## AutoCAD 2007 drawings (`ac1021/`)
+
+Three AC1021 drawings for #29. They have a folder of their own because they come from AutoCAD,
+while the drawings directly in `test-files/public` are written for the tests.
+
+**Origin and licence:** modified copies of drawings that their authors released under CC0 1.0 (public domain).
+
+| Drawing | Source (repository at commit) and file there | Saved by | SHA-256 of the committed file |
+| --- | --- | --- | --- |
+| `basic-entities-ac1021.dwg` | [Matleyx78/dxf-test-file@7cd064d](https://github.com/Matleyx78/dxf-test-file/tree/7cd064d895fde1495c45154ebf55c6ee12145e64), `dwg/dwg-versioni-rifiutate-2007.dwg` | AutoCAD R.47.0.0 | `59d422cc4a506bdfad7d2082331a9da64c9456edf6a2162c471a5ecf0171c717` |
+| `floor-plan-ac1021.dwg` | [005SNN/omd-test-drawings@5f87134](https://github.com/005SNN/omd-test-drawings/tree/5f87134a0989ece1da587f134b53192d146ed7b1), `omd-plan-2007.dwg` | AutoCAD LT 2027 for Mac | `fff2c982a2953f4eefc59975c5c206b85e9360df418dcdc14094d8161bcaf5b0` |
+| `blocks-hatches-ac1021.dwg` | the same repository, `basics-2007.dwg` | AutoCAD LT 2027 for Mac | `dfbd0dbde722925f7cc138cdad8fab5f8c136afd50a94f04b100a4c7d6e8cc1e` |
+
+**Changes to the source files:** the personal metadata that AutoCAD had stored is overwritten with neutral text of
+the same length. The "last saved by" name is `fixture`, padded with `_` where the original was longer. Where a drawing
+stored a save path or a plot configuration path, its folders are replaced in the same way. The checksums covering
+these bytes are recomputed, and a changed page of the object section is compressed again. Entities, tables, layouts,
+header variables and the preview image read the same as in the source files. The changed copies have not been opened
+in AutoCAD.
+
+**Where the expected values come from:** none was captured from DwgIO.
+
+- Entities, handles, layers, strings and header variables: AutoCAD's DXF export of the same drawing, which
+  lies next to each source file under the same name with `.dxf`. The DXF files are not committed
+  (SHA-256 in table order: `0845e589493c273c170331f99becfb4996461eac973bf16c38352df53c0d6441`,
+  `1063fc204efb368d7365f3c889d5863c88a7464093f2528da758f1e923f6f696`,
+  `9a9c512299c8d556cfbf24938c5227e2b7d211c5ab55cf9883ca34e5b6036365`). ACadSharp 3.8.35 reads the same
+  entity values from the DWG files.
+- Section catalog, stored class table, version GUID, and the dates and strings of `AcDb:SummaryInfo`,
+  `AcDb:AppInfo` and `AcDb:Template`: ACadSharp 3.8.35 (MIT). The DXF export is a separate save, so its
+  `$VERSIONGUID` differs for the two 005SNN drawings and its class list is shorter (10, 17 and 16 classes).
+  The dates agree with `$TDUCREATE` and, within a minute, `$TDUUPDATE`.
+
+**Contents** (millimetre drawings, code page ANSI_1252):
+
+- `basic-entities-ac1021.dwg`: layers `0`, `EB-VERO` (true colour #AD2943), `EB-ACI` (94) and `EB-NASCOSTO`
+  (211); linetypes `Continuous`, `CENTER`, `DASHED` and `HIDDEN2`. Model space: 3 LINE, 2 CIRCLE, 2 ARC,
+  2 LWPOLYLINE (one with tapered widths and an arc segment, one closed with constant width), TEXT
+  `Entita base T1` and MTEXT `Entita base M1`.
+- `floor-plan-ac1021.dwg`: layers `0`, `A-WALL`, `A-DIMS`, `A-VPORT` and `Defpoints`. Model space: a closed
+  LWPOLYLINE, 3 LINE, CIRCLE, SOLID and 8 DIMENSION (3 linear, aligned, radius, diameter, angular, ordinate).
+  Their anonymous blocks `*D0` to `*D7` hold the MTEXT `10000`, `6000`, `4000`, `3605,55`, `R1000`,
+  `∅2000` (U+2205), `27\U+00B0` and `6000`. An ISO A3 layout has three viewports.
+- `blocks-hatches-ac1021.dwg`: blocks `PLAIN` and `TAGGED` (ATTDEF `MARK`, prompt `Mark`, default `A1`).
+  Model space: 3 INSERT (one scaled by 2 and turned 30°, one with ATTRIB `MARK` = `B7`), 5 LWPOLYLINE,
+  2 HATCH (`ANSI31`, `SOLID`), a linear (60) and an aligned (67.082) DIMENSION, TEXT `BASIC TEXT 2004` and
+  MTEXT `BASIC MTEXT`.
+
+**Metadata:** title, subject, author, keywords, comments, revision number and hyperlink base are empty, there
+are no custom properties, and the template description is empty with `$MEASUREMENT` 1.
+
+| | `basic-entities` | `floor-plan` | `blocks-hatches` |
+| --- | --- | --- | --- |
+| Last saved by | `fixture___` | `fixture` | `fixture` |
+| Created (UTC) | 2026-11-12 17:43:24 | 2026-11-20 06:31:19 | 2026-11-29 17:40:36 |
+| Modified (UTC) | 2026-11-29 21:51:10 | 2026-11-25 20:11:12 | 2026-11-29 17:43:36 |
+| AppInfo product and build | AutoCAD R.47.0.0(x64) | AutoCAD LT X.60.M.171(x64) | AutoCAD LT X.60.M.171(x64) |
+| Stored classes | 10 | 19 | 18 |
+| Fingerprint GUID | `{9D57E4BE-D8DF-784D-92D3-D0F7553C2EB5}` | `{AEEB0712-6C5E-2040-869E-DE74C28F177E}` | `{5DE9057D-6213-7B4C-93C2-BD538DF6D1A2}` |
+| Version GUID | `{85C5ED5F-B20B-E043-BC9A-B36E433E808A}` | `{3CBCFA1B-3881-BC41-ACF8-0DA241E55A79}` | `{5C6CD26A-74D0-F74A-90E2-D3BE11F72C9A}` |
+
+**Sections**, as data size in bytes / number of pages. `AcDb:AcDbObjects` uses pages of at most 63,488 bytes,
+so it spans several. The page encoding is 1 (sequential) or 4 (interleaved).
+
+| Section | Encoding | `basic-entities` | `floor-plan` | `blocks-hatches` |
+| --- | --- | --- | --- | --- |
+| `AcDb:XrefManifest` | 4 | absent | 342 / 1 | 342 / 1 |
+| `AcDb:AppInfoHistory` | 1 | 1,582 / 1 | 1,522 / 1 | 1,522 / 1 |
+| `AcDb:AppInfo` | 1 | 780 / 1 | 752 / 1 | 752 / 1 |
+| `AcDb:Preview` | 1 | 38,319 / 1 | 183,471 / 1 | 186,031 / 1 |
+| `AcDb:SummaryInfo` | 1 | 86 / 1 | 80 / 1 | 80 / 1 |
+| `AcDb:RevHistory` | 4 | 16 / 1 | 16 / 1 | 16 / 1 |
+| `AcDb:AcDbObjects` | 4 | 192,041 / 3 | 226,061 / 4 | 221,630 / 4 |
+| `AcDb:ObjFreeSpace` | 4 | 53 / 1 | 53 / 1 | 53 / 1 |
+| `AcDb:Template` | 4 | 6 / 1 | 6 / 1 | 6 / 1 |
+| `AcDb:Handles` | 4 | 725 / 1 | 1,058 / 1 | 832 / 1 |
+| `AcDb:Classes` | 4 | 1,136 / 1 | 2,256 / 1 | 1,967 / 1 |
+| `AcDb:AuxHeader` | 4 | 123 / 1 | 123 / 1 | 123 / 1 |
+| `AcDb:Header` | 4 | 832 / 1 | 825 / 1 | 808 / 1 |
+
+**Not covered:** non-empty summary strings or custom properties, and text outside ASCII other than U+2205
+(no Cyrillic or CJK, no non-ASCII layer or block names).
+
+`Ac1021FixtureTests` holds these values; `Ac1021EndToEndTests` runs the exports and damages copies of the drawings.

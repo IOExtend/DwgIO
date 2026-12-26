@@ -8,8 +8,14 @@ namespace DwgIO.Internal.Parsing;
 /// Reads inline codepage strings (R2004) or separate UTF-16LE string-stream strings (R2007+)
 /// from an <c>AcDb:AcDbObjects</c> record.
 /// </summary>
+/// <remarks>
+/// In R2007 records a string or a data field that leaves its own area throws. Later releases keep their lenient
+/// reading: a missing string is empty, and damaged lengths are not always noticed.
+/// </remarks>
 internal sealed class RecordStringStream
 {
+    private const int StrictYear = 2007;
+
     private readonly BitReaderMsb? _stringReader;
     private readonly int _stringEndBit;
     private readonly Encoding _encoding;
@@ -50,6 +56,12 @@ internal sealed class RecordStringStream
         }
 
         int dataEndBit = (int)(totalPayloadBits - (long)handleStreamBits);
+        if (year == StrictYear && (handleStreamBits == 0 || dataEndBit <= minDataBit))
+        {
+            // Every record ends with at least an owner reference, so no handle stream means a damaged object size.
+            throw new DwgException($"{recordLabel} {info.Handle:X}: the object size does not fit the record.");
+        }
+
         var slice = stream[info.BitsStart..(info.BitsStart + info.BitsLength)];
         var tailReader = new BitReaderMsb(slice);
         tailReader.SeekBit(dataEndBit - 1);
@@ -82,13 +94,20 @@ internal sealed class RecordStringStream
             throw new DwgException($"{recordLabel} {info.Handle:X}: string stream start {stringStart} overlaps data bits.");
         }
 
-        var stringReader = new BitReaderMsb(slice);
+        var stringReader = new BitReaderMsb(slice, year == StrictYear ? stringEndBit : null);
         stringReader.SeekBit(stringStart);
         return new RecordStringStream(stringReader, stringEndBit, encoding, stringStart);
     }
 
     public string Read(BitReaderMsb dataReader, string context, int year)
     {
+        if (year == StrictYear)
+        {
+            // From here on a data field cannot be read out of the string area.
+            dataReader.LimitTo(BodyEndBit);
+            return _stringReader is null ? string.Empty : _stringReader.ReadUtf16String(context);
+        }
+
         if (year >= 2007)
         {
             if (_stringReader is null || _stringReader.PositionBit >= _stringEndBit)

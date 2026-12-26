@@ -270,18 +270,63 @@ public class HeaderLayoutTests
     }
 
     [Theory]
-    [InlineData(2200)]
-    [InlineData(4400)]
-    public void SyntheticHeader_ReadsExtendedStringStream(int pathLength)
+    [InlineData(2007, 2200)]
+    [InlineData(2007, 4400)]
+    [InlineData(2018, 2200)]
+    [InlineData(2018, 4400)]
+    public void SyntheticHeader_ReadsExtendedStringStream(int year, int pathLength)
     {
         var sample = Sample with { HyperlinkBase = "https://example.invalid/" + new string('a', pathLength) };
 
-        var parsed = HeaderParser.Parse(BuildHeader(2018, sample), 2018, codepage: 30);
+        var parsed = HeaderParser.Parse(BuildHeader(year, sample), year, codepage: 30);
 
         Assert.Equal("acad", parsed.MenuName);
         Assert.Equal(sample.HyperlinkBase, parsed.HyperlinkBase);
         Assert.Equal("{AAAAAAAA-BBBB-CCCC-DDDD-EEEEEEEEEEEE}", parsed.VersionGuid);
         Assert.Equal(0x1FUL, parsed.Handles.ModelSpaceBlockRecord);
+    }
+
+    [Fact]
+    public void SyntheticHeader_R2007ReadsNonAsciiStrings()
+    {
+        var sample = Sample with { HyperlinkBase = "Чертежи/図面/\U0001F4D0" };
+
+        var parsed = HeaderParser.Parse(BuildHeader(2007, sample), 2007, codepage: 30);
+
+        Assert.Equal(sample.HyperlinkBase, parsed.HyperlinkBase);
+        Assert.Equal("{AAAAAAAA-BBBB-CCCC-DDDD-EEEEEEEEEEEE}", parsed.VersionGuid);
+        Assert.Equal(0x1FUL, parsed.Handles.ModelSpaceBlockRecord);
+    }
+
+    [Theory]
+    [InlineData(0u)]
+    [InlineData(40u)] // ends inside the first data field
+    [InlineData(uint.MaxValue)]
+    public void SyntheticHeader_R2007RejectsADamagedBitSize(uint sizeInBits)
+    {
+        byte[] section = BuildHeader(2007, Sample);
+        BinaryPrimitives.WriteUInt32LittleEndian(section.AsSpan(20), sizeInBits);
+
+        Assert.Throws<DwgException>(() => HeaderParser.Parse(section, 2007, codepage: 30));
+    }
+
+    [Theory]
+    [InlineData(0x7FFF)] // starts before the data
+    [InlineData(0xFFFF)] // the second length word is made of text
+    public void SyntheticHeader_R2007RejectsADamagedStringLength(int length)
+    {
+        byte[] section = BuildHeader(2007, Sample);
+        var bits = new RecordBitWriter();
+        foreach (byte b in section.AsSpan(20))
+        {
+            bits.WriteRawByte(b);
+        }
+
+        int sizeInBits = BinaryPrimitives.ReadInt32LittleEndian(section.AsSpan(20));
+        bits.PatchBits(sizeInBits - 17, (ulong)((length & 0xFF) << 8 | length >> 8), 16);
+        bits.ToArray().CopyTo(section, 20);
+
+        Assert.Throws<DwgException>(() => HeaderParser.Parse(section, 2007, codepage: 30));
     }
 
     [Fact]
@@ -294,12 +339,14 @@ public class HeaderLayoutTests
         Assert.Contains("UTF-16 string", error.Message, StringComparison.Ordinal);
     }
 
-    [Fact]
-    public void SyntheticHeader_R2010WithoutStringsReadsEmptyStrings()
+    [Theory]
+    [InlineData(2007)]
+    [InlineData(2010)]
+    public void SyntheticHeader_WithoutStringsReadsEmptyStrings(int year)
     {
         var sample = Sample with { WriteStrings = false };
 
-        var parsed = HeaderParser.Parse(BuildHeader(2010, sample), 2010, codepage: 30, maintenanceVersion: 6);
+        var parsed = HeaderParser.Parse(BuildHeader(year, sample), year, codepage: 30, maintenanceVersion: 6);
 
         Assert.Equal(string.Empty, parsed.MenuName);
         Assert.Equal(string.Empty, parsed.FingerprintGuid);

@@ -354,7 +354,7 @@ public static partial class DwgDxfExporter
     private static bool IsSupported(DwgEntity entity) =>
         entity.Kind is DwgEntityKind.Line or DwgEntityKind.Point or DwgEntityKind.Circle or DwgEntityKind.Arc or DwgEntityKind.Ellipse
             or DwgEntityKind.Ray or DwgEntityKind.XLine or DwgEntityKind.Face3d
-        || entity is { Kind: DwgEntityKind.Spline, TypeCode: 0x24, Spline: { IsPeriodic: false, ControlPoints.Count: > 0 } }
+        || entity is { Kind: DwgEntityKind.Spline, TypeCode: 0x24, Spline: { IsPeriodic: false, ControlTolerance: not null } }
         || entity is { Kind: DwgEntityKind.Text, TypeCode: 0x01 }
         || entity is { Kind: DwgEntityKind.MText, TypeCode: 0x2C }
         || entity is { Kind: DwgEntityKind.Solid, TypeCode: 0x1F or 0x20 }
@@ -474,7 +474,7 @@ public static partial class DwgDxfExporter
         int degree = spline.Degree, count = spline.ControlPoints.Count;
         var knots = spline.Knots;
         // The DXF count fields are signed 16-bit values. Keep the native curve, not a sampled approximation.
-        if (degree < 1 || degree >= count || count > short.MaxValue || knots.Count > short.MaxValue
+        if (count == 0 || degree < 1 || degree >= count || count > short.MaxValue || knots.Count > short.MaxValue
             || knots.Count != count + degree + 1
             || spline.KnotTolerance is not { } knotTolerance || !double.IsFinite(knotTolerance) || knotTolerance < 0
             || spline.ControlTolerance is not { } controlTolerance || !double.IsFinite(controlTolerance) || controlTolerance < 0
@@ -563,7 +563,7 @@ public static partial class DwgDxfExporter
             return false;
         }
 
-        // Plain text, literal escapes, paragraph breaks, line decorations and indexed colours.
+        // Plain text, literal escapes, paragraph breaks, line decorations and colour changes.
         // Validate before writing any chunks; strike-through was introduced in R2013.
         // Do not reinterpret fields, font/style commands, Unicode escapes or DXF control tokens.
         if (text.Contains("%%", StringComparison.Ordinal) || text.Contains("%<", StringComparison.Ordinal))
@@ -574,16 +574,19 @@ public static partial class DwgDxfExporter
             if (remaining[0] == '\\')
             {
                 if (remaining.Length < 2) return false;
-                if (remaining[1] == 'C')
+                if (remaining[1] is 'C' or 'c')
                 {
-                    // Accept only a complete indexed-colour command (ACI 0 through 256).
+                    // Accept complete indexed (ACI 0–256) or 24-bit RGB commands.
                     // Scan the original ASCII digits and preserve the token verbatim.
+                    bool indexed = remaining[1] == 'C';
+                    int digitLimit = indexed ? 3 : 8;
+                    int maximum = indexed ? 256 : 0xFFFFFF;
                     int end = 2, value = 0;
-                    while (end < remaining.Length && end < 5 && remaining[end] is >= '0' and <= '9')
+                    while (end < remaining.Length && end < 2 + digitLimit && remaining[end] is >= '0' and <= '9')
                     {
                         value = value * 10 + remaining[end++] - '0';
                     }
-                    if (end == 2 || end >= remaining.Length || remaining[end] != ';' || value > 256) return false;
+                    if (end == 2 || end >= remaining.Length || remaining[end] != ';' || value > maximum) return false;
                     remaining = remaining[(end + 1)..];
                     continue;
                 }

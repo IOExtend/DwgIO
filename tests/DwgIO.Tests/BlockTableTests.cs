@@ -16,14 +16,14 @@ public class BlockTableTests
     private static readonly (byte Code, ulong Value)[] BlockReferences =
         [(5, 0), (3, 0x43), (3, 0x44), (3, 0x45), (3, 0x46), (4, 0x47), (4, 0x48), (5, Layout)];
 
-    public static TheoryData<int> SupportedYears => new() { 2004, 2010, 2013, 2018 };
+    public static TheoryData<int> SupportedYears => new() { 2004, 2007, 2010, 2013, 2018 };
 
     public static TheoryData<int, bool, bool> RecordLayouts
     {
         get
         {
             var data = new TheoryData<int, bool, bool>();
-            foreach (int year in new[] { 2004, 2010, 2013, 2018 })
+            foreach (int year in new[] { 2004, 2007, 2010, 2013, 2018 })
             {
                 foreach (bool hasExtensionDictionary in new[] { false, true })
                 {
@@ -41,7 +41,7 @@ public class BlockTableTests
         get
         {
             var data = new TheoryData<int, bool, bool>();
-            foreach (int year in new[] { 2004, 2010, 2013, 2018 })
+            foreach (int year in new[] { 2004, 2007, 2010, 2013, 2018 })
             {
                 foreach (bool overlay in new[] { false, true })
                 {
@@ -297,6 +297,17 @@ public class BlockTableTests
 
         Assert.Equal([(0x41UL, "Other"), (Block, "New")], doc.Blocks.Select(b => (b.Handle, b.Name)));
         Assert.Equal(Block, doc.BlockTable.PaperSpaceHandle);
+    }
+
+    [Fact]
+    public void ReplacedCopiesOfLayoutsAreLeftOut()
+    {
+        static byte[] Layout(ulong handle, string name) => BuildObject(2018, LayoutParser.LayoutTypeCode, handle,
+            hasExtensionDictionary: false, _ => { }, [string.Empty, string.Empty, string.Empty, string.Empty, name], []);
+
+        var doc = OpenDrawing(strict: true, Layout(0x60, "Old"), Layout(0x61, "Other"), Layout(0x60, "New"));
+
+        Assert.Equal([(0x61UL, "Other"), (0x60UL, "New")], doc.Layouts.Select(l => (l.Handle, l.Name)));
     }
 
     [Fact]
