@@ -918,7 +918,9 @@ public sealed partial class DwgDocument
 
     private DwgHandleMap? ReadOptionalHandleMap(int maxObjectCount)
     {
-        if (!TryGetReadableSection("AcDb:Handles", out var entry))
+        // A map the container rejected is already reported.
+        if (_container is R13R15Container { IsHandleMapRejected: true }
+            || !TryGetReadableSection("AcDb:Handles", out var entry))
         {
             return null;
         }
@@ -926,7 +928,7 @@ public sealed partial class DwgDocument
         try
         {
             byte[] bytes = _container is R13R15Container flat
-                && flat.TryGetHandleMapSection(entry, _verifyChecksums, out var checkedBytes)
+                && flat.TryGetHandleMapSection(entry, out var checkedBytes)
                 ? checkedBytes
                 : ReadSectionCore(entry);
             return _container is R13R15Container r13R15

@@ -69,6 +69,10 @@ internal sealed class R13R15Container : ISectionContainer
     /// <summary>Findings of the parse that do not prevent reading the file.</summary>
     public IReadOnlyList<string> ParseDiagnostics => _parseDiagnostics;
 
+    /// <summary>Whether <c>AcDb:Handles</c> failed checksum verification while the file was parsed. Its offsets are
+    /// not to be used; <see cref="ParseDiagnostics"/> reports it.</summary>
+    public bool IsHandleMapRejected { get; private set; }
+
     /// <summary>Parses the locator table and locates the preview and the object area.</summary>
     /// <exception cref="DwgException">The table is truncated, has no end sentinel, repeats a record number or
     /// points outside the file, or its CRC is wrong while <paramref name="verifyChecksums"/> is set.</exception>
@@ -159,7 +163,7 @@ internal sealed class R13R15Container : ISectionContainer
 
         var container = new R13R15Container(new SectionMap { Sections = sections }, offsets, diagnostics,
             tableEnd, maxDecompressedBytes, maxSectionBytes);
-        container.LocateObjects(source, sections, maxObjectCount);
+        container.LocateObjects(source, sections, verifyChecksums, maxObjectCount);
         return container;
     }
 
@@ -204,16 +208,10 @@ internal sealed class R13R15Container : ISectionContainer
     /// Returns the <c>AcDb:Handles</c> bytes already read and accounted for while locating the object area.
     /// The result is reused by the document so the section is not read or charged twice.
     /// </summary>
-    /// <exception cref="DwgException">The section was read, and its CRC is wrong while <paramref name="verifyChecksums"/> is set.</exception>
-    public bool TryGetHandleMapSection(SectionEntry entry, bool verifyChecksums, out byte[] bytes)
+    public bool TryGetHandleMapSection(SectionEntry entry, out byte[] bytes)
     {
         if (_handleMapBytes is { } data && ReferenceEquals(_handleMapSection, entry))
         {
-            if (verifyChecksums)
-            {
-                VerifySectionCrc(entry, data);
-            }
-
             bytes = data;
             return true;
         }
@@ -328,7 +326,7 @@ internal sealed class R13R15Container : ISectionContainer
     }
 
     /// <summary>Adds <c>AcDb:AcDbObjects</c>: the range from the first to the end of the last mapped record.</summary>
-    private void LocateObjects(ByteSource source, List<SectionEntry> sections, int maxObjectCount)
+    private void LocateObjects(ByteSource source, List<SectionEntry> sections, bool verifyChecksums, int maxObjectCount)
     {
         if (SectionMap.FindByName(HandlesName) is not { } handles || handles.Size > (ulong)_maxSectionBytes)
         {
@@ -336,6 +334,14 @@ internal sealed class R13R15Container : ISectionContainer
         }
 
         byte[] mapBytes = ReadSection(source, handles);
+        if (verifyChecksums && !AreMapBlockCrcsValid(mapBytes))
+        {
+            // Reported here, so that it is also seen when the object inventory is off.
+            IsHandleMapRejected = true;
+            _parseDiagnostics.Add($"{HandlesName}: the section failed CRC verification; the object map and object area are not read.");
+            return;
+        }
+
         _handleMapSection = handles;
         _handleMapBytes = mapBytes;
         DwgHandleMap map;

@@ -511,6 +511,31 @@ public class R13R15ContainerTests
         Assert.Equal(!belongs, doc.Diagnostics.Any(d => d.StartsWith("block 41: the stored entity sequence", StringComparison.Ordinal)));
     }
 
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void VerifyChecksums_DoesNotUseADamagedObjectMap(bool readObjects)
+    {
+        byte[] file = FlatDrawingBuilder.Complete("AC1015").Build();
+        var intact = R13R15Container.Parse(file);
+        int size = (int)intact.SectionMap.FindByName("AcDb:Handles")!.Size;
+        file[OffsetOf(intact, file, "AcDb:Handles") + size - 1] ^= 1; // the CRC of the empty end block
+        var options = new DwgReaderOptions
+        {
+            ReadHeader = false, ReadMetadata = false, ReadEntities = false, ReadObjects = readObjects, VerifyChecksums = true,
+        };
+
+        var doc = Open(file, options);
+
+        Assert.Contains("AcDb:Handles: the section failed CRC verification", Assert.Single(doc.Diagnostics), StringComparison.Ordinal);
+        Assert.DoesNotContain(doc.Sections, s => s.Name == "AcDb:AcDbObjects");
+        Assert.Null(doc.HandleMap);
+        Assert.Empty(doc.Objects);
+        Assert.Throws<DwgException>(() => doc.ReadSection("AcDb:Handles"));
+        options.Strict = true;
+        Assert.Contains("CRC", Assert.Throws<DwgException>(() => Open(file, options)).Message, StringComparison.Ordinal);
+    }
+
     [Fact]
     public void Open_R2000_ReportsABlockWhoseOnlyEntityIsMissing()
     {
