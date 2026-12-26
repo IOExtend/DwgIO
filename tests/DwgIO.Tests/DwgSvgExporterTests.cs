@@ -2044,8 +2044,8 @@ public class DwgSvgExporterTests
         string svg = WriteToString(document);
         clock.Stop();
         Assert.NotEmpty(svg);
-        // The frame search used to take several times longer here; a slow runner still stays well under this.
-        Assert.True(clock.ElapsedMilliseconds < 10_000, $"took {clock.ElapsedMilliseconds} ms");
+        // Takes about a second alone; busy CI runners needed up to 13 seconds. The old search was several times slower.
+        Assert.True(clock.ElapsedMilliseconds < 30_000, $"took {clock.ElapsedMilliseconds} ms");
     }
 
     // A drawing with a full ellipse (semiaxes 1000 and 500) and a unit circle a billion units away.

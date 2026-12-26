@@ -14,7 +14,7 @@ internal static class ClassesParser
     private const int HeaderTailBits = 17;
     private const int MaxPaddingBits = 7;
 
-    private static ReadOnlySpan<byte> StartSentinel =>
+    internal static ReadOnlySpan<byte> StartSentinel =>
         [0x8D, 0xA1, 0xC4, 0xB8, 0xC4, 0xA9, 0xF8, 0xC5, 0xC0, 0xDC, 0xF4, 0x5F, 0xE7, 0xCF, 0xB6, 0x8A];
 
     public static IReadOnlyList<DwgClassInfo> Parse(byte[] bytes, int year, ushort codepage) =>
@@ -68,9 +68,12 @@ internal static class ClassesParser
         }
 
         byte[] data = bytes[payloadOffset..(payloadOffset + (int)dataSize)];
-        return year >= 2007
-            ? ParseWithSeparateStrings(data, reportDiagnostic)
-            : ParseInlineStrings(data, codepage, reportDiagnostic);
+        return year switch
+        {
+            >= 2007 => ParseWithSeparateStrings(data, reportDiagnostic),
+            >= 2004 => ParseInlineStrings(data, codepage, reportDiagnostic),
+            _ => ParseWithoutCount(data, codepage, reportDiagnostic),
+        };
     }
 
     private static List<DwgClassInfo> ParseWithSeparateStrings(byte[] data, Action<string>? reportDiagnostic)
@@ -210,6 +213,30 @@ internal static class ClassesParser
                 InstanceCount = instanceCount,
                 DwgVersion = dwgVersion,
                 MaintVersion = maintVersion,
+            });
+        }
+
+        ReportInconsistencies(classes, reader.RemainingBits, reportDiagnostic);
+        return classes;
+    }
+
+    /// <summary>Reads the R13-R2000 list: entries without a count or usage fields, up to the end of the data.</summary>
+    private static List<DwgClassInfo> ParseWithoutCount(byte[] data, ushort codepage, Action<string>? reportDiagnostic)
+    {
+        var reader = new BitReaderMsb(data);
+        Encoding encoding = MetadataByteCursor.GetEncoding(codepage);
+        var classes = new List<DwgClassInfo>();
+        while (reader.RemainingBits > MaxPaddingBits)
+        {
+            classes.Add(new DwgClassInfo
+            {
+                ClassNumber = (ushort)reader.ReadPackedShort(),
+                ProxyFlags = (ushort)reader.ReadPackedShort(),
+                AppName = ReadCodepageString(reader, encoding),
+                CppClassName = ReadCodepageString(reader, encoding),
+                DxfName = ReadCodepageString(reader, encoding),
+                WasZombie = reader.ReadBit(),
+                ItemClassId = (ushort)reader.ReadPackedShort(),
             });
         }
 

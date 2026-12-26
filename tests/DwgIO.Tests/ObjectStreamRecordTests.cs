@@ -559,6 +559,26 @@ public class ObjectStreamRecordTests
         Assert.Contains("the CRC check stopped at its limit", Assert.Single(diagnostics), StringComparison.Ordinal);
     }
 
+    [Fact]
+    public void ReadMapped_NestedListedRecords_StayWithinTheCrcLimit()
+    {
+        const int Count = 100, Step = 16;
+        byte[] data = new byte[Count * Step + 16];
+        for (int i = 0; i < Count; i++)
+        {
+            // Type 0, a zero object size and handle i + 1; every record reaches the end of the data.
+            int pos = i * Step, size = data.Length - pos - 4, handle = i + 1;
+            byte[] header = [(byte)size, (byte)(size >> 8), 0x80, 0, 0, 0, 0, (byte)(0x40 | (handle >> 2)), (byte)(handle << 6)];
+            header.CopyTo(data, pos);
+        }
+
+        var diagnostics = new List<string>();
+        ObjectStreamWalker.ReadMapped(data, Map([.. Enumerable.Range(0, Count).Select(i => ((ulong)i + 1, i * Step))]),
+            hasObjectSize: true, verifyChecksums: true, diagnostics.Add);
+
+        Assert.Contains("the CRC check stopped at its limit", diagnostics[0], StringComparison.Ordinal);
+    }
+
     // No map, sound streams and record layouts.
 
     [Theory]

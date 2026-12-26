@@ -3,7 +3,7 @@ namespace DwgIO.Model;
 /// <summary>Which container layout a DWG version uses.</summary>
 public enum DwgContainerFamily
 {
-    /// <summary>R13–R2000: flat section-locator table. Not implemented yet.</summary>
+    /// <summary>R13–R2000: flat section-locator table, plain sections.</summary>
     R13R15,
     /// <summary>R2004, R2010, R2013, R2018: XOR'd header, page map, section map, DWG LZ77.</summary>
     R2004Family,

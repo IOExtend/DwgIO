@@ -251,6 +251,67 @@ public sealed class OnDemandReadingTests : IDisposable
         using var exclusive = new FileStream(path, FileMode.Open, FileAccess.ReadWrite, FileShare.None);
     }
 
+    [Fact]
+    public void Open_R2000MetadataOnly_ReadsNoMoreForASparseGap()
+    {
+        byte[] Build(bool gap)
+        {
+            var builder = new FlatDrawingBuilder("AC1015", 3);
+            builder.AddSection(0, new byte[4]);
+            builder.AddSection(1, new byte[4]);
+            if (gap)
+            {
+                builder.AddBytes(new byte[8 * 1024 * 1024]);
+            }
+
+            builder.AddRecord(0x30, 0x13);
+            builder.AddMap();
+            return builder.Build();
+        }
+
+        string plainPath = Path.Combine(_folder.FullName, "flat.dwg");
+        string gapPath = Path.Combine(_folder.FullName, "flat-gap.dwg");
+        File.WriteAllBytes(plainPath, Build(gap: false));
+        File.WriteAllBytes(gapPath, Build(gap: true));
+        var options = new DwgReaderOptions { ReadObjects = false };
+
+        using var plain = new CountingStream(plainPath);
+        var plainDoc = DwgDocument.Open(plain, plainPath, options);
+        using var gapStream = new CountingStream(gapPath);
+        var gapDoc = DwgDocument.Open(gapStream, gapPath, options);
+
+        Assert.Equal(plainDoc.Sections.Select(s => s.Name), gapDoc.Sections.Select(s => s.Name));
+        Assert.Equal(plainDoc.Diagnostics, gapDoc.Diagnostics);
+        Assert.True(gapStream.BytesRead < 64 * 1024, $"{gapStream.BytesRead} bytes were read.");
+        Assert.True(gapStream.BytesRead - plain.BytesRead < 1024,
+            $"The gap added {gapStream.BytesRead - plain.BytesRead} bytes to the metadata-only open.");
+    }
+
+    [Fact]
+    public void Open_R2000MetadataOnly_DoesNotReadEveryRecord()
+    {
+        var builder = new FlatDrawingBuilder("AC1015", 3);
+        builder.AddSection(0, new byte[4]);
+        builder.AddSection(1, new byte[4]);
+        int start = builder.Position;
+        for (ulong handle = 0x30; handle < 0x30 + 1000; handle++)
+        {
+            builder.AddRecord(handle, 0x13);
+        }
+
+        int end = builder.Position;
+        builder.Map.Reverse(); // the last map entry is not the last record
+        builder.AddMap();
+        string path = Path.Combine(_folder.FullName, "flat-many.dwg");
+        File.WriteAllBytes(path, builder.Build());
+
+        using var stream = new CountingStream(path);
+        var document = DwgDocument.Open(stream, path, new DwgReaderOptions { ReadObjects = false });
+
+        Assert.Equal(end - start, document.Sections.Single(s => s.Name == "AcDb:AcDbObjects").Size);
+        Assert.True(stream.Reads < 50, $"{stream.Reads} reads.");
+    }
+
     private sealed class CountingStream(string path) : FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read)
     {
         public int? FailAfterReads { get; init; }

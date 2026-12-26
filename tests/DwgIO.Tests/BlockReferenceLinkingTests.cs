@@ -168,6 +168,19 @@ public class BlockReferenceLinkingTests
     }
 
     [Fact]
+    public void Insert_WithoutBlockRecords_StillLinksItsAttributes()
+    {
+        var insert = Insert(0x10, [0x61], seqEnd: 0x62);
+        var attribute = Attribute(0x61, "MARK", "D-1", owner: 0x10);
+        var diagnostics = new List<string>();
+
+        DwgDocument.LinkBlockReferences([insert, attribute, SeqEnd(0x62, 0x10)], blocks: null, diagnostics.Add);
+
+        Assert.Empty(diagnostics);
+        Assert.Equal([attribute], insert.Attributes);
+    }
+
+    [Fact]
     public void PublicDrawings_LinkEveryBlockReference()
     {
         int plain = 0, attributed = 0, arrays = 0;

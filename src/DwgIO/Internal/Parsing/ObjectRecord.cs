@@ -28,7 +28,8 @@ internal sealed class ObjectRecord
         _handleStreamBits = ObjectRecordPreamble.ReadUpToHandle(Data, year, info.BitsLength * 8);
         EntityDecoder.SkipExtendedData(Data);
         uint reactorCount = Data.ReadPackedInt();
-        bool hasExtensionDictionary = !Data.ReadBit();
+        // R13 to R2000 have no flag and always store the reference, as a null one when there is no dictionary.
+        bool hasExtensionDictionary = year < 2004 || !Data.ReadBit();
         if (year >= 2013)
         {
             _ = Data.ReadBit(); // has AcDs binary data
@@ -54,7 +55,7 @@ internal sealed class ObjectRecord
     /// <summary>Encoding of the 8-bit strings (before R2007).</summary>
     public Encoding Encoding => MetadataByteCursor.GetEncoding(_codepage);
 
-    /// <summary>Opens a record of an R2004 or later drawing.</summary>
+    /// <summary>Opens a record of an R2000 or later drawing.</summary>
     /// <param name="info">Inventory entry of the record.</param>
     /// <param name="stream">The decompressed <c>AcDb:AcDbObjects</c> section.</param>
     /// <param name="year">Release year of the drawing.</param>

@@ -111,10 +111,7 @@ internal sealed class ObjectStreamWalker
             ReadInSequence(start, maxRecords);
         }
 
-        if (_uncheckedRecords > 0)
-        {
-            Report($"object stream: the CRC check stopped at its limit after {CrcBytesRead} bytes; {_uncheckedRecords} records were not checked and count as having a wrong CRC; first at {_firstUnchecked}");
-        }
+        ReportUnchecked();
 
         if (_firstWrongCrc is { } first)
         {
@@ -144,6 +141,159 @@ internal sealed class ObjectStreamWalker
         Array.Sort(sortedOffsets, sortedHandles);
         return (sortedOffsets, sortedHandles);
     }
+
+    /// <summary>
+    /// Reads the records an R13-R2000 object map points at, in stream order. Those releases keep no list of
+    /// records other than the map, and bytes between mapped records can hold erased objects, so the area is not
+    /// walked sequentially. A record is left out and reported when it does not fit before the next mapped
+    /// record, cannot be read, or holds another handle than the map gives for its offset.
+    /// </summary>
+    /// <param name="data">The object area.</param>
+    /// <param name="map">Object map with offsets into <paramref name="data"/>.</param>
+    /// <param name="hasObjectSize">R2000 records store a 32-bit object size between the type and the handle.</param>
+    /// <param name="verifyChecksums">Also leave out records whose CRC does not match.</param>
+    /// <param name="diagnostic">Receives one message that counts the records left out.</param>
+    /// <param name="classesByCode">Optional class table keyed by class number (500+) to resolve class names.</param>
+    public static IReadOnlyList<DwgObjectInfo> ReadMapped(
+        byte[] data,
+        DwgHandleMap map,
+        bool hasObjectSize,
+        bool verifyChecksums = false,
+        Action<string>? diagnostic = null,
+        IReadOnlyDictionary<ushort, DwgClassInfo>? classesByCode = null)
+    {
+        var entries = map.Entries.OrderBy(e => e.Offset).ToList();
+        var walker = new ObjectStreamWalker(data, r2010Plus: false, diagnostic, classesByCode, hasObjectSize);
+        var objects = walker._objects;
+        int rejected = 0;
+        string? firstFailure = null;
+
+        // Check every mapped offset on its own first, so an entry that names no usable record
+        // cannot become the boundary that makes a sound neighbouring record look like it overlaps it.
+        var groups = new List<(int Start, int End, ulong Offset, Record Record, bool Usable, string? Failure)>();
+        for (int i = 0; i < entries.Count;)
+        {
+            ulong offset = entries[i].Offset;
+            int next = i + 1;
+            while (next < entries.Count && entries[next].Offset == offset)
+            {
+                next++;
+            }
+
+            Record record = default;
+            string? failure = null;
+            if (offset >= (ulong)data.Length)
+            {
+                failure = "the offset is outside the object data";
+            }
+            else if (!walker.TryFrame((int)offset, out record, out failure))
+            {
+                failure ??= "the record is empty";
+            }
+
+            bool usable = false;
+            for (int k = i; failure is null && k < next; k++)
+            {
+                usable |= entries[k].Handle == record.Handle.Value;
+            }
+
+            if (usable && verifyChecksums && !walker.IsCrcValid(record))
+            {
+                failure = "the record failed CRC verification";
+                usable = false;
+            }
+
+            groups.Add((i, next, offset, record, usable, failure));
+            i = next;
+        }
+
+        // Bound each record by the next usable one.
+        var limits = new long[groups.Count];
+        long nextLimit = data.Length;
+        for (int g = groups.Count - 1; g >= 0; g--)
+        {
+            limits[g] = nextLimit;
+            if (groups[g].Usable)
+            {
+                nextLimit = (long)groups[g].Offset;
+            }
+        }
+
+        for (int g = 0; g < groups.Count; g++)
+        {
+            var (start, end, offset, record, usable, failure) = groups[g];
+            if (offset < (ulong)data.Length && RecordEnd(data, (int)offset) > limits[g])
+            {
+                failure = limits[g] < data.Length ? "the record overlaps the next one" : "the record runs past the end of the object data";
+            }
+
+            for (int i = start; i < end; i++)
+            {
+                string? problem = failure
+                    ?? (record.Handle.Value == entries[i].Handle ? null : $"the record holds handle {record.Handle.Value:X}");
+                if (problem is not null)
+                {
+                    rejected++;
+                    firstFailure ??= $"handle {entries[i].Handle:X} at {offset}: {problem}";
+                }
+            }
+
+            if (failure is null && usable)
+            {
+                walker.Add(record, crcValid: true); // a wrong CRC is only looked for, and then rejected above, when asked to verify
+            }
+        }
+
+        walker.ReportUnchecked();
+        if (rejected > 0)
+        {
+            walker.Report($"object map: {rejected} of {entries.Count} entries have no usable record; first: {firstFailure}");
+        }
+
+        return objects;
+    }
+
+    /// <summary>Offset after the CRC of the pre-R2010 record at <paramref name="pos"/>, as its size prefix
+    /// declares it; it can lie past the end of <paramref name="data"/>.</summary>
+    internal static long RecordEnd(byte[] data, int pos)
+    {
+        var (size, prefixLength) = ReadSizePrefix(data, pos);
+        return (long)pos + prefixLength + size + 2;
+    }
+
+    /// <summary>
+    /// Reads the size prefix, type and handle of the pre-R2010 record at <paramref name="pos"/>, not its body.
+    /// Returns the offset after its CRC, as the size declares it (it can lie past the end of
+    /// <paramref name="data"/>), and its handle, or null when the bytes there frame no record.
+    /// </summary>
+    internal static (long End, ulong? Handle) ReadFrame(ByteSource data, int pos, bool hasObjectSize)
+    {
+        var (size, prefixLength) = ReadSizePrefix(data, pos);
+        long end = (long)pos + prefixLength + size + 2;
+        if (size == 0 || end > data.Length)
+        {
+            return (end, null);
+        }
+
+        try
+        {
+            var reader = new BitReaderMsb(data.ReadBytes(pos + prefixLength, (int)Math.Min(size, MaxHeaderBytes)));
+            reader.ReadObjectType(r2010Plus: false);
+            if (hasObjectSize)
+            {
+                reader.ReadRawUInt32();
+            }
+
+            return (end, reader.ReadHandle().Value);
+        }
+        catch (DwgException)
+        {
+            return (end, null);
+        }
+    }
+
+    /// <summary>Whether <paramref name="data"/> starts with the 4-byte 0x0DCA marker of the object stream.</summary>
+    internal static bool HasStreamPrefix(ReadOnlySpan<byte> data) => data.StartsWith((ReadOnlySpan<byte>)[0xCA, 0x0D, 0, 0]);
 
     /// <summary>
     /// Reads every mapped offset, whatever the bytes before it hold, and returns the listed records to keep.
@@ -528,6 +678,14 @@ internal sealed class ObjectStreamWalker
         }
     }
 
+    private void ReportUnchecked()
+    {
+        if (_uncheckedRecords > 0)
+        {
+            Report($"object stream: the CRC check stopped at its limit after {CrcBytesRead} bytes; {_uncheckedRecords} records were not checked and count as having a wrong CRC; first at {_firstUnchecked}");
+        }
+    }
+
     private void ReportMaxRecords(int maxRecords) =>
         Report($"object stream: stopped after reaching MaxObjectCount ({maxRecords})");
 
@@ -535,7 +693,7 @@ internal sealed class ObjectStreamWalker
 
     /// <summary>The 0x0DCA stream prefix occupies 4 bytes; otherwise the stream starts at 0.</summary>
     private static int StartOffset(byte[] data) =>
-        data.Length >= 4 && data[0] == 0xCA && data[1] == 0x0D && data[2] == 0 && data[3] == 0 ? 4 : 0;
+        HasStreamPrefix(data) ? 4 : 0;
 
     /// <summary>
     /// Byte-aligned size prefix: 15-bit little-endian words, 0x8000 marks a following word.
@@ -555,6 +713,36 @@ internal sealed class ObjectStreamWalker
 
             int lo = data[pos + i];
             int hi = data[pos + i + 1];
+            i += 2;
+            int word = (hi << 8) | lo;
+            bool more = (word & 0x8000) != 0;
+            value |= (uint)(word & 0x7FFF) << (int)shift;
+            shift += 15;
+            if (!more || shift >= 32)
+            {
+                return (value, i);
+            }
+        }
+    }
+
+    private static (uint Value, int Consumed) ReadSizePrefix(ByteSource data, int pos)
+    {
+        // A size prefix is at most three 15-bit words; read only those bytes, never the record itself.
+        long remaining = data.Length - pos;
+        int available = remaining <= 0 ? 0 : (int)Math.Min(6, remaining);
+        byte[] bytes = available > 0 ? data.ReadBytes(pos, available) : [];
+        uint value = 0;
+        uint shift = 0;
+        int i = 0;
+        while (true)
+        {
+            if (i + 1 >= available)
+            {
+                return (0, i + 2); // truncated tail: treat as end of stream
+            }
+
+            int lo = bytes[i];
+            int hi = bytes[i + 1];
             i += 2;
             int word = (hi << 8) | lo;
             bool more = (word & 0x8000) != 0;

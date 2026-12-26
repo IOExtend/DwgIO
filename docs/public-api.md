@@ -17,7 +17,7 @@ change in any release and is visible only to the test project through `Internals
 | `DwgReadProgress` | Synchronous phase updates (`Phase`, `Completed`, `Total`) delivered via `DwgReaderOptions.Progress`. |
 | `DwgExitCodes` | Standard CLI exit codes (`Ok = 0`, `Usage = 1`, `FileNotFound = 2`, `UnsupportedVersion = 3`, `ParseError = 4`, `NoPreview = 5`). |
 | `DwgException` | Thrown for a damaged or truncated file, exceeded reader limits, `Strict` diagnostic failures, and by `ReadSection` when the input was released, closed, removed or changed, or a section is missing. |
-| `DwgUnsupportedVersionException` | Thrown when the version is not recognised or its container is not implemented yet (R13 to R2000). Derives from `DwgException`. |
+| `DwgUnsupportedVersionException` | Thrown when the version is not recognised. Derives from `DwgException`. |
 
 `DwgDocument.Open` throws `FileNotFoundException` when the file does not exist.
 
@@ -28,8 +28,8 @@ change in any release and is visible only to the test project through `Internals
 | `DwgVersionInfo`, `DwgContainerFamily` | The release identified from the version magic (`Magic`, `Release`, `Year`, `Family`). |
 | `DwgObjectTypes` | The fixed object type codes, per the Open Design Specification: `Name(code)` (the AutoCAD or table name, `RESERVED_XX` for a blank code, `Class_502` for class-defined codes, `Object_XX` otherwise) and `IsEntity(code)`. Class names and flags come from `DwgDocument.Classes`. |
 | `DwgFileHeader` | The 128-byte prefix shared by every version: `Version`, `MaintenanceVersion`, `PreviewOffset`, `Codepage`, `CodepageName`. |
-| `DwgContainerHeader` | The decrypted header of AutoCAD 2004, 2010 and later files (null for AutoCAD 2007, which stores another header): page and section map locations, `PageCount`, `GapCount`, `StoredCrc32` and `HeaderCrcValid`. |
-| `DwgSectionInfo` | One named section: `Name`, `Size`, `PageCount`, `MaxPageSize`, `Compression`, `Encryption`, `SectionId`. In AutoCAD 2007 files `SectionId` is the stored hash code of the section. |
+| `DwgContainerHeader` | The decrypted header of AutoCAD 2004, 2010 and later files (null for AutoCAD 2007, which stores another header, and for R13 to R2000): page and section map locations, `PageCount`, `GapCount`, `StoredCrc32` and `HeaderCrcValid`. |
+| `DwgSectionInfo` | One named section: `Name`, `Size`, `PageCount`, `MaxPageSize`, `Compression`, `Encryption`, `SectionId`. In R13 to R2000 files `SectionId` is the locator record number, or `uint.MaxValue` for the thumbnail and the object area, which have no locator. In AutoCAD 2007 files it is the stored hash code of the section. |
 | `DwgSummaryInfo` | Drawing properties (title, author, keywords, ...), custom properties and the created and modified dates. |
 | `DwgAppInfo` | The application that saved the drawing. |
 | `DwgFileDepList`, `DwgFileDependency` | External files the drawing refers to (fonts, images, references). |

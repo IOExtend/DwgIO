@@ -11,7 +11,7 @@ internal static class BlockRecordParser
 
     /// <param name="info">Inventory entry of the record.</param>
     /// <param name="stream">The decompressed <c>AcDb:AcDbObjects</c> section.</param>
-    /// <param name="year">Release year of the drawing (R2004 or later).</param>
+    /// <param name="year">Release year of the drawing (R2000 or later).</param>
     /// <param name="codepage">Codepage of the inline strings (before R2007).</param>
     /// <param name="knownLayoutHandles">The layouts of the drawing; <see cref="DwgBlockInfo.LayoutHandle"/> is one of these or null.</param>
     /// <exception cref="DwgException">The name, flags or base point cannot be read. Damaged references do not throw.</exception>
@@ -30,13 +30,16 @@ internal static class BlockRecordParser
         bool hasAttributes = data.ReadBit();
         bool isXref = data.ReadBit();
         bool isXrefOverlay = data.ReadBit();
-        bool isUnloaded = data.ReadBit(); // 0 for a loaded external reference and for any other block
-        uint ownedCount = isXref || isXrefOverlay ? 0 : data.ReadPackedInt(); // not stored for an external reference
+        bool isUnloaded = year >= 2000 && data.ReadBit(); // 0 for a loaded external reference and for any other block
+        bool isExternal = isXref || isXrefOverlay;
+        uint ownedCount = year < 2004 || isExternal ? 0 : data.ReadPackedInt(); // nor stored for an external reference
         var basePoint = new DwgPoint3D(data.ReadPackedDouble(), data.ReadPackedDouble(), data.ReadPackedDouble());
         string? xrefPath = isXref ? record.ReadString() : null;
 
         var handles = record.Handles;
         HandleReference? beginBlock = null;
+        HandleReference? firstEntity = null;
+        HandleReference? lastEntity = null;
         HandleReference[] owned = [];
         HandleReference? endBlock = null;
         HandleReference[] inserts = [];
@@ -45,6 +48,13 @@ internal static class BlockRecordParser
         {
             _ = handles.Read(HandleReferenceKind.HardPointer); // null in every drawing seen
             beginBlock = handles.Read(HandleReferenceKind.HardOwner);
+            if (year < 2004 && !isExternal)
+            {
+                // Before R2004 the record names the first and the last entity, not every owned one.
+                firstEntity = handles.Read(HandleReferenceKind.SoftPointer);
+                lastEntity = handles.Read(HandleReferenceKind.SoftPointer);
+            }
+
             owned = handles.ReadMany(ownedCount, HandleReferenceKind.HardOwner);
             endBlock = handles.Read(HandleReferenceKind.HardOwner);
 
@@ -80,6 +90,8 @@ internal static class BlockRecordParser
             CommonHandles = record.CommonHandles,
             IsXrefDependent = isXrefDependent,
             BeginBlock = beginBlock,
+            FirstEntity = firstEntity,
+            LastEntity = lastEntity,
             OwnedEntities = owned,
             EndBlock = endBlock,
             Inserts = inserts,

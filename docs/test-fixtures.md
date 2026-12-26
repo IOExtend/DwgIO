@@ -26,7 +26,7 @@ The same per-release checks also take drawings from these folders, in addition t
 - a folder `test_files` in the repository root (or in any parent of the test binary folder).
 
 Every `*.dwg` file directly in such a folder or in one level of subfolders is used, whatever its name, under the
-release its header names. Drawings of an unsupported version (AC1012 to AC1015) are ignored. A private drawing
+release its header names. Drawings without full entity support (AC1012 to AC1015) are ignored. A private drawing
 may lack an optional section; one that cannot be read, or a file that is not a drawing, fails the test and is named.
 Private drawings can only add failures: they do not stand in for a committed one.
 

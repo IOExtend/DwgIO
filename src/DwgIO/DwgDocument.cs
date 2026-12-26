@@ -42,6 +42,14 @@ public sealed partial class DwgDocument
             : [.. container.SectionMap.Sections.Select(ToSectionInfo)];
         Diagnostics = _diagnostics;
         _diagnostics.AddRange(containerDiagnostics ?? []);
+        if (container is R13R15Container flat)
+        {
+            foreach (string message in flat.ParseDiagnostics)
+            {
+                AddDiagnostic(message);
+            }
+        }
+
         if (container is not null && !DwgCodepage.IsKnown(fileHeader.Codepage))
         {
             AddDiagnostic($"File header: codepage {fileHeader.Codepage} is outside the documented range 0-{DwgCodepage.MaxKnownValue}; "
@@ -66,7 +74,7 @@ public sealed partial class DwgDocument
                     AppInfoHistoryInfo = SummarizeAppInfoHistory(history.Data, history.CoveredLength);
                 }
                 RevHistory = TryReadStoredMetadata("AcDb:RevHistory", b => RevHistoryParser.Parse(b));
-                AuxHeader = TryReadStoredMetadata("AcDb:AuxHeader", b => AuxHeaderParser.Parse(b));
+                AuxHeader = TryReadStoredMetadata("AcDb:AuxHeader", b => AuxHeaderParser.Parse(b, fileHeader.Version.Year));
                 Template = TryReadStoredMetadata("AcDb:Template", b => TemplateParser.Parse(b, fileHeader.Version.Year, fileHeader.Codepage));
             }
 
@@ -88,20 +96,40 @@ public sealed partial class DwgDocument
                 HandleMap = ReadOptionalHandleMap(options.MaxObjectCount);
                 options.Progress?.Report(new DwgReadProgress("objects"));
                 Objects = ReadOptionalObjects(options.MaxObjectCount, classesByCode);
-                var layers = options.ReadLayers ? ReadOptionalLayers() : [];
-                SymbolTables = ReadSymbolTables(layers);
-                Layers = SymbolTables.Layers.All; // without the copies of a layer that an incremental save has replaced
-                Linetypes = SymbolTables.Linetypes.All;
-                TextStyles = SymbolTables.TextStyles.All;
-                var layersByHandle = BuildLayerLookup(Layers);
                 var current = new CurrentRecords(Objects, HandleMap); // without replaced copies
-                BlockTable = ReadOptionalBlockTable(current);
-                Blocks = [.. BlockTable.Records.Select(r => r.Info)];
-                Layouts = ReadOptionalLayouts(Blocks, current.Values);
+                if (fileHeader.Version.Year >= 2000)
+                {
+                    var layers = options.ReadLayers ? ReadOptionalLayers() : [];
+                    SymbolTables = ReadSymbolTables(layers);
+                    Layers = SymbolTables.Layers.All; // without the copies of a layer that an incremental save has replaced
+                    Linetypes = SymbolTables.Linetypes.All;
+                    TextStyles = SymbolTables.TextStyles.All;
+                    BlockTable = ReadOptionalBlockTable(current);
+                    Blocks = [.. BlockTable.Records.Select(r => r.Info)];
+                    if (!options.ReadEntities && FileHeader.Version.Year < 2004 && BlockTable.Records.Any(r => r.NamesOwnedEntities))
+                    {
+                        AddDiagnostic("R13-R2000 block membership is not read with entity decoding off: block entity lists are incomplete.");
+                    }
+
+                    Layouts = ReadOptionalLayouts(Blocks, current.Values);
+                }
+                else if (Objects.Any(o => o.TypeCode is LayerParser.LayerTypeCode or SymbolTableParser.LinetypeTypeCode
+                    or SymbolTableParser.StyleTypeCode or BlockRecordParser.BlockRecordTypeCode))
+                {
+                    // R13 and R14 store the object size and the fields of these records in other places than R2000.
+                    AddDiagnostic("R13-R14 table records are not read: layers, linetypes, text styles and blocks are missing.");
+                }
+
+                var layersByHandle = BuildLayerLookup(Layers);
                 if (options.ReadEntities)
                 {
                     options.Progress?.Report(new DwgReadProgress("entities", 0, Objects.Count));
                     Entities = ReadOptionalEntities(current.Values, classesByCode, layersByHandle);
+                    if (_container is R13R15Container && Entities.Count > 0)
+                    {
+                        AddDiagnostic("R13-R2000 entity decoding is incomplete: entity layers, block references and geometry may be missing or wrong.");
+                    }
+
                     options.Progress?.Report(new DwgReadProgress("entities", Entities.Count, Objects.Count));
                 }
                 else
@@ -110,6 +138,8 @@ public sealed partial class DwgDocument
                 }
             }
         }
+
+        (container as R13R15Container)?.ReleaseHandleMapSection(); // kept only for the object inventory above
 
         if (options.Strict && _diagnostics.Count > 0)
         {
@@ -151,7 +181,8 @@ public sealed partial class DwgDocument
     /// <summary>The parsed 128-byte shared file prefix (version, maintenance version, codepage).</summary>
     public DwgFileHeader FileHeader { get; }
 
-    /// <summary>Named sections of the container, in section-map order (R2004 and later files).</summary>
+    /// <summary>Named sections of the container, in section-map order. R13-R2000 files list their
+    /// section locators under the names later releases use, then the thumbnail and the object area.</summary>
     public IReadOnlyList<DwgSectionInfo> Sections { get; }
 
     /// <summary>The decrypted file header (R2004-family files only).</summary>
@@ -196,7 +227,7 @@ public sealed partial class DwgDocument
     /// <summary>Drawing system variables decoded from <c>AcDb:Header</c>, when present and read.</summary>
     public DwgHeaderVariables? HeaderVariables { get; }
 
-    /// <summary>Handle→offset index from <c>AcDb:Handles</c> (R2004 and later files, ReadObjects on).</summary>
+    /// <summary>Handle→offset index from <c>AcDb:Handles</c> (ReadObjects on).</summary>
     public DwgHandleMap? HandleMap { get; }
 
     /// <summary>
@@ -284,8 +315,7 @@ public sealed partial class DwgDocument
     /// place and unchanged until the last section read.
     /// </summary>
     /// <exception cref="FileNotFoundException">The file does not exist.</exception>
-    /// <exception cref="DwgUnsupportedVersionException">The file's container is not implemented yet
-    /// (R13-R2000).</exception>
+    /// <exception cref="DwgUnsupportedVersionException">The file's version is not recognised.</exception>
     /// <exception cref="DwgException">The file is corrupt, truncated, exceeds <see cref="DwgReaderOptions.MaxFileBytes"/>,
     /// or triggers <see cref="DwgReaderOptions.Strict"/>.</exception>
     public static DwgDocument Open(string path, DwgReaderOptions? options = null)
@@ -439,7 +469,7 @@ public sealed partial class DwgDocument
     /// <see cref="DwgReaderOptions.ReadSectionMap"/> off, only the shared file header is kept.</para>
     /// </remarks>
     /// <exception cref="ArgumentException">The stream cannot be read.</exception>
-    /// <exception cref="DwgUnsupportedVersionException">The file's container is not implemented yet (R13-R2000).</exception>
+    /// <exception cref="DwgUnsupportedVersionException">The file's version is not recognised.</exception>
     /// <exception cref="DwgException">The file is corrupt, truncated, or exceeds <see cref="DwgReaderOptions.MaxFileBytes"/>.</exception>
     public static DwgDocument Open(Stream stream, string? documentName = null, DwgReaderOptions? options = null)
     {
@@ -694,20 +724,18 @@ public sealed partial class DwgDocument
         options.Progress?.Report(new DwgReadProgress("header"));
         var fileHeader = DwgFileHeader.Parse(ReadPrefix(input.Source));
 
-        if (fileHeader.Version.Family == DwgContainerFamily.R13R15)
-        {
-            throw new DwgUnsupportedVersionException(
-                $"{path}: {fileHeader.Version.Release} ({fileHeader.Version.Magic}) is not supported yet: the R13-R2000 container is planned.");
-        }
-
         ISectionContainer? container = null;
         var containerDiagnostics = new List<string>();
         if (input.ReadSectionMap)
         {
-            container = fileHeader.Version.Family == DwgContainerFamily.R2007
-                ? R2007Container.Parse(input.Source, options.MaxSectionBytes, options.MaxDecompressedBytes,
-                    options.VerifyChecksums, Report)
-                : R2004Container.Parse(input.Source, options.MaxDecompressedBytes, options.MaxSectionBytes);
+            container = fileHeader.Version.Family switch
+            {
+                DwgContainerFamily.R13R15 => R13R15Container.Parse(input.Source, options.VerifyChecksums,
+                    options.MaxDecompressedBytes, options.MaxSectionBytes, options.MaxObjectCount),
+                DwgContainerFamily.R2007 => R2007Container.Parse(input.Source, options.MaxSectionBytes,
+                    options.MaxDecompressedBytes, options.VerifyChecksums, Report),
+                _ => R2004Container.Parse(input.Source, options.MaxDecompressedBytes, options.MaxSectionBytes),
+            };
         }
 
         return new DwgDocument(path, sourcePath, input, fileHeader, container, options, containerDiagnostics);
@@ -892,14 +920,22 @@ public sealed partial class DwgDocument
 
     private DwgHandleMap? ReadOptionalHandleMap(int maxObjectCount)
     {
-        if (!TryGetReadableSection("AcDb:Handles", out var entry))
+        // A map the container rejected is already reported.
+        if (_container is R13R15Container { IsHandleMapRejected: true }
+            || !TryGetReadableSection("AcDb:Handles", out var entry))
         {
             return null;
         }
 
         try
         {
-            return DwgHandleMap.Parse(ReadSectionCore(entry), AddDiagnostic, maxObjectCount);
+            byte[] bytes = _container is R13R15Container flat
+                && flat.TryGetHandleMapSection(entry, out var checkedBytes)
+                ? checkedBytes
+                : ReadSectionCore(entry);
+            return _container is R13R15Container r13R15
+                ? r13R15.ReadHandleMap(bytes, _source!.Length, AddDiagnostic, maxObjectCount)
+                : DwgHandleMap.Parse(bytes, AddDiagnostic, maxObjectCount);
         }
         catch (Exception ex) when (IsParseFailure(ex))
         {
@@ -918,6 +954,19 @@ public sealed partial class DwgDocument
         try
         {
             _objectStreamBytes = ReadSectionCore(entry);
+            if (_container is R13R15Container)
+            {
+                return HandleMap is null
+                    ? []
+                    : ObjectStreamWalker.ReadMapped(
+                        _objectStreamBytes,
+                        HandleMap,
+                        hasObjectSize: FileHeader.Version.Year >= 2000,
+                        _verifyChecksums,
+                        AddDiagnostic,
+                        classesByCode);
+            }
+
             var objects = ObjectStreamWalker.Walk(
                 _objectStreamBytes,
                 r2010Plus: FileHeader.Version.Year >= 2010,
@@ -1411,18 +1460,21 @@ public sealed partial class DwgDocument
         }
 
         LinkOwnedAttributes(entities);
-        EntityLinker.Link(entities, SymbolTables, BlockTable, HeaderVariables?.Handles);
-        LinkBlockReferences(entities, Blocks, AddDiagnostic);
+        var ambiguousOwners = FileHeader.Version.Year < 2004 ? BlockTable.ResolveOwnedEntities(entities, AddDiagnostic) : null;
+        EntityLinker.Link(entities, SymbolTables, BlockTable, HeaderVariables?.Handles, ambiguousOwners);
+        // R13 and R14 block records are not read, which is reported once; their names are not missing one by one.
+        LinkBlockReferences(entities, FileHeader.Version.Year < 2000 ? null : Blocks, AddDiagnostic);
         return entities;
     }
 
     /// <summary>Gives each INSERT and MINSERT its block name and ATTRIB entities by following its handle
-    /// references. Run after <see cref="LinkOwnedAttributes"/>, which settles the ATTRIB owners.</summary>
+    /// references. Run after <see cref="LinkOwnedAttributes"/>, which settles the ATTRIB owners.
+    /// <paramref name="blocks"/> is null when the block records were not read.</summary>
     internal static void LinkBlockReferences(IReadOnlyList<DwgEntity> entities,
-        IReadOnlyList<DwgBlockInfo> blocks, Action<string> report)
+        IReadOnlyList<DwgBlockInfo>? blocks, Action<string> report)
     {
-        var blockNames = new Dictionary<ulong, string>(blocks.Count);
-        foreach (var block in blocks)
+        var blockNames = new Dictionary<ulong, string>(blocks?.Count ?? 0);
+        foreach (var block in blocks ?? [])
         {
             blockNames.TryAdd(block.Handle, block.Name);
         }
@@ -1461,7 +1513,7 @@ public sealed partial class DwgDocument
                         ? numbered
                         : name;
             }
-            else
+            else if (blocks is not null)
             {
                 report($"entity {insert.Handle:X}: block record {blockHandle:X} not found");
             }

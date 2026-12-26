@@ -241,6 +241,7 @@ in `polyfaceMesh` and `polygonMesh`. DXF exports plain legacy 2D polylines with 
 The decoded drawing is still held in memory during export.
 
 `dwgio --version` prints the package version, `dwgio --help` the usage. Errors go to standard error.
+For R13-R2000 drawings, commands that open the drawing also write its diagnostics to standard error as warnings.
 
 ### Exit codes
 
@@ -249,7 +250,7 @@ The decoded drawing is still held in memory during export.
 | 0 | The command succeeded. |
 | 1 | The command line is wrong. |
 | 2 | The input file does not exist. |
-| 3 | The DWG version is not supported yet (R13 to R2000) or not recognised. |
+| 3 | The DWG version is not recognised. |
 | 4 | The file could not be parsed, or an unexpected error occurred. |
 | 5 | The drawing has no thumbnail preview (`preview`). |
 
@@ -284,9 +285,11 @@ foreach (var entity in doc.Entities)
 `Open` reads only the pages it needs. `ReadSection` reads further pages from the same file or stream later, so keep a
 seekable stream open, and the file in place and unchanged, until the last call. The caller always owns the stream.
 A stream that cannot seek, such as a network response, is buffered in memory, and so is the input of `OpenAsync`. For
-metadata only, set `ReadObjects = false`: the object data is then not read at all.
+metadata only, set `ReadObjects = false` to skip object inventory. R13 to R2000 catalog discovery still probes
+mapped record headers, and with `VerifyChecksums` it reads candidate records within a bounded checksum budget and
+reports a record that the budget does not let it check.
 
-`DwgDocument.Open` throws `FileNotFoundException` for a missing file, `DwgUnsupportedVersionException` for a version whose container is not implemented yet, and `DwgException` for a damaged or truncated file. The library writes nothing to the console: parts of a drawing that could not be decoded are listed in `DwgDocument.Diagnostics`. `DwgReaderOptions` selects what is read and turns on checksum verification (`VerifyChecksums`).
+`DwgDocument.Open` throws `FileNotFoundException` for a missing file, `DwgUnsupportedVersionException` for a version that is not recognised, and `DwgException` for a damaged or truncated file. The library writes nothing to the console: parts of a drawing that could not be decoded are listed in `DwgDocument.Diagnostics`. `DwgReaderOptions` selects what is read and turns on checksum verification (`VerifyChecksums`).
 
 The JSON export is `DwgJsonExporter` in the `DwgIO.Json` namespace. See [Getting started](docs/getting-started.md) and [Public API](docs/public-api.md) for the supported types.
 
@@ -320,15 +323,15 @@ The documentation site with the API reference is at <https://ioextend.github.io/
 | IOScene scene conversion (`DwgIO.Scene`): geometry, annotations, blocks, colours and layouts | partial |
 | OBJ, GLB, SVG and standalone 2D/3D HTML viewer export (`DwgIO.Cli`) | done (partial) |
 | AutoCAD 2007 container (AC1021): file header, page map, section map, data pages, Reed–Solomon error correction, CRC checks | done |
-| R13 to R2000 container (AC1012 to AC1015) | planned |
+| R13 to R2000 container (AC1012 to AC1015): section locators, plain sections, object map, object inventory | done; entity decoding incomplete |
 
 ## Supported versions
 
 | Magic | Release | Container | Status |
 | --- | --- | --- | --- |
-| AC1012 | R13 | flat section locators | planned |
-| AC1014 | R14 | flat section locators | planned |
-| AC1015 | R2000 | flat section locators | planned |
+| AC1012 | R13 | flat section locators | sections, classes and object inventory; header variables and table records (layers, linetypes, text styles, blocks) not read; entity decoding incomplete |
+| AC1014 | R14 | flat section locators | sections, classes and object inventory; header variables and table records (layers, linetypes, text styles, blocks) not read; entity decoding incomplete |
+| AC1015 | R2000 | flat section locators | sections, header variables, classes, layers, linetypes, text styles, blocks and object inventory; entity decoding incomplete |
 | AC1018 | R2004 | paged, compressed sections | partial; container opens real drawings, entity parity incomplete |
 | AC1021 | R2007 | Reed-Solomon coded pages | done |
 | AC1024 | R2010 | paged, compressed sections | done |
@@ -338,7 +341,9 @@ The documentation site with the API reference is at <https://ioextend.github.io/
 ## Limitations
 
 - The library is pre-1.0. The API can change before 1.0.
-- Drawings saved as R13 to R2000 are refused (`DwgUnsupportedVersionException`, exit code 3).
+- Drawings saved as R13 to R2000 open with their section catalog and object inventory, but their entity data is not decoded reliably yet: layers, block references and geometry can be missing or wrong. Opening one with entity decoding reports this in `DwgDocument.Diagnostics`. R13 and R14 header variables and table records (layers, linetypes, text styles and blocks) are not read; a diagnostic reports the table records. In R2000 drawings, a block's entity list is resolved from the stored first and last entity links; without entity decoding that list is not read and a diagnostic reports it.
+  If the handle map exceeds the section-size or object-count limit, the object section is omitted from the catalog and a diagnostic is reported even with `ReadObjects = false`.
+  In R2000, when the stored entity sequences of more than one block or sheet claim the same entity without a stored owner, no block lists it and it has no owner (an entity marked as paper space stays in paper space); a diagnostic reports the ambiguity.
 - In AutoCAD 2007 (AC1021) drawings, bytes damaged within the limits of the Reed–Solomon code (8 per 255 in the header and maps, 2 per 255 in section data) are repaired when the stored CRC confirms the result, and each repair is listed in `DwgDocument.Diagnostics`. Larger damage to the header or maps is an error; in a section it is reported and that section is skipped. The backup copies of the header and maps are not used. `ReadRawSection`, `ReadStoredHeaderVariables`, `ReadClassTable` and the commands `extract`, `inspect --header-only` and `classes` repair without reporting it. Encrypted sections are not supported. A file with more than 1024 sections or more than one unnamed section is rejected, as is one whose sections together declare more than 16 MiB that no stored page covers, or more than 16 MiB plus 64 times the file length in total. `ContainerHeader` is null for these drawings.
 - `dwgio inspect drawing.dwg --header-only` and `DwgDocument.ReadStoredHeaderVariables` read the stored header without opening drawing objects. The current layer is shown by handle only and stored extents are not recomputed.
 - Entity support is partial. LINE, CIRCLE, ARC, POINT, LWPOLYLINE, 2D/3D POLYLINE, ELLIPSE, SPLINE, SOLID/TRACE, 3DFACE, RAY/XLINE, TEXT/MTEXT, ATTRIB/ATTDEF, INSERT/MINSERT, HATCH, DIMENSION (including ARC_DIMENSION), LEADER and MULTILEADER have decoders, but not every variant or export is supported. Jogged radius dimensions (LARGE_RADIAL_DIMENSION) are listed as `Unknown` without dimension data. MULTILEADER is available in the API and in JSON only: the scene, SVG and DXF exports leave it out, and the values of its MLEADERSTYLE are not decoded. RAY/XLINE are clipped to rectangular paper-space viewports in the HTML export, and to the finite drawing view in SVG; they remain undrawn in the unbounded scene model. TEXT and single-line attribute anchors use their stored object coordinate system; SVG projects the text plane, while scene annotations use a position and planar rotation rather than full 3D glyph geometry. Model-space SVG projects MTEXT using its stored plane; edge-on MTEXT is omitted. HTML paper-space viewports project tilted MTEXT baselines using the stored 3D direction. SVG previews fill unshifted two-colour LINEAR gradients with stored RGB endpoints; other SVG gradients and all scene-based gradient hatches still show outlines. Hatch pattern lines are decoded but not drawn. Unsupported or undecodable bodies are not guaranteed to have geometry; inspect `DwgDocument.Diagnostics`.

@@ -435,6 +435,8 @@ public class HeaderLayoutTests
         public bool TruncatedProjectName { get; init; }
         public uint CeColor { get; init; } = 0xC3000001;
         public short CeColorIndex { get; init; }
+        public ulong ViewportEntityHeader { get; init; } = 0x71;
+        public ulong ViewportEntityHeaderControl { get; init; } = 0x70;
         public byte CeLWeight { get; init; } = 29;
         public double Latitude { get; init; } = 37.795;
         public int StringLimit { get; init; } = int.MaxValue;
@@ -443,7 +445,8 @@ public class HeaderLayoutTests
     internal static byte[] BuildHeader(int year, HeaderSample sample)
     {
         bool separate = year >= 2007;
-        var w = new HeaderWriter(separate, sample.WriteStrings, sample.StringLimit);
+        bool r2004 = year >= 2004;
+        var w = new HeaderWriter(separate, year, sample.WriteStrings, sample.StringLimit);
 
         if (year >= 2013)
         {
@@ -453,14 +456,27 @@ public class HeaderLayoutTests
         w.Bd(412148564080.0, 1, 1, 1);
         w.Tv("m", "", "", "");
         w.Bl(24, 0);
+        if (!r2004)
+        {
+            w.H(sample.ViewportEntityHeader);
+        }
+
         w.B(false, true, sample.PlineGen, sample.OrthoMode, sample.RegenMode, sample.FillMode,
             sample.QTextMode, sample.PsLtScale, sample.LimCheck); // DIMASO .. LIMCHECK
-        w.B(false); // undocumented, R2004+
+        if (r2004)
+        {
+            w.B(false); // undocumented, R2004+
+        }
+
         w.B(true, false, sample.AngDir, false, sample.MirrText, true, true, sample.PLimCheck, true, true, false); // USRTIMER .. PELLIPSE
         w.Bs(1, 3); // PROXYGRAPHICS, TREEDEPTH
         w.Bs(2, 3, 1, 2); // LUNITS, LUPREC, AUNITS, AUPREC
         w.Bs(1, 35); // ATTMODE, PDMODE
-        w.Bl(0, 0, 0); // unknown longs, R2004+
+        if (r2004)
+        {
+            w.Bl(0, 0, 0); // unknown longs, R2004+
+        }
+
         w.Bs(0, 0, 0, 0, 0); // USERI1..5
         w.Bs(8, 6, 6, 6, 6, 6, 6, 3, 70, 0, 64, 4, 0, 50);
         w.Bd(2.5, 3.5, 0.05, 0.1, 0.25, -3.75, 0); // LTSCALE, TEXTSIZE, TRACEWID, SKETCHINC, FILLETRAD, THICKNESS, ANGBASE
@@ -470,7 +486,11 @@ public class HeaderLayoutTests
         w.Bd(0.5, 1, 0.5); // FACETRES, CMLSCALE, CELTSCALE
         w.Tv("acad"); // MENUNAME
         w.Bl(2460311, 43_200_000, 2460312, 0); // TDCREATE, TDUPDATE
-        w.Bl(0, 0, 0); // unknown longs, R2004+
+        if (r2004)
+        {
+            w.Bl(0, 0, 0); // unknown longs, R2004+
+        }
+
         w.Bl(0, 1000, 0, 0); // TDINDWG, TDUSRTIMER
         w.Cmc(sample.CeColor, "Red", sample.CeColorIndex); // CECOLOR, with a colour name to exercise the string routing
         w.HandleInData(0x1234); // HANDSEED
@@ -545,11 +565,20 @@ public class HeaderLayoutTests
 
         w.Bs(0xFFFE, 0xFFFE); // DIMLWD, DIMLWE (-2)
         w.H(0x1, 0x2, 0x3, 0x5, 0x6, 0x7, 0x8, 0x9, 0xA); // table controls
+        if (!r2004)
+        {
+            w.H(sample.ViewportEntityHeaderControl);
+        }
+
         w.H(0xD, 0x17, 0xC); // ACAD_GROUP, ACAD_MLINESTYLE, named objects
         w.Bs(1, 70); // TSTACKALIGN, TSTACKSIZE
         w.Tv(sample.HyperlinkBase, ""); // HYPERLINKBASE, STYLESHEET
         w.H(0x1A, 0x19, 0xE); // layouts, plot settings, plot styles
-        w.H(0x72, 0x73); // materials, colors (R2004+)
+        if (r2004)
+        {
+            w.H(0x72, 0x73); // materials, colors (R2004+)
+        }
+
         if (separate)
         {
             w.H(0x99); // visual styles
@@ -569,16 +598,19 @@ public class HeaderLayoutTests
         }
 
         w.Tv("{11111111-2222-3333-4444-555555555555}", "{AAAAAAAA-BBBB-CCCC-DDDD-EEEEEEEEEEEE}");
-        w.Rc(0x7F, 0, 1, 2, 2, 0); // SORTENTS .. HALOGAP
-        w.Bs(257, 257); // OBSCUREDCOLOR, INTERSECTIONCOLOR
-        w.Rc(0, 1); // OBSCUREDLTYPE, INTERSECTIONDISPLAY
-        if (sample.TruncatedProjectName)
+        if (r2004)
         {
-            w.TruncatedString(); // PROJECTNAME declares a character without storing it
-        }
-        else
-        {
-            w.Tv(""); // PROJECTNAME
+            w.Rc(0x7F, 0, 1, 2, 2, 0); // SORTENTS .. HALOGAP
+            w.Bs(257, 257); // OBSCUREDCOLOR, INTERSECTIONCOLOR
+            w.Rc(0, 1); // OBSCUREDLTYPE, INTERSECTIONDISPLAY
+            if (sample.TruncatedProjectName)
+            {
+                w.TruncatedString(); // PROJECTNAME declares a character without storing it
+            }
+            else
+            {
+                w.Tv(""); // PROJECTNAME
+            }
         }
 
         w.H(0x1B, 0x1F, 0x14, 0x13, 0x16); // *PAPER_SPACE, *MODEL_SPACE, BYLAYER, BYBLOCK, CONTINUOUS
@@ -613,7 +645,7 @@ public class HeaderLayoutTests
     }
 
     /// <summary>Writes header fields to the data stream, routing strings and handles like the R2007+ layout.</summary>
-    private sealed class HeaderWriter(bool separate, bool writeStrings, int stringLimit)
+    private sealed class HeaderWriter(bool separate, int year, bool writeStrings, int stringLimit)
     {
         private readonly RecordBitWriter _data = new();
         private readonly RecordBitWriter _handles = new();
@@ -748,6 +780,12 @@ public class HeaderLayoutTests
 
         public void Cmc(uint rgb, string? name, short index = 0)
         {
+            if (year < 2004)
+            {
+                WriteBs(_data, (ushort)(index != 0 ? index : (short)(rgb & 0xFF)));
+                return;
+            }
+
             Bs((ushort)index);
             Bl(rgb);
             _data.WriteRawByte(name is null ? (byte)0 : (byte)1);
