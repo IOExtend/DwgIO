@@ -383,6 +383,32 @@ public class HatchBoundaryTests
         Assert.Equal("HATCH boundary object references were not read completely.", Assert.Single(messages));
     }
 
+    [Theory]
+    [MemberData(nameof(Years))]
+    public void AnInvalidBoundaryReferenceIsReported(int year)
+    {
+        static EntityRecord Record(int year, byte code, ulong value) => Hatch(year, solid: true, w =>
+        {
+            Int(w, 2);
+            SquarePath(w, 0, 10, 1, handles: 2);
+            SquarePath(w, 2, 8, 1, handles: 1);
+        }, associative: true).AddHandle(code, value).AddHandle(5, 0xA2).AddHandle(5, 0xA3).Build();
+        var messages = new List<string>();
+
+        var hatch = Record(year, 7, 0xA1).Decode(report: messages.Add).Hatch!; // an unassigned reference code
+
+        Assert.Equal("HATCH boundary object references were not read completely.", Assert.Single(messages));
+        Assert.Null(hatch.Loops[0].BoundaryHandles);
+        Assert.Equal([0xA3ul], hatch.Loops[1].BoundaryHandles!);
+        Assert.All(hatch.Loops, loop => Assert.Equal(5, loop.Points.Count));
+        messages.Clear();
+
+        var withNull = Record(year, 5, 0).Decode(report: messages.Add).Hatch!;
+
+        Assert.Empty(messages);
+        Assert.Equal([0ul, 0xA2ul], withNull.Loops[0].BoundaryHandles!);
+    }
+
     [Fact]
     public void ADegeneratePathKeepsItsPlaceButIsNotDrawn()
     {

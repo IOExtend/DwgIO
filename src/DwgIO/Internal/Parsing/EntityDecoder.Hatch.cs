@@ -425,7 +425,13 @@ internal static partial class EntityDecoder
     {
         foreach (var loop in hatch.Loops)
         {
-            loop.BoundaryHandles = ReadTargets(handles, loop.BoundaryHandleCount);
+            var references = handles.ReadMany(loop.BoundaryHandleCount);
+
+            // An invalid reference has no target and would pass for a stored null, so its path gets no list.
+            if (!Array.Exists(references, reference => reference.IsInvalid))
+            {
+                loop.BoundaryHandles = Array.ConvertAll(references, reference => reference.Target);
+            }
         }
     }
 

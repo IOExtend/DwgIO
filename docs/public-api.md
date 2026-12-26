@@ -134,9 +134,12 @@ sampled outline in `Points`, for drawing, and the stored data in one of two list
 - `Edges`: `DwgHatchLineEdge`, `DwgHatchArcEdge`, `DwgHatchEllipseEdge` and `DwgHatchSplineEdge` in path order.
 - `Vertices`: X, Y and bulge of a polyline path.
 
-`BoundaryHandles` are the entities the path was created from. All coordinates are 2D points in the object coordinate
-system of `Extrusion` at `Elevation`, and angles are in radians. Angles are the stored values: a clockwise arc or
-ellipse edge runs from `-StartAngleRadians` to `-EndAngleRadians`. Fit points of a spline are stored since AutoCAD 2010.
+`BoundaryHandles` are the entities the path was created from. The list of a path is null, with a message in
+`DwgDocument.Diagnostics`, when one of its references cannot be read or is invalid.
+
+All coordinates are 2D points in the object coordinate system of `Extrusion` at `Elevation`, and angles are in radians.
+Angles are the stored values: a clockwise arc or ellipse edge runs from `-StartAngleRadians` to `-EndAngleRadians`. Fit
+points of a spline are stored since AutoCAD 2010.
 `Loops` has every stored path. A degenerate one has fewer than two sampled points and is not drawn.
 
 `PatternType`, `IsDouble`, `PatternLines`, `PixelSize` and `SeedPoints` are null when the hatch does not store them. A
