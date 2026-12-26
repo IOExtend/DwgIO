@@ -142,7 +142,7 @@ internal sealed class BlockTable
             byHandle[entity.Handle] = entity;
         }
 
-        ILookup<ulong?, ulong>? byOwner = null; // only needed when a sequence is broken
+        List<BlockRecord>? broken = null;
         Dictionary<ulong, ulong>? claims = null;
         HashSet<ulong>? ambiguous = null;
         foreach (var record in Records)
@@ -154,29 +154,43 @@ internal sealed class BlockTable
 
             if (!TryResolveOwnedEntities(record, byHandle, out var handles))
             {
-                byOwner ??= entities.Where(e => e.Kind is not (DwgEntityKind.Block or DwgEntityKind.EndBlk))
-                    .ToLookup(e => e.OwnerHandle, e => e.Handle);
-                handles = [.. byOwner[record.Info.Handle]];
+                (broken ??= []).Add(record);
                 report($"block {record.Info.Handle:X}: the stored entity sequence cannot be followed; the entity list may be incomplete or out of order.");
+                continue;
             }
-            else
-            {
-                claims ??= [];
-                foreach (ulong handle in handles)
-                {
-                    if (byHandle[handle].OwnerHandle is not null)
-                    {
-                        continue; // the walk checked it against this block
-                    }
 
-                    if (!claims.TryAdd(handle, record.Info.Handle) && claims[handle] != record.Info.Handle)
-                    {
-                        (ambiguous ??= []).Add(handle);
-                    }
+            claims ??= [];
+            foreach (ulong handle in handles)
+            {
+                if (byHandle[handle].OwnerHandle is not null)
+                {
+                    continue; // the walk checked it against this block
+                }
+
+                if (!claims.TryAdd(handle, record.Info.Handle) && claims[handle] != record.Info.Handle)
+                {
+                    (ambiguous ??= []).Add(handle);
                 }
             }
 
             record.Info.SetOwnedEntityHandles(handles);
+        }
+
+        if (broken is not null)
+        {
+            // Match the owners EntityLinker will assign. Wait for every intact sequence before falling back
+            // to the active paper sheet, and do not claim an entity that two intact sequences disputed.
+            var byOwner = entities.Where(e => e.Kind is not (DwgEntityKind.Block or DwgEntityKind.EndBlk))
+                .ToLookup(e => e.OwnerHandle ?? (e.CommonHandles?.Flags.EntityMode switch
+                {
+                    1 when claims?.ContainsKey(e.Handle) != true => PaperSpaceHandle,
+                    2 => ModelSpaceHandle,
+                    _ => null,
+                }), e => e.Handle);
+            foreach (var record in broken)
+            {
+                record.Info.SetOwnedEntityHandles([.. byOwner[record.Info.Handle]]);
+            }
         }
 
         if (ambiguous is not null)

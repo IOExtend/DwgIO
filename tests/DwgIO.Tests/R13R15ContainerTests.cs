@@ -1044,6 +1044,66 @@ public class R13R15ContainerTests
         Assert.Equal(members.Length, json.RootElement.GetProperty("blocks")[0].GetProperty("entityCount").GetInt32());
     }
 
+    [Fact]
+    public void Open_R2000_RecoversOwnerlessModelEntitiesFromABrokenSequence()
+    {
+        var builder = new FlatDrawingBuilder("AC1015", 3);
+        builder.AddSection(0, new byte[4]);
+        builder.AddSection(1, new byte[4]);
+        builder.AddOwnedLineRecord(0x30, owner: 0, next: 0x33, entityMode: 2);
+        builder.AddOwnedLineRecord(0x31, owner: 0, previous: 0x33, entityMode: 2);
+        builder.AddOwnedLineRecord(0x32, owner: 0, entityMode: 1);
+        builder.AddBlockRecord(0x41, "*Model_Space", 0x30, 0x31);
+        builder.AddMap();
+
+        var doc = Open(builder.Build(), new DwgReaderOptions { ReadHeader = false, ReadMetadata = false, ReadClasses = false });
+
+        Assert.Equal([0x30ul, 0x31ul], Assert.Single(doc.Blocks).OwnedEntityHandles);
+        Assert.Equal(0x41ul, doc.Entities.Single(e => e.Handle == 0x30).OwnerHandle);
+        Assert.Equal(0x41ul, doc.Entities.Single(e => e.Handle == 0x31).OwnerHandle);
+        Assert.Contains(doc.Diagnostics, d => d.StartsWith("block 41: the stored entity sequence", StringComparison.Ordinal));
+        using var json = JsonDocument.Parse(doc.ToJson());
+        Assert.Equal(2, json.RootElement.GetProperty("blocks")[0].GetProperty("entityCount").GetInt32());
+    }
+
+    [Theory]
+    [InlineData(false, false)]
+    [InlineData(false, true)]
+    [InlineData(true, false)]
+    [InlineData(true, true)]
+    public void Open_R2000_RecoversOnlyUnclaimedPaperEntitiesForTheBrokenActiveSheet(bool conflict, bool reverseBlockOrder)
+    {
+        var builder = new FlatDrawingBuilder("AC1015", 3);
+        builder.AddSection(0, new byte[4]);
+        builder.AddSection(1, new byte[4]);
+        builder.AddOwnedLineRecord(0x30, owner: 0, next: 0x34, entityMode: 1);
+        builder.AddOwnedLineRecord(0x31, owner: 0, entityMode: 1);
+        builder.AddOwnedLineRecord(0x32, owner: 0, entityMode: 1);
+        (ulong Handle, string Name, ulong First, ulong Last)[] sheets =
+        [
+            (0x41, "*Paper_Space", 0x30, 0x31),
+            (0x42, "*Paper_Space0", 0x32, 0x32),
+            (0x43, "*Paper_Space1", conflict ? 0x32ul : 0, conflict ? 0x32ul : 0),
+        ];
+        foreach (var (handle, name, first, last) in reverseBlockOrder ? Enumerable.Reverse(sheets) : sheets)
+        {
+            builder.AddBlockRecord(handle, name, first, last);
+        }
+        builder.Map.Sort((a, b) => a.Handle.CompareTo(b.Handle));
+        builder.AddMap();
+
+        var doc = Open(builder.Build(), new DwgReaderOptions { ReadHeader = false, ReadMetadata = false, ReadClasses = false });
+
+        Assert.Equal([0x30ul, 0x31ul], doc.Blocks.Single(b => b.Handle == 0x41).OwnedEntityHandles);
+        Assert.Equal(conflict ? [] : [0x32ul], doc.Blocks.Single(b => b.Handle == 0x42).OwnedEntityHandles);
+        Assert.Empty(doc.Blocks.Single(b => b.Handle == 0x43).OwnedEntityHandles);
+        Assert.Equal(0x41ul, doc.Entities.Single(e => e.Handle == 0x30).OwnerHandle);
+        Assert.Equal(0x41ul, doc.Entities.Single(e => e.Handle == 0x31).OwnerHandle);
+        Assert.Equal(conflict ? null : 0x42ul, doc.Entities.Single(e => e.Handle == 0x32).OwnerHandle);
+        Assert.Contains(doc.Diagnostics, d => d.StartsWith("block 41: the stored entity sequence", StringComparison.Ordinal));
+        Assert.Equal(conflict, doc.Diagnostics.Any(d => d.Contains("ambiguous block membership", StringComparison.Ordinal)));
+    }
+
     [Theory]
     [InlineData((byte)4, 0x42ul, false, true)] // explicit owner names another block
     [InlineData((byte)7, 0x42ul, false, true)] // unreadable owner reference
