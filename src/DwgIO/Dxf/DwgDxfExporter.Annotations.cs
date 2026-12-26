@@ -534,6 +534,29 @@ public static partial class DwgDxfExporter
         {
             if (loop.Vertices is { } vertices)
             {
+                bool hasCurvedSegment = false;
+                for (int i = 0; i < vertices.Count; i++)
+                {
+                    int next = i + 1 == vertices.Count ? 0 : i + 1;
+                    if ((next != 0 || loop.IsClosed) && vertices[i].Bulge != 0
+                        && (vertices[i].X != vertices[next].X || vertices[i].Y != vertices[next].Y))
+                    {
+                        hasCurvedSegment = true;
+                        break;
+                    }
+                }
+
+                // Two opposite bulges on the same chord retrace an arc, rather than bounding a lens.
+                if (vertices.Count == 2 && loop.IsClosed && vertices[0].Bulge == -vertices[1].Bulge)
+                {
+                    hasCurvedSegment = false;
+                }
+
+                if (!hasCurvedSegment && !HasNoncollinearPoints(vertices.Select(v => new DwgPoint2D(v.X, v.Y))))
+                {
+                    throw Invalid("A polyline boundary path cannot enclose an area.");
+                }
+
                 _dxf.Pair(92, (int)(loop.Flags | 2));
                 bool hasBulge = vertices.Any(v => v.Bulge != 0);
                 _dxf.Flag(72, hasBulge);
@@ -552,6 +575,12 @@ public static partial class DwgDxfExporter
             }
 
             var edges = loop.Edges ?? throw Invalid("A boundary path has no stored edges.");
+            if (edges.All(e => e is DwgHatchLineEdge)
+                && !HasNoncollinearPoints(edges.Cast<DwgHatchLineEdge>().SelectMany(e => new[] { e.Start, e.End })))
+            {
+                throw Invalid("A straight boundary path cannot enclose an area.");
+            }
+
             // An arc or ellipse that is nearly a whole turn takes two edges, so the angles come before the count.
             var sweeps = edges.Select(e => e switch
             {
@@ -593,6 +622,50 @@ public static partial class DwgDxfExporter
                         WriteHatchSpline(spline);
                         break;
                 }
+            }
+        }
+
+        private static bool HasNoncollinearPoints(IEnumerable<DwgPoint2D> points)
+        {
+            using var iterator = points.GetEnumerator();
+            if (!iterator.MoveNext())
+            {
+                return false;
+            }
+
+            var first = iterator.Current;
+            do
+            {
+                if (!iterator.MoveNext())
+                {
+                    return false;
+                }
+            }
+            while (iterator.Current == first);
+
+            var (dx, dy) = Direction(iterator.Current, first);
+            while (iterator.MoveNext())
+            {
+                var (x, y) = Direction(iterator.Current, first);
+                if (dx * y != dy * x)
+                {
+                    return true;
+                }
+            }
+
+            return false;
+
+            static (double X, double Y) Direction(DwgPoint2D a, DwgPoint2D b)
+            {
+                double x = a.X - b.X, y = a.Y - b.Y;
+                if (double.IsInfinity(x) || double.IsInfinity(y))
+                {
+                    (x, y) = (a.X / 2 - b.X / 2, a.Y / 2 - b.Y / 2);
+                }
+
+                // Power-of-two scaling avoids overflow in the cross product without rotating the direction.
+                int shift = Math.ILogB(Math.Max(Math.Abs(x), Math.Abs(y)));
+                return shift == int.MinValue ? (0, 0) : (Math.ScaleB(x, -shift), Math.ScaleB(y, -shift));
             }
         }
 

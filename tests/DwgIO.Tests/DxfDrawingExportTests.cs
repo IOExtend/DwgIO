@@ -1070,6 +1070,41 @@ public class DxfDrawingExportTests
     }
 
     [Theory]
+    [InlineData("point", false)]
+    [InlineData("empty", false)]
+    [InlineData("collinear", false)]
+    [InlineData("retraced", false)]
+    [InlineData("rectangle", true)]
+    [InlineData("bulges", true)]
+    [InlineData("circle", true)]
+    public void WriteDrawing_RequiresAHatchBoundaryThatCanEncloseArea(string shape, bool isWritten)
+    {
+        DwgHatchLoop loop = shape switch
+        {
+            "point" => new() { IsClosed = true, Vertices = [new(0, 0, 1)] },
+            "empty" => new() { Edges = [] },
+            "collinear" => new() { IsClosed = true, Vertices = [new(0, 0, 0), new(2, 0, 0), new(4, 0, 0)] },
+            "retraced" => new() { IsClosed = true, Vertices = [new(0, 0, 1), new(4, 0, -1)] },
+            "rectangle" => new() { IsClosed = true, Vertices = [new(0, 0, 0), new(4, 0, 0), new(4, 2, 0), new(0, 2, 0)] },
+            "bulges" => new() { IsClosed = true, Vertices = [new(0, 0, 1), new(4, 0, 1)] },
+            _ => new() { Edges = [new DwgHatchArcEdge(new(2, 0), 2, 0, Math.Tau, IsCounterClockwise: true)] },
+        };
+        var hatch = new DwgEntity
+        {
+            Handle = 0x100, TypeCode = 0x4E, TypeName = "HATCH", Kind = DwgEntityKind.Hatch, ColorIndex = 256,
+            Hatch = new() { PatternName = "SOLID", IsSolidFill = true, Loops = [loop] },
+        };
+        var (dxf, result) = Export(Drawing([hatch]));
+
+        Assert.Equal(isWritten ? 1 : 0, result.Written);
+        Assert.Equal(isWritten ? [] : [DwgDxfSkipReason.InvalidData], result.Skipped.Select(s => s.Reason));
+        if (isWritten)
+        {
+            Assert.Equal(shape switch { "rectangle" => 4, "bulges" => 2, _ => 1 }, dxf.Single("HATCH").Number(93));
+        }
+    }
+
+    [Theory]
     [InlineData(0.9755340804131857, true)]
     [InlineData(0.9855340804131857, false)]
     [InlineData(0.9955340804131857, true)]
