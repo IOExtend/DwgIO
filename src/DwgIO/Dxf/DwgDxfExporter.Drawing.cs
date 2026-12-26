@@ -30,7 +30,8 @@ public static partial class DwgDxfExporter
         var drawing = new DrawingWriter(document);
         drawing.Write(TextWriter.Null);
         using var writer = new StreamWriter(output, Utf8, bufferSize: 8192, leaveOpen: true) { NewLine = "\r\n" };
-        return drawing.Write(writer);
+        drawing.Write(writer);
+        return drawing.Report();
     }
 
     /// <summary>
@@ -139,7 +140,7 @@ public static partial class DwgDxfExporter
         private ulong KeepHandle(ulong handle) =>
             handle < MaxKeptHandle && _usedHandles.Add(handle) ? handle : NewPreparedHandle();
 
-        public DwgDxfDrawingResult Write(TextWriter output)
+        public void Write(TextWriter output)
         {
             _skipped.Clear();
             _writtenByType.Clear();
@@ -167,7 +168,6 @@ public static partial class DwgDxfExporter
             _dxf.EndSection();
             _dxf.Pair(0, "EOF");
             _lastHandle = _dxf.NextHandle;
-            return Report();
         }
 
         private void FindCurrentEntities()
@@ -221,7 +221,7 @@ public static partial class DwgDxfExporter
 
         private void Skip(DwgEntity entity, DwgDxfSkipReason reason, string detail) => _skipped.TryAdd(entity, (reason, detail));
 
-        private DwgDxfDrawingResult Report()
+        public DwgDxfDrawingResult Report()
         {
             var skipped = new List<DwgDxfSkippedEntity>();
             int merged = 0;
@@ -258,10 +258,21 @@ public static partial class DwgDxfExporter
                 classes.TryAdd(definition.ClassNumber, definition);
             }
 
-            var reported = new HashSet<ulong>(_entitiesByHandle.Keys);
+            var current = new CurrentRecords(_document.Objects, _document.HandleMap);
             foreach (var record in _document.Objects)
             {
-                if (DwgObjectTypes.IsEntityInDrawing(record.TypeCode, classes) && reported.Add(record.Handle))
+                if (!DwgObjectTypes.IsEntityInDrawing(record.TypeCode, classes))
+                {
+                    continue;
+                }
+
+                // Entities has already discarded the copies the handle map did not select.
+                if (current.TryGetValue(record.Handle, out var selected) && selected.StreamOffset != record.StreamOffset)
+                {
+                    skipped.Add(new(HandleOrNull(record.Handle), record.TypeName, DwgDxfSkipReason.Superseded,
+                        "The drawing selects another copy of this entity."));
+                }
+                else if (!_entitiesByHandle.ContainsKey(record.Handle))
                 {
                     skipped.Add(new(HandleOrNull(record.Handle), record.TypeName, DwgDxfSkipReason.DecodingFailed,
                         "The record was not decoded; see the diagnostics of the document."));

@@ -478,7 +478,7 @@ public class BlockTableTests
             Info(payload, BlockRecordParser.BlockRecordTypeCode, Block), payload, year, codepage: 30, KnownLayouts);
     }
 
-    private static byte[] BuildBlock(
+    internal static byte[] BuildBlock(
         int year, (byte, ulong)[] references, bool hasExtensionDictionary = false, bool flag64 = false,
         string? xrefPath = null, byte ownedCount = 2, byte insertCount = 2, string name = "*U", ulong handle = Block,
         bool overlay = false, bool unloaded = false)
