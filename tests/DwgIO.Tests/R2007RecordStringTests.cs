@@ -109,12 +109,14 @@ public class R2007RecordStringTests
         Assert.True(layout.HasActiveViewport);
     }
 
-    [Fact]
-    public void LayoutWithoutActiveViewportIsRecognized()
+    [Theory]
+    [InlineData(0UL)]
+    [InlineData(0xCCUL)] // a reference that does not resolve to a viewport
+    public void LayoutWithoutActiveViewportIsRecognized(ulong active)
     {
         const ulong BlockHandle = 0x1F, Sheet = 0x2A, Floating = 0x2B;
         byte[] payload = TableRecord(LayoutParser.LayoutTypeCode, ["", "", "", "", "Sheet"],
-            w => w.WriteBits(0x155, 9), [(4, 0x1A), (5, 0), (4, BlockHandle), (4, 0), (5, 0), (4, Sheet), (4, Floating)]);
+            w => w.WriteBits(0x155, 9), [(4, 0x1A), (5, 0), (4, BlockHandle), (4, active), (5, 0), (4, Sheet), (4, Floating)]);
 
         var layout = LayoutParser.Parse(
             RecordHandleTests.Info(payload, LayoutParser.LayoutTypeCode), payload, Year, codepage: 30,

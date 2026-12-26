@@ -672,6 +672,49 @@ public class ObjectStreamRecordTests
         Assert.DoesNotContain(doc.Diagnostics, d => d.Contains("unreached", StringComparison.Ordinal));
     }
 
+    [Theory]
+    [InlineData(0, false)]
+    [InlineData(0, true)]
+    [InlineData(1, true)]
+    public void DxfReportsThePhysicalLineCopyNotSelectedByTheHandleMap(int selected, bool duplicate)
+    {
+        const ulong handle = EntityRecordBuilder.EntityHandle, owner = EntityRecordBuilder.OwnerHandle;
+        var stream = PolylineVertexOrderTests.NewObjectStream();
+        byte[] block = BlockTableTests.BuildBlock(2018, [(5, 0), (3, 0), (3, handle), (3, 0), (5, 0)],
+            ownedCount: 1, insertCount: 0, name: "*Model_Space", handle: owner);
+        stream.WriteRecord(w =>
+        {
+            foreach (byte b in block) w.WriteRawByte(b);
+        }, handleSizeBytes: 2);
+        var offsets = new List<int>();
+        for (int i = 0; i < (duplicate ? 2 : 1); i++)
+        {
+            offsets.Add(stream.BytesUsed);
+            foreach (byte b in LineRecord(1 + i))
+            {
+                stream.WriteRawByte(b);
+            }
+        }
+
+        var doc = PolylineVertexOrderTests.OpenSyntheticObjectStream(stream, handles: HandleSection((handle, offsets[selected])));
+        Assert.Equal(offsets.Select(o => (long)o), doc.Objects.Where(o => o.Handle == handle).Select(o => o.StreamOffset));
+        Assert.Equal(1.0 + selected, Assert.Single(doc.Entities).Geometry![0]);
+
+        using var output = new MemoryStream();
+        var result = DwgIO.Dxf.DwgDxfExporter.WriteDrawing(doc, output);
+        Assert.Equal(1, result.Written);
+        Assert.Equal(0, result.Merged);
+        if (duplicate)
+        {
+            var skipped = Assert.Single(result.Skipped);
+            Assert.Equal((handle, "LINE", DwgIO.Dxf.DwgDxfSkipReason.Superseded), (skipped.Handle!.Value, skipped.TypeName, skipped.Reason));
+        }
+        else
+        {
+            Assert.Empty(result.Skipped);
+        }
+    }
+
     [Fact]
     public void Document_KeepsADamagedListedEntity_AndStrictFails()
     {
@@ -770,11 +813,11 @@ public class ObjectStreamRecordTests
     }
 
     /// <summary>A LINE that the reader decodes, with <see cref="EntityRecordBuilder.EntityHandle"/>.</summary>
-    private static byte[] LineRecord()
+    private static byte[] LineRecord(double startX = 1.0)
     {
         var builder = new EntityRecordBuilder(2018, 0x13);
         builder.Body.WriteBit(true); // z is zero
-        builder.Body.WriteRawDouble(1.0);
+        builder.Body.WriteRawDouble(startX);
         builder.Body.WriteTwoBits(0); // end x = start x
         builder.Body.WriteRawDouble(2.0);
         builder.Body.WriteTwoBits(0); // end y = start y

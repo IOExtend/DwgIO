@@ -637,7 +637,7 @@ public static partial class DwgDxfExporter
 
     /// <summary>Checks the content and placement of a single-line text: a TEXT, or an attribute, whose text can be empty.</summary>
     private static bool IsValidTextLine(string text, DwgTextPlacement placement, double[] geometry, DwgPoint3D? extrusion,
-        out string? encodedText)
+        out string? encodedText, bool decodeEscapes = true)
     {
         encodedText = null;
         if (!double.IsFinite(placement.Thickness) || (placement.GenerationFlags & ~6) != 0
@@ -646,7 +646,8 @@ public static partial class DwgDxfExporter
             return false;
         }
 
-        var decoded = DecodeUnicodeEscapes(text, out var fromEscape);
+        bool[]? fromEscape = null;
+        string decoded = decodeEscapes ? DecodeUnicodeEscapes(text, out fromEscape) : text;
         if (decoded.Length > TextGroupByteLimit || (fromEscape is not null && FormsTokenFromEscape(decoded, fromEscape)))
         {
             return false;

@@ -14,6 +14,10 @@ public class MultilineAttributeTests
     private const ushort Attrib = 0x02;
     private const ushort AttDef = 0x03;
 
+    internal static DwgEntity DecodeAttDef(string value, bool multiline) => multiline
+        ? Decode(AttDef, new MTextOptions(), "", value, "TAG", "Prompt")
+        : Decode(AttDef, null, value, null, "TAG", "Prompt");
+
     [Theory]
     [InlineData(Attrib)]
     [InlineData(AttDef)]

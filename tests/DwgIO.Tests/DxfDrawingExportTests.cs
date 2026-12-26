@@ -601,6 +601,22 @@ public class DxfDrawingExportTests
         };
     }
 
+    [Theory]
+    [InlineData(true, @"10\\U+00B0\PLabel", @"10\U+00B0 Label")]
+    [InlineData(true, @"10\U+00B0\PLabel", "10° Label")]
+    [InlineData(true, @"10°\PLabel", "10° Label")]
+    [InlineData(false, @"10\U+00B0 Label", "10° Label")]
+    public void WriteDrawing_DoesNotDecodeFlattenedAttributeTextAgain(bool multiline, string value, string expected)
+    {
+        var entity = MultilineAttributeTests.DecodeAttDef(value, multiline);
+        Assert.Equal(expected, entity.PlainText!.ReplaceLineEndings(" "));
+        var (dxf, result) = Export(Drawing([entity], blocks:
+            [Block(entity.OwnerHandle!.Value, "Label", DwgSpace.BlockDefinition, entity.Handle)]));
+
+        Assert.Empty(result.Skipped);
+        Assert.Equal(expected, dxf.Single("ATTDEF")[1]);
+    }
+
     [Fact]
     public void WriteDrawing_WritesAttDefWithPromptTagAndAngle()
     {
@@ -828,7 +844,7 @@ public class DxfDrawingExportTests
             Block(Paper, "*Paper_Space", DwgSpace.Paper, active ? order : []),
             Block(otherPaper, "*Paper_Space0", DwgSpace.Paper, active ? [] : order),
         ], layouts: [new() { Handle = 0x44, Name = "Sheet", BlockHeaderHandle = sheet, OverallViewportHandle = overall,
-            ViewportHandles = [floating, secondFloating] }]));
+            ViewportHandles = [floating, secondFloating], HasActiveViewport = false }]));
 
         Assert.Empty(result.Skipped);
         var viewports = dxf.In(active ? "ENTITIES" : "BLOCKS").Where(r => r.Type == "VIEWPORT");
@@ -839,9 +855,10 @@ public class DxfDrawingExportTests
     [Theory]
     [InlineData(0x40, true)] // the sheet itself was active last
     [InlineData(0x41, true)] // a floating viewport was
+    [InlineData(0x41, true, true)] // the fixed reference is not repeated in the list
     [InlineData(0x41, false)] // the layout does not list its viewports
     [InlineData(0, true)] // no viewport was active
-    public void WriteDrawing_TellsTheSheetViewportFromTheLastActiveOne(int active, bool hasList)
+    public void WriteDrawing_TellsTheSheetViewportFromTheLastActiveOne(int active, bool hasList, bool sheetOnly = false)
     {
         const ulong sheet = 0x40, floating = 0x41, secondFloating = 0x42;
         ulong[] order = hasList ? [floating, sheet, secondFloating] : [sheet, floating, secondFloating];
@@ -854,7 +871,8 @@ public class DxfDrawingExportTests
         }).ToArray(), blocks: [Block(Paper, "*Paper_Space", DwgSpace.Paper, order)],
             layouts: [new() { Handle = 0x44, Name = "Sheet", BlockHeaderHandle = Paper,
                 OverallViewportHandle = active == 0 ? sheet : (ulong)active, // the reader leaves out an empty reference
-                ViewportHandles = !hasList ? [] : active == 0 ? list[1..] : list }]));
+                ViewportHandles = !hasList ? [] : sheetOnly ? [sheet] : active == 0 ? list[1..] : list,
+                HasActiveViewport = active != 0 }]));
 
         AssertStructure(dxf);
         Assert.Empty(result.Skipped);
@@ -862,6 +880,24 @@ public class DxfDrawingExportTests
             dxf.In("ENTITIES").Where(r => r.Type == "VIEWPORT").Select(v => (v.Handle, v[69])));
         var layout = dxf.Records.Single(r => r.Type == "LAYOUT" && r.Handle == 0x44);
         Assert.Equal(active == 0 ? [] : [active.ToString("X", CultureInfo.InvariantCulture)], layout.Values(331));
+    }
+
+    [Fact]
+    public void WriteDrawing_DoesNotGuessTheSheetViewportFromAmbiguousGeometryAndNoOrder()
+    {
+        const ulong active = 0x41, other = 0x40;
+        var (dxf, result) = Export(Drawing(new[] { active, other }.Select(handle => new DwgEntity
+        {
+            Handle = handle, TypeCode = 0x22, TypeName = "VIEWPORT", Kind = DwgEntityKind.Viewport,
+            OwnerHandle = Paper, IsModelSpace = false,
+            Viewport = new() { Center = new(5, 6, 0), ViewCenter = new(5, 6), Width = 10, Height = 8, ViewHeight = 8 },
+        }).ToArray(), blocks: [Block(Paper, "*Paper_Space", DwgSpace.Paper)],
+            layouts: [new() { Handle = 0x44, Name = "Sheet", BlockHeaderHandle = Paper, OverallViewportHandle = active }]));
+
+        Assert.Empty(result.Skipped);
+        Assert.Equal([(active, "2"), (other, "3")],
+            dxf.In("ENTITIES").Where(r => r.Type == "VIEWPORT").Select(v => (v.Handle, v[69])));
+        Assert.Equal(["41"], dxf.Records.Single(r => r.Handle == 0x44).Values(331));
     }
 
     [Theory]
@@ -1203,6 +1239,81 @@ public class DxfDrawingExportTests
     }
 
     [Theory]
+    [InlineData(true, true)]
+    [InlineData(true, false)]
+    [InlineData(false, true)]
+    [InlineData(false, false)]
+    public void WriteDrawing_DoesNotCloseAHatchOpeningHiddenByAddingATurn(bool isArc, bool ccw)
+    {
+        const double radius = 1e16, start = 3e-16, end = Math.Tau;
+        double ratio = isArc ? 1 : 0.25;
+        DwgHatchEdge edge = isArc ? new DwgHatchArcEdge(default, radius, start, end, ccw)
+            : new DwgHatchEllipseEdge(default, new(radius, 0), ratio, start, end, ccw);
+        var line = new DwgHatchLineEdge(At(end), At(start));
+        var (dxf, result) = Export(Drawing([Hatch(0x100, new() { Edges = [edge, line], BoundaryHandles = [0] },
+            [new(0, default, new(0, 1), [])], 0)]));
+
+        if (!ccw)
+        {
+            // A reader reflecting these endpoints about 360° rounds away the opening.
+            Assert.Equal(DwgDxfSkipReason.InvalidData, Assert.Single(result.Skipped).Reason);
+            Assert.DoesNotContain(dxf.Records, r => r.Type == "HATCH");
+            return;
+        }
+
+        Assert.Empty(result.Skipped);
+        var hatch = dxf.Single("HATCH");
+        string kind = isArc ? "2" : "3";
+        Assert.Equal([kind, kind, "1"], hatch.Values(72));
+        Assert.Equal(hatch.Number(51, 0), hatch.Number(50, 1));
+        double budget = 0.01 * Distance(line.Start, line.End);
+        Assert.InRange(Distance(line.End, Reopen(hatch.Number(50))), 0, budget);
+        Assert.InRange(Distance(line.Start, Reopen(hatch.Number(51, 1))), 0, budget);
+
+        DwgPoint2D At(double parameter)
+        {
+            parameter = Math.IEEERemainder(parameter, Math.Tau);
+            return new(radius * Math.Cos(parameter), (ccw ? 1 : -1) * radius * ratio * Math.Sin(parameter));
+        }
+
+        DwgPoint2D Reopen(double degrees) =>
+            At(Math.Atan2(Math.Sin(degrees * Math.PI / 180), ratio * Math.Cos(degrees * Math.PI / 180)));
+
+        static double Distance(DwgPoint2D a, DwgPoint2D b) => double.Hypot(a.X - b.X, a.Y - b.Y);
+    }
+
+    [Theory]
+    [InlineData(1e-10, true, false)]
+    [InlineData(1e-10, false, false)]
+    [InlineData(1e-4, true, true)]
+    [InlineData(1e-4, false, true)]
+    public void WriteDrawing_RejectsShortHatchSweepsThatReadersCollapse(double end, bool isArc, bool survives)
+    {
+        const double radius = 1e12;
+        double ratio = isArc ? 1 : 0.25;
+        DwgHatchEdge edge = isArc ? new DwgHatchArcEdge(default, radius, 0, end, IsCounterClockwise: true)
+            : new DwgHatchEllipseEdge(default, new(radius, 0), ratio, 0, end, IsCounterClockwise: true);
+        var line = new DwgHatchLineEdge(new(radius * Math.Cos(end), radius * ratio * Math.Sin(end)), new(radius, 0));
+        var (dxf, result) = Export(Drawing([Hatch(0x100, new() { Edges = [edge, line], BoundaryHandles = [0] },
+            [new(0, default, new(0, 1), [])], 0)]));
+
+        if (survives)
+        {
+            Assert.Empty(result.Skipped);
+            var hatch = dxf.Single("HATCH");
+            Assert.Equal([isArc ? "2" : "3", "1"], hatch.Values(72));
+            double polar = hatch.Number(51) * Math.PI / 180;
+            double parameter = Math.Atan2(Math.Sin(polar), ratio * Math.Cos(polar));
+            Assert.Equal(line.Start.Y, radius * ratio * Math.Sin(parameter), 6);
+        }
+        else
+        {
+            Assert.Equal(DwgDxfSkipReason.InvalidData, Assert.Single(result.Skipped).Reason);
+            Assert.DoesNotContain(dxf.Records, r => r.Type == "HATCH");
+        }
+    }
+
+    [Theory]
     [InlineData(7, 8, 7 - Math.Tau, 8 - Math.Tau)]
     [InlineData(6, 7, 6, 7 - Math.Tau)] // crosses the start of the turn
     [InlineData(1, 1 + 2 * Math.Tau, 0, Math.Tau)]
@@ -1228,6 +1339,47 @@ public class DxfDrawingExportTests
         Assert.Empty(result.Skipped);
         Assert.Equal(expectedStart, dxf.Single("ELLIPSE").Number(41), 12);
         Assert.Equal(expectedEnd, dxf.Single("ELLIPSE").Number(42), 12);
+    }
+
+    [Theory]
+    [InlineData(false, false)]
+    [InlineData(false, true)]
+    [InlineData(true, false)]
+    public void WriteDrawing_KeepsPhysicalEllipseOpeningBeyondOneTurn(bool full, bool reverse)
+    {
+        const double radius = 1e12, first = 6.4;
+        double last = first + Math.Tau - (full ? 0 : 5e-10);
+        var (start, end) = reverse ? (last, first) : (first, last);
+        var (dxf, result) = Export(Drawing(
+            [Entity(0x100, 0x23, "ELLIPSE", DwgEntityKind.Ellipse, [0, 0, 0, radius, 0, 0, 0.5, start, end, 0, 0, 1])]));
+
+        if (reverse)
+        {
+            Assert.Equal(DwgDxfSkipReason.InvalidData, Assert.Single(result.Skipped).Reason);
+            Assert.DoesNotContain(dxf.Records, r => r.Type == "ELLIPSE");
+            return;
+        }
+
+        Assert.Empty(result.Skipped);
+        Assert.Equal(1, result.Written);
+        if (full)
+        {
+            var ellipse = dxf.Single("ELLIPSE");
+            Assert.Equal((0, Math.Tau), (ellipse.Number(41), ellipse.Number(42)));
+            return;
+        }
+
+        var written = dxf.Records.Where(r => r.Type == "ELLIPSE").ToArray();
+        Assert.Equal(2, written.Length);
+        Assert.Equal(0x100UL, written[0].Handle);
+        double chord = Distance(At(start), At(end));
+        Assert.InRange(chord, 250, 260);
+        Assert.InRange(Distance(At(start), At(written[0].Number(41))), 0, 0.01 * chord);
+        Assert.InRange(Distance(At(end), At(written[1].Number(42))), 0, 0.01 * chord);
+        Assert.Equal(written[0].Number(42), written[1].Number(41));
+
+        static DwgPoint2D At(double t) => new(radius * Math.Cos(t), 0.5 * radius * Math.Sin(t));
+        static double Distance(DwgPoint2D a, DwgPoint2D b) => double.Hypot(a.X - b.X, a.Y - b.Y);
     }
 
     [Theory]
