@@ -12,21 +12,26 @@ internal static class MeshAssembler
 
     /// <summary>
     /// Sets <see cref="DwgEntity.PolyfaceMesh"/> or <see cref="DwgEntity.PolygonMesh"/>. Returns false and leaves both
-    /// null when a reference is missing, repeated, foreign or of another type, or a face uses a vertex that does not exist.
+    /// null when a reference is missing, repeated, foreign or of another type, a record without a stored owner has
+    /// other claimants, or a face uses a vertex that does not exist.
     /// </summary>
     /// <param name="mesh">A decoded POLYLINE_PFACE or POLYLINE_MESH.</param>
     /// <param name="references">Its stored references.</param>
     /// <param name="records">The mesh vertices and faces of the drawing by handle.</param>
+    /// <param name="shared">The handles that more than one polyline lists, see <see cref="SharedReferences"/>.</param>
     /// <param name="seqEndsByHandle">Owners of the SEQEND records by handle.</param>
     public static bool TryAssemble(
         DwgEntity mesh,
         EntityDecoder.OwnedVertexList references,
         IReadOnlyDictionary<ulong, EntityDecoder.MeshRecord> records,
+        IReadOnlySet<ulong> shared,
         IReadOnlyDictionary<ulong, ulong?> seqEndsByHandle)
     {
         if (references.Failed || references.Handles is not { } handles || mesh.MeshFields is not { } fields
             || !DwgDocument.AreOwnedReferencesConsistent(
-                mesh.Handle, handles, references.Terminator, records, record => record.Owner, seqEndsByHandle))
+                mesh.Handle, handles, references.Terminator, records, record => record.Owner, seqEndsByHandle)
+            // Without a stored owner, only the single polyline that lists a record can claim it.
+            || Array.Exists(handles, handle => records[handle].Owner is null && shared.Contains(handle)))
         {
             return false;
         }
@@ -34,6 +39,26 @@ internal static class MeshAssembler
         return mesh.TypeCode == PolyfaceMesh
             ? TryAssemblePolyface(mesh, fields, handles, records)
             : TryAssemblePolygon(mesh, fields, handles, records);
+    }
+
+    /// <summary>The handles that more than one of the lists names.</summary>
+    public static HashSet<ulong> SharedReferences(IEnumerable<EntityDecoder.OwnedVertexList> lists)
+    {
+        var listed = new HashSet<ulong>();
+        var shared = new HashSet<ulong>();
+        foreach (var list in lists)
+        {
+            // A handle that one list repeats has a single claimant.
+            foreach (ulong handle in (list.Handles ?? []).Distinct())
+            {
+                if (!listed.Add(handle))
+                {
+                    shared.Add(handle);
+                }
+            }
+        }
+
+        return shared;
     }
 
     private static bool TryAssemblePolyface(DwgEntity mesh, short[] fields, ulong[] handles,

@@ -1271,6 +1271,7 @@ public sealed partial class DwgDocument
                         twoDimensionalTerminatorClaims.GetValueOrDefault(references.Terminator) + 1;
             }
 
+            var sharedReferences = MeshAssembler.SharedReferences(vertexLists3d.Values);
             for (int i = 0; i < entities.Count; i++)
             {
                 var entity = entities[i];
@@ -1298,7 +1299,8 @@ public sealed partial class DwgDocument
 
                 if (entity.TypeCode is 0x1D or 0x1E)
                 {
-                    if (!MeshAssembler.TryAssemble(entity, vertexLists3d[entity.Handle], meshRecords, seqEndsByHandle))
+                    if (!MeshAssembler.TryAssemble(
+                        entity, vertexLists3d[entity.Handle], meshRecords, sharedReferences, seqEndsByHandle))
                     {
                         string mesh = entity.TypeCode == 0x1D ? "polyface" : "polygon";
                         AddDiagnostic($"entity {entity.Handle:X}: incomplete or inconsistent {mesh} mesh vertices");
