@@ -229,11 +229,12 @@ internal sealed class ObjectStreamWalker
     /// Returns the offset after its CRC, as the size declares it (it can lie past the end of
     /// <paramref name="data"/>), and its handle, or null when the bytes there frame no record.
     /// </summary>
-    internal static (long End, ulong? Handle) ReadFrame(ByteSource data, int pos, bool hasObjectSize)
+    internal static (long End, ulong? Handle) ReadFrame(ByteSource data, int pos, bool hasObjectSize,
+        long minEndExclusive = 0, long maxEndInclusive = long.MaxValue)
     {
         var (size, prefixLength) = ReadSizePrefix(data, pos);
         long end = (long)pos + prefixLength + size + 2;
-        if (size == 0 || end > data.Length)
+        if (size == 0 || end <= minEndExclusive || end > Math.Min(data.Length, maxEndInclusive))
         {
             return (end, null);
         }
@@ -667,7 +668,7 @@ internal sealed class ObjectStreamWalker
     /// Byte-aligned size prefix: 15-bit little-endian words, 0x8000 marks a following word.
     /// Returns the value and the number of bytes consumed.
     /// </summary>
-    private static (uint Value, int Consumed) ReadSizePrefix(byte[] data, int pos)
+    private static (uint Value, int Consumed) ReadSizePrefix(ReadOnlySpan<byte> data, int pos)
     {
         uint value = 0;
         uint shift = 0;
@@ -698,29 +699,12 @@ internal sealed class ObjectStreamWalker
         // A size prefix is at most three 15-bit words; read only those bytes, never the record itself.
         long remaining = data.Length - pos;
         int available = remaining <= 0 ? 0 : (int)Math.Min(6, remaining);
-        byte[] bytes = available > 0 ? data.ReadBytes(pos, available) : [];
-        uint value = 0;
-        uint shift = 0;
-        int i = 0;
-        while (true)
+        Span<byte> bytes = stackalloc byte[6];
+        if (available > 0)
         {
-            if (i + 1 >= available)
-            {
-                return (0, i + 2); // truncated tail: treat as end of stream
-            }
-
-            int lo = bytes[i];
-            int hi = bytes[i + 1];
-            i += 2;
-            int word = (hi << 8) | lo;
-            bool more = (word & 0x8000) != 0;
-            value |= (uint)(word & 0x7FFF) << (int)shift;
-            shift += 15;
-            if (!more || shift >= 32)
-            {
-                return (value, i);
-            }
+            data.Read(pos, bytes[..available]);
         }
+        return ReadSizePrefix(bytes[..available], 0);
     }
 
     /// <summary>Width of the byte-aligned variable-length integer at <paramref name="pos"/>, or null when unterminated.</summary>
