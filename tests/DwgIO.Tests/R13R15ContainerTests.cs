@@ -250,6 +250,57 @@ public class R13R15ContainerTests
         Assert.Contains("holds handle 31", Assert.Single(doc.Diagnostics), StringComparison.Ordinal);
     }
 
+    [Theory]
+    [InlineData(false, true)]
+    [InlineData(true, true)]
+    [InlineData(true, false)]
+    public void ObjectMap_OffsetInALocatedSectionDoesNotWidenTheObjectArea(bool templateAfterObjects, bool readObjects)
+    {
+        var builder = new FlatDrawingBuilder("AC1015", 5);
+        builder.AddSection(0, new byte[4]);
+        builder.AddSection(1, new byte[4]);
+        builder.AddLocator(3, 0, 0);
+        int templateOffset = builder.Position;
+        if (!templateAfterObjects)
+        {
+            builder.AddSection(4, new byte[180]);
+        }
+
+        int first = builder.Position;
+        builder.AddRecord(0x30, 0x13);
+        builder.AddRecord(0x32, 0x13);
+        int end = builder.Position;
+        if (templateAfterObjects)
+        {
+            builder.AddBytes(new byte[128]); // unrelated gap after the object area
+            templateOffset = builder.Position;
+            builder.AddSection(4, new byte[180]);
+        }
+
+        builder.Map.Add((0x33, templateOffset + (templateAfterObjects ? 1 : 0)));
+        builder.AddMap();
+        byte[] file = builder.Build();
+
+        var options = Verified;
+        options.ReadClasses = false;
+        options.Strict = false;
+        options.ReadObjects = readObjects;
+        options.MaxSectionBytes = 64;
+        var doc = Open(file, options);
+        Assert.Equal(end - first, doc.Sections.Single(s => s.Name == "AcDb:AcDbObjects").Size);
+        Assert.Equal(file[first..end], doc.ReadSection("AcDb:AcDbObjects"));
+        Assert.Equal(readObjects ? [0x30ul, 0x32ul] : [], doc.Objects.Select(o => o.Handle));
+        if (readObjects)
+        {
+            var map = Assert.IsType<DwgHandleMap>(doc.HandleMap);
+            Assert.Null(map.Find(0x33));
+            Assert.Equal(0ul, map.Find(0x30)!.Offset);
+        }
+        string diagnostic = Assert.Single(doc.Diagnostics);
+        Assert.Contains("inside a known section", diagnostic, StringComparison.Ordinal);
+        Assert.Contains("handle 33", diagnostic, StringComparison.Ordinal);
+    }
+
     [Fact]
     public void ObjectMap_TwoHandlesForOneRecord_KeepsTheRecordOnce()
     {

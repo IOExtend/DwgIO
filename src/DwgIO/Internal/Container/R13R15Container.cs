@@ -29,6 +29,7 @@ internal sealed class R13R15Container : ISectionContainer
     private const string HandlesName = "AcDb:Handles";
 
     private readonly Dictionary<SectionEntry, int> _offsets;
+    private readonly (int Start, int End)[] _knownSectionRanges;
     private readonly List<string> _parseDiagnostics;
     private readonly long _maxSectionBytes;
     private readonly long _maxDecompressedBytes;
@@ -48,6 +49,22 @@ internal sealed class R13R15Container : ISectionContainer
     {
         SectionMap = sectionMap;
         _offsets = offsets;
+        // Snapshot the locators and preview before adding the inferred object section. Merge overlaps so
+        // each map offset can be checked in logarithmic time even when the table has unknown locator IDs.
+        var ranges = new List<(int Start, int End)>();
+        foreach (var (section, start) in offsets.OrderBy(pair => pair.Value))
+        {
+            int end = start + (int)section.Size;
+            if (ranges.Count > 0 && start <= ranges[^1].End)
+            {
+                ranges[^1] = (ranges[^1].Start, Math.Max(ranges[^1].End, end));
+            }
+            else
+            {
+                ranges.Add((start, end));
+            }
+        }
+        _knownSectionRanges = [.. ranges];
         _parseDiagnostics = parseDiagnostics;
         _firstDataOffset = firstDataOffset;
         _maxDecompressedBytes = maxDecompressedBytes;
@@ -226,7 +243,8 @@ internal sealed class R13R15Container : ISectionContainer
     public void ReleaseHandleMapSection() => _handleMapBytes = null;
 
     /// <summary>Parses the object map and converts its file offsets to positions in <c>AcDb:AcDbObjects</c>.
-    /// Repeated rows are coalesced; out-of-file offsets and conflicting mappings are dropped and reported.</summary>
+    /// Repeated rows are coalesced; out-of-file offsets and conflicting mappings are dropped and reported.
+    /// Offsets inside another section are dropped here and reported during catalog discovery.</summary>
     public DwgHandleMap ReadHandleMap(byte[] section, long fileLength, Action<string>? diagnostic, int maxEntries)
     {
         var stored = DwgHandleMap.Parse(section, diagnostic, maxEntries);
@@ -237,6 +255,11 @@ internal sealed class R13R15Container : ISectionContainer
         int invalidCount = 0;
         foreach (var entry in stored.Entries)
         {
+            if (IsInsideKnownSection(entry.Offset))
+            {
+                continue;
+            }
+
             bool first = offsetsByHandle.TryAdd(entry.Handle, entry.Offset);
             if (!first && offsetsByHandle[entry.Handle] != entry.Offset)
             {
@@ -271,6 +294,30 @@ internal sealed class R13R15Container : ISectionContainer
 
     private bool IsInsideData(ulong offset, long fileLength) =>
         offset >= (ulong)_firstDataOffset && offset < (ulong)fileLength;
+
+    private bool IsInsideKnownSection(ulong offset)
+    {
+        int lo = 0;
+        int hi = _knownSectionRanges.Length - 1;
+        while (lo <= hi)
+        {
+            int mid = (lo + hi) / 2;
+            var (start, end) = _knownSectionRanges[mid];
+            if (offset < (ulong)start)
+            {
+                hi = mid - 1;
+            }
+            else if (offset >= (ulong)end)
+            {
+                lo = mid + 1;
+            }
+            else
+            {
+                return true;
+            }
+        }
+        return false;
+    }
 
     // The stored CRC is XOR'd with a constant that depends on the number of records.
     private static void CheckLocatorCrc(byte[] file, uint count, int crcOffset, bool verifyChecksums, List<string> diagnostics)
@@ -380,12 +427,32 @@ internal sealed class R13R15Container : ISectionContainer
         _handleMapSection = handles;
         _handleMapBytes = mapBytes;
         long fileLength = source.Length;
-        var inside = map.Entries.Where(e => IsInsideData(e.Offset, fileLength)).OrderBy(e => e.Offset).ToList();
+        var inside = new List<DwgHandleMapEntry>();
+        DwgHandleMapEntry? firstInSection = null;
+        int inSectionCount = 0;
+        foreach (var entry in map.Entries)
+        {
+            if (IsInsideKnownSection(entry.Offset))
+            {
+                firstInSection ??= entry;
+                inSectionCount++;
+            }
+            else if (IsInsideData(entry.Offset, fileLength))
+            {
+                inside.Add(entry);
+            }
+        }
+        if (firstInSection is not null)
+        {
+            _parseDiagnostics.Add($"handle map: {inSectionCount} of {map.Count} entries point inside a known section and are dropped; " +
+                $"first: handle {firstInSection.Handle:X} at offset {firstInSection.Offset}");
+        }
         if (inside.Count == 0)
         {
             return;
         }
 
+        inside.Sort((a, b) => a.Offset.CompareTo(b.Offset));
         long start = (long)inside[0].Offset;
         long readLimit = Math.Min(_maxSectionBytes, _maxDecompressedBytes - _bytesRead);
         long end = ObjectsEnd(source, inside, hasObjectSize, verifyChecksums, readLimit);
