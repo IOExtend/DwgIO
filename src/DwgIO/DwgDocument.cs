@@ -125,8 +125,9 @@ public sealed partial class DwgDocument
                 if (options.ReadEntities)
                 {
                     options.Progress?.Report(new DwgReadProgress("entities", 0, Objects.Count));
-                    var erased = ErasedEntities.Find(Version.Year, HandleMap, hasUnreachedMapEntries, current, BlockTable, classesByCode, AddDiagnostic,
-                        out bool mapContradicted);
+                    HasReadBlockErasure = Version.Year is 2013 or 2018;
+                    var erased = ErasedEntities.Find(Version.Year, HandleMap, hasUnreachedMapEntries, current, BlockTable,
+                        _objectStreamBytes, classesByCode, AddDiagnostic, out bool mapContradicted);
                     IsHandleMapContradicted = mapContradicted;
                     Entities = ReadOptionalEntities(current.Values, classesByCode, layersByHandle, erased);
                     if (_container is R13R15Container && Entities.Count > 0)
@@ -285,6 +286,7 @@ public sealed partial class DwgDocument
 
     internal IReadOnlySet<ulong> ErasedEntityHandles { get; private set; } = System.Collections.Frozen.FrozenSet<ulong>.Empty;
     internal bool IsHandleMapContradicted { get; }
+    internal bool HasReadBlockErasure { get; }
 
     /// <summary>Read diagnostics from opening the document and from explicit calls to <see cref="ReadSection(string)"/>.</summary>
     public IReadOnlyList<string> Diagnostics { get; } = [];

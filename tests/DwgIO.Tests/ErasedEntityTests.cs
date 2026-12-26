@@ -17,13 +17,16 @@ public class ErasedEntityTests
     public void CompleteMap_FiltersUnlistedLinesOnlyInSupportedReleases(int year, string magic, bool filters)
     {
         var stream = NewObjectStream();
+        var rows = new List<(ulong, int)>();
+        if (filters)
+            rows.Add((0x40, AppendBlock(stream, 0x40, "*Model_Space", [(3, 0x50), (3, 0x52)], year)));
         int first = Line(stream, year, 0x50, 1);
         Line(stream, year, 0x51, 2);
         int last = Line(stream, year, 0x52, 3);
-        var doc = OpenSyntheticObjectStream(stream, strict: true, Map((0x50, first), (0x52, last)), magic);
+        var doc = OpenSyntheticObjectStream(stream, strict: true, Map([.. rows, (0x50UL, first), (0x52UL, last)]), magic);
 
         Assert.True(doc.HandleMap!.IsComplete);
-        Assert.Equal([0x50UL, 0x51UL, 0x52UL], doc.Objects.Select(o => o.Handle));
+        Assert.Equal(filters ? [0x40UL, 0x50UL, 0x51UL, 0x52UL] : [0x50UL, 0x51UL, 0x52UL], doc.Objects.Select(o => o.Handle));
         Assert.Equal(filters ? [0x50UL, 0x52UL] : [0x50UL, 0x51UL, 0x52UL], doc.Entities.Select(e => e.Handle));
         Assert.Equal(filters ? [1d, 3d] : [1d, 2d, 3d], doc.Entities.Select(e => e.Geometry![0]));
         Assert.Empty(doc.Diagnostics);
@@ -169,6 +172,46 @@ public class ErasedEntityTests
     }
 
     [Theory]
+    [InlineData("missing block", false)]
+    [InlineData("unlisted block", false)]
+    [InlineData("missing member", false)]
+    [InlineData("foreign member", false)]
+    [InlineData("misplaced member", false)]
+    [InlineData("intact", true)]
+    [InlineData("empty", true)]
+    public void UnlistedLine_IsErasedOnlyWhenItsBlockCanProveOmission(string list, bool erased)
+    {
+        var stream = NewObjectStream();
+        var rows = new List<(ulong, int)>();
+        if (list != "missing block")
+        {
+            var owned = list switch
+            {
+                "missing member" => new (byte, ulong)[] { (3, 0x50), (3, 0x99) },
+                "empty" => [],
+                _ => [(3, 0x50)],
+            };
+            int block = AppendBlock(stream, 0x40, "*Model_Space", owned);
+            if (list != "unlisted block")
+                rows.Add((0x40, block));
+        }
+        rows.Add((0x50, Line(stream, 2018, 0x50, 1, owner: 0x41,
+            mode: list == "foreign member" ? (byte)0 : list == "misplaced member" ? (byte)1 : (byte)2)));
+        Line(stream, 2018, 0x51, 2);
+
+        var doc = OpenSyntheticObjectStream(stream, strict: true, handles: Map([.. rows]));
+
+        Assert.Equal(erased ? [1d] : [1d, 2d], doc.Entities.Select(e => e.Geometry![0]));
+        Assert.Equal(erased, doc.ErasedEntityHandles.Contains(0x51));
+        using var output = new MemoryStream();
+        var result = DwgDxfExporter.WriteDrawing(doc, output);
+        output.Position = 0;
+        var lines = DxfReader.Read(output).Entities.Where(e => e.Type == "LINE").ToArray();
+        Assert.Equal(!erased, lines.Any(e => e.Handle == 0x51 && e.Point(10).X == 2));
+        Assert.DoesNotContain(result.Skipped, skip => skip.Handle == 0x51);
+    }
+
+    [Theory]
     [InlineData("mapped", true)]
     [InlineData("replaced", false)]
     [InlineData("unlisted", false)]
@@ -178,10 +221,10 @@ public class ErasedEntityTests
     {
         const ulong block = 0x40;
         var stream = NewObjectStream();
-        int mapped = AppendBlock(stream, block, "Block", blockStatus == "replaced" ? []
+        int mapped = AppendBlock(stream, block, "*Model_Space", blockStatus == "replaced" ? []
             : [(blockStatus == "soft reference" ? (byte)4 : (byte)3, 0x51UL)]);
         if (blockStatus == "replaced")
-            AppendBlock(stream, block, "Block", [(3, 0x51)]);
+            AppendBlock(stream, block, "*Model_Space", [(3, 0x51)]);
         int first = Line(stream, 2018, 0x50, 1);
         Line(stream, 2018, 0x51, 2);
         Line(stream, 2018, 0x52, 3);
@@ -190,7 +233,7 @@ public class ErasedEntityTests
         var doc = OpenSyntheticObjectStream(stream, handles: handles);
 
         Assert.Equal(block, Assert.Single(doc.Blocks).Handle);
-        Assert.Equal(veto ? [0x50UL, 0x51UL, 0x52UL] : [0x50UL], doc.Entities.Select(e => e.Handle));
+        Assert.Equal(blockStatus == "replaced" ? [0x50UL] : [0x50UL, 0x51UL, 0x52UL], doc.Entities.Select(e => e.Handle));
         if (veto)
         {
             Assert.Equal("handle map: 1 entities it does not list are named by a current block record; all unlisted entities are kept",
@@ -211,13 +254,14 @@ public class ErasedEntityTests
     public void UndecodableErasedRecord_DoesNotReportADecodeFailure(bool listedChild)
     {
         var stream = NewObjectStream();
+        int model = AppendBlock(stream, 0x40, "*Model_Space", [(3, 0x50)]);
         int live = Line(stream, 2018, 0x50, 1);
         Line(stream, 2018, 0x51, 2, truncated: !listedChild);
         int child = Line(stream, 2018, 0x52, 3, truncated: true, owner: 0x51, mode: 0);
-        byte[] handles = listedChild ? Map((0x50, live), (0x52, child)) : Map((0x50, live));
+        byte[] handles = listedChild ? Map((0x40, model), (0x50, live), (0x52, child)) : Map((0x40, model), (0x50, live));
         var doc = OpenSyntheticObjectStream(stream, strict: true, handles);
 
-        Assert.Equal(3, doc.Objects.Count);
+        Assert.Equal(4, doc.Objects.Count);
         Assert.Equal(0x50UL, Assert.Single(doc.Entities).Handle);
         Assert.True(doc.ErasedEntityHandles.SetEquals([0x51UL, 0x52UL]));
     }
@@ -229,7 +273,7 @@ public class ErasedEntityTests
     {
         const string value = "sequence label";
         var stream = NewObjectStream();
-        AppendBlock(stream, 0x40, "*Model_Space", []);
+        int model = AppendBlock(stream, 0x40, "*Model_Space", keepInsert ? [(3, 0x50), (3, 0x70)] : [(3, 0x50)]);
         AppendBlock(stream, 0x41, "*Paper_Space", []);
         AppendBlock(stream, 0x60, "Label block", []);
         int live = Line(stream, 2018, 0x50, 1);
@@ -239,8 +283,8 @@ public class ErasedEntityTests
         DxfDrawingExportTests.AppendAttribute(stream, value, year: 2018);
         int seqEnd = stream.BytesUsed;
         WriteSeqEnd(stream, 0x72, 0x70);
-        byte[] handles = keepInsert ? Map((0x50, live), (0x70, insert), (0x71, attribute), (0x72, seqEnd))
-            : Map((0x50, live), (0x71, attribute), (0x72, seqEnd));
+        byte[] handles = keepInsert ? Map((0x40, model), (0x50, live), (0x70, insert), (0x71, attribute), (0x72, seqEnd))
+            : Map((0x40, model), (0x50, live), (0x71, attribute), (0x72, seqEnd));
         var doc = OpenSyntheticObjectStream(stream, strict: true, handles);
 
         Assert.Equal(7, doc.Objects.Count);
@@ -269,17 +313,74 @@ public class ErasedEntityTests
             new DwgSceneOptions { ModelKey = "sequence", IncludePaperSpace = true });
     }
 
+    [Theory]
+    [InlineData(0x51UL)]
+    [InlineData(0x53UL)]
+    public void ListedPolyline_KeepsItsUnlistedVertexOrTerminator(ulong omitted)
+    {
+        var stream = NewObjectStream();
+        int block = AppendBlock(stream, 0x40, "*Model_Space", [(3, 0x50)]);
+        int polyline = stream.BytesUsed;
+        WriteLegacyPolyline2d(stream, 0x50, 0, [0x51, 0x52, 0x53], owner: 0x40, omitOwner: false, declaredCount: 2);
+        int first = stream.BytesUsed;
+        WriteLegacyVertex2d(stream, 0x51, 0x50, x: 1, y: 2, bulge: 0);
+        int last = stream.BytesUsed;
+        WriteLegacyVertex2d(stream, 0x52, 0x50, x: 3, y: 4, bulge: 0);
+        int end = stream.BytesUsed;
+        WriteSeqEnd(stream, 0x53, 0x50);
+        (ulong Handle, int Offset)[] rows = [(0x40, block), (0x50, polyline), (0x51, first), (0x52, last), (0x53, end)];
+        var control = OpenSyntheticObjectStream(stream, strict: true, handles: Map(rows));
+        var doc = OpenSyntheticObjectStream(stream, strict: true, handles: Map([.. rows.Where(r => r.Handle != omitted)]));
+
+        Assert.Contains(doc.Entities, e => e.Handle == omitted);
+        Assert.Equal(control.Entities[0].Geometry, doc.Entities[0].Geometry);
+        Assert.Equal(new ulong[] { 0x51, 0x52, 0x53 }, doc.Entities[0].Polyline2dChildHandles);
+        using var output = new MemoryStream();
+        using var expected = new MemoryStream();
+        Assert.Equal(1, DwgDxfExporter.WriteDrawing(doc, output).Written);
+        DwgDxfExporter.WriteDrawing(control, expected);
+        Assert.Equal(expected.ToArray(), output.ToArray());
+    }
+
+    [Theory]
+    [InlineData(0x71UL)]
+    [InlineData(0x72UL)]
+    public void ListedInsert_KeepsItsUnlistedAttributeOrTerminator(ulong omitted)
+    {
+        const string value = "sequence label";
+        var stream = NewObjectStream();
+        int model = AppendBlock(stream, 0x40, "*Model_Space", [(3, 0x70)]);
+        int label = AppendBlock(stream, 0x60, "Label block", []);
+        int insert = stream.BytesUsed;
+        DxfDrawingExportTests.AppendInsert(stream, 3, year: 2018, mode: 2);
+        int attribute = stream.BytesUsed;
+        DxfDrawingExportTests.AppendAttribute(stream, value, year: 2018);
+        int end = stream.BytesUsed;
+        WriteSeqEnd(stream, 0x72, 0x70);
+        (ulong Handle, int Offset)[] rows = [(0x40, model), (0x60, label), (0x70, insert), (0x71, attribute), (0x72, end)];
+        var control = OpenSyntheticObjectStream(stream, strict: true, handles: Map(rows));
+        var doc = OpenSyntheticObjectStream(stream, strict: true, handles: Map([.. rows.Where(r => r.Handle != omitted)]));
+
+        Assert.Contains(doc.Entities, e => e.Handle == omitted);
+        Assert.Equal(value, Assert.Single(Assert.Single(doc.Entities, e => e.Kind == DwgEntityKind.Insert).Attributes).Text);
+        using var output = new MemoryStream();
+        using var expected = new MemoryStream();
+        Assert.Empty(DwgDxfExporter.WriteDrawing(doc, output).Skipped);
+        DwgDxfExporter.WriteDrawing(control, expected);
+        Assert.Equal(expected.ToArray(), output.ToArray());
+    }
+
     [Fact]
     public void ErasedPolyline_LeavesThePreviousPolylineAndItsVerticesUnchanged()
     {
         var stream = NewObjectStream();
-        var rows = new List<(ulong, int)>();
+        var rows = new List<(ulong, int)> { (0x40, AppendBlock(stream, 0x40, "*Model_Space", [(3, 0x50)])) };
         WriteSequence(0x50, true);
         WriteSequence(0x60, false);
         var baseline = OpenSyntheticObjectStream(stream, strict: true);
         var doc = OpenSyntheticObjectStream(stream, strict: true, handles: Map([.. rows]));
 
-        Assert.Equal(8, doc.Objects.Count);
+        Assert.Equal(9, doc.Objects.Count);
         Assert.Equal([0x50UL, 0x51UL, 0x52UL, 0x53UL], doc.Entities.Select(e => e.Handle));
         Assert.Equal(baseline.Entities[0].Geometry, doc.Entities[0].Geometry);
         Assert.True(doc.ErasedEntityHandles.SetEquals([0x60UL, 0x61UL, 0x62UL, 0x63UL]));
@@ -288,7 +389,7 @@ public class ErasedEntityTests
         {
             if (listed)
                 rows.Add((owner, stream.BytesUsed));
-            WriteLegacyPolyline2d(stream, owner, 0, [owner + 1, owner + 2, owner + 3], declaredCount: 2);
+            WriteLegacyPolyline2d(stream, owner, 0, [owner + 1, owner + 2, owner + 3], owner: 0x40, omitOwner: false, declaredCount: 2);
             rows.Add((owner + 1, stream.BytesUsed));
             WriteLegacyVertex2d(stream, owner + 1, owner, x: 1, y: 2, bulge: 0);
             rows.Add((owner + 2, stream.BytesUsed));
@@ -330,10 +431,10 @@ public class ErasedEntityTests
         Assert.Equal(baseline.Entities.Select(e => (e.Handle, e.Space)), doc.Entities.Select(e => (e.Handle, e.Space)));
     }
 
-    private static int AppendBlock(RecordBitWriter stream, ulong handle, string name, (byte Code, ulong Handle)[] owned)
+    private static int AppendBlock(RecordBitWriter stream, ulong handle, string name, (byte Code, ulong Handle)[] owned, int year = 2018)
     {
         int offset = stream.BytesUsed;
-        byte[] payload = BlockTableTests.BuildBlock(2018, [(5, 0), (3, 0), .. owned, (3, 0), (5, 0)],
+        byte[] payload = BlockTableTests.BuildBlock(year, [(5, 0), (3, 0), .. owned, (3, 0), (5, 0)],
             ownedCount: (byte)owned.Length, insertCount: 0, name: name, handle: handle);
         stream.WriteRecord(writer =>
         {
