@@ -574,8 +574,18 @@ internal sealed class R13R15Container : ISectionContainer
             start -= ObjectRecordsStartOffset;
         }
 
-        long end = InitialObjectsEnd(source, inside, hasObjectSize, requiredChecksums, out int lastUsable);
-        end = ExtendObjectsEnd(source, inside, lastUsable, start, end, readLimit, hasObjectSize, checksums);
+        long matchedEnd = InitialObjectsEnd(source, inside, hasObjectSize, requiredChecksums, out int lastUsable,
+            out var damagedTail);
+        long confirmedEnd = ExtendObjectsEnd(source, inside, lastUsable, start, matchedEnd, readLimit, hasObjectSize, checksums);
+        // Tentative lengths of unusable rows count only where they lie outside the CRC-confirmed enclosure.
+        long end = confirmedEnd;
+        foreach (var (offset, tailEnd) in damagedTail)
+        {
+            if (offset >= confirmedEnd)
+            {
+                end = Math.Max(end, tailEnd);
+            }
+        }
         ReportUncheckedRecord();
         _objectsOffset = (int)start;
         AddSection(sections, _offsets, ObjectsName, NoLocatorId, (int)start, (int)(end - start));
@@ -598,13 +608,14 @@ internal sealed class R13R15Container : ISectionContainer
     }
 
     /// <summary>
-    /// The provisional end. Reading back from the last mapped offset, the first one that frames a record
+    /// The matched frame end. Reading back from the last mapped offset, the first one that frames a record
     /// with the handle the map gives (and a valid CRC when requested) ends it. An unusable offset behind
     /// that record still counts with the size it declares, so damaged bytes are not hidden; one inside the
-    /// record says nothing about the area.
+    /// record says nothing about the area. Its declared end is returned separately in
+    /// <paramref name="damagedTail"/> so only offsets outside the sound enclosure keep it.
     /// </summary>
     private static long InitialObjectsEnd(ByteSource source, List<DwgHandleMapEntry> entries, bool hasObjectSize,
-        RecordChecksums? checksums, out int lastUsable)
+        RecordChecksums? checksums, out int lastUsable, out List<(long Offset, long End)> damagedTail)
     {
         var unusable = new List<(long Offset, long End)>();
         long uncheckedEnd = 0;
@@ -618,7 +629,8 @@ internal sealed class R13R15Container : ISectionContainer
                 if (valid == true)
                 {
                     lastUsable = i;
-                    return unusable.Where(u => u.Offset >= end).Select(u => u.End).Append(Math.Max(end, uncheckedEnd)).Max();
+                    damagedTail = unusable;
+                    return Math.Max(end, uncheckedEnd);
                 }
                 if (valid is null)
                 {
@@ -631,6 +643,7 @@ internal sealed class R13R15Container : ISectionContainer
         }
 
         lastUsable = 0;
+        damagedTail = [];
         return Math.Max(unusable[0].End, uncheckedEnd); // no confirmed record: retain the declared tail
     }
 

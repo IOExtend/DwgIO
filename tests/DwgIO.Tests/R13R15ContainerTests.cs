@@ -924,6 +924,61 @@ public class R13R15ContainerTests
         Assert.Empty(container.ParseDiagnostics);
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void LocateObjects_UnusableRowInsideASoundRecord_DoesNotStretchTheObjectArea(bool verifyChecksums)
+    {
+        var builder = new FlatDrawingBuilder("AC1015", 3);
+        builder.AddSection(0, new byte[4]);
+        builder.AddSection(1, new byte[4]);
+        var (start, end, innerOffset, strayOffset) = AddRecordAroundRecord33AndStray(builder);
+        builder.Map.Add((0x33, innerOffset));
+        builder.Map.Add((0x35, strayOffset));
+        builder.AddMap();
+        builder.AddBytes(new byte[200]); // long enough for the stray row's declared end
+        byte[] file = builder.Build();
+        Assert.Equal(34, end - start);
+        Assert.Equal(start + 124, strayOffset + 2 + 96 + 2);
+
+        var container = R13R15Container.Parse(file, verifyChecksums, maxSectionBytes: 34);
+        var section = container.SectionMap.FindByName("AcDb:AcDbObjects")!;
+        Assert.Equal(34u, section.Size);
+        Assert.Equal(file[start..end], container.ReadSection(new MemoryByteSource(file), section));
+
+        var doc = Open(file, new DwgReaderOptions
+        {
+            ReadHeader = false, ReadMetadata = false, ReadClasses = false, ReadEntities = false,
+            VerifyChecksums = verifyChecksums, MaxSectionBytes = 34,
+        });
+        Assert.Equal([0x32ul, 0x33ul], doc.Objects.Select(o => o.Handle));
+        Assert.Equal(file[start..end], doc.ReadSection("AcDb:AcDbObjects"));
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void LocateObjects_UnusableRowOutsideTheArea_KeepsTheDeclaredTail(bool verifyChecksums)
+    {
+        var builder = new FlatDrawingBuilder("AC1015", 3);
+        builder.AddSection(0, new byte[4]);
+        builder.AddSection(1, new byte[4]);
+        int start = builder.Position;
+        builder.AddRecord(0x30, 0x13);
+        int strayOffset = builder.Position;
+        builder.AddBytes(96, 0);
+        builder.AddBytes(new byte[8]);
+        builder.Map.Add((0x35, strayOffset));
+        builder.AddMap();
+        builder.AddBytes(new byte[200]); // long enough for the stray row's declared end
+        byte[] file = builder.Build();
+
+        var container = R13R15Container.Parse(file, verifyChecksums, maxSectionBytes: 1024);
+        var section = container.SectionMap.FindByName("AcDb:AcDbObjects")!;
+        Assert.Equal((ulong)(strayOffset + 2 + 96 + 2 - start), section.Size);
+        Assert.Equal(file[start..(strayOffset + 100)], container.ReadSection(new MemoryByteSource(file), section));
+    }
+
     [Fact]
     public void VerifyChecksums_BadInnerRecordDoesNotShortenTheObjectArea()
     {
@@ -1681,6 +1736,41 @@ public class R13R15ContainerTests
         {
             ReadHeader = false, ReadMetadata = false, ReadEntities = false, ReadClasses = false,
         });
+    }
+
+    /// <summary>
+    /// Appends a 34-byte sound record 32 around sound record 33 and, just after it inside that record, a
+    /// two-byte size prefix whose frame declares 124 bytes from the start of record 32.
+    /// </summary>
+    private static (int Start, int End, int InnerOffset, int StrayOffset) AddRecordAroundRecord33AndStray(
+        FlatDrawingBuilder builder)
+    {
+        var nested = new FlatDrawingBuilder("AC1015", 0);
+        int nestedStart = nested.Position;
+        nested.AddRecord(0x33, 0x13);
+        byte[] inner = nested.Build()[nestedStart..];
+
+        int start = builder.Position;
+        int innerOffset = 0;
+        int strayOffset = 0;
+        builder.AddObjectRecord(0x32, 0x13, data =>
+        {
+            int padding = (8 - data.BitsUsed % 8) % 8;
+            data.WriteBits(0, padding);
+            innerOffset = start + 2 + data.BytesUsed;
+            foreach (byte value in inner)
+            {
+                data.WriteRawByte(value);
+            }
+            strayOffset = start + 2 + data.BytesUsed;
+            data.WriteRawByte(96); // 2 prefix bytes + 96 size + 2 CRC: start + 24 + 100 = start + 124
+            data.WriteRawByte(0);
+            while (data.BytesUsed < 30)
+            {
+                data.WriteRawByte(0);
+            }
+        });
+        return (start, builder.Position, innerOffset, strayOffset);
     }
 
     /// <summary>
