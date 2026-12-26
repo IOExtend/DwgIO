@@ -1853,6 +1853,8 @@ public static class DwgSceneReader
         var indices = new List<int>();
         if (!IsFinite(transform.XAxis) || !IsFinite(transform.YAxis) || !IsFinite(transform.ZAxis))
             return null;
+        bool identity = transform == Affine3d.Identity;
+        bool unchanged = identity && scale == 1;
         int axisExponent = ExactMeshVector.CommonExponent(transform.XAxis, transform.YAxis, transform.ZAxis);
         var xAxis = ExactMeshVector.From(transform.XAxis, axisExponent);
         var yAxis = ExactMeshVector.From(transform.YAxis, axisExponent);
@@ -1867,37 +1869,55 @@ public static class DwgSceneReader
             if (a < 0 || b < 0 || c < 0 || d < 0)
                 return null;
 
-            var local = ExactCorners(localVertices, a, b, c, d);
-            var placed = ExactCorners(vertices, a, b, c, d);
-            var abc = ExactMeshVector.Normal(local.A, local.B, local.C);
-            if (c == d)
+            if (identity && TryFastPolyfaceSplit(localVertices[a], localVertices[b], localVertices[c], localVertices[d],
+                    vertices[a], vertices[b], vertices[c], vertices[d], c == d, unchanged, out bool alternate))
             {
-                if (!PreservesWinding(abc, ExactMeshVector.Normal(placed.A, placed.B, placed.C)))
-                    return null;
-                indices.AddRange([a, b, c]);
+                // Reliable projected signs also establish winding after positive unit scaling.
+                if (c == d)
+                    indices.AddRange([a, b, c]);
+                else if (alternate)
+                    indices.AddRange([a, b, d, b, c, d]);
+                else
+                    indices.AddRange([a, b, c, a, c, d]);
             }
             else
             {
-                var acd = ExactMeshVector.Normal(local.A, local.C, local.D);
-                // Project onto the dominant coordinate plane of the oriented boundary.
-                // Folded faces can have obtuse triangle normals and still have valid winding.
-                int axis = (abc + acd).DominantAxis;
-                if (SameWinding(abc, acd, axis))
+                var local = ExactCorners(localVertices, a, b, c, d);
+                var placed = unchanged ? local : ExactCorners(vertices, a, b, c, d);
+                var abc = ExactMeshVector.Normal(local.A, local.B, local.C);
+                if (c == d)
                 {
-                    if (!PreservesWinding(abc, ExactMeshVector.Normal(placed.A, placed.B, placed.C))
-                        || !PreservesWinding(acd, ExactMeshVector.Normal(placed.A, placed.C, placed.D)))
+                    if (!PreservesWinding(abc, ExactMeshVector.Normal(placed.A, placed.B, placed.C)))
                         return null;
-                    indices.AddRange([a, b, c, a, c, d]);
+                    indices.AddRange([a, b, c]);
                 }
                 else
                 {
-                    var abd = ExactMeshVector.Normal(local.A, local.B, local.D);
-                    var bcd = ExactMeshVector.Normal(local.B, local.C, local.D);
-                    if (!SameWinding(abd, bcd, axis)
-                        || !PreservesWinding(abd, ExactMeshVector.Normal(placed.A, placed.B, placed.D))
-                        || !PreservesWinding(bcd, ExactMeshVector.Normal(placed.B, placed.C, placed.D)))
-                        return null;
-                    indices.AddRange([a, b, d, b, c, d]);
+                    var acd = ExactMeshVector.Normal(local.A, local.C, local.D);
+                    // Project onto the dominant coordinate plane of the oriented boundary.
+                    // Folded faces can have obtuse triangle normals and still have valid winding.
+                    int axis = (abc + acd).DominantAxis;
+                    bool firstValid = SameWinding(abc, acd, axis);
+                    if (firstValid && PreservesPair(abc, acd,
+                            ExactMeshVector.Normal(placed.A, placed.B, placed.C),
+                            ExactMeshVector.Normal(placed.A, placed.C, placed.D)))
+                    {
+                        indices.AddRange([a, b, c, a, c, d]);
+                    }
+                    else
+                    {
+                        // Only a planar face can change a previously selected diagonal without
+                        // changing its source surface.
+                        if (firstValid && !ExactMeshVector.Dot(abc, local.D - local.A).IsZero)
+                            return null;
+                        var abd = ExactMeshVector.Normal(local.A, local.B, local.D);
+                        var bcd = ExactMeshVector.Normal(local.B, local.C, local.D);
+                        if (!SameWinding(abd, bcd, axis) || !PreservesPair(abd, bcd,
+                                ExactMeshVector.Normal(placed.A, placed.B, placed.D),
+                                ExactMeshVector.Normal(placed.B, placed.C, placed.D)))
+                            return null;
+                        indices.AddRange([a, b, d, b, c, d]);
+                    }
                 }
             }
 
@@ -1952,10 +1972,83 @@ public static class DwgSceneReader
             return ExactMeshVector.Dot(expected, placed).Sign > 0;
         }
 
+        bool PreservesPair(ExactMeshVector first, ExactMeshVector second,
+            ExactMeshVector placedFirst, ExactMeshVector placedSecond)
+        {
+            if (!PreservesWinding(first, placedFirst) || !PreservesWinding(second, placedSecond))
+                return false;
+
+            // Each triangle can face its expected normal yet rounding can flatten the fold.
+            // Coplanar triangles sharing a diagonal overlap if their oriented normals oppose.
+            return ExactMeshVector.Dot(placedFirst, placedSecond).Sign >= 0
+                || !ExactMeshVector.Cross(placedFirst, placedSecond).IsZero;
+        }
+
         void AddEdge(int from, int to, short signed)
         {
             if (signed > 0 && from != to)
                 edges?.Add((from, to));
+        }
+    }
+
+    // Unplaced triangles and axis-aligned planar faces can usually be decided by a
+    // conservative floating-point sign filter, including ordinary conversion to metres.
+    // All uncertain signs and general INSERT transforms use exact arithmetic.
+    private static bool TryFastPolyfaceSplit(Vector3d a, Vector3d b, Vector3d c, Vector3d d,
+        Vector3d pa, Vector3d pb, Vector3d pc, Vector3d pd, bool triangle, bool unchanged, out bool alternate)
+    {
+        alternate = false;
+        if (triangle && unchanged)
+            return Orient(a.X, a.Y, b.X, b.Y, c.X, c.Y) != 0
+                || Orient(a.Y, a.Z, b.Y, b.Z, c.Y, c.Z) != 0
+                || Orient(a.Z, a.X, b.Z, b.X, c.Z, c.X) != 0;
+
+        int axis;
+        if (a.X == b.X && a.X == c.X && a.X == d.X) axis = 0;
+        else if (a.Y == b.Y && a.Y == c.Y && a.Y == d.Y) axis = 1;
+        else if (a.Z == b.Z && a.Z == c.Z && a.Z == d.Z) axis = 2;
+        else return false;
+
+        int first = Project(a, b, c);
+        if (triangle)
+            return first != 0 && first == Project(pa, pb, pc);
+        int second = Project(a, c, d);
+        // An uncertain preferred split must fall back even when the alternate is reliable:
+        // the exact preferred split might be valid.
+        if (first == 0 || second == 0)
+            return false;
+        if (first == second)
+            return unchanged || first == Project(pa, pb, pc) && second == Project(pa, pc, pd);
+        first = Project(a, b, d);
+        second = Project(b, c, d);
+        alternate = first != 0 && first == second
+            && (unchanged || first == Project(pa, pb, pd) && second == Project(pb, pc, pd));
+        return alternate;
+
+        int Project(Vector3d u, Vector3d v, Vector3d w) => axis switch
+        {
+            0 => Orient(u.Y, u.Z, v.Y, v.Z, w.Y, w.Z),
+            1 => Orient(u.Z, u.X, v.Z, v.X, w.Z, w.X),
+            _ => Orient(u.X, u.Y, v.X, v.Y, w.X, w.Y),
+        };
+
+        static int Orient(double ax, double ay, double bx, double by, double cx, double cy)
+        {
+            double ux = bx - ax, uy = by - ay, vx = cx - ax, vy = cy - ay;
+            double p = ux * vy, q = uy * vx, det = p - q;
+            // Exclude underflow/overflow before bounding the rounding error of two
+            // differences and a multiplication per product, then the final subtraction.
+            const double minNormal = 2.2250738585072014e-308;
+            if (!Safe(ux) || !Safe(uy) || !Safe(vx) || !Safe(vy) ||
+                !Safe(p) || !Safe(q) || !Safe(det) ||
+                p == 0 && ux != 0 && vy != 0 || q == 0 && uy != 0 && vx != 0)
+                return 0;
+            double sum = Math.Abs(p) + Math.Abs(q);
+            // 32 times binary64 unit roundoff is conservative for these operations.
+            return Math.Abs(det) > 3.552713678800501e-15 * sum ? Math.Sign(det) : 0;
+
+            static bool Safe(double value) =>
+                double.IsFinite(value) && (value == 0 || Math.Abs(value) >= minNormal);
         }
     }
 
@@ -1993,6 +2086,8 @@ public static class DwgSceneReader
             var (mantissa, power) = Parts(value);
             return new BigInteger(mantissa) << (power - exponent);
         }
+
+        public bool IsZero => X.IsZero && Y.IsZero && Z.IsZero;
 
         public BigInteger Component(int axis) => axis == 0 ? X : axis == 1 ? Y : Z;
 
