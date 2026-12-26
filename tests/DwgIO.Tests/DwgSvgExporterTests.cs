@@ -3027,6 +3027,37 @@ public class DwgSvgExporterTests
     }
 
     [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void Write_ShortLineSurvivesWithoutStretchingLongerRuns(bool vertical)
+    {
+        var svg = System.Xml.Linq.XDocument.Parse(WriteToString(CreateDocument(
+            AxisLine(1, vertical, 16777216, 16777217, 0),
+            AxisLine(2, vertical, 1048576.5, 1048677.5, 2),
+            AxisLine(3, vertical, 1048576.5, 1048677.5, 4))));
+
+        Assert.Equal([1, 101, 101], svg.Descendants(XName("line")).Select(line => RenderedLength(line, vertical ? "y" : "x")));
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void Write_RebasedFrameKeepsTheGapBetweenShortLines(bool vertical)
+    {
+        var svg = System.Xml.Linq.XDocument.Parse(WriteToString(CreateDocument(
+            AxisLine(1, vertical, 33554432, 33554433, 16777219),
+            AxisLine(2, vertical, 33554432, 33554433, 16777221),
+            AxisLine(3, !vertical, 0, 1, 33554432))));
+        var lines = svg.Descendants(XName("line")).ToArray();
+        string along = vertical ? "y" : "x", across = vertical ? "x" : "y";
+
+        Assert.Equal([1, 1], lines.Take(2).Select(line => RenderedLength(line, along)));
+        Assert.Equal(2, Math.Abs((double)(float)Parse(lines[1].Attribute(across + "1")!.Value)
+            - (float)Parse(lines[0].Attribute(across + "1")!.Value)));
+        Assert.Equal(1, RenderedLength(lines[2], across));
+    }
+
+    [Theory]
     [InlineData(0)]
     [InlineData(15)]
     public void Write_SlantedUnitWidthDashKeepsArcChord(double slantDegrees)
@@ -3048,6 +3079,14 @@ public class DwgSvgExporterTests
         Assert.NotEqual(((float)Parse(arc[1]), (float)Parse(arc[2])),
             ((float)Parse(arc[^2]), (float)Parse(arc[^1])));
     }
+
+    // A LINE along X at the given Y, or along Y at the given X.
+    private static DwgEntity AxisLine(ulong handle, bool vertical, double from, double to, double at) =>
+        Entity(handle, DwgEntityKind.Line, "LINE", vertical ? [at, from, 0, at, to, 0] : [from, at, 0, to, at, 0]);
+
+    // The extent of a line along one axis as a renderer reading floats draws it.
+    private static double RenderedLength(System.Xml.Linq.XElement line, string axis) => Math.Abs(
+        (double)(float)Parse(line.Attribute(axis + "2")!.Value) - (float)Parse(line.Attribute(axis + "1")!.Value));
 
     private static DwgDocument SingleLineSvgDocument() => CreateDocument(
         Entity(0x2A, DwgEntityKind.Line, "LINE", [0.0, 0.0, 0.0, 10.0, 0.0, 0.0]));

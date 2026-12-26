@@ -1812,67 +1812,89 @@ public static class DwgSvgExporter
     // line endpoints that would round together before viewport translation.
     private static SvgPosition LineOrigin(List<SvgShape> shapes, SvgPosition frame, double width, double height)
     {
-        if (frame.X != 0 && frame.Y != 0) return frame;
+        if (frame.X is not 0 && frame.Y is not 0) return frame;
         SvgLine? losing = null;
-        bool losesX = false, losesY = false;
         foreach (var line in shapes.OfType<SvgLine>())
         {
             var start = line.Start.Scaled;
             var end = line.End.Scaled;
-            losesX = frame.X == 0 && LosesLineAxis(start.X, end.X, width);
-            losesY = frame.Y == 0 && LosesLineAxis(start.Y, end.Y, height);
-            if (!losesX && !losesY) continue;
-            losing = line;
-            break;
+            if ((frame.X is 0 && LosesLineAxis(start.X, end.X, width)) ||
+                (frame.Y is 0 && LosesLineAxis(start.Y, end.Y, height)))
+            {
+                losing = line;
+                break;
+            }
         }
 
         if (losing is null) return frame;
-        // Rebase only an axis that loses its extent, or take the line's origin on
-        // both axes. The other coordinate can pull an unrelated short line onto a
-        // rounding boundary, but it can also keep one that only shares the first
-        // line's coordinate. Keep whichever candidate preserves more line extents.
-        var twoAxis = new SvgPosition(
-            frame.X == 0 ? losing.Start.X : frame.X,
-            frame.Y == 0 ? losing.Start.Y : frame.Y,
-            losing.Start.Scale);
-        var oneAxis = new SvgPosition(
-            losesX ? losing.Start.X : frame.X,
-            losesY ? losing.Start.Y : frame.Y,
-            losing.Start.Scale);
-        var best = frame;
-        var bestError = ShortLineExtentError(shapes, frame);
-        foreach (var candidate in new[] { twoAxis, oneAxis })
-        {
-            var error = ShortLineExtentError(shapes, candidate);
-            // Keep the candidate only when short-line extents are no worse on either axis.
-            if (error.X > bestError.X || error.Y > bestError.Y) continue;
-            if (error.X == bestError.X && error.Y == bestError.Y) continue;
-            best = candidate;
-            bestError = error;
-        }
+        // A renderer rounds X and Y separately, so each free axis gets its own origin.
+        var lines = shapes.OfType<SvgLine>().ToArray();
+        double x = frame.X, y = frame.Y, scale = losing.Start.Scale;
+        if (x is 0) x = AxisOrigin(Array.ConvertAll(lines, l => (l.Start.X, l.End.X)), losing.Start.X, scale);
+        if (y is 0) y = AxisOrigin(Array.ConvertAll(lines, l => (l.Start.Y, l.End.Y)), losing.Start.Y, scale);
+        return new(x, y, scale);
+    }
 
-        return best;
+    // The origin of one axis: the losing line's start, the drawing origin, or the middle of the lines.
+    private static double AxisOrigin((double From, double To)[] lines, double lineStart, double scale)
+    {
+        var ends = new double[2 * lines.Length];
+        for (int i = 0; i < lines.Length; i++)
+            (ends[2 * i], ends[2 * i + 1]) = lines[i];
+        Array.Sort(ends);
 
-        static (double X, double Y) ShortLineExtentError(List<SvgShape> shapes, SvgPosition frame)
+        var best = Measure(lineStart);
+        if (best.WithinPixel) return lineStart;
+        double origin = lineStart;
+        var unmoved = Measure(0);
+        if (Wins(unmoved))
+            (origin, best) = (0, unmoved);
+
+        // An origin at one end can stretch the runs at the other; the middle halves the largest coordinate.
+        double middle = (float)((ends[0] / 2 + ends[^1] / 2) * scale) / scale;
+        return double.IsFinite(middle) && Wins(Measure(middle)) ? middle : origin;
+
+        // Move only to save lines or gaps, or to lose nothing at all; other trades stay where they are.
+        bool Wins((int Collapsed, int Closed, bool WithinPixel) candidate) =>
+            candidate.Collapsed < best.Collapsed
+            || (candidate.Collapsed == 0 && candidate.Closed < best.Closed)
+            || (candidate.WithinPixel && !best.WithinPixel);
+
+        // What a renderer reading floats loses in this origin.
+        (int Collapsed, int Closed, bool WithinPixel) Measure(double at)
         {
-            double x = 0, y = 0;
-            foreach (var line in shapes.OfType<SvgLine>())
+            int collapsed = 0, closed = 0;
+            bool stretched = false;
+            foreach (var (from, to) in lines)
             {
-                var (startX, startY) = line.Start.RelativeTo(frame);
-                var (endX, endY) = line.End.RelativeTo(frame);
-                x += ExtentError(startX, endX);
-                y += ExtentError(startY, endY);
+                if (Math.Abs(to - from) * scale >= 1e-6 && Read(from).Equals(Read(to))) collapsed++;
+                stretched |= Off(from, to);
             }
 
-            return (x, y);
-
-            // A renderer reads each endpoint in single precision before drawing the line.
-            static double ExtentError(double from, double to)
+            // Neighbouring coordinates, whichever lines they belong to: a pixel apart must stay apart.
+            double first = ends[0];
+            float shown = Read(first);
+            for (int i = 1; i < ends.Length; i++)
             {
-                double renderedFrom = (float)from, renderedTo = (float)to;
-                return double.IsFinite(renderedFrom) && double.IsFinite(renderedTo)
-                    ? Math.Abs(renderedTo - renderedFrom - (to - from)) : double.PositiveInfinity;
+                stretched |= Off(ends[i - 1], ends[i]);
+                float read = Read(ends[i]);
+                if (!read.Equals(shown))
+                {
+                    (first, shown) = (ends[i], read);
+                }
+                else if (Math.Abs((ends[i] - first) * scale) >= 1)
+                {
+                    closed++;
+                    first = ends[i];
+                }
             }
+
+            return (collapsed, closed, collapsed == 0 && closed == 0 && !stretched);
+
+            float Read(double value) => (float)((value - at) * scale);
+
+            // A length or a gap drawn a pixel or more from its size, or not finite at all.
+            bool Off(double from, double to) => !(Math.Abs((double)Read(to) - Read(from) - (to - from) * scale) < 1);
         }
     }
 
