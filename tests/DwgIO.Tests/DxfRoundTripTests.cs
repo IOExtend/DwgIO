@@ -158,6 +158,44 @@ public class DxfRoundTripTests
         new RoundTrip(document, result, dxf).Compare();
     }
 
+    [Theory]
+    [InlineData(0, Math.Tau, 1)]
+    [InlineData(0, Math.Tau - 8.881784197001252e-16, 2)] // one ULP short of a whole turn
+    [InlineData(Math.Tau - 8.881784197001252e-16, 0, 0)] // the same endpoints in reverse order
+    [InlineData(0, Math.PI / 2, 1)]
+    [InlineData(1.0000000000000002, 1 + Math.Tau, 2)] // difference rounds to Tau across the normalization boundary
+    public void EllipseAtTurnBoundary_KeepsDistinctStoredEndpoints(double start, double end, int pieces)
+    {
+        var source = new DwgEntity
+        {
+            Handle = 0x100, TypeCode = 0x23, TypeName = "ELLIPSE", Kind = DwgEntityKind.Ellipse,
+            Geometry = [0, 0, 0, 1e15, 0, 0, 0.5, start, end, 0, 0, 1], ColorIndex = 256,
+        };
+        using var stream = new MemoryStream();
+        var result = DwgDxfExporter.WriteDrawing(DxfDrawingExportTests.Drawing([source]), stream);
+        stream.Position = 0;
+        var curves = DxfReader.Read(stream).Entities.Where(e => e.Type == "ELLIPSE").ToArray();
+        Assert.Equal(pieces, curves.Length);
+        if (pieces == 0)
+        {
+            var skipped = Assert.Single(result.Skipped);
+            Assert.Equal((source.Handle, DwgDxfSkipReason.InvalidData), (skipped.Handle, skipped.Reason));
+            Assert.Equal(0, result.Written);
+            return;
+        }
+
+        Assert.Equal(1, result.Written);
+        Assert.Empty(result.Skipped);
+        Assert.Equal(start, curves[0].Double(41));
+        Assert.Equal(end > Math.Tau ? end - Math.Tau : end, curves[^1].Double(42));
+        if (pieces == 2)
+        {
+            Assert.Equal(curves[0].Double(42), curves[1].Double(41));
+            if (start == 0)
+                Assert.InRange(-curves[1].Point(11).X * curves[1].Double(40) * Math.Sin(curves[1].Double(42)), 0.5, 0.6);
+        }
+    }
+
     private static void Compare(DwgDocument document, int? expectedEntities = null)
     {
         using var stream = new MemoryStream();

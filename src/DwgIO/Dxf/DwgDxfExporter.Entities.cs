@@ -161,15 +161,14 @@ public static partial class DwgDxfExporter
             if (entity is { Kind: DwgEntityKind.Ellipse, Geometry: { Length: >= 12 } ellipse })
             {
                 double start = ellipse[7], end = ellipse[8];
-                double sweep = ellipse[8] - ellipse[7];
-                bool outsideTurn = Math.Abs(start) > Math.Tau || Math.Abs(end) > Math.Tau;
-                if (IsRoundedEllipseTurn(start, end, sweep) || (outsideTurn && double.IsFinite(sweep) && sweep >= Math.Tau))
+                if (Math.Abs(start) > Math.Tau || Math.Abs(end) > Math.Tau)
                 {
-                    entity = WithParameters(entity, ellipse, 0, Math.Tau);
-                }
-                else if (outsideTurn)
-                {
-                    entity = WithParameters(entity, ellipse, start % Math.Tau, end % Math.Tau);
+                    double sweep = end - start;
+                    // A difference rounded to exactly one turn can still be a trim. Let the shared
+                    // writer classify it from the endpoint phases, just like an in-range ellipse.
+                    entity = double.IsFinite(sweep) && sweep > Math.Tau
+                        ? WithParameters(entity, ellipse, 0, Math.Tau)
+                        : WithParameters(entity, ellipse, start % Math.Tau, end % Math.Tau);
                 }
             }
 
@@ -178,16 +177,6 @@ public static partial class DwgDxfExporter
             {
                 throw Invalid("The geometry is incomplete, degenerate or outside the range that DXF readers can restore.");
             }
-        }
-
-        private static bool IsRoundedEllipseTurn(double start, double end, double sweep)
-        {
-            // Allow rounding of the stored endpoints and their difference, not the reader's much wider
-            // coincidence tolerance: even a very small angular gap can be a visible opening.
-            double scale = Math.Max(Math.Abs(sweep), Math.Max(Math.Abs(start), Math.Abs(end)));
-            double next = Math.BitIncrement(scale);
-            return Math.Abs(sweep) > Math.PI && double.IsFinite(next)
-                && Math.Abs(Math.IEEERemainder(sweep, Math.Tau)) <= next - scale;
         }
 
         /// <summary>
