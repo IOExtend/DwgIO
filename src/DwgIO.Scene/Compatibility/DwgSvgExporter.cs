@@ -1651,7 +1651,10 @@ public static class DwgSvgExporter
         var frame = ViewportOrigin(shapes, minX - margin, minY - margin, width, height, margin, strokePadding);
         if (frame.Scaled == default)
             frame = FallbackOrigin(shapes, minX, minY, width, height, margin, strokePadding);
-        if (shapes.Any(s => s is SvgPath { ScoreViewportOrigin: true }))
+        // A moved frame can also drop the chord of an ARC; score origins when the
+        // frame changed so a line or text anchor does not erase it.
+        if (shapes.Any(s => s is SvgPath { ScoreViewportOrigin: true })
+            || (frame.Scaled != default && shapes.Any(s => s is SvgArc)))
             frame = ScoredViewportOrigin(shapes, frame, width, height, margin, strokePadding);
 
         (minX, minY, width, height) = ViewBox(shapes, frame);

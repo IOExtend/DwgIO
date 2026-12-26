@@ -3014,6 +3014,29 @@ public class DwgSvgExporterTests
         Assert.Equal(1, Math.Abs((double)(float)Parse(lines[2].Attribute("y2")!.Value) - (float)Parse(lines[2].Attribute("y1")!.Value)));
     }
 
+    [Theory]
+    [InlineData(0)]
+    [InlineData(15)]
+    public void Write_SlantedUnitWidthDashKeepsArcChord(double slantDegrees)
+    {
+        var label = new DwgEntity
+        {
+            Handle = 4, TypeCode = 1, TypeName = "TEXT", Kind = DwgEntityKind.Text,
+            Geometry = [50330880.5, 0, 0, 101, 0, 1, slantDegrees * Math.PI / 180, 0, 0], Text = "\u2E3B",
+        };
+        var svg = System.Xml.Linq.XDocument.Parse(WriteToString(CreateDocument(
+            Entity(1, DwgEntityKind.Line, "LINE", [33554432, 0, 0, 33554433, 0, 0]),
+            Entity(2, DwgEntityKind.Line, "LINE", [33554432, 0, 0, 50330880.5, 0, 0]),
+            label,
+            Entity(3, DwgEntityKind.Arc, "ARC", [41943042, 4, 0, 1, Math.PI / 3, 2 * Math.PI / 3]))));
+        var lines = svg.Descendants(XName("line")).ToArray();
+        if (slantDegrees > 0)
+            Assert.Equal(1, (double)(float)Parse(lines[0].Attribute("x2")!.Value) - (float)Parse(lines[0].Attribute("x1")!.Value));
+        var arc = Assert.Single(svg.Descendants(XName("path"))).Attribute("d")!.Value.Split(' ');
+        Assert.NotEqual(((float)Parse(arc[1]), (float)Parse(arc[2])),
+            ((float)Parse(arc[^2]), (float)Parse(arc[^1])));
+    }
+
     private static DwgDocument SingleLineSvgDocument() => CreateDocument(
         Entity(0x2A, DwgEntityKind.Line, "LINE", [0.0, 0.0, 0.0, 10.0, 0.0, 0.0]));
 
