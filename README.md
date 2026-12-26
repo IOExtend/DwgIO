@@ -12,7 +12,7 @@ DwgIO is a .NET library and command line tool that reads Autodesk AutoCAD drawin
 - Opens the container of AutoCAD 2004 and later drawings (AC1018, AC1021, AC1024, AC1027, AC1032): file header, page map, section map and compressed data pages, with optional checksum verification. Damaged bytes of AutoCAD 2007 drawings are repaired where the error correction in the file allows it.
 - Reads named sections (`AcDb:Header`, `AcDb:AcDbObjects`, ...) as decompressed bytes.
 - Parses drawing metadata: summary information with custom properties and dates, application information, file dependencies and the embedded thumbnail preview.
-- Lists drawing objects through the handle map, resolves class-defined type names and decodes supported entity geometry, text, block references and hatch metadata.
+- Lists drawing objects through the handle map, resolves class-defined type names and decodes supported entity geometry, text, block references, and hatch boundaries and patterns.
 - Lists layers, linetypes, text styles and block definitions, and gives the layer, linetype, owner and space (model, paper or block definition) of each entity.
 - Writes a JSON export of the metadata, the section catalog, layers, blocks and the decoded entities, including known per-entity lineweights and inheritance values.
 - Converts a drawing into a neutral [IOScene](https://www.nuget.org/packages/IOScene) scene document (`DwgIO.Scene.Adapter` package): geometry in metres, ACI and supported true colours, entity handles as source IDs.
@@ -223,6 +223,9 @@ dwgio drawing.dwg - | jq .summaryInfo
 The JSON writer emits the layer and block tables and entity data incrementally, including on standard output.
 Each INSERT and MINSERT entry names its `block`, holds its placement and array layout in `insert` and
 lists its `attributes` with tags and values; see [Public API](docs/public-api.md).
+A SPLINE carries its stored definition in `spline`: degree and flags with either knots, control points and weights,
+or fit points, their tolerance and end tangents. The `geometry` of a fit-point spline is the fit points; the curve
+through them is not rebuilt.
 2D polyline geometry is stored in object coordinates: native JSON includes `polylineExtrusion`
 for a finite non-default plane and `polylineThickness` for finite nonzero signed thickness.
 LWPOLYLINE also includes finite nonzero `polylineConstantWidth` and complete finite
@@ -233,7 +236,8 @@ mesh. Legacy 2D polyline JSON also includes the raw header flags (`polyline2dFla
 flags other than closure are set, nonzero stored curve type (`polyline2dCurveType`) and complete
 vertex-role arrays (`polyline2dVertexFlags`) when any role is nonzero, in assembled vertex order.
 These are stored flags, not a reconstruction
-of curve-fit or spline-fit geometry. DXF exports plain legacy 2D polylines with complete stored sequences; fitted or unverified sequences remain unsupported.
+of curve-fit or spline-fit geometry. Polyface and polygon meshes have their stored vertices and faces
+in `polyfaceMesh` and `polygonMesh`. DXF exports plain legacy 2D polylines with complete stored sequences; fitted or unverified sequences remain unsupported.
 The decoded drawing is still held in memory during export.
 
 `dwgio --version` prints the package version, `dwgio --help` the usage. Errors go to standard error.
@@ -337,8 +341,9 @@ The documentation site with the API reference is at <https://ioextend.github.io/
 - Drawings saved as R13 to R2000 are refused (`DwgUnsupportedVersionException`, exit code 3).
 - In AutoCAD 2007 (AC1021) drawings, bytes damaged within the limits of the Reed–Solomon code (8 per 255 in the header and maps, 2 per 255 in section data) are repaired when the stored CRC confirms the result, and each repair is listed in `DwgDocument.Diagnostics`. Larger damage to the header or maps is an error; in a section it is reported and that section is skipped. The backup copies of the header and maps are not used. `ReadRawSection`, `ReadStoredHeaderVariables`, `ReadClassTable` and the commands `extract`, `inspect --header-only` and `classes` repair without reporting it. Encrypted sections are not supported. A file with more than 1024 sections or more than one unnamed section is rejected, as is one whose sections together declare more than 16 MiB that no stored page covers, or more than 16 MiB plus 64 times the file length in total. `ContainerHeader` is null for these drawings.
 - `dwgio inspect drawing.dwg --header-only` and `DwgDocument.ReadStoredHeaderVariables` read the stored header without opening drawing objects. The current layer is shown by handle only and stored extents are not recomputed.
-- Entity support is partial. LINE, CIRCLE, ARC, POINT, LWPOLYLINE, 2D/3D POLYLINE, ELLIPSE, SPLINE, SOLID/TRACE, 3DFACE, RAY/XLINE, TEXT/MTEXT, ATTRIB/ATTDEF, INSERT/MINSERT, HATCH, DIMENSION and LEADER have decoders, but not every variant or export is supported. RAY/XLINE are clipped to rectangular paper-space viewports in the HTML export, and to the finite drawing view in SVG; they remain undrawn in the unbounded scene model. TEXT and single-line attribute anchors use their stored object coordinate system; SVG projects the text plane, while scene annotations use a position and planar rotation rather than full 3D glyph geometry. Model-space SVG projects MTEXT using its stored plane; edge-on MTEXT is omitted. HTML paper-space viewports project tilted MTEXT baselines using the stored 3D direction. SVG previews fill unshifted two-colour LINEAR gradients with stored RGB endpoints; other SVG gradients and all scene-based gradient hatches still show outlines. Full pattern rendering is not implemented. Unsupported or undecodable bodies are not guaranteed to have geometry; inspect `DwgDocument.Diagnostics`.
+- Entity support is partial. LINE, CIRCLE, ARC, POINT, LWPOLYLINE, 2D/3D POLYLINE, ELLIPSE, SPLINE, SOLID/TRACE, 3DFACE, RAY/XLINE, TEXT/MTEXT, ATTRIB/ATTDEF, INSERT/MINSERT, HATCH, DIMENSION (including ARC_DIMENSION), LEADER and MULTILEADER have decoders, but not every variant or export is supported. Jogged radius dimensions (LARGE_RADIAL_DIMENSION) are listed as `Unknown` without dimension data. MULTILEADER is available in the API and in JSON only: the scene, SVG and DXF exports leave it out, and the values of its MLEADERSTYLE are not decoded. RAY/XLINE are clipped to rectangular paper-space viewports in the HTML export, and to the finite drawing view in SVG; they remain undrawn in the unbounded scene model. TEXT and single-line attribute anchors use their stored object coordinate system; SVG projects the text plane, while scene annotations use a position and planar rotation rather than full 3D glyph geometry. Model-space SVG projects MTEXT using its stored plane; edge-on MTEXT is omitted. HTML paper-space viewports project tilted MTEXT baselines using the stored 3D direction. SVG previews fill unshifted two-colour LINEAR gradients with stored RGB endpoints; other SVG gradients and all scene-based gradient hatches still show outlines. Hatch pattern lines are decoded but not drawn. Unsupported or undecodable bodies are not guaranteed to have geometry; inspect `DwgDocument.Diagnostics`.
 - Sheet labels follow their projected 3D baselines, and a label whose baseline points along the view is omitted. Labels otherwise retain their screen-facing size; glyphs are not skewed.
+- Polyface and polygon meshes (the other two kinds of POLYLINE) have decoders too, but are not drawn or exported to DXF. Curve-fit and spline-fit polylines keep their stored vertices and are not rebuilt, and LWPOLYLINE vertex identifiers are not exposed.
 - There is no support for writing or modifying DWG files.
 
 ## Build from source and tests

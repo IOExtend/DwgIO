@@ -352,7 +352,7 @@ public static class DwgDxfExporter
     private static bool IsSupported(DwgEntity entity) =>
         entity.Kind is DwgEntityKind.Line or DwgEntityKind.Point or DwgEntityKind.Circle or DwgEntityKind.Arc or DwgEntityKind.Ellipse
             or DwgEntityKind.Ray or DwgEntityKind.XLine or DwgEntityKind.Face3d
-        || entity is { Kind: DwgEntityKind.Spline, TypeCode: 0x24, SplineDefinition: { Periodic: false } }
+        || entity is { Kind: DwgEntityKind.Spline, TypeCode: 0x24, Spline: { IsPeriodic: false, ControlTolerance: not null } }
         || entity is { Kind: DwgEntityKind.Text, TypeCode: 0x01 }
         || entity is { Kind: DwgEntityKind.MText, TypeCode: 0x2C }
         || entity is { Kind: DwgEntityKind.Solid, TypeCode: 0x1F or 0x20 }
@@ -366,7 +366,7 @@ public static class DwgDxfExporter
     {
         encodedText = null;
         if (entity.Kind == DwgEntityKind.Spline)
-            return entity.SplineDefinition is { } spline && IsValidSpline(spline);
+            return entity.Spline is { } spline && IsValidSpline(spline);
 
         int required = entity.Kind switch
         {
@@ -467,19 +467,20 @@ public static class DwgDxfExporter
     private static bool IsValidWidthPair(DwgPoint2D pair) =>
         double.IsFinite(pair.X) && double.IsFinite(pair.Y) && pair.X >= 0 && pair.Y >= 0;
 
-    private static bool IsValidSpline(DwgSplineDefinition spline)
+    private static bool IsValidSpline(DwgSplineData spline)
     {
-        int degree = spline.Degree, count = spline.Controls.Length;
+        int degree = spline.Degree, count = spline.ControlPoints.Count;
         var knots = spline.Knots;
         // The DXF count fields are signed 16-bit values. Keep the native curve, not a sampled approximation.
-        if (degree < 1 || degree >= count || count > short.MaxValue || knots.Length > short.MaxValue
-            || knots.Length != count + degree + 1 || !double.IsFinite(spline.KnotTolerance) || spline.KnotTolerance < 0
-            || !double.IsFinite(spline.ControlTolerance) || spline.ControlTolerance < 0
+        if (count == 0 || degree < 1 || degree >= count || count > short.MaxValue || knots.Count > short.MaxValue
+            || knots.Count != count + degree + 1
+            || spline.KnotTolerance is not { } knotTolerance || !double.IsFinite(knotTolerance) || knotTolerance < 0
+            || spline.ControlTolerance is not { } controlTolerance || !double.IsFinite(controlTolerance) || controlTolerance < 0
             || !(knots[degree] < knots[count]))
             return false;
 
         int multiplicity = 0;
-        for (int i = 0; i < knots.Length; i++)
+        for (int i = 0; i < knots.Count; i++)
         {
             if (!double.IsFinite(knots[i]) || (i > 0 && knots[i] < knots[i - 1])) return false;
             multiplicity = i > 0 && knots[i] == knots[i - 1] ? multiplicity + 1 : 1;
@@ -488,23 +489,19 @@ public static class DwgDxfExporter
         }
 
         if (knots[0] != knots[degree] || knots[count] != knots[^1]) return false;
-        foreach (var point in spline.Controls)
+        foreach (var point in spline.ControlPoints)
         {
-            if (!double.IsFinite(point.X) || !double.IsFinite(point.Y) || !double.IsFinite(point.Z)
-                || !double.IsFinite(point.W) || point.W <= 0)
+            if (!double.IsFinite(point.X) || !double.IsFinite(point.Y) || !double.IsFinite(point.Z))
                 return false;
         }
 
+        if (spline.Weights is { } weights
+            && (weights.Count != count || weights.Any(weight => !double.IsFinite(weight) || weight <= 0)))
+            return false;
+
         // A clamped curve interpolates its first and last control locations. Closing
         // different endpoints would change the native curve, so do not repair it.
-        if (spline.Closed)
-        {
-            var first = spline.Controls[0];
-            var last = spline.Controls[^1];
-            if (first.X != last.X || first.Y != last.Y || first.Z != last.Z) return false;
-        }
-
-        return true;
+        return !spline.IsClosed || spline.ControlPoints[0] == spline.ControlPoints[count - 1];
     }
 
     private static bool IsValidMText(DwgEntity entity, double[] geometry, out string? encodedText)
@@ -1165,24 +1162,24 @@ public static class DwgDxfExporter
 
     private static void WriteSpline(Groups dxf, DwgEntity entity, string layer, ulong handle)
     {
-        var spline = entity.SplineDefinition!;
-        bool rational = spline.Rational || spline.Controls.Any(point => point.W != 1);
+        var spline = entity.Spline!;
+        bool rational = spline.IsRational || spline.Weights?.Any(weight => weight is not 1) == true;
         BeginModelEntity(dxf, entity, layer, handle, "SPLINE");
         dxf.Pair(100, "AcDbSpline");
-        dxf.Pair(70, (rational ? 4 : 0) | (spline.Closed ? 1 : 0));
+        dxf.Pair(70, (rational ? 4 : 0) | (spline.IsClosed ? 1 : 0));
         dxf.Pair(71, spline.Degree);
-        dxf.Pair(72, spline.Knots.Length);
-        dxf.Pair(73, spline.Controls.Length);
+        dxf.Pair(72, spline.Knots.Count);
+        dxf.Pair(73, spline.ControlPoints.Count);
         dxf.Pair(74, 0); // Control-point representation, not an interpolated fit-point spline.
-        dxf.Pair(42, spline.KnotTolerance);
-        dxf.Pair(43, spline.ControlTolerance);
+        dxf.Pair(42, spline.KnotTolerance!.Value);
+        dxf.Pair(43, spline.ControlTolerance!.Value);
         foreach (double knot in spline.Knots) dxf.Pair(40, knot);
         if (rational)
         {
-            foreach (var point in spline.Controls) dxf.Pair(41, point.W);
+            for (int i = 0; i < spline.ControlPoints.Count; i++) dxf.Pair(41, spline.Weights?[i] ?? 1.0);
         }
 
-        foreach (var point in spline.Controls) dxf.Vector(10, point.X, point.Y, point.Z);
+        foreach (var point in spline.ControlPoints) dxf.Vector(10, point.X, point.Y, point.Z);
     }
 
     private static void WritePolyline2d(Groups dxf, DwgEntity entity, string layer, ref ulong handle,

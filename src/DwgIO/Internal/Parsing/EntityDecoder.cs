@@ -12,7 +12,7 @@ internal static partial class EntityDecoder
 {
     private const int MaxPolylineVertices = 1_000_000;
 
-    /// <summary>Owned vertex references of a 3D polyline, in stored order, with its trailing SEQEND reference.</summary>
+    /// <summary>Owned vertex references of a POLYLINE, in stored order, with its trailing SEQEND reference.</summary>
     internal readonly record struct OwnedVertexList(ulong[]? Handles, ulong Terminator, bool Failed);
 
     /// <summary>One stored VERTEX_3D: owner reference, world point and DXF 70 role flags.</summary>
@@ -23,6 +23,14 @@ internal static partial class EntityDecoder
         /// <summary>Whether the stored role marks a curve-fit or spline-fit vertex, tangent or frame control point.</summary>
         public bool IsFittedRole => (RoleFlags & FitRoleMask) != 0;
     }
+
+    /// <summary>One stored VERTEX_MESH, VERTEX_PFACE or VERTEX_PFACE_FACE.</summary>
+    /// <param name="TypeCode">Object type code.</param>
+    /// <param name="Owner">Owner reference, or null when none is stored.</param>
+    /// <param name="Point">World point; not set for a face.</param>
+    /// <param name="Flags">DXF 70 vertex flags; not set for a face.</param>
+    /// <param name="Face">The four vertex indices of a face, otherwise null.</param>
+    internal readonly record struct MeshRecord(ushort TypeCode, ulong? Owner, DwgPoint3D Point, byte Flags, short[]? Face);
 
     /// <summary>
     /// The fields every entity record stores ahead of its own data (ODA 20.4.1).
@@ -133,6 +141,8 @@ internal static partial class EntityDecoder
         bool ownedVertexCountComplete = true;
         DwgDimensionData? dimensionData = null;
         DwgHatchData? hatchData = null;
+        DwgLeaderData? leaderData = null;
+        DwgMultiLeaderData? multiLeaderData = null;
         DwgPoint3D? polylineExtrusion = null;
         double legacyPolylineThickness = 0;
         DwgPoint2D? polylineDefaultWidths = null;
@@ -150,13 +160,14 @@ internal static partial class EntityDecoder
         double solidThickness = 0;
         DwgPoint3D? textExtrusion = null;
         DwgTextPlacement? textPlacement = null;
-        DwgSplineDefinition? splineDefinition = null;
+        DwgSplineData? splineData = null;
         DwgPoint3D? mtextXAxis = null;
         DwgPoint3D? mtextExtrusion = null;
         DwgMTextLayout? mtextLayout = null;
         byte faceInvisibleEdges = 0;
         bool polyline3dFitted = false;
         byte vertex3dFlags = 0;
+        short[]? meshFields = null;
         (DwgEntityKind kind, double[]? geometry, string? text)? body = info.TypeCode switch
         {
             0x01 => DecodeText(reader, GetStrings(), year, out textExtrusion, out textPlacement),
@@ -169,24 +180,31 @@ internal static partial class EntityDecoder
             0x08 => WithNoText(DecodeInsert(reader, year, isMInsert: true, out insertData, out ownedAttributeCount)),
             0x0A => WithNoText(DecodeVertex2d(reader, year, objectDataEndBit, out legacyVertex2dWidths, out legacyVertex2dFlags)),
             0x0B => WithNoText(DecodeVertex3d(reader, objectDataEndBit, handleStreamUnreadable, out vertex3dFlags)),
+            0x0C or 0x0D => WithNoText(DecodeVertex3d(reader, objectDataEndBit, handleStreamUnreadable, out vertex3dFlags)),
+            0x0E => DecodePolyfaceFace(reader, GetStrings().BodyEndBit, out meshFields),
             0x0F => WithNoText(DecodePolyline2d(reader, year, objectDataEndBit, out polylineExtrusion, out legacyPolylineThickness, out polylineDefaultWidths,
                 out polyline2dFlags, out polyline2dCurveType, out ownedVertexCount, out ownedVertexCountComplete)),
             0x10 => WithNoText(DecodePolyline3d(reader, year, objectDataEndBit, out ownedVertexCount, out polyline3dFitted)),
             0x11 => WithNoText(DecodeArc(reader, out circularExtrusion, out circularThickness)),
             0x12 => WithNoText(DecodeCircle(reader, out circularExtrusion, out circularThickness)),
             0x13 => WithNoText(DecodeLine(reader, out linePointExtrusion, out linePointThickness)),
-            >= 0x14 and <= 0x1A => DecodeDimension(reader, GetStrings(), info.TypeCode, year, out dimensionData),
+            >= 0x14 and <= 0x1A => DecodeDimension(reader, GetStrings(), (DimensionVariant)info.TypeCode, year, out dimensionData),
             0x1B => WithNoText(DecodePoint(reader, out linePointExtrusion, out linePointThickness, out pointRotation)),
             0x1C => WithNoText(DecodeFace3d(reader, out faceInvisibleEdges)),
+            0x1D => DecodePolyfaceMesh(reader, year, GetStrings().BodyEndBit, out meshFields, out ownedVertexCount),
+            0x1E => DecodePolygonMesh(reader, year, GetStrings().BodyEndBit, out meshFields, out ownedVertexCount),
             0x1F or 0x20 => WithNoText(DecodeSolidOrTrace(reader, out solidExtrusion, out solidThickness)),
             0x22 => DecodeViewport(reader, year, out viewportData, out frozenViewportLayerCount),
-            0x23 => WithNoText(DecodeEllipse(reader)),
-            0x24 => WithNoText(DecodeSpline(reader, year, out splineDefinition)),
+            0x23 => WithNoText(DecodeEllipse(reader, GetStrings().BodyEndBit)),
+            0x24 => WithNoText(DecodeSpline(reader, year, GetStrings().BodyEndBit, out splineData)),
             0x28 or 0x29 => WithNoText(DecodeRayOrXLine(reader, info.TypeCode == 0x28 ? DwgEntityKind.Ray : DwgEntityKind.XLine)),
             0x2C => DecodeMText(reader, GetStrings(), year, out mtextXAxis, out mtextExtrusion, out mtextLayout),
-            0x2D => WithNoText(DecodeLeader(reader)),
-            0x4D => WithNoText(DecodeLwPolyline(reader, year, objectDataEndBit, out polylineExtrusion, out lwPolylineAppearance)),
-            0x4E => DecodeHatch(reader, GetStrings(), year, out hatchData),
+            0x2D => WithNoText(DecodeLeader(reader, GetStrings(), year, report, out leaderData)),
+            0x4D => WithNoText(DecodeLwPolyline(reader, year, objectDataEndBit, report, out polylineExtrusion, out lwPolylineAppearance)),
+            0x4E => DecodeHatch(reader, GetStrings(), year, report, out hatchData),
+            >= 500 when info.ClassName == MultiLeaderClass => DecodeMultiLeader(reader, GetStrings(), year, out multiLeaderData),
+            >= 500 when info.ClassName == ArcDimensionClass =>
+                DecodeDimension(reader, GetStrings(), DimensionVariant.ArcLength, year, out dimensionData),
             _ => null,
         };
 
@@ -212,8 +230,10 @@ internal static partial class EntityDecoder
         ulong? layerHandle = commonHandles.Layer?.TargetOrNull;
         ulong? blockHeaderHandle = ReadTypeSpecificHandles(
             handles, commonHandles.IsComplete, info.TypeCode, year, viewportData, frozenViewportLayerCount,
-            dimensionData, hatchData, hasAttributes: insertData?.HasAttributes ?? false, ownedAttributeCount, ownedVertexCount, ownedVertexCountComplete,
+            dimensionData, hatchData, leaderData, multiLeaderData, report, hasAttributes: insertData?.HasAttributes ?? false,
+            ownedAttributeCount, ownedVertexCount, ownedVertexCountComplete,
             out var ownedAttributeHandles, out var seqEndHandle, out ownedVertexList);
+        ReportMissingBoundaryHandles(hatchData, report);
         DwgLayerInfo? layer = layerHandle is ulong lh && layersByHandle is not null && layersByHandle.TryGetValue(lh, out var resolved)
             ? resolved
             : null;
@@ -243,12 +263,13 @@ internal static partial class EntityDecoder
             SolidThickness = solidThickness,
             TextExtrusion = textExtrusion,
             TextPlacement = textPlacement,
-            SplineDefinition = splineDefinition,
+            Spline = splineData,
             MTextXAxis = mtextXAxis,
             MTextExtrusion = mtextExtrusion,
             MTextLayout = mtextLayout,
             FaceInvisibleEdges = faceInvisibleEdges,
             Vertex3dFlags = vertex3dFlags,
+            MeshFields = meshFields,
             Text = body?.text,
             ColorIndex = common.ColorIndex,
             TrueColorRgb = common.TrueColorRgb,
@@ -268,6 +289,8 @@ internal static partial class EntityDecoder
             Attrib = attribData,
             Dimension = dimensionData,
             Hatch = hatchData,
+            Leader = leaderData,
+            MultiLeader = multiLeaderData,
             LayerHandle = layerHandle,
             Layer = layer,
             LayerName = layer?.Name,
@@ -292,6 +315,9 @@ internal static partial class EntityDecoder
         uint frozenViewportLayerCount,
         DwgDimensionData? dimension,
         DwgHatchData? hatch,
+        DwgLeaderData? leader,
+        DwgMultiLeaderData? multiLeader,
+        Action<string>? report,
         bool hasAttributes,
         uint ownedAttributeCount,
         uint ownedVertexCount,
@@ -302,12 +328,18 @@ internal static partial class EntityDecoder
     {
         ownedAttributeHandles = null;
         seqEndHandle = null;
-        ownedVertexList = typeCode == 0x10 && year >= 2004
+        ownedVertexList = typeCode is 0x10 or 0x1D or 0x1E && year >= 2004
             ? new(null, 0, Failed: true)
             : default;
         ulong? blockHeaderHandle = null;
         if (!commonHandlesComplete)
         {
+            if (leader is not null || multiLeader is not null)
+            {
+                report?.Invoke(
+                    "The leader's references were not read completely: the common entity references were not read completely.");
+            }
+
             return null;
         }
 
@@ -317,7 +349,7 @@ internal static partial class EntityDecoder
             {
                 ReadInsertHandles(handles, year, hasAttributes, ownedAttributeCount, ref blockHeaderHandle, ref ownedAttributeHandles, ref seqEndHandle);
             }
-            else if (typeCode is 0x0F or 0x10 && year >= 2004)
+            else if (typeCode is 0x0F or 0x10 or 0x1D or 0x1E && year >= 2004)
             {
                 ReadPolylineHandles(handles, ownedVertexCount, ownedVertexCountComplete, ref ownedVertexList);
             }
@@ -325,9 +357,13 @@ internal static partial class EntityDecoder
             {
                 ReadDimensionHandles(handles, dimension, ref blockHeaderHandle);
             }
-            else if (typeCode == 0x2D)
+            else if (leader is not null)
             {
-                ReadLeaderHandles(handles);
+                ReadLeaderHandles(handles, leader, report);
+            }
+            else if (multiLeader is not null)
+            {
+                ReadMultiLeaderHandles(handles, multiLeader, year, report);
             }
             else if (hatch is not null)
             {
@@ -338,9 +374,13 @@ internal static partial class EntityDecoder
                 ReadViewportHandles(handles, viewport, frozenViewportLayerCount);
             }
         }
-        catch (DwgException)
+        catch (DwgException ex)
         {
             // Return whatever was read cleanly.
+            if (leader is not null || multiLeader is not null)
+            {
+                report?.Invoke($"The leader's references were not read completely: {ex.Message}");
+            }
         }
 
         return blockHeaderHandle;

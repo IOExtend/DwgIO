@@ -1,19 +1,47 @@
 namespace DwgIO.Model;
 
 /// <summary>
-/// A sampled closed or open boundary loop belonging to a <c>HATCH</c> entity, in 2D OCS coordinates.
+/// A closed or open boundary path of a <c>HATCH</c> entity, in 2D OCS coordinates: as stored in <see cref="Edges"/> or
+/// <see cref="Vertices"/>, and sampled in <see cref="Points"/>.
 /// </summary>
 public sealed class DwgHatchLoop
 {
-    /// <summary>Raw AutoCAD boundary path flags (bit 2 indicates a polyline boundary path).</summary>
+    /// <summary>
+    /// Raw AutoCAD boundary path flags: 1 external, 2 polyline path, 4 derived, 8 text box, 16 outermost.
+    /// </summary>
     public uint Flags { get; init; }
 
     /// <summary>True when the boundary loop is explicitly closed.</summary>
     public bool IsClosed { get; init; } = true;
 
-    /// <summary>Sampled boundary vertices in 2D OCS coordinates.</summary>
+    /// <summary>
+    /// Sampled boundary vertices in 2D OCS coordinates. A degenerate path can have fewer than two; it has no outline.
+    /// </summary>
     public IReadOnlyList<DwgPoint2D> Points { get; init; } = [];
+
+    /// <summary>Stored edges in path order, or null for a polyline path.</summary>
+    public IReadOnlyList<DwgHatchEdge>? Edges { get; init; }
+
+    /// <summary>Stored vertices of a polyline path, or null for a path made of edges.</summary>
+    public IReadOnlyList<DwgHatchVertex>? Vertices { get; init; }
+
+    /// <summary>
+    /// Handles of the entities the path was created from, in stored order; empty when none are stored. Null when they
+    /// could not be read. A stored null reference is 0.
+    /// </summary>
+    public IReadOnlyList<ulong>? BoundaryHandles { get; internal set; }
+
+    /// <summary>Number of boundary references the record declares for this path.</summary>
+    internal uint BoundaryHandleCount { get; init; }
 }
+
+/// <summary>One family of parallel lines of a hatch pattern, as stored with the hatch.</summary>
+/// <param name="AngleRadians">Line angle in radians.</param>
+/// <param name="BasePoint">Point on the first line, in drawing units.</param>
+/// <param name="Offset">Offset from one line to the next, in drawing units.</param>
+/// <param name="DashLengths">Dash lengths: positive for a dash, negative for a gap, 0 for a dot. Empty for a solid line.</param>
+public sealed record DwgHatchPatternLine(
+    double AngleRadians, DwgPoint2D BasePoint, DwgPoint2D Offset, IReadOnlyList<double> DashLengths);
 
 /// <summary>A stored gradient colour stop, in the order recorded in the drawing.</summary>
 /// <param name="Position">Gradient stop position.</param>
@@ -72,12 +100,29 @@ public sealed class DwgHatchData
     /// <summary>OCS extrusion normal vector.</summary>
     public DwgPoint3D Extrusion { get; init; } = new(0, 0, 1);
 
+    /// <summary>Pattern type: 0 user-defined, 1 predefined or 2 custom. Null when it could not be read.</summary>
+    public int? PatternType { get; init; }
+
     /// <summary>Pattern angle in radians (when not solid).</summary>
     public double AngleRadians { get; init; }
 
     /// <summary>Pattern scale or spacing (when not solid).</summary>
     public double ScaleSpacing { get; init; } = 1.0;
 
-    /// <summary>Decoded boundary paths of the hatch.</summary>
+    /// <summary>True when the pattern is drawn a second time at a right angle. Null for a solid fill, which does not store it.</summary>
+    public bool? IsDouble { get; init; }
+
+    /// <summary>
+    /// Stored lines of the pattern. Null for a solid fill, which does not store them, or when they could not be read.
+    /// </summary>
+    public IReadOnlyList<DwgHatchPatternLine>? PatternLines { get; init; }
+
+    /// <summary>Pixel size used to detect the boundary; stored only when a path has the derived flag (4).</summary>
+    public double? PixelSize { get; init; }
+
+    /// <summary>Points picked inside the boundary, in 2D OCS coordinates. Null when they could not be read.</summary>
+    public IReadOnlyList<DwgPoint2D>? SeedPoints { get; init; }
+
+    /// <summary>All boundary paths of the hatch in stored order, including degenerate ones.</summary>
     public IReadOnlyList<DwgHatchLoop> Loops { get; init; } = [];
 }

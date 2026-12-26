@@ -1140,10 +1140,13 @@ public sealed partial class DwgDocument
         var entities = new List<DwgEntity>();
         var polylineVerticesByOwner = new Dictionary<ulong, List<(double X, double Y, double Z, double Bulge, ulong Handle, bool OwnerReadFailed, DwgPoint2D? Widths, byte? Flags)>>();
         var vertices3d = new Dictionary<ulong, EntityDecoder.Vertex3d>();
+        var meshRecords = new Dictionary<ulong, EntityDecoder.MeshRecord>();
+        // References of the 3D polylines and meshes; these have no fallback when a sequence is broken.
         var vertexLists3d = new Dictionary<ulong, EntityDecoder.OwnedVertexList>();
         var vertexLists2d = new Dictionary<ulong, EntityDecoder.OwnedVertexList>();
         var seqEndsByHandle = new Dictionary<ulong, ulong?>();
         ulong? activePolylineHandle = null;
+        bool hasPolylines = false;
 
         foreach (var info in objects)
         {
@@ -1158,6 +1161,7 @@ public sealed partial class DwgDocument
                 if (EntityDecoder.Decode(info, _objectStreamBytes, year, out var ownedVertexList, out bool ownerReadFailed,
                     isEntity, layersByHandle, FileHeader.Codepage, message => AddEntityDiagnostic(info, message)) is { } entity)
                 {
+                    hasPolylines |= entity.TypeCode is 0x0F or 0x10 or 0x1D or 0x1E;
                     if (entity.TypeCode is 0x0F or 0x10)
                     {
                         activePolylineHandle = entity.Handle;
@@ -1195,6 +1199,21 @@ public sealed partial class DwgDocument
 
                         entity = WithGeometry(entity, null);
                     }
+                    else if (entity.TypeCode is 0x1D or 0x1E)
+                    {
+                        vertexLists3d[entity.Handle] = ownedVertexList;
+                    }
+                    else if (entity.TypeCode is 0x0C or 0x0D or 0x0E)
+                    {
+                        if (!ownerReadFailed)
+                        {
+                            var point = entity.Geometry is [var x, var y, var z, _] ? new DwgPoint3D(x, y, z) : default;
+                            meshRecords[entity.Handle] = new EntityDecoder.MeshRecord(
+                                entity.TypeCode, entity.OwnerHandle, point, entity.Vertex3dFlags, entity.MeshFields);
+                        }
+
+                        entity = WithGeometry(entity, null);
+                    }
                     else if (entity.TypeCode == 0x06)
                     {
                         if (!ownerReadFailed)
@@ -1213,7 +1232,7 @@ public sealed partial class DwgDocument
             }
         }
 
-        if (polylineVerticesByOwner.Count > 0 || vertexLists3d.Count > 0)
+        if (hasPolylines)
         {
             // A SEQEND without a stored owner is recoverable only when exactly one polyline references it.
             var seqEndClaimOwners = new Dictionary<ulong, ulong>();
@@ -1251,6 +1270,7 @@ public sealed partial class DwgDocument
                         twoDimensionalTerminatorClaims.GetValueOrDefault(references.Terminator) + 1;
             }
 
+            var sharedReferences = MeshAssembler.SharedReferences(vertexLists3d.Values);
             for (int i = 0; i < entities.Count; i++)
             {
                 var entity = entities[i];
@@ -1276,10 +1296,38 @@ public sealed partial class DwgDocument
                     continue;
                 }
 
-                if (entity.TypeCode is not (0x0F or 0x10)
-                    || !polylineVerticesByOwner.TryGetValue(entity.Handle, out var verts)
-                    || verts.Count < 2)
+                if (entity.TypeCode is 0x1D or 0x1E)
                 {
+                    if (!MeshAssembler.TryAssemble(
+                        entity, vertexLists3d[entity.Handle], meshRecords, sharedReferences, seqEndsByHandle))
+                    {
+                        string mesh = entity.TypeCode == 0x1D ? "polyface" : "polygon";
+                        AddDiagnostic($"entity {entity.Handle:X}: incomplete or inconsistent {mesh} mesh vertices");
+                    }
+
+                    continue;
+                }
+
+                if (entity.TypeCode is not (0x0F or 0x10))
+                {
+                    continue;
+                }
+
+                if (!polylineVerticesByOwner.TryGetValue(entity.Handle, out var verts) || verts.Count < 2)
+                {
+                    // No geometry is assembled below two vertices. That is an error unless the stored list says the same.
+                    if (entity.TypeCode == 0x0F && !(vertexLists2d.TryGetValue(entity.Handle, out var shortList)
+                        && !shortList.Failed
+                        && shortList.Handles is { } declared
+                        && declared.Length == (verts?.Count ?? 0)
+                        && IsPolyline2dTerminatorValid(entity.Handle, shortList.Terminator, seqEndsByHandle,
+                            twoDimensionalTerminatorClaims, seqEndClaimOwners)
+                        && (verts is null || !verts.Exists(v => v.OwnerReadFailed))
+                        && AreStoredVertexHandlesComplete(declared, verts)))
+                    {
+                        AddDiagnostic($"entity {entity.Handle:X}: incomplete or inconsistent 2D polyline vertices");
+                    }
+
                     continue;
                 }
 
@@ -1288,15 +1336,12 @@ public sealed partial class DwgDocument
                 {
                     double elevation = entity.Geometry is { Length: > 1 } ? entity.Geometry[1] : verts[0].Z;
                     ulong[]? verifiedChildren = null;
+                    bool usesStoredOrder = false;
                     if (vertexLists2d.TryGetValue(entity.Handle, out var referenceList)
                         && !referenceList.Failed
                         && referenceList.Handles is { } orderedHandles && orderedHandles.Length == verts.Count
-                        && referenceList.Terminator != 0
-                        && seqEndsByHandle.TryGetValue(referenceList.Terminator, out var terminatorOwner)
-                        && (terminatorOwner == entity.Handle
-                            || (terminatorOwner is null
-                                && twoDimensionalTerminatorClaims.GetValueOrDefault(referenceList.Terminator) == 1
-                                && !seqEndClaimOwners.ContainsKey(referenceList.Terminator)))
+                        && IsPolyline2dTerminatorValid(entity.Handle, referenceList.Terminator, seqEndsByHandle,
+                            twoDimensionalTerminatorClaims, seqEndClaimOwners)
                         && !verts.Exists(v => v.OwnerReadFailed))
                     {
                         // Require a complete, distinct stored vertex sequence, rather than
@@ -1316,9 +1361,15 @@ public sealed partial class DwgDocument
                         if (inOrder.Count == verts.Count)
                         {
                             verts = inOrder;
+                            usesStoredOrder = true;
                             if (verts.All(v => v.Widths.HasValue && v.Flags.HasValue))
                                 verifiedChildren = [.. orderedHandles, referenceList.Terminator];
                         }
+                    }
+
+                    if (!usesStoredOrder)
+                    {
+                        AddDiagnostic($"entity {entity.Handle:X}: incomplete or inconsistent 2D polyline vertices, using record order");
                     }
 
                     var payload = new double[2 + verts.Count * 3];
@@ -1535,7 +1586,60 @@ public sealed partial class DwgDocument
 
     internal static bool ArePolyline3dReferencesConsistent(ulong owner, ReadOnlySpan<ulong> handles,
         ulong terminator, IReadOnlyDictionary<ulong, EntityDecoder.Vertex3d> vertices,
-        IReadOnlyDictionary<ulong, ulong?> seqEndsByHandle)
+        IReadOnlyDictionary<ulong, ulong?> seqEndsByHandle) =>
+        AreOwnedReferencesConsistent(owner, handles, terminator, vertices, vertex => vertex.Owner, seqEndsByHandle);
+
+    private static bool IsPolyline2dTerminatorValid(ulong owner, ulong terminator,
+        Dictionary<ulong, ulong?> seqEndsByHandle,
+        Dictionary<ulong, int> twoDimensionalTerminatorClaims,
+        Dictionary<ulong, ulong> seqEndClaimOwners) =>
+        terminator != 0
+        && seqEndsByHandle.TryGetValue(terminator, out ulong? terminatorOwner)
+        && (terminatorOwner == owner
+            || (terminatorOwner is null
+                && twoDimensionalTerminatorClaims.GetValueOrDefault(terminator) == 1
+                && !seqEndClaimOwners.ContainsKey(terminator)));
+
+    /// <summary>
+    /// Whether a 2D polyline's stored references name its owned vertices once each, in any order.
+    /// </summary>
+    private static bool AreStoredVertexHandlesComplete(ReadOnlySpan<ulong> handles,
+        List<(double X, double Y, double Z, double Bulge, ulong Handle, bool OwnerReadFailed, DwgPoint2D? Widths, byte? Flags)>? vertices)
+    {
+        if (handles.Length != (vertices?.Count ?? 0))
+        {
+            return false;
+        }
+
+        if (handles.Length == 0)
+        {
+            return true;
+        }
+
+        var stored = new HashSet<ulong>(vertices!.Count);
+        foreach (var vertex in vertices)
+        {
+            stored.Add(vertex.Handle);
+        }
+
+        var seen = new HashSet<ulong>(handles.Length);
+        foreach (ulong handle in handles)
+        {
+            if (handle == 0 || !seen.Add(handle) || !stored.Contains(handle))
+            {
+                return false;
+            }
+        }
+
+        // Equal lengths and distinct references mean every stored vertex is named once.
+        return true;
+    }
+
+    /// <summary>
+    /// Whether every reference of a POLYLINE leads to a different record that belongs to it, and the last one to its SEQEND.
+    /// </summary>
+    internal static bool AreOwnedReferencesConsistent<T>(ulong owner, ReadOnlySpan<ulong> handles, ulong terminator,
+        IReadOnlyDictionary<ulong, T> records, Func<T, ulong?> ownerOf, IReadOnlyDictionary<ulong, ulong?> seqEndsByHandle)
     {
         if (terminator == 0 || !seqEndsByHandle.TryGetValue(terminator, out ulong? seqEndOwner)
             || seqEndOwner is not ulong actualSeqEndOwner || actualSeqEndOwner != owner)
@@ -1546,8 +1650,8 @@ public sealed partial class DwgDocument
         var seen = new HashSet<ulong>();
         foreach (ulong handle in handles)
         {
-            if (handle == 0 || !seen.Add(handle) || !vertices.TryGetValue(handle, out var vertex)
-                || (vertex.Owner is ulong actual && actual != owner))
+            if (handle == 0 || !seen.Add(handle) || !records.TryGetValue(handle, out var record)
+                || (ownerOf(record) is ulong actual && actual != owner))
             {
                 return false;
             }
