@@ -581,6 +581,10 @@ public class DxfDrawingExportTests
     [InlineData(true, @"10°\PLabel", "10° Label")]
     [InlineData(true, "10%{%}dRoom", "10%%%%%%dRoom")] // %%% is one percent sign
     [InlineData(true, "100%{%}%", "100%%%%%%%%%")]
+    [InlineData(true, @"10\U+0025\U+0025", "10%%%%%%")]
+    [InlineData(true, @"10\U+0025\U+0025q", "10%%%%%%q")]
+    [InlineData(true, "10%%d", "10°")]
+    [InlineData(true, "10%", "10%")]
     [InlineData(false, @"10\U+00B0 Label", "10° Label")]
     public void WriteDrawing_DoesNotDecodeFlattenedAttributeTextAgain(bool multiline, string value, string expected)
     {

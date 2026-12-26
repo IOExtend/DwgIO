@@ -30,7 +30,7 @@ public static partial class DwgDxfExporter
             string type = entity.Kind == DwgEntityKind.Attrib ? "ATTRIB" : "ATTDEF";
 
             // PlainText already interpreted the multiline formatting, including escaped literal backslashes.
-            string text = attribute.HasMTextValue ? EscapePercentCodes((entity.PlainText ?? "").ReplaceLineEndings(" ")) : entity.Text ?? "";
+            string text = attribute.HasMTextValue ? EscapePercentRuns((entity.PlainText ?? "").ReplaceLineEndings(" ")) : entity.Text ?? "";
             geometry = [.. geometry];
             geometry[5] = geometry[5] > 0 ? geometry[5] : 1.0;
             placement = placement with { GenerationFlags = placement.GenerationFlags & 6 };
@@ -55,10 +55,10 @@ public static partial class DwgDxfExporter
             _dxf.Pair(74, (int)geometry[8]);
         }
 
-        // %%% stands for one percent sign, so a literal %%d stays text instead of becoming a degree sign.
-        private static string EscapePercentCodes(string text) =>
-            System.Text.RegularExpressions.Regex.Replace(text, "%%(?:[cdkopuCDKOPU%]|[0-9]{3})",
-                code => code.Value.Replace("%", "%%%", StringComparison.Ordinal));
+        // Readers can consume %% even without a recognized suffix. Write each sign in a run as %%%.
+        private static string EscapePercentRuns(string text) =>
+            System.Text.RegularExpressions.Regex.Replace(text, "%{2,}",
+                run => run.Value.Replace("%", "%%%", StringComparison.Ordinal));
 
         private void WriteMText(DwgEntity entity)
         {
