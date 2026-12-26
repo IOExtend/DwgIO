@@ -259,6 +259,62 @@ public class R13R15ContainerTests
         Assert.Contains("1 of 2 entries", Assert.Single(doc.Diagnostics), StringComparison.Ordinal);
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void ObjectMap_IdenticalRows_AllowLookupsAndInventory(bool repeatRow)
+    {
+        var builder = new FlatDrawingBuilder("AC1015", 3);
+        builder.AddSection(0, new byte[4]);
+        builder.AddSection(1, new byte[4]);
+        builder.AddRecord(0x2A, 0x13);
+        if (repeatRow)
+        {
+            builder.Map.Add(builder.Map[0]);
+        }
+        builder.AddMap();
+
+        var options = Verified;
+        options.ReadClasses = false;
+        var doc = Open(builder.Build(), options);
+
+        var record = Assert.Single(doc.Objects);
+        Assert.Equal(0x2Aul, record.Handle);
+        var map = Assert.IsType<DwgHandleMap>(doc.HandleMap);
+        Assert.Equal((ulong)record.StreamOffset, map.Find(record.Handle)!.Offset);
+        Assert.Null(map.Find(0xFF));
+        Assert.Single(map.Entries);
+        Assert.Empty(doc.Diagnostics);
+    }
+
+    [Fact]
+    public void ObjectMap_ConflictingOffsets_DoNotPublishAnAmbiguousHandle()
+    {
+        var builder = new FlatDrawingBuilder("AC1015", 3);
+        builder.AddSection(0, new byte[4]);
+        builder.AddSection(1, new byte[4]);
+        builder.AddRecord(0x2A, 0x13);
+        builder.AddRecord(0x2A, 0x13);
+        builder.Map.Add(builder.Map[0]); // a later repeat must not restore the handle
+        builder.AddRecord(0x2B, 0x13);
+        builder.AddMap();
+        byte[] file = builder.Build();
+
+        var options = Verified;
+        options.ReadClasses = false;
+        options.Strict = false;
+        var doc = Open(file, options);
+
+        var record = Assert.Single(doc.Objects);
+        Assert.Equal(0x2Bul, record.Handle);
+        var map = Assert.IsType<DwgHandleMap>(doc.HandleMap);
+        Assert.Null(map.Find(0x2A));
+        Assert.Equal((ulong)record.StreamOffset, map.Find(0x2B)!.Offset);
+        Assert.Contains("conflicting offsets", Assert.Single(doc.Diagnostics), StringComparison.Ordinal);
+        options.Strict = true;
+        Assert.Contains("conflicting offsets", Assert.Throws<DwgException>(() => Open(file, options)).Message, StringComparison.Ordinal);
+    }
+
     [Fact]
     public void ObjectMap_RecordPastTheEndOfTheFile_IsLeftOutAndReported()
     {

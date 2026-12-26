@@ -225,29 +225,44 @@ internal sealed class R13R15Container : ISectionContainer
     public void ReleaseHandleMapSection() => _handleMapBytes = null;
 
     /// <summary>Parses the object map and converts its file offsets to positions in <c>AcDb:AcDbObjects</c>.
-    /// Entries that cannot point at a record of this file are dropped and reported.</summary>
+    /// Repeated rows are coalesced; out-of-file offsets and conflicting mappings are dropped and reported.</summary>
     public DwgHandleMap ReadHandleMap(byte[] section, long fileLength, Action<string>? diagnostic, int maxEntries)
     {
         var stored = DwgHandleMap.Parse(section, diagnostic, maxEntries);
         var entries = new List<DwgHandleMapEntry>(stored.Count);
+        var offsetsByHandle = new Dictionary<ulong, ulong>(stored.Count);
+        HashSet<ulong>? conflicts = null;
         DwgHandleMapEntry? firstInvalid = null;
+        int invalidCount = 0;
         foreach (var entry in stored.Entries)
         {
-            if (IsInsideData(entry.Offset, fileLength))
+            bool first = offsetsByHandle.TryAdd(entry.Handle, entry.Offset);
+            if (!first && offsetsByHandle[entry.Handle] != entry.Offset)
             {
-                entries.Add(entry with { Offset = entry.Offset - (ulong)_objectsOffset });
+                (conflicts ??= []).Add(entry.Handle);
             }
-            else
+
+            if (!IsInsideData(entry.Offset, fileLength))
             {
                 firstInvalid ??= entry;
+                invalidCount++;
+            }
+            else if (first)
+            {
+                entries.Add(entry with { Offset = entry.Offset - (ulong)_objectsOffset });
             }
         }
 
         if (firstInvalid is not null)
         {
             diagnostic?.Invoke(
-                $"handle map: {stored.Count - entries.Count} of {stored.Count} entries point outside the file data and are dropped; " +
+                $"handle map: {invalidCount} of {stored.Count} entries point outside the file data and are dropped; " +
                 $"first: handle {firstInvalid.Handle:X} at offset {firstInvalid.Offset}");
+        }
+        if (conflicts is not null)
+        {
+            entries.RemoveAll(e => conflicts.Contains(e.Handle));
+            diagnostic?.Invoke($"handle map: {conflicts.Count} handle(s) with conflicting offsets are dropped; first: {conflicts.First():X}");
         }
 
         return new DwgHandleMap { Entries = entries };
