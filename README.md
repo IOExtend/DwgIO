@@ -186,6 +186,7 @@ dwgio drawing.dwg drawing.glb --unit mm   # binary glTF for viewers and web scen
 
 Draw model space to SVG (X to the right, Y up, supported entity colours; `--scale` sets pixels per drawing unit).
 TEXT and ATTRIB labels keep their stored oblique angle as a shear about the anchor before the text plane is projected.
+Usable positive width factors scale the glyph baseline before that shear, except in two-point Aligned/Fit modes.
 MTEXT, HTML export and scene output do not apply oblique text shear.
 Model-space SVG applies valid exact line-spacing factors to explicit horizontal MTEXT
 line breaks (nominal baseline distance = text height × 5/3 × factor), including blank rows
