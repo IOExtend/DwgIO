@@ -761,6 +761,60 @@ public class DwgSvgExporterTests
     }
 
     [Theory]
+    [InlineData(0, 2)]
+    [InlineData(33554432, 1)]
+    [InlineData(33554432, 2)]
+    public void Write_WidthScaleDoesNotChangeArcChord(double start, double factor)
+    {
+        double far = start + 16776700.5;
+        var label = new DwgEntity
+        {
+            Handle = 3,
+            TypeCode = 1,
+            TypeName = "TEXT",
+            Kind = DwgEntityKind.Text,
+            Geometry = [far, 0, 0, 101, 0, factor, 0, 0, 0],
+            Text = "DOOR",
+        };
+        var svg = System.Xml.Linq.XDocument.Parse(WriteToString(CreateDocument(
+            Entity(1, DwgEntityKind.Line, "LINE", [start, 0, 0, far, 0, 0]),
+            Entity(2, DwgEntityKind.Arc, "ARC", [start + 2.5, 0, 0, 1, Math.PI / 3, 2 * Math.PI / 3]), label)));
+        var arc = Assert.Single(svg.Descendants(XName("path"))).Attribute("d")!.Value.Split(' ');
+        Assert.Equal(1, Math.Abs((double)(float)Parse(arc[^2]) - (float)Parse(arc[1])), 6);
+        Assert.Equal((float)Parse(arc[2]), (float)Parse(arc[^1]));
+        Assert.Equal(1, (float)Parse(arc[4]));
+        if (factor != 1)
+            Assert.StartsWith("matrix(2 0 0 1 ", (string?)Assert.Single(svg.Descendants(XName("text"))).Attribute("transform"));
+    }
+
+    [Theory]
+    [InlineData(0, 2)]
+    [InlineData(33554432, 1)]
+    [InlineData(33554432, 2)]
+    public void Write_WidthScaleDoesNotStretchShortLine(double start, double factor)
+    {
+        double far = start + 16776701.5;
+        var label = new DwgEntity
+        {
+            Handle = 3,
+            TypeCode = 1,
+            TypeName = "TEXT",
+            Kind = DwgEntityKind.Text,
+            Geometry = [far, 0, 0, 102, 0, factor, 0, 0, 0],
+            Text = "DOOR",
+        };
+        var svg = System.Xml.Linq.XDocument.Parse(WriteToString(CreateDocument(
+            Entity(1, DwgEntityKind.Line, "LINE", [start, 0, 0, start + 1, 0, 0]),
+            Entity(2, DwgEntityKind.Line, "LINE", [start, 0, 0, far, 0, 0]), label)));
+        var lines = svg.Descendants(XName("line")).ToArray();
+        Assert.Equal(2, lines.Length);
+        Assert.Equal(1, (double)(float)Parse(lines[0].Attribute("x2")!.Value) - (float)Parse(lines[0].Attribute("x1")!.Value));
+    }
+
+    [Theory]
+    [InlineData(2.2e38, 0)]
+    [InlineData(1e-50, 0)]
+    [InlineData(1e-50, Math.PI / 4)]
     [InlineData(1.35e308, 0)]
     [InlineData(1.45e308, 0)]
     [InlineData(1.45e308, Math.PI / 4)]
@@ -781,8 +835,10 @@ public class DwgSvgExporterTests
         Assert.Equal(WriteToString(CreateDocument(line, label)), output);
     }
 
-    [Fact]
-    public void Write_WidthScaleWithUnusableCombinedBoundsKeepsTheDrawing()
+    [Theory]
+    [InlineData(8e307)]
+    [InlineData(1.5e38)]
+    public void Write_WidthScaleWithUnusableCombinedBoundsKeepsTheDrawing(double factor)
     {
         var line = Entity(1, DwgEntityKind.Line, "LINE", [0, 2, 0, 10, 2, 0]);
         var left = new DwgEntity
@@ -791,7 +847,7 @@ public class DwgSvgExporterTests
             TypeCode = 1,
             TypeName = "TEXT",
             Kind = DwgEntityKind.Text,
-            Geometry = [0, 0, 0, 1, 0, 8e307, 0, 0, 0],
+            Geometry = [0, 0, 0, 1, 0, factor, 0, 0, 0],
             Text = "W",
         };
         var right = new DwgEntity
@@ -800,7 +856,7 @@ public class DwgSvgExporterTests
             TypeCode = 1,
             TypeName = "TEXT",
             Kind = DwgEntityKind.Text,
-            Geometry = [0, 0, 0, 1, 0, 8e307, 0, 2, 0],
+            Geometry = [0, 0, 0, 1, 0, factor, 0, 2, 0],
             Text = "W",
         };
         string output = WriteToString(CreateDocument(line, left, right));
