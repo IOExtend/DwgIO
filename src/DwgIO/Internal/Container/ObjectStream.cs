@@ -111,10 +111,7 @@ internal sealed class ObjectStreamWalker
             ReadInSequence(start, maxRecords);
         }
 
-        if (_uncheckedRecords > 0)
-        {
-            Report($"object stream: the CRC check stopped at its limit after {CrcBytesRead} bytes; {_uncheckedRecords} records were not checked and count as having a wrong CRC; first at {_firstUnchecked}");
-        }
+        ReportUnchecked();
 
         if (_firstWrongCrc is { } first)
         {
@@ -183,18 +180,34 @@ internal sealed class ObjectStreamWalker
                 next++;
             }
 
-            string? failure = walker.ReadMappedRecord(offset, data.Length, verifyChecksums, out var record);
+            Record record = default;
+            string? failure = null;
+            if (offset >= (ulong)data.Length)
+            {
+                failure = "the offset is outside the object data";
+            }
+            else if (!walker.TryFrame((int)offset, out record, out failure))
+            {
+                failure ??= "the record is empty";
+            }
+
             bool usable = false;
             for (int k = i; failure is null && k < next; k++)
             {
                 usable |= entries[k].Handle == record.Handle.Value;
             }
 
+            if (usable && verifyChecksums && !walker.IsCrcValid(record))
+            {
+                failure = "the record failed CRC verification";
+                usable = false;
+            }
+
             groups.Add((i, next, offset, record, usable, failure));
             i = next;
         }
 
-        // Bounding each record by the next usable one also keeps the work linear for a map with overlapping records.
+        // Bound each record by the next usable one.
         var limits = new long[groups.Count];
         long nextLimit = data.Length;
         for (int g = groups.Count - 1; g >= 0; g--)
@@ -231,42 +244,13 @@ internal sealed class ObjectStreamWalker
             }
         }
 
+        walker.ReportUnchecked();
         if (rejected > 0)
         {
             walker.Report($"object map: {rejected} of {entries.Count} entries have no usable record; first: {firstFailure}");
         }
 
         return objects;
-    }
-
-    /// <summary>Frames and checks the record at <paramref name="offset"/> or returns why it cannot be used.</summary>
-    private string? ReadMappedRecord(ulong offset, long limit, bool verifyChecksums, out Record record)
-    {
-        record = default;
-        if (offset >= (ulong)_data.Length)
-        {
-            return "the offset is outside the object data";
-        }
-
-        int pos = (int)offset;
-        long end = RecordEnd(_data, pos);
-        if (end > limit)
-        {
-            return limit < _data.Length ? "the record overlaps the next one" : "the record runs past the end of the object data";
-        }
-
-        if (verifyChecksums
-            && DwgCrc.Crc16(RecordCrcSeed, _data.AsSpan(pos..((int)end - 2))) != BinaryPrimitives.ReadUInt16LittleEndian(_data.AsSpan((int)end - 2)))
-        {
-            return "the record failed CRC verification";
-        }
-
-        if (!TryFrame(pos, out record, out string? failure))
-        {
-            return failure ?? "the record is empty";
-        }
-
-        return null;
     }
 
     /// <summary>Offset after the CRC of the pre-R2010 record at <paramref name="pos"/>, as its size prefix
@@ -668,6 +652,14 @@ internal sealed class ObjectStreamWalker
         {
             failure = $"torn record body ({ex.Message})";
             return false;
+        }
+    }
+
+    private void ReportUnchecked()
+    {
+        if (_uncheckedRecords > 0)
+        {
+            Report($"object stream: the CRC check stopped at its limit after {CrcBytesRead} bytes; {_uncheckedRecords} records were not checked and count as having a wrong CRC; first at {_firstUnchecked}");
         }
     }
 
