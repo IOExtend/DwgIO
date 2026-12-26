@@ -15,25 +15,28 @@ public class HandleMapTests
             payload.AddRange(EncodeVarInt(offsetDelta));
         }
 
-        var result = new List<byte>
-        {
-            (byte)(((payload.Count + 2) >> 8) & 0xFF), // big-endian u16 size (payload + 2-byte CRC)
-            (byte)((payload.Count + 2) & 0xFF),
-        };
-        result.AddRange(payload);
-        result.AddRange([0xAA, 0xBB]); // CRC placeholder — not validated by the reader
-        result.AddRange([0x00, 0x00]); // empty block terminates the map
-        return [.. result];
+        return [.. Block([.. payload]), .. Block()];
     }
 
-    internal static byte[] CheckedBlock(params (ulong HandleDelta, long OffsetDelta)[] pairs)
+    /// <summary>One block as AutoCAD stores it: the big-endian size of the size field and the payload, the
+    /// payload, then the CRC of both. Without a payload this is the empty block that ends the map.</summary>
+    internal static byte[] Block(params byte[] payload)
     {
-        byte[] section = BuildSection(pairs);
-        ushort crc = DwgCrc.Crc16(0xC0C1, section.AsSpan(0, section.Length - 4));
-        section[^4] = (byte)(crc >> 8);
-        section[^3] = (byte)crc;
-        return section[..^2];
+        int size = payload.Length + 2;
+        byte[] block = [(byte)(size >> 8), (byte)size, .. payload];
+        ushort crc = DwgCrc.Crc16(0xC0C1, block);
+        return [.. block, (byte)(crc >> 8), (byte)crc];
     }
+
+    private static (DwgHandleMap Map, List<string> Diagnostics) Read(byte[] data)
+    {
+        var diagnostics = new List<string>();
+        var map = DwgHandleMap.Parse(data, diagnostics.Add);
+        return (map, diagnostics);
+    }
+
+    /// <summary>One block of the map, without the empty block that ends it; without pairs, that empty block.</summary>
+    internal static byte[] CheckedBlock(params (ulong HandleDelta, long OffsetDelta)[] pairs) => BuildSection(pairs)[..^4];
 
     private static List<byte> EncodeVarUInt(ulong value)
     {
@@ -99,9 +102,102 @@ public class HandleMapTests
     [Fact]
     public void Parse_EmptyTerminator_Stops()
     {
-        byte[] data = [.. CheckedBlock((5, 32)), .. CheckedBlock(), .. CheckedBlock((6, 40))];
-        var map = DwgHandleMap.Parse(data);
+        // The empty block, then bytes that must be ignored.
+        var (map, diagnostics) = Read([.. Block(), 0x00, 0x00, 0xFF, 0xFF, 0xFF]);
+
+        Assert.Empty(map.Entries);
+        Assert.Empty(diagnostics);
+        Assert.False(map.IsComplete); // a drawing without a single object is not a sound map
+    }
+
+    public static TheoryData<string, byte[]> Leftovers => new()
+    {
+        { "a truncated block", [0x07, 0xF0, 0x01, 0x04] },
+        { "a block with handles of the map", Block(5, 9, 1, 2) },
+        { "a block with other handles", Block(40, 9) },
+        { "negative offsets", Block(1, 0x44, 1, 0x02) },
+        { "an unreadable pair", Block(1, 4, 0x81) },
+        { "zeros", [0x00, 0x00, 0x00, 0x00] },
+        { "one byte", [0x7F] },
+    };
+
+    [Theory]
+    [MemberData(nameof(Leftovers))]
+    public void Parse_BytesAfterTheEndBlock_AreNotPartOfTheMap(string kind, byte[] leftover)
+    {
+        var (map, diagnostics) = Read([.. BuildSection((5, 32), (1, 5)), .. leftover]);
+
+        Assert.True(diagnostics.Count == 0, $"{kind}: {string.Join("; ", diagnostics)}");
+        Assert.Equal([new DwgHandleMapEntry(5, 32), new DwgHandleMapEntry(6, 37)], map.Entries);
+        Assert.Equal(32UL, map.Find(5)!.Offset);
         Assert.True(map.IsComplete);
-        Assert.Equal(new DwgHandleMapEntry(5, 32), Assert.Single(map.Entries));
+    }
+
+    [Fact]
+    public void Parse_SizeZero_EndsTheMapSilently_ButItIsNotComplete()
+    {
+        var (map, diagnostics) = Read([.. Block(5, 32), 0x00, 0x00, .. Block(1, 4)]);
+
+        Assert.Equal(1, map.Count);
+        Assert.Empty(diagnostics);
+        Assert.False(map.IsComplete);
+    }
+
+    [Theory]
+    [InlineData(0)]
+    [InlineData(1)] // half a size field
+    public void Parse_WithoutEndBlock_IsReported(int trailingBytes)
+    {
+        var (map, diagnostics) = Read([.. Block(5, 32), .. new byte[trailingBytes]]);
+
+        Assert.Equal(1, map.Count);
+        Assert.Contains("without an empty end block", Assert.Single(diagnostics), StringComparison.Ordinal);
+        Assert.False(map.IsComplete);
+    }
+
+    [Fact]
+    public void Parse_CutEndBlock_IsReported()
+    {
+        var (map, diagnostics) = Read([.. Block(5, 32), .. Block()[..3]]);
+
+        Assert.Equal(1, map.Count);
+        Assert.Contains("truncated", Assert.Single(diagnostics), StringComparison.Ordinal);
+        Assert.False(map.IsComplete);
+    }
+
+    [Fact]
+    public void Parse_ZeroFilledPartOfABlock_FailsTheChecksumAndKeepsTheEntries()
+    {
+        byte[] damaged = Block(5, 32, 1, 5, 2, 16);
+        Array.Clear(damaged, 4, 2); // the second pair; the block chain stays intact
+
+        var (map, diagnostics) = Read([.. damaged, .. Block(9, 64), .. Block()]);
+
+        Assert.Equal("handle map: block at 0 fails its checksum", Assert.Single(diagnostics));
+        Assert.Equal([5UL, 5UL, 7UL, 9UL], map.Entries.Select(e => e.Handle));
+        Assert.False(map.IsComplete);
+    }
+
+    [Fact]
+    public void Parse_EndBlockWithAWrongChecksum_EndsTheMapAndIsReported()
+    {
+        byte[] end = Block();
+        end[^1] ^= 1;
+
+        var (map, diagnostics) = Read([.. Block(5, 32), .. end, .. Block(1, 4)]);
+
+        Assert.Equal(1, map.Count);
+        Assert.Equal("handle map: block at 6 fails its checksum", Assert.Single(diagnostics));
+        Assert.False(map.IsComplete);
+    }
+
+    [Fact]
+    public void Parse_UnreadablePair_IsNotComplete()
+    {
+        var (map, diagnostics) = Read([.. Block(5, 32, 0x81), .. Block()]);
+
+        Assert.Equal(1, map.Count);
+        Assert.Contains("unreadable delta pair", Assert.Single(diagnostics), StringComparison.Ordinal);
+        Assert.False(map.IsComplete);
     }
 }

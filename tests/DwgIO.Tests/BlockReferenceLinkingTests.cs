@@ -183,7 +183,7 @@ public class BlockReferenceLinkingTests
     public void PublicDrawings_LinkEveryBlockReference()
     {
         int plain = 0, attributed = 0, arrays = 0;
-        foreach (string path in Directory.GetFiles(Path.Combine(AppContext.BaseDirectory, "PublicFixtures"), "*.dwg"))
+        foreach (string path in TestFiles.PublicDrawings())
         {
             var doc = DwgDocument.Open(path);
             var blocks = doc.Blocks.ToDictionary(b => b.Handle);

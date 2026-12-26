@@ -16,6 +16,12 @@ internal static class TemplateParser
             ? cursor.ReadUnicodeStringWithNul()
             : cursor.ReadAnsiString16();
         ushort measurement = cursor.ReadU16();
+        if (measurement > 1)
+        {
+            throw new DwgException(
+                $"Template measurement is {measurement}; only 0 (English) and 1 (metric) are defined.");
+        }
+
         return new DwgTemplate
         {
             Description = description,

@@ -33,9 +33,9 @@ leaked source, or anything taken from analysing vendor binaries.
 Add DWG fixtures only under `test-files/public` and only when they meet its origin and licence rules.
 Do not add other drawings, customer data, or names, paths, sizes or other details of
 private sample drawings to the repository, including tests, comments and
-documentation. Test inputs are built synthetically in the tests; tests that
-need private drawings read them from the folder named by `DWGIO_TEST_FILES` and
-are skipped when it is not set.
+documentation. Test inputs are built synthetically in the tests or come from
+`test-files/public`; private drawings are read only from the folders described in
+[test fixtures](docs/test-fixtures.md), and no test is skipped without them.
 
 Do not put personal data in code, documentation, test data or commit metadata. Use your GitHub noreply address as the commit email.
 

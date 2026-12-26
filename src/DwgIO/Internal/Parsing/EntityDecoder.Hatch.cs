@@ -251,9 +251,11 @@ internal static partial class EntityDecoder
         public void Read(BitReaderMsb reader, bool isSolidFill, bool hasPixelSize, int bodyEndBit)
         {
             int style = (int)reader.ReadPackedShort();
-            int patternType = (int)reader.ReadPackedShort();
             EnsureWithinBody(reader, bodyEndBit, "HATCH style");
-            (Style, PatternType) = (style, patternType);
+            Style = style;
+            int patternType = (int)reader.ReadPackedShort();
+            EnsureWithinBody(reader, bodyEndBit, "HATCH pattern type");
+            PatternType = patternType;
 
             if (!isSolidFill)
             {
@@ -423,7 +425,13 @@ internal static partial class EntityDecoder
     {
         foreach (var loop in hatch.Loops)
         {
-            loop.BoundaryHandles = ReadTargets(handles, loop.BoundaryHandleCount);
+            var references = handles.ReadMany(loop.BoundaryHandleCount);
+
+            // An invalid reference has no target and would pass for a stored null, so its path gets no list.
+            if (!Array.Exists(references, reference => reference.IsInvalid))
+            {
+                loop.BoundaryHandles = Array.ConvertAll(references, reference => reference.Target);
+            }
         }
     }
 

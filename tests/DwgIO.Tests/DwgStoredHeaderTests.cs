@@ -59,7 +59,6 @@ public sealed class DwgStoredHeaderTests
         {
             string path = WriteSynthetic(Synthetic2007, folder.FullName, "header-only.dwg");
 
-            Assert.Throws<DwgUnsupportedVersionException>(() => DwgDocument.Open(path));
             var header = DwgDocument.ReadStoredHeaderVariables(path);
             Assert.Equal(DwgInsUnits.Millimeters, header.InsUnits);
             Assert.Equal(new DwgPoint3D(-10, -20, -1), header.ExtMin);
@@ -118,20 +117,38 @@ public sealed class DwgStoredHeaderTests
         Assert.Contains($"insunits={stored.InsUnits}", InspectHeader(path), StringComparison.Ordinal);
     }
 
-    [Public2007HeaderFixture]
-    public void StoredHeaderInspectionDoesNotEnableNormalOpenFor2007()
+    [Fact]
+    [Trait("Category", "Fixtures")]
+    public void StoredHeaderInspectionReadsPublic2007Drawing()
     {
-        string path = Environment.GetEnvironmentVariable(Public2007HeaderFixtureAttribute.Variable)!;
-        // LibreDWG example_2007.dwg; values independently read from its DWG header.
-        Assert.Throws<DwgUnsupportedVersionException>(() => DwgDocument.Open(path));
+        // AutoCAD's own DXF of this drawing states the same unit, extents and current layer.
+        AssertStoredHeader(TestFiles.PublicDrawing("autocad-basics-ac1021.dwg"),
+            new DwgPoint3D(-2.315546225872822E-06, 6.339745908857367, -1.1641525077266124E-08),
+            new DwgPoint3D(159.9999995944072, 196.32332493816375, -1.1641525077266124E-08),
+            currentLayer: 0x10);
+
+        // LibreDWG example_2007.dwg stays outside the repository; it is checked too when configured.
+        // Its values were independently read from its DWG header.
+        if (Environment.GetEnvironmentVariable("DWGIO_AC1021_HEADER_FIXTURE") is { Length: > 0 } external)
+        {
+            AssertStoredHeader(external,
+                new DwgPoint3D(-2680430.068109198, -1672547.1795475574, -299.28904508201015),
+                new DwgPoint3D(860276.0217899824, 1053820.5150690218, 299.28904508200895),
+                currentLayer: 0x8A);
+        }
+    }
+
+    private static void AssertStoredHeader(string path, DwgPoint3D extMin, DwgPoint3D extMax, ulong currentLayer)
+    {
         var header = DwgDocument.ReadStoredHeaderVariables(path);
+        Assert.Equal(DwgDocument.Open(path).HeaderVariables!.Handseed, header.Handseed);
         Assert.Equal(DwgInsUnits.Millimeters, header.InsUnits);
-        Assert.Equal(new DwgPoint3D(-2680430.068109198, -1672547.1795475574, -299.28904508201015), header.ExtMin);
-        Assert.Equal(new DwgPoint3D(860276.0217899824, 1053820.5150690218, 299.28904508200895), header.ExtMax);
-        Assert.Equal(0x8AUL, header.Handles.CurrentLayer);
+        Assert.Equal(extMin, header.ExtMin);
+        Assert.Equal(extMax, header.ExtMax);
+        Assert.Equal(currentLayer, header.Handles.CurrentLayer);
         string output = InspectHeader(path);
         Assert.Contains("Stored model extents:", output, StringComparison.Ordinal);
-        Assert.Contains("Current layer: (handle=8A)", output, StringComparison.Ordinal);
+        Assert.Contains($"Current layer: (handle={currentLayer:X})", output, StringComparison.Ordinal);
     }
 
     private static string WriteSynthetic(string fixture, string folder, string fileName)
@@ -151,16 +168,5 @@ public sealed class DwgStoredHeaderTests
         Assert.Equal(DwgExitCodes.Ok, Program.Run(["inspect", path, "--header-only"], output, error));
         Assert.Empty(error.ToString());
         return output.ToString();
-    }
-
-    private sealed class Public2007HeaderFixtureAttribute : FactAttribute
-    {
-        public const string Variable = "DWGIO_AC1021_HEADER_FIXTURE";
-
-        public Public2007HeaderFixtureAttribute()
-        {
-            if (string.IsNullOrEmpty(Environment.GetEnvironmentVariable(Variable)))
-                Skip = $"Set {Variable} to the path of LibreDWG example_2007.dwg.";
-        }
     }
 }

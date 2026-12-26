@@ -89,6 +89,7 @@ public enum DwgEntityKind
 
     /// <summary>POLYLINE_MESH: polygon mesh, see <see cref="DwgEntity.PolygonMesh"/>.</summary>
     PolygonMesh,
+
     /// <summary>MULTILEADER: leader lines with text or block content, see <see cref="DwgEntity.MultiLeader"/>.</summary>
     MultiLeader,
 }
@@ -399,9 +400,9 @@ public sealed class DwgEntity
     public uint? EffectiveTrueColorRgb => TrueColorRgb ?? (ColorIndex == 256 ? LayerTrueColorRgb : null);
 
     /// <summary>Stored text of <see cref="DwgEntityKind.Text"/>, <see cref="DwgEntityKind.MText"/>,
-    /// <see cref="DwgEntityKind.Attrib"/>, <see cref="DwgEntityKind.AttDef"/> (the default value) and
-    /// <see cref="DwgEntityKind.Dimension"/> (the override) entities, with any formatting codes, and the text
-    /// content of a <see cref="DwgEntityKind.MultiLeader"/>.</summary>
+    /// <see cref="DwgEntityKind.Attrib"/>, <see cref="DwgEntityKind.AttDef"/> (the default value),
+    /// <see cref="DwgEntityKind.Dimension"/> (the override) and <see cref="DwgEntityKind.MultiLeader"/> (its text
+    /// content) entities, with any formatting codes.</summary>
     public string? Text { get; init; }
 
     /// <summary>Human-readable text for <see cref="DwgEntityKind.Text"/>, <see cref="DwgEntityKind.MText"/>,
@@ -447,7 +448,7 @@ public sealed class DwgEntity
             DwgEntityKind.PolygonMesh when PolygonMesh is { } mesh =>
                 string.Create(CultureInfo.InvariantCulture, $"{TypeName} {Handle:X}: {mesh.MVertexCount} x {mesh.NVertexCount}, {mesh.Vertices.Count} vertices"),
             DwgEntityKind.MultiLeader when MultiLeader is { } leader =>
-                string.Create(CultureInfo.InvariantCulture, $"{TypeName} {Handle:X}: {leader.Roots.Sum(root => root.Lines.Count)} leader lines{(Text is null ? "" : $" \"{PlainText}\"")}"),
+                string.Create(CultureInfo.InvariantCulture, $"{TypeName} {Handle:X}: {leader.Roots.Sum(root => root.Lines.Count)} leader lines{(Text is null ? "" : $" \"{SingleLine(PlainText)}\"")}"),
             DwgEntityKind.Hatch when Hatch is { } hatch =>
                 string.Create(CultureInfo.InvariantCulture, $"HATCH {Handle:X}: {(hatch.IsGradient ? "GRADIENT" : hatch.IsSolidFill ? "SOLID" : hatch.PatternName)} ({hatch.Loops.Count} loops)"),
             _ => $"{TypeName} {Handle:X}",

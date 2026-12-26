@@ -60,10 +60,10 @@ internal sealed class PageMap
     /// plaintext header (type 0x41630E3B) is followed by an LZ77 payload of
     /// <c>(int32 number, int32 size)</c> pairs; gap entries carry 4 extra u32s.
     /// </summary>
-    public static PageMap Parse(byte[] fileBytes, DwgContainerHeader header)
+    public static PageMap Parse(ByteSource source, DwgContainerHeader header)
     {
         long pageOffset = (long)header.PageMapOffset + 0x100;
-        var mapHeader = MapPageHeader.Parse(fileBytes, pageOffset);
+        var mapHeader = MapPageHeader.Parse(source, pageOffset);
         if (mapHeader.PageType != MapPageHeader.PageMapType)
         {
             throw new DwgException($"Page map type tag 0x{mapHeader.PageType:X} != expected 0x{MapPageHeader.PageMapType:X}.");
@@ -74,7 +74,7 @@ internal sealed class PageMap
             throw new DwgException($"Page map compression type {mapHeader.CompressionType} != 2 (LZ77 expected).");
         }
 
-        var decompressed = ReadMapPagePayload(fileBytes, pageOffset, mapHeader);
+        var decompressed = ReadMapPagePayload(source, pageOffset, mapHeader);
 
         var entries = new List<PageMapEntry>();
         int i = 0;
@@ -109,17 +109,16 @@ internal sealed class PageMap
         return new PageMap { Entries = entries };
     }
 
-    internal static byte[] ReadMapPagePayload(byte[] fileBytes, long pageOffset, MapPageHeader mapHeader)
+    internal static byte[] ReadMapPagePayload(ByteSource source, long pageOffset, MapPageHeader mapHeader)
     {
         long payloadStart = pageOffset + 0x14;
         long payloadEnd = payloadStart + mapHeader.CompressedSize;
-        if (payloadEnd > fileBytes.Length)
+        if (payloadEnd > source.Length)
         {
             throw new DwgException($"Map page at {pageOffset} truncated: payload needs {mapHeader.CompressedSize} bytes.");
         }
 
-        var payload = new byte[mapHeader.CompressedSize];
-        Buffer.BlockCopy(fileBytes, (int)payloadStart, payload, 0, (int)mapHeader.CompressedSize);
+        byte[] payload = source.ReadBytes(payloadStart, checked((int)mapHeader.CompressedSize));
         return Lz77Decoder.Decompress(payload, (int)mapHeader.DecompressedSize);
     }
 }
@@ -152,14 +151,15 @@ internal sealed class MapPageHeader
     public required uint Checksum { get; init; }
 
     /// <summary>Reads the map page header at <paramref name="offset"/>.</summary>
-    public static MapPageHeader Parse(byte[] fileBytes, long offset)
+    public static MapPageHeader Parse(ByteSource source, long offset)
     {
-        if (offset + 0x14 > fileBytes.Length)
+        if (offset + 0x14 > source.Length)
         {
             throw new DwgException($"Map page header at {offset} is truncated.");
         }
 
-        var hdr = fileBytes.AsSpan((int)offset, 0x14);
+        Span<byte> hdr = stackalloc byte[0x14];
+        source.Read(offset, hdr);
         return new MapPageHeader
         {
             PageType = BinaryPrimitives.ReadUInt32LittleEndian(hdr[..4]),

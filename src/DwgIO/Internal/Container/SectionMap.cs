@@ -45,15 +45,14 @@ internal sealed class DataPageHeader
     /// Unmasks and parses the data page header at <paramref name="fileOffset"/>; computes both
     /// checksum flags only when <paramref name="computeChecksums"/> is set (they stay false otherwise).
     /// </summary>
-    public static DataPageHeader Parse(byte[] fileBytes, ulong fileOffset, bool computeChecksums)
+    public static DataPageHeader Parse(ByteSource source, ulong fileOffset, bool computeChecksums)
     {
-        if (fileOffset + 0x20 > (ulong)fileBytes.Length)
+        if (fileOffset + 0x20 > (ulong)source.Length)
         {
             throw new DwgException($"Data page header at {fileOffset} is truncated.");
         }
 
-        var hdr = new byte[0x20];
-        Buffer.BlockCopy(fileBytes, (int)fileOffset, hdr, 0, 0x20);
+        byte[] hdr = source.ReadBytes((long)fileOffset, 0x20);
         DwgCipher.UnmaskPageHeader(hdr, (uint)fileOffset);
 
         var header = new DataPageHeader
@@ -72,14 +71,14 @@ internal sealed class DataPageHeader
             return header;
         }
 
-        if (fileOffset + 0x20 + header.DataSize > (ulong)fileBytes.Length)
+        if (fileOffset + 0x20 + header.DataSize > (ulong)source.Length)
         {
             throw new DwgException($"Data page at {fileOffset} is truncated: its payload needs {header.DataSize} bytes.");
         }
 
         // The data checksum covers the stored payload (seed 0); the header checksum
         // covers these 0x20 bytes with its own field zeroed, seeded with the data checksum.
-        header.DataChecksumValid = DwgCrc.PageChecksum(0, fileBytes.AsSpan((int)fileOffset + 0x20, (int)header.DataSize).ToArray()) == header.DataChecksum;
+        header.DataChecksumValid = DwgCrc.PageChecksum(0, source.ReadBytes((long)fileOffset + 0x20, checked((int)header.DataSize))) == header.DataChecksum;
         hdr.AsSpan(24, 4).Clear();
         header.HeaderChecksumValid = DwgCrc.PageChecksum(header.DataChecksum, hdr) == header.HeaderChecksum;
 
@@ -142,12 +141,12 @@ internal sealed class SectionMap
     /// Locates the section map page in the page map (number == header.SectionMapPageNumber),
     /// decompresses its payload and parses the section entries.
     /// </summary>
-    public static SectionMap Parse(byte[] fileBytes, DwgContainerHeader header, PageMap pageMap)
+    public static SectionMap Parse(ByteSource source, DwgContainerHeader header, PageMap pageMap)
     {
         var mapPage = pageMap.Find((int)header.SectionMapPageNumber)
             ?? throw new DwgException($"Section map page {header.SectionMapPageNumber} not found in the page map.");
 
-        var mapHeader = MapPageHeader.Parse(fileBytes, (long)mapPage.FileOffset);
+        var mapHeader = MapPageHeader.Parse(source, (long)mapPage.FileOffset);
         if (mapHeader.PageType != MapPageHeader.SectionMapType)
         {
             throw new DwgException($"Section map type 0x{mapHeader.PageType:X} != expected 0x{MapPageHeader.SectionMapType:X}.");
@@ -158,7 +157,7 @@ internal sealed class SectionMap
             throw new DwgException($"Section map compression type {mapHeader.CompressionType} != 2 (LZ77 expected).");
         }
 
-        var decompressed = PageMap.ReadMapPagePayload(fileBytes, (long)mapPage.FileOffset, mapHeader);
+        var decompressed = PageMap.ReadMapPagePayload(source, (long)mapPage.FileOffset, mapHeader);
         return new SectionMap { Sections = DecodeSectionEntries(decompressed) };
     }
 

@@ -8,6 +8,14 @@ API between minor releases.
 
 ### Added
 
+- Decode polyface meshes and polygon meshes (`POLYLINE_PFACE`, `POLYLINE_MESH`) with their vertices and faces.
+  `DwgEntity.PolyfaceMesh` and `DwgEntity.PolygonMesh` hold the data; the JSON export writes it to `polyfaceMesh`
+  and `polygonMesh`. Scenes and the other exports do not draw these meshes yet.
+- Open AutoCAD 2007 (AC1021) drawings like the other supported releases: section catalog, metadata, header
+  variables, tables, blocks and entities, and every CLI command and export. Bytes damaged within the limits
+  of the Reed–Solomon code are repaired and reported in `DwgDocument.Diagnostics`. Files with more than 1024
+  sections, with more than 16 MiB of declared section data that no stored page covers, or whose sections
+  together declare more than 16 MiB plus 64 times the file length are rejected (#29).
 - `DwgDxfExporter.WriteDrawing` writes the whole decoded drawing as ASCII DXF (AutoCAD 2007, UTF-8): header variables,
   tables, blocks, layouts and the entities of model space, paper space and block definitions, including block
   references with attributes, dimensions, leaders, hatches, meshes and viewports. `DwgDxfDrawingResult` lists every
@@ -19,9 +27,10 @@ API between minor releases.
   JSON export writes it as `headerVariables.variables`. The reader now also decodes the camera, loft,
   geographic location, frame, interference and shadow variables that R2007 and later store after the
   standard linetypes. `CeTrueColorRgb` / `ceTrueColorRgb` holds a true current colour (#27).
-- Decode polyface meshes and polygon meshes (`POLYLINE_PFACE`, `POLYLINE_MESH`) with their vertices and faces.
-  `DwgEntity.PolyfaceMesh` and `DwgEntity.PolygonMesh` hold the data; the JSON export writes it to `polyfaceMesh`
-  and `polygonMesh`. Scenes and the other exports do not draw these meshes yet.
+- Raw section extraction from AutoCAD 2007 (AC1021) drawings now repairs damaged bytes in the file header,
+  page map, section map and section data, reads the uncompressed `AcDb:Preview`, `AcDb:AppInfo` and
+  `AcDb:AppInfoHistory` sections, and restores zero pages that the writer left out. Normal open still
+  refuses these drawings (#29).
 - `DwgDocument.Linetypes` and `DwgDocument.TextStyles` list the linetypes with their patterns and the text styles.
 - `DwgEntity.Layer`, `Linetype`, `EffectiveLinetype` and `LinetypeSource` give the layer and linetype of an entity,
   including ByLayer and ByBlock assignments.
@@ -37,8 +46,6 @@ API between minor releases.
 - `DwgDimensionData` gives every stored field of ordinate, linear, aligned, angular, radius and diameter dimensions:
    the points and angles of each variant, the text and block placement, the arrow flips and the dimension style handle.
    The `dimension` object of the JSON export contains them too.
-  the points and angles of each variant, the text and block placement, the arrow flips and the dimension style handle.
-  The `dimension` object of the JSON export contains them too.
 - `DwgHatchLoop` gives the stored boundary of a HATCH: lines, arcs, elliptical arcs, splines or polyline vertices with
   bulges, and the handles of the boundary entities. `DwgHatchData` adds the pattern type, pattern lines, double flag,
   pixel size and seed points. The `hatch` object of the JSON export contains them too, together with the pattern angle
@@ -56,11 +63,27 @@ API between minor releases.
   such a drawing with `DwgReaderOptions.Strict` now fails.
 - An LWPOLYLINE whose vertices or bulges do not fit in its record is reported and left out; previously it could get
   wrong coordinates.
+- `DwgHatchData.Loops`, and `hatch.loopCount` in JSON, include degenerate boundary paths, which were left out before.
+  Exports still do not draw them.
+- `DwgDocument.Open` reads the pages of a file or a seekable stream on demand instead of loading the whole
+  input into memory. `ReadSection` now goes back to that file or stream: keep the stream open, and the file
+  in place and unchanged, until the last call; otherwise it throws `DwgException`. Before, the stream could
+  be closed right after `Open`. Streams that cannot seek and `OpenAsync` still buffer the input (#37).
 
 ### Fixed
 
-- In a drawing that was saved incrementally, `DwgEntity.Attributes` of an `INSERT` or `MINSERT` listed the oldest
-  copy of each `ATTRIB`, with the values and position it had before the change. It now lists the current copy (#31).
+- The handle map now ends at its empty end block. Bytes that an earlier, longer map left behind it no longer
+  cause false `handle map:` diagnostics (which made `Strict` opening fail), add rows that are not in the map or
+  make `DwgHandleMap.Find` throw on a duplicate handle. Block checksums are now verified, and a map without
+  an end block is reported.
+- Every record that the handle map lists and whose checksum is valid is now in `DwgDocument.Objects`. The only
+  exception is a crafted file that exceeds the limit on checksum work, which is reported. Leftover
+  bytes of earlier saves could look like a record, hide listed records behind them and appear as objects or
+  entities that do not exist. Records that the map does not list are now kept only with a valid checksum, a
+  handle other than 0 and no overlap with a listed record. A listed record with a wrong checksum is kept and
+  reported; without a handle map every readable record is. These new diagnostics make `Strict` opening fail
+  for such drawings.
+
 - **Behavior change:** `DwgBlockInfo.IsLoaded` was inverted for external references, because the drawing stores
   whether a reference is unloaded. It is now true for a reference that is not marked unloaded and false for an
   unloaded one, so code that negated the old value must stop doing so. Other blocks still report false.
@@ -69,21 +92,24 @@ API between minor releases.
   points, and DXF export reports them as unsupported (#28).
 - Leave out an ELLIPSE or SPLINE whose data runs past its record or has implausible counts, or a SPLINE of an
   unknown form, with a diagnostic, instead of decoding unrelated bytes or an empty curve.
-- `DwgHatchData.Loops`, and `hatch.loopCount` in JSON, include degenerate boundary paths, which were left out before.
-  Exports still do not draw them.
-
-### Fixed
-
 - Draw clockwise elliptical edges of hatch boundaries on the correct side; the boundary jumped to the mirrored arc.
 - Leave out a HATCH with an unknown boundary edge type or an implausible count, with a diagnostic, instead of decoding
   unrelated bytes. Damaged fields after the boundary, and boundary references that cannot be read, are now reported; the
   boundary is kept, but opening such a drawing with `DwgReaderOptions.Strict` fails.
+
+- Report a diagnostic for a damaged `AcDb:RevHistory`, `AcDb:AuxHeader`, `AcDb:Template` or
+  `AcDb:AppInfoHistory` section that was read without one: stored pages shorter than the declared size, a
+  cut-off R2018 auxiliary header, a missing auxiliary header marker, an undefined unit system or a
+  signature cut short. `DwgAuxHeader.Handseed` no longer includes the educational plot stamp (#36).
 
 - Decode the `AcDb:Template` description as UTF-16 in R2007 and later drawings so `$MEASUREMENT`
   reads the stored unit system instead of bytes from the description.
 
 - Leave out the replaced copies of layers in drawings that were saved incrementally, and take the layer name and
   colour of an entity from the current copy.
+- Leave out the replaced copies of entities and layouts in such drawings, so `DwgDocument.Entities`,
+  `DwgDocument.Layouts` and the JSON, scene, SVG and DXF exports no longer show outdated geometry beside the
+  current one.
 - Read external references completely; in AutoCAD 2004 drawings such a block could be missing from
   `DwgDocument.Blocks`.
 - List the entities of a block correctly in `DwgBlockInfo.OwnedEntityHandles` for AutoCAD 2010 and later
@@ -93,8 +119,10 @@ API between minor releases.
   drawings; previously it pointed to another object, so scenes left the block out. The attribute and
   vertex lists of such entities are read correctly too, so a polyline keeps its stored vertex order.
 
-- Preserve R2007 MTEXT indexed colour changes in DXF; malformed commands and true-colour
-  formatting remain unsupported.
+- Preserve R2007 MTEXT indexed colour changes in DXF; malformed commands remain unsupported.
+
+- Preserve complete 24-bit MTEXT true-colour changes in R2007 DXF without rewriting the stored text.
+  Out-of-range and incomplete colour commands remain unsupported.
 
 - Take the entity flag of every fixed object type from one table instead of a code range.
   Reserved codes are now named `RESERVED_XX` (code 0 is `UNUSED`), a class entry numbered

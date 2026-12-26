@@ -1,4 +1,3 @@
-using System.Buffers.Binary;
 using DwgIO.Internal.Container;
 
 namespace DwgIO.Model;
@@ -11,12 +10,15 @@ public sealed record DwgHandleMapEntry(ulong Handle, ulong Offset);
 /// <summary>
 /// The handle→offset index from the <c>AcDb:Handles</c> section: a sequence of blocks,
 /// each a big-endian u16 size, pairs of variable-length deltas and a 2-byte CRC,
-/// ended by an empty block. Both running totals reset per block, so a block's first
-/// pair is absolute.
+/// ended by an empty block (size 2: only the CRC). What the section holds after that
+/// block is not part of the map. Both running totals reset per block, so a block's
+/// first pair is absolute.
 /// </summary>
 public sealed class DwgHandleMap
 {
     internal const int DefaultMaxEntries = 1 << 22;
+
+    private const ushort BlockCrcSeed = 0xC0C1;
 
     private Dictionary<ulong, DwgHandleMapEntry>? _byHandle;
 
@@ -26,7 +28,8 @@ public sealed class DwgHandleMap
     /// <summary>Number of rows in the map.</summary>
     public int Count => Entries.Count;
 
-    /// <summary>All blocks and the terminating empty block were read and passed their checksums.</summary>
+    /// <summary>True when nothing of the map is known to be lost: it has rows, its empty end block was
+    /// read, every block passed its checksum and no row was skipped or dropped.</summary>
     internal bool IsComplete { get; init; }
 
     /// <summary>Looks up the AcDbObjects offset of an object handle.</summary>
@@ -43,32 +46,41 @@ public sealed class DwgHandleMap
         var entries = new List<DwgHandleMapEntry>();
         int pos = 0;
         int dropped = 0;
-        bool intact = true, terminated = false;
+        bool ended = false;     // an end of the map was found, or why it stops is already reported
+        bool damaged = false;   // a checksum failed or a pair was unreadable
+        bool complete = false;
         while (pos + 2 <= data.Length)
         {
             int blockSize = (data[pos] << 8) | data[pos + 1];
             pos += 2;
             if (blockSize == 0)
             {
-                break; // keep the rows, but this is not a checksummed terminator
+                ended = true; // a zero-filled gap looks like this too, so the map does not count as complete
+                break;
             }
 
             if (blockSize < 2 || pos + blockSize > data.Length)
             {
-                // Real writers leave a truncated final block (or padding) past the last
-                // well-formed one: treat it as the end of the map, not a hard error.
+                // Keep the rows read so far and report the loss instead of failing the open.
                 Report(diagnostic, $"handle map: block at {pos - 2} is truncated ({blockSize} declared, {data.Length - pos} present); the map ends here");
+                ended = true;
                 break;
             }
 
-            // A bad checksum does not discard recovered rows, but absence from this map cannot prove erasure.
+            // Payload without the trailing 2-byte CRC; the CRC also covers the size field.
             int payloadEnd = pos + blockSize - 2;
-            intact &= DwgCrc.Crc16(0xC0C1, data.AsSpan(pos - 2, blockSize))
-                == BinaryPrimitives.ReadUInt16BigEndian(data.AsSpan(payloadEnd));
+            if (DwgCrc.Crc16(BlockCrcSeed, data.AsSpan(pos - 2, blockSize)) != ((data[payloadEnd] << 8) | data[payloadEnd + 1]))
+            {
+                damaged = true;
+                Report(diagnostic, $"handle map: block at {pos - 2} fails its checksum");
+            }
+
             if (blockSize == 2)
             {
-                terminated = true;
-                break; // bytes past the end can be leftovers from a longer map
+                // The empty block ends the map. Bytes left by an earlier, longer map can follow it.
+                ended = true;
+                complete = !damaged && dropped == 0 && entries.Count > 0;
+                break;
             }
 
             // Deltas accumulate from zero per block.
@@ -86,12 +98,12 @@ public sealed class DwgHandleMap
                 }
                 catch (DwgException ex)
                 {
-                    intact = false;
+                    damaged = true;
                     Report(diagnostic, $"handle map: block at {pos - 2}: unreadable delta pair after {entries.Count} entries ({ex.Message}); the rest of the block is skipped");
                     break;
                 }
 
-                intact &= handleDelta != 0 && handleDelta <= ulong.MaxValue - lastHandle;
+                damaged |= handleDelta == 0 || handleDelta > ulong.MaxValue - lastHandle; // a repeated handle or a wrap
                 lastHandle += handleDelta;
                 lastOffset += offsetDelta;
                 if (lastOffset < 0)
@@ -112,12 +124,17 @@ public sealed class DwgHandleMap
             pos += blockSize;
         }
 
+        if (!ended)
+        {
+            Report(diagnostic, "handle map: the section ends without an empty end block");
+        }
+
         if (dropped > 0)
         {
             Report(diagnostic, $"handle map: {dropped} of {dropped + entries.Count} entries were dropped");
         }
 
-        return new DwgHandleMap { Entries = entries, IsComplete = terminated && intact && dropped == 0 };
+        return new DwgHandleMap { Entries = entries, IsComplete = complete };
     }
 
     private static void Report(Action<string>? diagnostic, string message) => diagnostic?.Invoke(message);

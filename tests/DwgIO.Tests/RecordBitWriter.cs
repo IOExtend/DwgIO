@@ -1,7 +1,9 @@
+using DwgIO.Internal.Container;
+
 namespace DwgIO.Tests;
 
 /// <summary>
-/// MSB-first bit writer mirroring <see cref="DwgIO.Internal.Container.BitReaderMsb"/>'s consumption, for
+/// MSB-first bit writer mirroring <see cref="BitReaderMsb"/>'s consumption, for
 /// synthetic object records and handle-map blocks in the tests.
 /// </summary>
 internal sealed class RecordBitWriter
@@ -91,7 +93,7 @@ internal sealed class RecordBitWriter
     }
 
     /// <summary>Writes one object record: size prefix (15-bit words, little-endian), the bit-level payload
-    /// produced by <paramref name="fill"/> and a two-byte CRC placeholder. Returns the record's start offset.</summary>
+    /// produced by <paramref name="fill"/> and the CRC. Returns the record's start offset.</summary>
     public int WriteRecord(Action<RecordBitWriter> fill, int handleSizeBytes = 1)
     {
         int recordStart = BytesUsed;
@@ -106,8 +108,9 @@ internal sealed class RecordBitWriter
             WriteRawByte(b);
         }
 
-        WriteRawByte(0); // CRC placeholder, low byte
-        WriteRawByte(0); // CRC placeholder, high byte
+        ushort crc = DwgCrc.Crc16(0xC0C1, _bytes.GetRange(recordStart, BytesUsed - recordStart).ToArray());
+        WriteRawByte((byte)crc);
+        WriteRawByte((byte)(crc >> 8));
         return recordStart;
     }
 

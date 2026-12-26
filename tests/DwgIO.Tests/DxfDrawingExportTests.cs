@@ -947,12 +947,13 @@ public class DxfDrawingExportTests
         new EntityRecordBuilder(2018, 0x06, handle: 0x72, ownerHandle: 0x70).Build().AppendTo(stream);
         var drawing = OpenAttributeDrawing(stream,
             HandleMapTests.CheckedBlock((0x70, 0), (1, mapFirst switch { true => first, false => later, null => 0 })));
-        Assert.Equal(2, drawing.Entities.Count(e => e.Handle == 0x71));
+        Assert.Equal(2, drawing.Objects.Count(o => o.Handle == 0x71));
+        Assert.Single(drawing.Entities, e => e.Handle == 0x71); // the reader leaves the replaced copy out
 
         var insert = Assert.Single(drawing.Entities, e => e.Kind == DwgEntityKind.Insert);
         var (reopened, result) = ReopenInsert(drawing);
         Assert.Equal((expected, expected), (Assert.Single(insert.Attributes).Text, Assert.Single(reopened.Children).Value(1)));
-        Assert.Contains(result.Skipped, s => s.Handle == 0x71 && s.Reason == DwgDxfSkipReason.Superseded);
+        Assert.DoesNotContain(result.Skipped, s => s.Handle == 0x71);
     }
 
     private static (DxfEntity Insert, DwgDxfDrawingResult Result) ReopenInsert(DwgDocument drawing)

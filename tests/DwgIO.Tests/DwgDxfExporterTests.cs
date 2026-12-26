@@ -898,6 +898,8 @@ public class DwgDxfExporterTests
         var document = CreateDrawing([
             Spline(null), // Preview without a stored definition.
             Spline(new DwgSplineData { Degree = 3, FitPoints = [new(0, 0, 0), new(1, 1, 0), new(2, 0, 0)] }),
+            // A control-point record with no controls or knots is malformed, not a fit-point spline.
+            Spline(new DwgSplineData { Degree = 2, KnotTolerance = 1e-7, ControlTolerance = 1e-7 }),
             Spline(Definition(closed: true)),
             Spline(Definition(periodic: true)),
             Spline(Definition(knots: [-2, -1, 0, 1, 2, 3])), // Unclamped.
@@ -906,7 +908,7 @@ public class DwgDxfExporterTests
         var result = DwgDxfExporter.Write(document, output);
         Assert.Equal(1, result.Written);
         Assert.Equal(3, result.UnsupportedByKind[DwgEntityKind.Spline]);
-        Assert.Equal(2, result.Invalid);
+        Assert.Equal(3, result.Invalid);
         Assert.Equal("LINE", Assert.Single(Entities(Encoding.UTF8.GetString(output.ToArray())))[0].Single());
     }
 
@@ -3666,6 +3668,23 @@ public class DwgDxfExporterTests
     }
 
     [Theory]
+    [InlineData(@"\c0;black \c16777215;white")]
+    [InlineData(@"\c255;red \c65280;green \c16711680;blue")]
+    [InlineData(@"\c5649426;mixed \C2;yellow \c00000255;red")]
+    [InlineData(@"\L\c255;red\l\P\O\c16711680;blue\o")]
+    [InlineData(@"\{literal \\c16777216;\} \c65280;Кириллица")]
+    [InlineData(@"\c255;\c65280;green")]
+    public void Write_MTextPreservesTrueColourCommands(string text)
+    {
+        using var output = new MemoryStream();
+        var result = DwgDxfExporter.Write(CreateDrawing([PlainMText(text)]), output);
+        Assert.Equal(1, result.Written);
+        Assert.Equal(0, result.Invalid);
+        Assert.Equal(0, result.UnsupportedByKind.GetValueOrDefault(DwgEntityKind.MText));
+        Assert.Equal(text, Assert.Single(Entities(Encoding.UTF8.GetString(output.ToArray())))[1].Single());
+    }
+
+    [Theory]
     [InlineData(@"\C257;bad")]
     [InlineData(@"\C1missing")]
     [InlineData(@"\C;bad")]
@@ -3674,7 +3693,18 @@ public class DwgDxfExporterTests
     [InlineData(@"\C0001;bad")]
     [InlineData(@"\C1x;bad")]
     [InlineData(@"\C１;bad")]
-    [InlineData(@"\c255;rgb")]
+    [InlineData(@"\c16777216;bad")]
+    [InlineData(@"\c255missing")]
+    [InlineData(@"\c;bad")]
+    [InlineData(@"\c-1;bad")]
+    [InlineData(@"\c+1;bad")]
+    [InlineData(@"\c000000001;bad")]
+    [InlineData(@"\c255x;bad")]
+    [InlineData(@"\c１;bad")]
+    [InlineData(@"\c")]
+    [InlineData(@"\c255")]
+    [InlineData(@"{\c255;red}")]
+    [InlineData(@"\c255;red\H2x;size")]
     [InlineData(@"{\C1;red}")]
     [InlineData(@"\C1;red\H2x;size")]
     [InlineData(@"\C")]
@@ -3704,14 +3734,16 @@ public class DwgDxfExporterTests
         Assert.Equal(expected, source.Take(expected.Length).Select(e => e.Text));
         using var output = new MemoryStream();
         var result = DwgDxfExporter.Write(document, output);
-        Assert.Equal(12, result.Written);
+        Assert.Equal(13, result.Written);
         Assert.Equal(0, result.Invalid);
-        Assert.Equal(11, result.UnsupportedByKind[DwgEntityKind.MText]);
+        Assert.Equal(10, result.UnsupportedByKind[DwgEntityKind.MText]);
         var entities = Entities(Encoding.UTF8.GetString(output.ToArray()));
         Assert.Single(entities, e => e[0].Single() == "LINE");
         var labels = entities.Where(e => e[0].Single() == "MTEXT").ToArray();
-        Assert.Equal(expected.Length, labels.Length);
-        for (int i = 0; i < labels.Length; i++)
+        Assert.Equal(expected.Length + 1, labels.Length);
+        Assert.Equal(@"\c255;rgb", labels[^1][1].Single());
+        Assert.Equal(1800, double.Parse(labels[^1][10].Single(), CultureInfo.InvariantCulture));
+        for (int i = 0; i < expected.Length; i++)
         {
             var label = labels[i];
             Assert.All(label[3], chunk => Assert.Equal(250, chunk.EnumerateRunes().Count()));
