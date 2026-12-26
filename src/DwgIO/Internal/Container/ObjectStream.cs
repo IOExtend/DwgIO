@@ -111,13 +111,7 @@ internal sealed class ObjectStreamWalker
             ReadInSequence(start, maxRecords);
         }
 
-        ReportUnchecked();
-
-        if (_firstWrongCrc is { } first)
-        {
-            Report($"object stream: {_wrongCrcRecords} records have a wrong CRC and are kept; first: handle {first.Handle:X} at {first.StreamOffset}");
-        }
-
+        ReportCrcFindings();
         return _objects;
     }
 
@@ -145,14 +139,15 @@ internal sealed class ObjectStreamWalker
     /// <summary>
     /// Reads the records an R13-R2000 object map points at, in stream order. Those releases keep no list of
     /// records other than the map, and bytes between mapped records can hold erased objects, so the area is not
-    /// walked sequentially. A record is left out and reported when it does not fit before the next mapped
-    /// record, cannot be read, or holds another handle than the map gives for its offset.
+    /// walked sequentially. Mapped records are kept as in <see cref="Walk"/>: one with the listed handle and a
+    /// valid CRC is always kept, whatever other entries point at, and one with a wrong CRC is kept and reported
+    /// unless another listed record contradicts it. Entries left without a record are counted and reported.
     /// </summary>
     /// <param name="data">The object area.</param>
     /// <param name="map">Object map with offsets into <paramref name="data"/>.</param>
     /// <param name="hasObjectSize">R2000 records store a 32-bit object size between the type and the handle.</param>
-    /// <param name="verifyChecksums">Also leave out records whose CRC does not match.</param>
-    /// <param name="diagnostic">Receives one message that counts the records left out.</param>
+    /// <param name="verifyChecksums">Also leave out every record whose CRC does not match.</param>
+    /// <param name="diagnostic">Receives the messages about damaged records, limits and entries without a record.</param>
     /// <param name="classesByCode">Optional class table keyed by class number (500+) to resolve class names.</param>
     public static IReadOnlyList<DwgObjectInfo> ReadMapped(
         byte[] data,
@@ -162,100 +157,66 @@ internal sealed class ObjectStreamWalker
         Action<string>? diagnostic = null,
         IReadOnlyDictionary<ushort, DwgClassInfo>? classesByCode = null)
     {
-        var entries = map.Entries.OrderBy(e => e.Offset).ToList();
         var walker = new ObjectStreamWalker(data, r2010Plus: false, diagnostic, classesByCode, hasObjectSize);
-        var objects = walker._objects;
-        int rejected = 0;
-        string? firstFailure = null;
-
-        // Check every mapped offset on its own first, so an entry that names no usable record
-        // cannot become the boundary that makes a sound neighbouring record look like it overlaps it.
-        var groups = new List<(int Start, int End, ulong Offset, Record Record, bool Usable, string? Failure)>();
-        for (int i = 0; i < entries.Count;)
+        var (offsets, handles) = walker.SortByOffset(map.Entries, StartOffset(data));
+        foreach (var (record, confirmed) in walker.ReadListedRecords(offsets, handles))
         {
-            ulong offset = entries[i].Offset;
-            int next = i + 1;
-            while (next < entries.Count && entries[next].Offset == offset)
+            if (confirmed || !verifyChecksums)
             {
-                next++;
-            }
-
-            Record record = default;
-            string? failure = null;
-            if (offset >= (ulong)data.Length)
-            {
-                failure = "the offset is outside the object data";
-            }
-            else if (!walker.TryFrame((int)offset, out record, out failure))
-            {
-                failure ??= "the record is empty";
-            }
-
-            bool usable = false;
-            for (int k = i; failure is null && k < next; k++)
-            {
-                usable |= entries[k].Handle == record.Handle.Value;
-            }
-
-            if (usable && verifyChecksums && !walker.IsCrcValid(record))
-            {
-                failure = "the record failed CRC verification";
-                usable = false;
-            }
-
-            groups.Add((i, next, offset, record, usable, failure));
-            i = next;
-        }
-
-        // Bound each record by the next usable one.
-        var limits = new long[groups.Count];
-        long nextLimit = data.Length;
-        for (int g = groups.Count - 1; g >= 0; g--)
-        {
-            limits[g] = nextLimit;
-            if (groups[g].Usable)
-            {
-                nextLimit = (long)groups[g].Offset;
+                walker.Add(record, confirmed);
             }
         }
 
-        for (int g = 0; g < groups.Count; g++)
+        walker.ReportCrcFindings();
+        walker.ReportEntriesWithoutRecord(map.Entries, verifyChecksums);
+        return walker._objects;
+    }
+
+    private void ReportEntriesWithoutRecord(IReadOnlyList<DwgHandleMapEntry> entries, bool verifyChecksums)
+    {
+        var kept = _objects.Select(o => (o.Handle, (ulong)o.StreamOffset)).ToHashSet();
+        var missing = entries.Where(e => !kept.Contains((e.Handle, e.Offset))).ToList();
+        if (missing.Count > 0)
         {
-            var (start, end, offset, record, usable, failure) = groups[g];
-            if (offset < (ulong)data.Length && RecordEnd(data, (int)offset) > limits[g])
-            {
-                failure = limits[g] < data.Length ? "the record overlaps the next one" : "the record runs past the end of the object data";
-            }
+            var first = missing.MinBy(e => e.Offset)!;
+            Report($"object map: {missing.Count} of {entries.Count} entries have no usable record; " +
+                $"first: handle {first.Handle:X} at {first.Offset}: {WhyNotKept(first, verifyChecksums)}");
+        }
+    }
 
-            for (int i = start; i < end; i++)
-            {
-                string? problem = failure
-                    ?? (record.Handle.Value == entries[i].Handle ? null : $"the record holds handle {record.Handle.Value:X}");
-                if (problem is not null)
-                {
-                    rejected++;
-                    firstFailure ??= $"handle {entries[i].Handle:X} at {offset}: {problem}";
-                }
-            }
-
-            if (failure is null && usable)
-            {
-                walker.Add(record, crcValid: true); // a wrong CRC is only looked for, and then rejected above, when asked to verify
-            }
+    /// <summary>Why <see cref="ReadMapped"/> has no record for <paramref name="entry"/>.</summary>
+    private string WhyNotKept(DwgHandleMapEntry entry, bool verifyChecksums)
+    {
+        if (entry.Offset < (ulong)StartOffset(_data) || entry.Offset >= (ulong)_data.Length)
+        {
+            return "the offset is outside the object data";
         }
 
-        walker.ReportUnchecked();
-        if (rejected > 0)
+        int offset = (int)entry.Offset;
+        if (RecordEnd(_data, offset) > _data.Length)
         {
-            walker.Report($"object map: {rejected} of {entries.Count} entries have no usable record; first: {firstFailure}");
+            return "the record runs past the end of the object data";
         }
 
-        return objects;
+        if (!TryFrame(offset, out var record, out string? failure))
+        {
+            return failure ?? "the record is empty";
+        }
+
+        if (record.Handle.Value != entry.Handle)
+        {
+            return $"the record holds handle {record.Handle.Value:X}";
+        }
+
+        // A sound record with the listed handle is always kept, so this one has a wrong or unchecked CRC.
+        return verifyChecksums
+            ? "the record failed CRC verification"
+            : "the record has a wrong CRC and conflicts with another record";
     }
 
     /// <summary>Offset after the CRC of the pre-R2010 record at <paramref name="pos"/>, as its size prefix
     /// declares it; it can lie past the end of <paramref name="data"/>.</summary>
-    internal static long RecordEnd(byte[] data, int pos)
+    private static long RecordEnd(byte[] data, int pos)
     {
         var (size, prefixLength) = ReadSizePrefix(data, pos);
         return (long)pos + prefixLength + size + 2;
@@ -678,11 +639,16 @@ internal sealed class ObjectStreamWalker
         }
     }
 
-    private void ReportUnchecked()
+    private void ReportCrcFindings()
     {
         if (_uncheckedRecords > 0)
         {
             Report($"object stream: the CRC check stopped at its limit after {CrcBytesRead} bytes; {_uncheckedRecords} records were not checked and count as having a wrong CRC; first at {_firstUnchecked}");
+        }
+
+        if (_firstWrongCrc is { } first)
+        {
+            Report($"object stream: {_wrongCrcRecords} records have a wrong CRC and are kept; first: handle {first.Handle:X} at {first.StreamOffset}");
         }
     }
 
