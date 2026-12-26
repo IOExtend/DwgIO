@@ -1337,7 +1337,10 @@ public class DxfDrawingExportTests
         var insert = Assert.Single(drawing.Entities, e => e.Kind == DwgEntityKind.Insert);
         var (reopened, result) = ReopenInsert(drawing);
         Assert.Equal((expected, expected), (Assert.Single(insert.Attributes).Text, Assert.Single(reopened.Children).Value(1)));
-        Assert.DoesNotContain(result.Skipped, s => s.Handle == 0x71);
+        var skipped = Assert.Single(result.Skipped, s => s.Handle == 0x71);
+        Assert.Equal(DwgDxfSkipReason.Superseded, skipped.Reason);
+        Assert.Equal(drawing.Objects.Count, result.Written + result.Merged + result.Skipped.Count);
+        DxfRoundTripTests.Compare(drawing, expectedEntities: 2);
     }
 
     private static (DxfEntity Insert, DwgDxfDrawingResult Result) ReopenInsert(DwgDocument drawing)

@@ -390,16 +390,13 @@ public class DxfRoundTripTests
 
         private void CompareEntities()
         {
-            // The source has the decoded entities and the entity records that could not be decoded.
+            // Use the physical inventory, including copies the reader didn't decode. Synthetic documents may have no inventory.
             var classes = _document.Classes.DistinctBy(c => c.ClassNumber).ToDictionary(c => c.ClassNumber);
-            var decoded = _document.Entities.Select(e => e.Handle).ToHashSet();
-            int undecoded = _document.Objects.Where(o => DwgObjectTypes.IsEntityInDrawing(o.TypeCode, classes))
-                .Select(o => o.Handle).Distinct().Count(h => !decoded.Contains(h));
-            Assert.Equal(_document.Entities.Count + undecoded, _result.Written + _result.Merged + _result.Skipped.Count);
+            int physicalCount = _document.Objects.Count == 0 ? _document.Entities.Count
+                : _document.Objects.Count(o => DwgObjectTypes.IsEntityInDrawing(o.TypeCode, classes));
+            Assert.Equal(physicalCount, _result.Written + _result.Merged + _result.Skipped.Count);
             var expected = new Dictionary<string, int>();
             var current = _sourceEntities.Values;
-            Assert.Equal(_document.Entities.Count - current.Count,
-                _result.Skipped.Count(s => s.Reason == DwgDxfSkipReason.Superseded));
             var mapped = _document.HandleMap?.Entries.Select(e => e.Handle).ToHashSet() ?? [];
             Assert.All(_result.Skipped.Where(s => s.Reason == DwgDxfSkipReason.Erased),
                 s => Assert.DoesNotContain(s.Handle!.Value, mapped));

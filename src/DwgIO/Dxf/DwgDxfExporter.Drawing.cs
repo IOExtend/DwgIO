@@ -39,7 +39,8 @@ public static partial class DwgDxfExporter
         var drawing = new DrawingWriter(document, escapeSupplementaryCharacters);
         drawing.Write(TextWriter.Null);
         using var writer = new StreamWriter(output, Utf8, bufferSize: 8192, leaveOpen: true) { NewLine = "\r\n" };
-        return drawing.Write(writer);
+        drawing.Write(writer);
+        return drawing.Report();
     }
 
     /// <summary>
@@ -164,7 +165,7 @@ public static partial class DwgDxfExporter
         private ulong KeepHandle(ulong handle) =>
             handle < MaxKeptHandle && _usedHandles.Add(handle) ? handle : NewPreparedHandle();
 
-        public DwgDxfDrawingResult Write(TextWriter output)
+        public void Write(TextWriter output)
         {
             _skipped.Clear();
             _writtenByType.Clear();
@@ -192,7 +193,6 @@ public static partial class DwgDxfExporter
             _dxf.EndSection();
             _dxf.Pair(0, "EOF");
             _lastHandle = _dxf.NextHandle;
-            return Report();
         }
 
         private void FindCurrentEntities()
@@ -262,7 +262,7 @@ public static partial class DwgDxfExporter
 
         private void Skip(DwgEntity entity, DwgDxfSkipReason reason, string detail) => _skipped.TryAdd(entity, (reason, detail));
 
-        private DwgDxfDrawingResult Report()
+        public DwgDxfDrawingResult Report()
         {
             var skipped = new List<DwgDxfSkippedEntity>();
             int merged = 0;
@@ -303,14 +303,28 @@ public static partial class DwgDxfExporter
                 classes.TryAdd(definition.ClassNumber, definition);
             }
 
-            var reported = new HashSet<ulong>(_entitiesByHandle.Keys);
+            // The reader only decodes the selected record, but the report also accounts for displaced copies.
+            var decodedSuperseded = _superseded.Where(e => e.StreamOffset.HasValue).Select(e => (e.Handle, e.StreamOffset)).ToHashSet();
+            CurrentRecords? current = null;
             foreach (var record in _document.Objects)
             {
-                if (DwgObjectTypes.IsEntityInDrawing(record.TypeCode, classes) && reported.Add(record.Handle))
+                if (!DwgObjectTypes.IsEntityInDrawing(record.TypeCode, classes)
+                    || (_entitiesByHandle.TryGetValue(record.Handle, out var decoded) && decoded.StreamOffset == record.StreamOffset)
+                    || decodedSuperseded.Contains((record.Handle, record.StreamOffset)))
                 {
-                    skipped.Add(new(HandleOrNull(record.Handle), record.TypeName, DwgDxfSkipReason.DecodingFailed,
-                        "The record was not decoded; see the diagnostics of the document."));
+                    continue;
                 }
+                current ??= new CurrentRecords(_document.Objects, _document.HandleMap);
+                bool displaced = current.TryGetValue(record.Handle, out var selected) && !ReferenceEquals(record, selected);
+                // A synthetic entity can have an inventory entry but no source offset.
+                if (!displaced && decoded is { StreamOffset: null })
+                {
+                    continue;
+                }
+                skipped.Add(displaced
+                    ? new(HandleOrNull(record.Handle), record.TypeName, DwgDxfSkipReason.Superseded, "The drawing has another current copy of this entity.")
+                    : new(HandleOrNull(record.Handle), record.TypeName, DwgDxfSkipReason.DecodingFailed,
+                        "The record was not decoded; see the diagnostics of the document."));
             }
 
             return new DwgDxfDrawingResult(new Dictionary<string, int>(_writtenByType, StringComparer.Ordinal), merged, skipped);
