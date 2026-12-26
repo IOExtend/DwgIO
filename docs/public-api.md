@@ -296,8 +296,9 @@ the handle, the type name, a `DwgDxfSkipReason` and a sentence; `SkippedByType` 
 entity never stops the export. Skipped are types without a decoder, damaged or inconsistent records, curve-fit and
 spline-fit 3D polylines, references to missing blocks, references that make a block contain itself, older copies left
 by incremental saves, and deleted entities whose records the file still holds. A recovered entity is classified as
-deleted only when a complete handle map and a fully readable owner list both omit it. An invalid owner-list
-reference produces a reader diagnostic; the readable references still determine the order of those entities.
+deleted only when a complete handle map and a fully readable owner list both omit it. This also applies
+to an INSERT's attribute list: an invalid reference does not prove that another attribute was deleted.
+Invalid references produce reader diagnostics; the readable references still determine order.
 
 Not kept, because the reader does not decode it: dimension styles and multileader styles (dimensions and leaders refer to
 a style `Standard`, which has the current dimension variables of the drawing, the current arrowhead blocks and the

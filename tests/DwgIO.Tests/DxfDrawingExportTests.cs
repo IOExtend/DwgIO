@@ -906,6 +906,86 @@ public class DxfDrawingExportTests
         Assert.Equal((0x101UL, DwgDxfSkipReason.Erased), (skipped.Handle, skipped.Reason));
     }
 
+    [Theory]
+    [InlineData((byte)3, true)]
+    [InlineData((byte)7, true)] // unassigned reference code, not evidence of erasure
+    [InlineData((byte)0, false)] // explicitly empty list
+    public void WriteDrawing_RequiresAReadableAttributeListToInferErasure(byte referenceCode, bool retained)
+    {
+        var stream = new RecordBitWriter();
+        AppendInsert(stream, referenceCode);
+        AppendAttribute(stream, "value");
+        new EntityRecordBuilder(2018, 0x06, handle: 0x72, ownerHandle: 0x70).Build().AppendTo(stream);
+        var drawing = OpenAttributeDrawing(stream, HandleMapTests.CheckedBlock((0x70, 0)));
+        var (insert, result) = ReopenInsert(drawing);
+
+        if (retained)
+        {
+            var attribute = Assert.Single(insert.Children);
+            Assert.Equal(0x71UL, attribute.Handle);
+            Assert.Equal("value", attribute.Value(1));
+        }
+        else
+        {
+            Assert.Empty(insert.Children);
+        }
+        Assert.Equal(!retained, result.Skipped.Any(s => s.Handle == 0x71 && s.Reason == DwgDxfSkipReason.Erased));
+    }
+
+    private static (DxfEntity Insert, DwgDxfDrawingResult Result) ReopenInsert(DwgDocument drawing)
+    {
+        using var stream = new MemoryStream();
+        var result = DwgDxfExporter.WriteDrawing(drawing, stream);
+        stream.Position = 0;
+        return (Assert.Single(DxfReader.Read(stream).Entities, e => e.Type == "INSERT"), result);
+    }
+
+    private static DwgDocument OpenAttributeDrawing(RecordBitWriter stream, byte[] map)
+    {
+        var decoded = PolylineVertexOrderTests.OpenSyntheticObjectStream(stream,
+            handles: [.. map, .. HandleMapTests.CheckedBlock()]);
+        return Drawing(decoded.Entities.ToArray(), blocks:
+            [Block(Model, "*Model_Space", DwgSpace.Model, 0x70), Block(Door, "Door", DwgSpace.BlockDefinition)],
+            objects: decoded.Objects.ToArray(), handleMap: decoded.HandleMap);
+    }
+
+    private static void AppendInsert(RecordBitWriter stream, byte referenceCode)
+    {
+        var record = new EntityRecordBuilder(2018, 0x07, handle: 0x70, ownerHandle: Model);
+        var body = record.Body;
+        for (int i = 0; i < 3; i++) body.WriteTwoBits(2); // insertion at origin
+        body.WriteTwoBits(3); // unit scale
+        for (int i = 0; i < 3; i++) body.WriteTwoBits(2); // rotation, normal X and Y
+        body.WriteTwoBits(1); // normal Z
+        body.WriteBit(true); // attributes follow
+        body.WriteTwoBits(referenceCode == 0 ? 2u : 1u);
+        record.AddHandle(5, Door);
+        if (referenceCode != 0)
+        {
+            body.WriteRawByte(1);
+            record.AddHandle(referenceCode, 0x71);
+        }
+        record.AddHandle(3, 0x72).Build().AppendTo(stream);
+    }
+
+    private static void AppendAttribute(RecordBitWriter stream, string value)
+    {
+        var record = new EntityRecordBuilder(2018, 0x02, handle: 0x71, ownerHandle: 0x70);
+        var body = record.Body;
+        body.WriteRawByte(0xFF); // omit all optional text placement fields
+        body.WriteRawDouble(0);
+        body.WriteRawDouble(0);
+        body.WriteBit(true); // default extrusion
+        body.WriteBit(true); // zero thickness
+        body.WriteRawDouble(2); // height
+        body.WriteRawByte(0); // version
+        body.WriteRawByte(1); // single line
+        body.WriteTwoBits(2); // field length
+        body.WriteRawByte(0); // flags
+        body.WriteBit(false); // unlocked position
+        record.AddString(value).AddString("TAG").AddHandle(5, 0).Build().AppendTo(stream);
+    }
+
     [Fact]
     public void WriteDrawing_LeavesOutDeletedEntitiesOfSpacesWhoseEntitiesAreAllDeleted()
     {

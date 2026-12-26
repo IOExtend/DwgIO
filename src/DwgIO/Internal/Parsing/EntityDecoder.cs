@@ -236,7 +236,7 @@ internal static partial class EntityDecoder
         ulong? blockHeaderHandle = ReadTypeSpecificHandles(
             handles, commonHandles.IsComplete, info.TypeCode, year, viewportData, frozenViewportLayerCount,
             dimensionData, hatchData, leaderData, multiLeaderData, report, hasAttributes: insertData?.HasAttributes ?? false, ownedAttributeCount, ownedVertexCount, ownedVertexCountComplete,
-            out var ownedAttributeHandles, out var seqEndHandle, out ownedVertexList, out ulong? textStyleHandle);
+            out var ownedAttributeHandles, out bool hasCompleteAttributeList, out var seqEndHandle, out ownedVertexList, out ulong? textStyleHandle);
         ReportMissingBoundaryHandles(hatchData, report);
         DwgLayerInfo? layer = layerHandle is ulong lh && layersByHandle is not null && layersByHandle.TryGetValue(lh, out var resolved)
             ? resolved
@@ -286,6 +286,7 @@ internal static partial class EntityDecoder
             OwnerHandle = commonHandles.Owner?.TargetOrNull,
             BlockHeaderHandle = blockHeaderHandle,
             OwnedAttributeHandles = ownedAttributeHandles,
+            HasCompleteAttributeList = hasCompleteAttributeList,
             SeqEndHandle = seqEndHandle,
             TextStyleHandle = textStyleHandle,
             Insert = insertData,
@@ -328,11 +329,13 @@ internal static partial class EntityDecoder
         uint ownedVertexCount,
         bool ownedVertexCountComplete,
         out ulong[]? ownedAttributeHandles,
+        out bool hasCompleteAttributeList,
         out ulong? seqEndHandle,
         out OwnedVertexList ownedVertexList,
         out ulong? textStyleHandle)
     {
         ownedAttributeHandles = null;
+        hasCompleteAttributeList = false;
         textStyleHandle = null;
         seqEndHandle = null;
         ownedVertexList = typeCode is 0x10 or 0x1D or 0x1E && year >= 2004
@@ -348,7 +351,8 @@ internal static partial class EntityDecoder
         {
             if (typeCode is 0x07 or 0x08)
             {
-                ReadInsertHandles(handles, year, hasAttributes, ownedAttributeCount, ref blockHeaderHandle, ref ownedAttributeHandles, ref seqEndHandle);
+                ReadInsertHandles(handles, year, hasAttributes, ownedAttributeCount, ref blockHeaderHandle, ref ownedAttributeHandles,
+                    ref hasCompleteAttributeList, ref seqEndHandle);
             }
             else if (typeCode is 0x0F or 0x10 or 0x1D or 0x1E && year >= 2004)
             {
@@ -392,7 +396,7 @@ internal static partial class EntityDecoder
     }
 
     private static void ReadInsertHandles(HandleStreamReader handles, int year, bool hasAttributes, uint ownedAttributeCount,
-        ref ulong? blockHeaderHandle, ref ulong[]? ownedAttributeHandles, ref ulong? seqEndHandle)
+        ref ulong? blockHeaderHandle, ref ulong[]? ownedAttributeHandles, ref bool hasCompleteAttributeList, ref ulong? seqEndHandle)
     {
         blockHeaderHandle = handles.Read(HandleReferenceKind.HardPointer).TargetOrNull;
 
@@ -400,9 +404,17 @@ internal static partial class EntityDecoder
         // followed by one handle per owned ATTRIB, then SEQEND.
         if (hasAttributes && year >= 2004 && ownedAttributeCount < handles.MaxRemaining)
         {
-            ulong[] attributes = ReadTargets(handles, ownedAttributeCount);
+            ulong[] attributes = new ulong[ownedAttributeCount];
+            bool complete = true;
+            for (int i = 0; i < attributes.Length; i++)
+            {
+                var reference = handles.Read(HandleReferenceKind.HardOwner);
+                attributes[i] = reference.Target;
+                complete &= !reference.IsInvalid && !reference.IsNull;
+            }
             seqEndHandle = handles.Read().TargetOrNull;
             ownedAttributeHandles = attributes; // only after SEQEND: don't publish a truncated list.
+            hasCompleteAttributeList = complete && seqEndHandle.HasValue;
         }
     }
 
