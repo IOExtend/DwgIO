@@ -219,6 +219,28 @@ public static partial class DwgDxfExporter
             return unit;
         }
 
+        /// <summary>
+        /// Whether a point in the object coordinates of <paramref name="normal"/>, and everything within
+        /// <paramref name="reach"/> of it, stays finite there and in the world.
+        /// </summary>
+        private static bool HasSafeWorldPlacement((double X, double Y, double Z) normal, double x, double y, double z,
+            double reach = 0)
+        {
+            // Only coordinates near the largest numbers can overflow.
+            if (MaxComponent(x, y, z) <= double.MaxValue / 4 && reach <= double.MaxValue / 8)
+            {
+                return true;
+            }
+
+            var readback = RenormalizeDirection(normal.X, normal.Y, normal.Z);
+            var xAxis = OcsXAxis(readback.X, readback.Y, readback.Z);
+            var yAxis = OcsYAxis(readback, xAxis);
+            return Math.Abs(x) + reach <= WorldLimit && Math.Abs(y) + reach <= WorldLimit
+                && HasSafeWorldComponent(x * xAxis.X, y * yAxis.X, z * readback.X, reach)
+                && HasSafeWorldComponent(x * xAxis.Y, y * yAxis.Y, z * readback.Y, reach)
+                && HasSafeWorldComponent(x * xAxis.Z, y * yAxis.Z, z * readback.Z, reach);
+        }
+
         /// <summary>The entities that the partial export writes too, with its checks.</summary>
         private void WriteShared(DwgEntity source)
         {
@@ -440,6 +462,12 @@ public static partial class DwgDxfExporter
             }
 
             var normal = PlacementNormal(insert.Extrusion);
+            var anchor = insert.InsertionPoint;
+            if (!HasSafeWorldPlacement(normal, anchor.X, anchor.Y, anchor.Z))
+            {
+                throw Invalid("The insertion point has no finite place in the world.");
+            }
+
             ulong handle = _entityHandles[entity];
             string layer = LayerNameOf(entity);
             var attributes = new List<(DwgEntity Entity, string Text)>();

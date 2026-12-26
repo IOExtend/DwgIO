@@ -1171,8 +1171,75 @@ public class DxfDrawingExportTests
         Assert.Equal(isWritten ? [] : [DwgDxfSkipReason.InvalidData], result.Skipped.Select(s => s.Reason));
         if (isWritten)
         {
-            Assert.Equal(shape switch { "rectangle" => 4, "bulges" => 2, _ => 1 }, dxf.Single("HATCH").Number(93));
+            Assert.Equal(loop.Vertices?.Count ?? loop.Edges!.Count, dxf.Single("HATCH").Number(93));
         }
+    }
+
+    [Theory]
+    [InlineData("vertices", 1e308, true)]
+    [InlineData("vertices", 1.7e308, false)]
+    [InlineData("lines", 1e308, true)]
+    [InlineData("lines", 1.7e308, false)]
+    [InlineData("spline", 1e308, true)]
+    [InlineData("spline", 1.7e308, false)]
+    public void WriteDrawing_RequiresAFiniteWorldPlacementOfHatchAndInsert(string shape, double far, bool isWritten)
+    {
+        // World Y is 0.6 elevation - 0.8 local y: 1.4 far for a point at (x, -far) and elevation far.
+        var normal = new DwgPoint3D(0, 0.6, 0.8);
+        DwgPoint2D a = new(0, 0), b = new(4, -far), c = new(8, 0);
+        DwgHatchLoop loop = shape switch
+        {
+            "vertices" => new() { IsClosed = true, Vertices = [new(a.X, a.Y, 0), new(b.X, b.Y, 0), new(c.X, c.Y, 0)] },
+            "lines" => new() { Edges = [new DwgHatchLineEdge(a, b), new DwgHatchLineEdge(b, c), new DwgHatchLineEdge(c, a)] },
+            _ => new() { Edges = [new DwgHatchSplineEdge(2, false, false, [0, 0, 0, 1, 1, 1], [a, b, c], null, [], null, null)] },
+        };
+        var hatch = new DwgEntity
+        {
+            Handle = 0x100, TypeCode = 0x4E, TypeName = "HATCH", Kind = DwgEntityKind.Hatch, ColorIndex = 256,
+            Hatch = new() { PatternName = "SOLID", IsSolidFill = true, Extrusion = normal, Elevation = far, Loops = [loop] },
+        };
+        var insert = new DwgEntity
+        {
+            Handle = 0x101, TypeCode = 7, TypeName = "INSERT", Kind = DwgEntityKind.Insert, ColorIndex = 256, BlockHeaderHandle = Door,
+            Insert = new() { InsertionPoint = new(4, -far, far), Scale = new(1, 1, 1), Rotation = 0, Extrusion = normal, HasAttributes = false },
+        };
+        var (dxf, result) = Export(Drawing([hatch, insert, Line(0x102, 0, 0, owner: Door)], blocks:
+            [Block(Model, "*Model_Space", DwgSpace.Model), Block(Door, "Door", DwgSpace.BlockDefinition, 0x102)]));
+
+        AssertStructure(dxf);
+        Assert.Equal(isWritten ? 3 : 1, result.Written);
+        Assert.Equal(isWritten ? [] : [0x100UL, 0x101UL], result.Skipped.Select(s => s.Handle!.Value));
+        Assert.All(result.Skipped, s => Assert.Equal(DwgDxfSkipReason.InvalidData, s.Reason));
+    }
+
+    [Theory]
+    [InlineData("circle", 5e307, true)]
+    [InlineData("circle", 1e308, false)]
+    [InlineData("ellipse", 5e307, true)]
+    [InlineData("ellipse", 1e308, false)]
+    [InlineData("bulge", 1e307, true)]
+    [InlineData("bulge", 1e308, false)]
+    public void WriteDrawing_RequiresACurvedHatchBoundaryToStayFinite(string shape, double far, bool isWritten)
+    {
+        DwgHatchLoop loop = shape switch
+        {
+            "circle" => new() { Edges = [new DwgHatchArcEdge(new(far, 0), far, 0, Math.Tau, IsCounterClockwise: true)] },
+            "ellipse" => new()
+            {
+                Edges = [new DwgHatchEllipseEdge(new(far, 0), new(far, 0), 0.5, 0, Math.Tau, IsCounterClockwise: true)],
+            },
+            // The arc of a bulge of 4 reaches two chord lengths beyond the chord.
+            _ => new() { IsClosed = true, Vertices = [new(far, 0, 4), new(far, far, 0)] },
+        };
+        var hatch = new DwgEntity
+        {
+            Handle = 0x100, TypeCode = 0x4E, TypeName = "HATCH", Kind = DwgEntityKind.Hatch, ColorIndex = 256,
+            Hatch = new() { PatternName = "SOLID", IsSolidFill = true, Loops = [loop] },
+        };
+        var (dxf, result) = Export(Drawing([hatch]));
+
+        Assert.Equal(isWritten ? 1 : 0, result.Written);
+        Assert.Equal(isWritten ? [] : [DwgDxfSkipReason.InvalidData], result.Skipped.Select(s => s.Reason));
     }
 
     [Theory]

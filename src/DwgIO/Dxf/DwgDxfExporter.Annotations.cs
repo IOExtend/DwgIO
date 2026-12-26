@@ -564,6 +564,11 @@ public static partial class DwgDxfExporter
             _dxf.Pair(91, hatch.Loops.Count);
             foreach (var loop in hatch.Loops)
             {
+                if (!HasSafeBoundaryPlacement(loop, normal, hatch.Elevation))
+                {
+                    throw Invalid("A boundary path has no finite place in the world.");
+                }
+
                 WriteHatchLoop(loop);
                 var sources = isAssociative ? loop.BoundaryHandles! : [];
                 _dxf.Pair(97, sources.Count);
