@@ -447,6 +447,47 @@ public static partial class DwgDxfExporter
             return _linetypes.Find(l => l.Name == name).Handle;
         }
 
+        /// <summary>
+        /// Finds the hatches that can stay associative. A hatch refers to its boundary entities and each of them back to the
+        /// hatch, so all of them have to be in the file, in the same block. Without that the hatch keeps its stored boundary.
+        /// </summary>
+        private void LinkHatches()
+        {
+            _associative.Clear();
+            _reactors.Clear();
+            foreach (var space in _blocks)
+            {
+                HashSet<DwgEntity>? members = null;
+                foreach (var entity in space.Entities)
+                {
+                    if (entity is not { Kind: DwgEntityKind.Hatch, Hatch: { IsAssociative: true } hatch }
+                        || WrittenHandle(entity.Handle) is not ulong handle)
+                    {
+                        continue;
+                    }
+
+                    members ??= new(space.Entities, ReferenceEqualityComparer.Instance);
+                    var sources = hatch.Loops.SelectMany(l => l.BoundaryHandles ?? [0]).Distinct()
+                        .Select(h => WrittenHandle(h) is null ? null : _entitiesByHandle[h]).ToList();
+                    if (sources.Count == 0 || sources.Exists(s => s is null || s == entity || !members.Contains(s) || _split.Contains(s)))
+                    {
+                        continue;
+                    }
+
+                    _associative.Add(entity);
+                    foreach (var source in sources)
+                    {
+                        if (!_reactors.TryGetValue(source!, out var hatches))
+                        {
+                            _reactors.Add(source!, hatches = []);
+                        }
+
+                        hatches.Add(handle);
+                    }
+                }
+            }
+        }
+
         private void WriteHatch(DwgEntity entity, DwgHatchData hatch)
         {
             bool isSolid = hatch.IsSolidFill || hatch.IsGradient;
@@ -455,9 +496,7 @@ public static partial class DwgDxfExporter
                 throw Invalid("The hatch has no boundary or no pattern lines.");
             }
 
-            // Associative only when every boundary entity is in the file.
-            bool isAssociative = hatch.IsAssociative
-                && hatch.Loops.All(l => l.BoundaryHandles is { } handles && handles.All(h => WrittenHandle(h) is not null));
+            bool isAssociative = _associative.Contains(entity);
             Begin(entity, "HATCH", "AcDbHatch");
             _dxf.Vector(10, 0, 0, hatch.Elevation);
             if (!IsUsableNormal(hatch.Extrusion))

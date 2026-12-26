@@ -1256,7 +1256,19 @@ public static partial class DwgDxfExporter
 
     private static void BeginModelEntity(Groups dxf, DwgEntity entity, string layer, ulong handle, string type)
     {
-        dxf.Pair(0, type); dxf.Handle(5, handle); dxf.Handle(330, dxf.Placement?.Owner ?? ModelRecordHandle);
+        dxf.Pair(0, type); dxf.Handle(5, handle);
+        if (dxf.Placement?.Reactors is { } reactors)
+        {
+            dxf.Pair(102, "{ACAD_REACTORS");
+            foreach (ulong reactor in reactors)
+            {
+                dxf.Handle(330, reactor);
+            }
+
+            dxf.Pair(102, "}");
+        }
+
+        dxf.Handle(330, dxf.Placement?.Owner ?? ModelRecordHandle);
         dxf.Pair(100, "AcDbEntity");
         if (dxf.Placement is { IsPaperSpace: true })
         {
@@ -2027,7 +2039,11 @@ public static partial class DwgDxfExporter
     }
 
     /// <summary>Where an entity of a full drawing is written; the partial export has none and writes to model space.</summary>
-    private sealed record EntityPlacement(ulong Owner, bool IsPaperSpace, string? Linetype);
+    /// <param name="Owner">Handle of the block record.</param>
+    /// <param name="IsPaperSpace">Whether the block is a sheet.</param>
+    /// <param name="Linetype">Name of the linetype, or null for the one of the layer.</param>
+    /// <param name="Reactors">Handles of the objects to notify when the entity changes, or null.</param>
+    private sealed record EntityPlacement(ulong Owner, bool IsPaperSpace, string? Linetype, IReadOnlyList<ulong>? Reactors = null);
 
     /// <summary>A value of an entity cannot be written to DXF; the entity is skipped with this reason.</summary>
     private sealed class DxfSkipException(DwgDxfSkipReason reason, string detail) : Exception(detail)

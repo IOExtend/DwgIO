@@ -84,7 +84,8 @@ public static partial class DwgDxfExporter
             var (output, placement) = (_dxf.Output, _dxf.Placement);
             using var buffer = new StringWriter { NewLine = "\r\n" };
             _dxf.Output = buffer;
-            _dxf.Placement = new EntityPlacement(space.Record, space.Kind == DwgSpace.Paper, LinetypeNameOf(entity));
+            _dxf.Placement = new EntityPlacement(space.Record, space.Kind == DwgSpace.Paper, LinetypeNameOf(entity),
+                _reactors.GetValueOrDefault(entity));
             _dxf.ReservedHandle = _entityHandles[entity];
             try
             {
@@ -196,8 +197,9 @@ public static partial class DwgDxfExporter
         }
 
         /// <summary>The entities that the partial export writes too, with its checks.</summary>
-        private void WriteShared(DwgEntity entity)
+        private void WriteShared(DwgEntity source)
         {
+            var entity = source;
             if (entity is { Kind: DwgEntityKind.Ellipse, Geometry: { Length: >= 12 } ellipse }
                 && (Math.Abs(ellipse[7]) > Math.Tau || Math.Abs(ellipse[8]) > Math.Tau))
             {
@@ -211,10 +213,17 @@ public static partial class DwgDxfExporter
                     : WithParameters(entity, ellipse, ellipse[7] % Math.Tau, ellipse[8] % Math.Tau);
             }
 
-            if (!IsValidGeometry(entity, out string? text)
-                || DwgDxfExporter.WriteEntity(_dxf, entity, LayerNameOf(entity), text) == 0)
+            int parts = IsValidGeometry(entity, out string? text)
+                ? DwgDxfExporter.WriteEntity(_dxf, entity, LayerNameOf(entity), text)
+                : 0;
+            if (parts == 0)
             {
                 throw Invalid("The geometry is incomplete, degenerate or outside the range that DXF readers can restore.");
+            }
+
+            if (parts > 1)
+            {
+                _split.Add(source);
             }
         }
 

@@ -899,8 +899,53 @@ public class DxfDrawingExportTests
         Assert.Equal("1", hatch[71]);
         Assert.Contains("100", hatch.Values(330));
         Assert.Equal(["2", "-1"], hatch.Values(49));
+        Assert.Equal([0x101UL, 0x102UL], dxf.Single("LINE").Reactors);
 
         static string Rounded(string v) => Math.Round(double.Parse(v, CultureInfo.InvariantCulture), 9).ToString(CultureInfo.InvariantCulture);
+    }
+
+    [Theory]
+    [InlineData("same block", true)]
+    [InlineData("sheet", true)]
+    [InlineData("other block", false)]
+    [InlineData("skipped", false)]
+    [InlineData("split", false)]
+    public void WriteDrawing_LinksAssociativeHatchBothWaysOrNotAtAll(string boundary, bool isAssociative)
+    {
+        ulong owner = boundary == "sheet" ? Paper : Model;
+        const ulong first = 0x100, second = 0x101, hatchHandle = 0x102;
+        var loop = new DwgHatchLoop
+        {
+            Flags = 3, IsClosed = true, Vertices = [new(0, 0, 0), new(4, 0, 0), new(4, 2, 0), new(0, 2, 0)], BoundaryHandles = [second],
+        };
+        DwgEntity source = boundary switch
+        {
+            "skipped" => Line(second, double.NaN, 0, owner: owner),
+            "split" => Entity(second, 0x11, "ARC", DwgEntityKind.Arc, [0, 0, 0, 1, 1e-10, 0], owner: owner),
+            _ => Entity(second, 0x4D, "LWPOLYLINE", DwgEntityKind.Polyline, [1, 0, 0, 0, 0, 4, 0, 0, 4, 2, 0, 0, 2, 0],
+                owner: boundary == "other block" ? Door : owner),
+        };
+        var hatch = new DwgEntity
+        {
+            Handle = hatchHandle, TypeCode = 0x4E, TypeName = "HATCH", Kind = DwgEntityKind.Hatch, ColorIndex = 256, OwnerHandle = owner,
+            Hatch = new() { PatternName = "SOLID", IsSolidFill = true, IsAssociative = true, Loops = [loop] },
+        };
+        var (dxf, _) = Export(Drawing([Line(first, 0, 0, owner: owner), source, hatch], blocks:
+        [
+            Block(Model, "*Model_Space", DwgSpace.Model), Block(Paper, "*Paper_Space", DwgSpace.Paper),
+            Block(Door, "Door", DwgSpace.BlockDefinition),
+        ]));
+
+        AssertStructure(dxf);
+        var written = dxf.Single("HATCH");
+        Assert.Equal(isAssociative ? "1" : "0", written[71]);
+        Assert.Equal(isAssociative ? "1" : "0", written[97]);
+        Assert.Equal(isAssociative ? [owner.ToString("X", CultureInfo.InvariantCulture), "101"] : ["1F"], written.Values(330));
+        Assert.Equal("4", written[93]); // the stored boundary stays
+        var linked = dxf.Records.Where(r => r.Reactors.Count > 0).ToList();
+        Assert.Equal(isAssociative ? [second] : [], linked.Select(r => r.Handle));
+        Assert.All(linked, r => Assert.Equal([hatchHandle], r.Reactors));
+        Assert.Equal(boundary == "split" ? 2 : 0, dxf.Records.Count(r => r.Type == "ARC"));
     }
 
     [Theory]
@@ -1294,6 +1339,7 @@ public class DxfDrawingExportTests
     private sealed class Record(string type, string section)
     {
         private readonly List<(int Code, string Value)> _groups = [];
+        private bool _inReactors;
 
         public string Type { get; } = type;
 
@@ -1311,6 +1357,25 @@ public class DxfDrawingExportTests
 
         public double Number(int code, int index = 0) => double.Parse(Values(code)[index], CultureInfo.InvariantCulture);
 
-        public void Add(int code, string value) => _groups.Add((code, value));
+        /// <summary>The objects that the entity notifies. They have the same group code as the owner, but come before it.</summary>
+        public List<ulong> Reactors { get; } = [];
+
+        public void Add(int code, string value)
+        {
+            if (code == 102)
+            {
+                Assert.Equal(_inReactors ? "}" : "{ACAD_REACTORS", value);
+                _inReactors = !_inReactors;
+            }
+            else if (_inReactors)
+            {
+                Assert.Equal(330, code);
+                Reactors.Add(ulong.Parse(value, NumberStyles.HexNumber, CultureInfo.InvariantCulture));
+            }
+            else
+            {
+                _groups.Add((code, value));
+            }
+        }
     }
 }
