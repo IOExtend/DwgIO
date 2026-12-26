@@ -1893,14 +1893,14 @@ public class DxfDrawingExportTests
         int offset = stream.BytesUsed;
         ulong owner = foreign ? 0x75UL : 0x70UL;
         if (truncated)
-            new EntityRecordBuilder(2018, 0x02, handle: 0x77, ownerHandle: owner).Build().AppendTo(stream);
+            new EntityRecordBuilder(2010, 0x02, handle: 0x77, ownerHandle: owner).Build().AppendTo(stream);
         else
             AppendAttribute(stream, "listed", handle: 0x77, owner: owner);
-        new EntityRecordBuilder(2018, 0x06, handle: 0x72, ownerHandle: 0x70).Build().AppendTo(stream);
+        new EntityRecordBuilder(2010, 0x06, handle: 0x72, ownerHandle: 0x70).Build().AppendTo(stream);
         AppendBlock(Door, "Door");
         AppendBlock(Model, "*Model_Space");
         var drawing = PolylineVertexOrderTests.OpenSyntheticObjectStream(stream, handles:
-            [.. HandleMapTests.CheckedBlock((0x70, 0), (7, offset)), .. HandleMapTests.CheckedBlock()]);
+            [.. HandleMapTests.CheckedBlock((0x70, 0), (7, offset)), .. HandleMapTests.CheckedBlock()], magic: "AC1024");
         Assert.True(drawing.HandleMap!.IsComplete);
         Assert.Contains(drawing.Objects, o => o.Handle == 0x77);
         Assert.Equal(!truncated, drawing.Entities.Any(e => e.Handle == 0x77));
@@ -1913,7 +1913,7 @@ public class DxfDrawingExportTests
 
         void AppendBlock(ulong handle, string name)
         {
-            byte[] payload = BlockTableTests.BuildBlock(2018, [(5, 0), (3, 0), (3, 0), (5, 0)],
+            byte[] payload = BlockTableTests.BuildBlock(2010, [(5, 0), (3, 0), (3, 0), (5, 0)],
                 ownedCount: 0, insertCount: 0, name: name, handle: handle);
             stream.WriteRecord(w =>
             {
@@ -1944,7 +1944,7 @@ public class DxfDrawingExportTests
             AppendAttribute(stream, "listed", handle: target);
         if (target == 0x76)
             AppendAttribute(stream, "other", handle: target, owner: 0x75);
-        new EntityRecordBuilder(2018, 0x06, handle: 0x72, ownerHandle: seqEndOwner).Build().AppendTo(stream);
+        new EntityRecordBuilder(2010, 0x06, handle: 0x72, ownerHandle: seqEndOwner).Build().AppendTo(stream);
         var drawing = OpenAttributeDrawing(stream, HandleMapTests.CheckedBlock((0x70, 0)));
         var (insert, result) = ReopenInsert(drawing);
 
@@ -1967,7 +1967,7 @@ public class DxfDrawingExportTests
         AppendAttribute(stream, "first");
         int later = stream.BytesUsed;
         AppendAttribute(stream, "later");
-        new EntityRecordBuilder(2018, 0x06, handle: 0x72, ownerHandle: 0x70).Build().AppendTo(stream);
+        new EntityRecordBuilder(2010, 0x06, handle: 0x72, ownerHandle: 0x70).Build().AppendTo(stream);
         var drawing = OpenAttributeDrawing(stream,
             HandleMapTests.CheckedBlock((0x70, 0), (1, mapFirst switch { true => first, false => later, null => 0 })));
         Assert.Equal(2, drawing.Objects.Count(o => o.Handle == 0x71));
@@ -1992,16 +1992,18 @@ public class DxfDrawingExportTests
 
     private static DwgDocument OpenAttributeDrawing(RecordBitWriter stream, byte[] map)
     {
+        // Here the DXF writer, not the document reader, decides whether to recover an attribute.
         var decoded = PolylineVertexOrderTests.OpenSyntheticObjectStream(stream,
-            handles: [.. map, .. HandleMapTests.CheckedBlock()]);
+            handles: [.. map, .. HandleMapTests.CheckedBlock()], magic: "AC1024");
         return Drawing(decoded.Entities.ToArray(), blocks:
             [Block(Model, "*Model_Space", DwgSpace.Model, 0x70), Block(Door, "Door", DwgSpace.BlockDefinition)],
             objects: decoded.Objects.ToArray(), handleMap: decoded.HandleMap);
     }
 
-    private static void AppendInsert(RecordBitWriter stream, byte referenceCode, byte count = 1, ulong target = 0x71)
+    internal static void AppendInsert(RecordBitWriter stream, byte referenceCode, byte count = 1, ulong target = 0x71,
+        int year = 2010, byte mode = 0)
     {
-        var record = new EntityRecordBuilder(2018, 0x07, handle: 0x70, ownerHandle: Model);
+        var record = new EntityRecordBuilder(year, 0x07, handle: 0x70, ownerHandle: Model, entityMode: mode);
         var body = record.Body;
         for (int i = 0; i < 3; i++) body.WriteTwoBits(2); // insertion at origin
         body.WriteTwoBits(3); // unit scale
@@ -2019,9 +2021,10 @@ public class DxfDrawingExportTests
         record.AddHandle(3, 0x72).Build().AppendTo(stream);
     }
 
-    private static void AppendAttribute(RecordBitWriter stream, string value, ulong handle = 0x71, ulong owner = 0x70)
+    internal static void AppendAttribute(RecordBitWriter stream, string value, ulong handle = 0x71, ulong owner = 0x70,
+        int year = 2010)
     {
-        var record = new EntityRecordBuilder(2018, 0x02, handle: handle, ownerHandle: owner);
+        var record = new EntityRecordBuilder(year, 0x02, handle: handle, ownerHandle: owner);
         var body = record.Body;
         body.WriteRawByte(0xFF); // omit all optional text placement fields
         body.WriteRawDouble(0);
@@ -2030,7 +2033,8 @@ public class DxfDrawingExportTests
         body.WriteBit(true); // zero thickness
         body.WriteRawDouble(2); // height
         body.WriteRawByte(0); // version
-        body.WriteRawByte(1); // single line
+        if (year >= 2018)
+            body.WriteRawByte(1); // single line
         body.WriteTwoBits(2); // field length
         body.WriteRawByte(0); // flags
         body.WriteBit(false); // unlocked position
@@ -2047,7 +2051,7 @@ public class DxfDrawingExportTests
         int recoveredOffset = stream.BytesUsed;
         AppendAttribute(stream, "recovered", handle: 0x73);
         AppendAttribute(stream, "value");
-        new EntityRecordBuilder(2018, 0x06, handle: 0x72, ownerHandle: 0x70).Build().AppendTo(stream);
+        new EntityRecordBuilder(2010, 0x06, handle: 0x72, ownerHandle: 0x70).Build().AppendTo(stream);
         var drawing = OpenAttributeDrawing(stream, referenceCode == 7 ? HandleMapTests.CheckedBlock((0x70, 0))
             : HandleMapTests.CheckedBlock((0x70, 0), (3, recoveredOffset)));
         var insert = Assert.Single(drawing.Entities, e => e.Kind == DwgEntityKind.Insert);

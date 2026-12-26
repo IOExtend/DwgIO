@@ -770,6 +770,7 @@ public class ObjectStreamRecordTests
         Assert.Equal(at, Assert.Single(doc.Objects).StreamOffset);
         Assert.Contains(doc.Diagnostics, d => d.Contains("wrong CRC and are kept", StringComparison.Ordinal));
         Assert.Contains(doc.Diagnostics, d => d.Contains("2 of 2 handle-map entries were unreached; first: handle 1F at 2", StringComparison.Ordinal));
+        Assert.Contains("handle map: incomplete; 1 entities it does not list are kept and may be erased", doc.Diagnostics);
     }
 
     [Fact]

@@ -207,7 +207,7 @@ public static partial class DwgDxfExporter
 
         private void FindCurrentEntities()
         {
-            if (_document.HandleMap is { IsComplete: true, Count: > 0 } map)
+            if (!_document.IsHandleMapContradicted && _document.HandleMap is { IsComplete: true, Count: > 0 } map)
             {
                 _mapped = [.. map.Entries.Select(e => e.Handle)];
                 _hasCompleteMap = _mapped.Count == map.Count;
@@ -369,6 +369,7 @@ public static partial class DwgDxfExporter
             foreach (var record in _document.Objects)
             {
                 if (!DwgObjectTypes.IsEntityInDrawing(record.TypeCode, _classes)
+                    || _document.ErasedEntityHandles.Contains(record.Handle)
                     || (_entitiesByHandle.TryGetValue(record.Handle, out var decoded) && decoded.StreamOffset == record.StreamOffset)
                     || decodedSuperseded.Contains((record.Handle, record.StreamOffset)))
                 {

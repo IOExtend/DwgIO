@@ -10,11 +10,13 @@ namespace DwgIO.Internal.Parsing;
 internal sealed class CurrentRecords
 {
     private readonly Dictionary<ulong, DwgObjectInfo> _byHandle;
+    private readonly HashSet<(ulong Handle, ulong Offset)> _mapped;
+    private HashSet<ulong>? _listed;
 
     public CurrentRecords(IReadOnlyList<DwgObjectInfo> objects, DwgHandleMap? handleMap)
     {
         // A damaged map can hold a handle twice, so DwgHandleMap.Find is not used here.
-        var mapped = handleMap?.Entries.Select(e => (e.Handle, e.Offset)).ToHashSet() ?? [];
+        _mapped = handleMap?.Entries.Select(e => (e.Handle, e.Offset)).ToHashSet() ?? [];
         _byHandle = new Dictionary<ulong, DwgObjectInfo>(objects.Count);
         foreach (var info in objects)
         {
@@ -25,11 +27,13 @@ internal sealed class CurrentRecords
         }
 
         Values = [.. objects.Where(info => ReferenceEquals(_byHandle[info.Handle], info))];
-
-        bool IsMapped(DwgObjectInfo info) => mapped.Contains((info.Handle, (ulong)info.StreamOffset));
     }
 
     public IReadOnlyList<DwgObjectInfo> Values { get; }
+
+    public bool IsMapped(DwgObjectInfo info) => _mapped.Contains((info.Handle, (ulong)info.StreamOffset));
+
+    public bool IsListed(ulong handle) => (_listed ??= _mapped.Select(entry => entry.Handle).ToHashSet()).Contains(handle);
 
     public bool TryGetValue(ulong handle, [NotNullWhen(true)] out DwgObjectInfo? info) => _byHandle.TryGetValue(handle, out info);
 

@@ -84,6 +84,9 @@ API between minor releases.
 
 ### Fixed
 
+- Leave erased entities and their directly owned records out of R2013 and R2018 drawing output when a complete
+  handle map and the current block records agree. Keep the raw object inventory. When an incomplete or
+  contradicted map leaves unlisted entities in the drawing, report why instead of assuming they were erased.
 - Apply stored nonunit TEXT and ATTRIB width factors in model-space SVG, including the projected label bounds.
 
 - The handle map now ends at its empty end block. Bytes that an earlier, longer map left behind it no longer
