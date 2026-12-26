@@ -42,8 +42,6 @@ public class DxfRoundTripTests
                 continue; // a release or file that the reader refuses has nothing to export
             }
 
-            if (document.Version.Magic is "AC1012" or "AC1014") continue; // entity data is incomplete (#30)
-
             try
             {
                 Compare(document);
@@ -177,6 +175,23 @@ public class DxfRoundTripTests
         };
 
         Compare(DxfDrawingExportTests.Drawing([solid],
+            blocks: [DxfDrawingExportTests.Block(0x1F, "*Model_Space", DwgSpace.Model)]), expectedEntities: 1);
+    }
+
+    /// <summary>Partly decoded records can hold such normals.</summary>
+    [Theory]
+    [InlineData(0)] // no direction: group 210 is left out
+    [InlineData(1.5e-228)] // the square vanishes
+    [InlineData(2.7e155)] // the square overflows
+    public void LineWithAnExtremeExtrusion_ReadsBack(double y)
+    {
+        var line = new DwgEntity
+        {
+            Handle = 0x100, TypeCode = 0x13, TypeName = "LINE", Kind = DwgEntityKind.Line, ColorIndex = 256, OwnerHandle = 0x1F,
+            Geometry = [0, 0, 0, 1, 1, 0], LinePointExtrusion = new(0, y, 0),
+        };
+
+        Compare(DxfDrawingExportTests.Drawing([line],
             blocks: [DxfDrawingExportTests.Block(0x1F, "*Model_Space", DwgSpace.Model)]), expectedEntities: 1);
     }
 
@@ -429,8 +444,15 @@ public class DxfRoundTripTests
                     Assert.Equal(type, piece.Type);
                     CompareCommon(entity, piece);
                     CompareGeometry(entity, piece);
-                    if (Extrusion(entity) is { } extrusion)
-                        Near(Unit(Point(extrusion)), piece.Has(210) ? piece.Point(210) : new DxfPoint(0, 0, 1));
+                    if (Extrusion(entity) is not { } extrusion)
+                        return;
+
+                    // A zero or non-finite normal, as a partly decoded record can hold, has no direction: 210 is left out.
+                    var normal = Unit(Point(extrusion));
+                    if (double.IsNaN(normal.X))
+                        Assert.False(piece.Has(210));
+                    else
+                        Near(normal, piece.Has(210) ? piece.Point(210) : new DxfPoint(0, 0, 1));
                 }
             }
 
@@ -1246,8 +1268,11 @@ public class DxfRoundTripTests
 
     private static DxfPoint Unit(DxfPoint v)
     {
-        double length = Math.Sqrt(v.X * v.X + v.Y * v.Y + v.Z * v.Z);
-        return new(v.X / length, v.Y / length, v.Z / length);
+        // Scaled first: the squares of very large or very small components overflow or vanish.
+        double scale = Math.Max(Math.Abs(v.X), Math.Max(Math.Abs(v.Y), Math.Abs(v.Z)));
+        double x = v.X / scale, y = v.Y / scale, z = v.Z / scale;
+        double length = Math.Sqrt(x * x + y * y + z * z);
+        return new(x / length, y / length, z / length);
     }
 
     private static double PhaseGap(double from, double to)

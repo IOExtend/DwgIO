@@ -34,8 +34,8 @@ The same per-release checks also take drawings from these folders, in addition t
 
 Every `*.dwg` file directly in such a folder or in one level of subfolders is used, whatever its name, under the
 release its header names. R13 to R2000 drawings are checked as far as described above; the tests of entity data
-leave them out. A private drawing may lack an optional section; one that cannot be read, or a file that is not a
-drawing, fails the test and is named.
+leave them out, except the DXF round trip, which compares the exported file with what was decoded. A private drawing
+may lack an optional section; one that cannot be read, or a file that is not a drawing, fails the test and is named.
 Private drawings can only add failures: they do not stand in for a committed one.
 
 The AC1018 primitives, symbol table, block-reference, curve, leader, dimension, hatch and polyline fixtures contain a
