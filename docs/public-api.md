@@ -387,8 +387,8 @@ unique, and all references follow. An entity without a known layer is written to
 `TEXT`, `ATTRIB` and `ATTDEF` use their resolved text style and the same Unicode escape and placement checks as `TEXT` in
 the partial export; an attribute can have an empty value. The sheet viewport has the number 1 also when another viewport
 was active last. A hatch stays associative when all its boundary entities are written as one entity each in the same
-block. A hatch arc or ellipse that is nearly a whole turn becomes two edges, and a hatch is skipped when DXF angles cannot
-tell the ends of such an edge apart.
+block. A hatch arc or ellipse that is nearly a whole turn becomes two edges when readback can preserve the opening. A
+hatch is skipped as invalid when readers would collapse a short curved edge or move its endpoints too far from their joins.
 
 `DwgDxfDrawingResult` accounts for every entity record: `Written` (and `WrittenByType`), `Merged` for `BLOCK`, `ENDBLK`,
 `VERTEX` and `SEQEND` records represented by a written block or entity sequence, and `Skipped`. Each `DwgDxfSkippedEntity` has

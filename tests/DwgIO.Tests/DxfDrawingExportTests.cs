@@ -1184,6 +1184,81 @@ public class DxfDrawingExportTests
     }
 
     [Theory]
+    [InlineData(true, true)]
+    [InlineData(true, false)]
+    [InlineData(false, true)]
+    [InlineData(false, false)]
+    public void WriteDrawing_DoesNotCloseAHatchOpeningHiddenByAddingATurn(bool isArc, bool ccw)
+    {
+        const double radius = 1e16, start = 3e-16, end = Math.Tau;
+        double ratio = isArc ? 1 : 0.25;
+        DwgHatchEdge edge = isArc ? new DwgHatchArcEdge(default, radius, start, end, ccw)
+            : new DwgHatchEllipseEdge(default, new(radius, 0), ratio, start, end, ccw);
+        var line = new DwgHatchLineEdge(At(end), At(start));
+        var (dxf, result) = Export(Drawing([Hatch(0x100, new() { Edges = [edge, line], BoundaryHandles = [0] },
+            [new(0, default, new(0, 1), [])], 0)]));
+
+        if (!ccw)
+        {
+            // A reader reflecting these endpoints about 360° rounds away the opening.
+            Assert.Equal(DwgDxfSkipReason.InvalidData, Assert.Single(result.Skipped).Reason);
+            Assert.DoesNotContain(dxf.Records, r => r.Type == "HATCH");
+            return;
+        }
+
+        Assert.Empty(result.Skipped);
+        var hatch = dxf.Single("HATCH");
+        string kind = isArc ? "2" : "3";
+        Assert.Equal([kind, kind, "1"], hatch.Values(72));
+        Assert.Equal(hatch.Number(51, 0), hatch.Number(50, 1));
+        double budget = 0.01 * Distance(line.Start, line.End);
+        Assert.InRange(Distance(line.End, Reopen(hatch.Number(50))), 0, budget);
+        Assert.InRange(Distance(line.Start, Reopen(hatch.Number(51, 1))), 0, budget);
+
+        DwgPoint2D At(double parameter)
+        {
+            parameter = Math.IEEERemainder(parameter, Math.Tau);
+            return new(radius * Math.Cos(parameter), (ccw ? 1 : -1) * radius * ratio * Math.Sin(parameter));
+        }
+
+        DwgPoint2D Reopen(double degrees) =>
+            At(Math.Atan2(Math.Sin(degrees * Math.PI / 180), ratio * Math.Cos(degrees * Math.PI / 180)));
+
+        static double Distance(DwgPoint2D a, DwgPoint2D b) => double.Hypot(a.X - b.X, a.Y - b.Y);
+    }
+
+    [Theory]
+    [InlineData(1e-10, true, false)]
+    [InlineData(1e-10, false, false)]
+    [InlineData(1e-4, true, true)]
+    [InlineData(1e-4, false, true)]
+    public void WriteDrawing_RejectsShortHatchSweepsThatReadersCollapse(double end, bool isArc, bool survives)
+    {
+        const double radius = 1e12;
+        double ratio = isArc ? 1 : 0.25;
+        DwgHatchEdge edge = isArc ? new DwgHatchArcEdge(default, radius, 0, end, IsCounterClockwise: true)
+            : new DwgHatchEllipseEdge(default, new(radius, 0), ratio, 0, end, IsCounterClockwise: true);
+        var line = new DwgHatchLineEdge(new(radius * Math.Cos(end), radius * ratio * Math.Sin(end)), new(radius, 0));
+        var (dxf, result) = Export(Drawing([Hatch(0x100, new() { Edges = [edge, line], BoundaryHandles = [0] },
+            [new(0, default, new(0, 1), [])], 0)]));
+
+        if (survives)
+        {
+            Assert.Empty(result.Skipped);
+            var hatch = dxf.Single("HATCH");
+            Assert.Equal([isArc ? "2" : "3", "1"], hatch.Values(72));
+            double polar = hatch.Number(51) * Math.PI / 180;
+            double parameter = Math.Atan2(Math.Sin(polar), ratio * Math.Cos(polar));
+            Assert.Equal(line.Start.Y, radius * ratio * Math.Sin(parameter), 6);
+        }
+        else
+        {
+            Assert.Equal(DwgDxfSkipReason.InvalidData, Assert.Single(result.Skipped).Reason);
+            Assert.DoesNotContain(dxf.Records, r => r.Type == "HATCH");
+        }
+    }
+
+    [Theory]
     [InlineData(7, 8, 7 - Math.Tau, 8 - Math.Tau)]
     [InlineData(6, 7, 6, 7 - Math.Tau)] // crosses the start of the turn
     [InlineData(1, 1 + 2 * Math.Tau, 0, Math.Tau)]
