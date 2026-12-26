@@ -1,4 +1,5 @@
 using System.Text.Json;
+using DwgIO.Internal.Container;
 using DwgIO.Internal.Parsing;
 using DwgIO.Json;
 using DwgIO.Model;
@@ -105,6 +106,22 @@ public class LeaderEntityTests
         Assert.Contains("references", Assert.Single(messages));
         Assert.Equal(0x1A1UL, leader.AnnotationHandle);
         Assert.Null(leader.StyleHandle);
+    }
+
+    [Theory]
+    [MemberData(nameof(Years))]
+    public void ALeaderWithIncompleteCommonReferencesIsReported(int year)
+    {
+        var record = LeaderRecord(year, ownerHandleLength: 15);
+
+        var doc = Open(record);
+        var entity = Assert.Single(doc.Entities, e => e.Kind == DwgEntityKind.Leader);
+
+        Assert.Contains("references", Assert.Single(doc.Diagnostics));
+        Assert.Equal([1.0, 1, 2, 3, 4, 5, 6], entity.Geometry!);
+        Assert.Null(entity.Leader!.AnnotationHandle);
+        Assert.Null(entity.Leader.StyleHandle);
+        Assert.Throws<DwgException>(() => Open(record, strict: true));
     }
 
     [Fact]
@@ -462,6 +479,14 @@ public class LeaderEntityTests
         AssertType(drawing, "ATTDEF", label.AttributeDefinitionHandle);
     }
 
+    private static DwgDocument Open(EntityRecord record, bool strict = false)
+    {
+        var stream = new RecordBitWriter();
+        record.AppendTo(stream);
+        string magic = record.Year switch { 2004 => "AC1018", 2010 => "AC1024", 2013 => "AC1027", _ => "AC1032" };
+        return PolylineVertexOrderTests.OpenSyntheticObjectStream(stream, strict, magic);
+    }
+
     private static void AssertType(DwgDocument drawing, string expected, ulong? handle) =>
         Assert.Equal(expected, Assert.Single(drawing.Objects, o => o.Handle == handle).TypeName);
 
@@ -525,9 +550,10 @@ public class LeaderEntityTests
     }
 
     private static EntityRecord LeaderRecord(
-        int year, uint pointCount = 2, string? damage = null, ulong annotationHandle = 0x1A1, ulong? styleHandle = 0x1A2)
+        int year, uint pointCount = 2, string? damage = null, ulong annotationHandle = 0x1A1, ulong? styleHandle = 0x1A2,
+        byte? ownerHandleLength = null)
     {
-        var builder = new EntityRecordBuilder(year, Leader);
+        var builder = new EntityRecordBuilder(year, Leader, ownerHandleLength: ownerHandleLength);
         var w = builder.Body;
         w.WriteBit(false);
         Shorts(w, 2, 1); // annotation and path type

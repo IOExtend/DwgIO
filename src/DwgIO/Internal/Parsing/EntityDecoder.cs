@@ -334,6 +334,12 @@ internal static partial class EntityDecoder
         ulong? blockHeaderHandle = null;
         if (!commonHandlesComplete)
         {
+            if (leader is not null || multiLeader is not null)
+            {
+                report?.Invoke(
+                    "The leader's references were not read completely: the common entity references were not read completely.");
+            }
+
             return null;
         }
 

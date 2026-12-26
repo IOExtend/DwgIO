@@ -27,13 +27,15 @@ internal sealed class EntityRecordBuilder
     private readonly ushort _typeCode;
     private readonly ulong _handle;
     private readonly ulong _ownerHandle;
+    private readonly byte? _ownerHandleLength;
     private readonly int _handleStreamSizeByte;
     private readonly int _objectSizeBit;
     private readonly int _bodyStartBit;
     private readonly List<string> _strings = [];
     private readonly List<(byte Code, ulong Value)> _handles = [];
 
-    public EntityRecordBuilder(int year, ushort typeCode, ulong handle = EntityHandle, ulong ownerHandle = OwnerHandle)
+    public EntityRecordBuilder(int year, ushort typeCode, ulong handle = EntityHandle, ulong ownerHandle = OwnerHandle,
+        byte? ownerHandleLength = null)
     {
         if (year is not (2004 or 2007 or 2010 or 2013 or 2018))
         {
@@ -44,6 +46,7 @@ internal sealed class EntityRecordBuilder
         _typeCode = typeCode;
         _handle = handle;
         _ownerHandle = ownerHandle;
+        _ownerHandleLength = ownerHandleLength;
         if (year >= 2010)
         {
             _handleStreamSizeByte = Body.BytesUsed;
@@ -103,7 +106,13 @@ internal sealed class EntityRecordBuilder
         }
 
         int dataEndBit = Body.BitsUsed;
+        int ownerHandleBit = Body.BitsUsed;
         WriteHandle(4, _ownerHandle);
+        if (_ownerHandleLength is byte ownerHandleLength)
+        {
+            Body.PatchBits(ownerHandleBit + 4, ownerHandleLength, 4);
+        }
+
         WriteHandle(4, 0x30); // reactor
         WriteHandle(3, 0x31); // extension dictionary
         WriteHandle(5, LayerHandle);
