@@ -175,8 +175,12 @@ internal sealed class BlockTable
         while (seen.Add(current))
         {
             resolved.Add(current);
-            byHandle.TryGetValue(current, out var entity);
-            if (entity?.OwnerHandle is ulong owner && owner != record.Info.Handle)
+            if (!byHandle.TryGetValue(current, out var entity))
+            {
+                return false;
+            }
+
+            if (entity.OwnerHandle is ulong owner && owner != record.Info.Handle)
             {
                 return false;
             }
@@ -187,7 +191,7 @@ internal sealed class BlockTable
                 return true;
             }
 
-            if (entity?.CommonHandles is not { } common)
+            if (entity.CommonHandles is not { } common)
             {
                 return false;
             }
