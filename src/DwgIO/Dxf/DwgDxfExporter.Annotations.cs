@@ -90,8 +90,53 @@ public static partial class DwgDxfExporter
             }
         }
 
-        /// <summary>MTEXT stores its codes the same way in DWG and DXF, carets included. Only real control characters change.</summary>
-        private static string EncodeMText(string text) => EncodeControls(text, encodeCaret: false);
+        /// <summary>Writes genuine DWG Unicode escapes as UTF-8 without interpreting the MTEXT formatting.</summary>
+        private static string EncodeMText(string text)
+        {
+            StringBuilder? decoded = null;
+            int copied = 0;
+            for (int i = 0; i + 1 < text.Length; i++)
+            {
+                if (text[i] != '\\')
+                {
+                    continue;
+                }
+
+                if (text[i + 1] == '\\')
+                {
+                    i++;
+                    continue;
+                }
+
+                if (!TryReadUnicodeEscape(text, i, out char first, out int last))
+                {
+                    continue;
+                }
+
+                decoded ??= new StringBuilder(text.Length);
+                decoded.Append(text.AsSpan(copied, i - copied));
+                if (char.IsHighSurrogate(first) && TryReadUnicodeEscape(text, last + 1, out char second, out int pairEnd)
+                    && char.IsLowSurrogate(second))
+                {
+                    decoded.Append(first).Append(second);
+                    last = pairEnd;
+                }
+                else if (first >= '\u00A0' && !char.IsSurrogate(first))
+                {
+                    decoded.Append(first);
+                }
+                else
+                {
+                    // ASCII escapes can introduce commands, format arguments or percent tokens after substitution.
+                    throw new DxfSkipException(DwgDxfSkipReason.UnsupportedVariant, "The MTEXT Unicode escape cannot safely be written as literal text.");
+                }
+
+                i = last;
+                copied = last + 1;
+            }
+
+            return EncodeControls(decoded?.Append(text.AsSpan(copied)).ToString() ?? text, encodeCaret: false);
+        }
 
         private void WriteDimension(DwgEntity entity, DwgDimensionData dimension)
         {

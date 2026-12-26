@@ -460,6 +460,35 @@ public class DxfDrawingExportTests
         Assert.Equal("Notes", dxf.Single("MTEXT")[7]);
     }
 
+    [Theory]
+    [InlineData(@"\U+00B0", "°")]
+    [InlineData(@"\U+D83D\U+DE42", "🙂")]
+    public void WriteDrawing_DecodesMTextUnicodeWithoutChangingFormattingOrLiteralBackslashes(string escape, string character)
+    {
+        var escaped = MText(0x100, @"{\L10" + escape + @"\l}\P10\\U+00B0");
+        var literal = MText(0x101, @"{\L10" + character + @"\l}\P10\\U+00B0");
+        Assert.Equal("10" + character + Environment.NewLine + @"10\U+00B0", escaped.PlainText!.ReplaceLineEndings());
+
+        var (dxf, result) = Export(Drawing([escaped, literal]));
+
+        Assert.Empty(result.Skipped);
+        Assert.Equal([literal.Text, literal.Text], dxf.Records.Where(r => r.Type == "MTEXT").Select(r => r[1]));
+    }
+
+    [Theory]
+    [InlineData(@"10\U+005CP", @"10\P")]
+    [InlineData(@"10\U+0025%d", "10%%d")]
+    public void WriteDrawing_DoesNotCreateMTextFormattingFromUnicodeEscapes(string text, string plainText)
+    {
+        var label = MText(0x100, text);
+        Assert.Equal(plainText, label.PlainText);
+
+        var (dxf, result) = Export(Drawing([label]));
+
+        Assert.DoesNotContain(dxf.Records, r => r.Type == "MTEXT");
+        Assert.Equal(DwgDxfSkipReason.UnsupportedVariant, Assert.Single(result.Skipped).Reason);
+    }
+
     [Fact]
     public void WriteDrawing_DecodesTextEscapesWithoutIntroducingDxfTokens()
     {
