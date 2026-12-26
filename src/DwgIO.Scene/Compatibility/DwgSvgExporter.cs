@@ -1646,21 +1646,46 @@ public static class DwgSvgExporter
     private static (SvgPosition Frame, double MinX, double MinY, double Width, double Height, double Margin) SelectViewport(
         List<SvgShape> shapes, double strokePadding)
     {
-        var (minX, minY, width, height) = ViewBox(shapes, default, wideInk: false);
-        double margin = Margin(width, height, strokePadding);
-        var frame = ViewportOrigin(shapes, minX - margin, minY - margin, width, height, margin, strokePadding);
-        if (frame.Scaled == default)
-            frame = FallbackOrigin(shapes, minX, minY, width, height, margin, strokePadding);
+        var (frame, width, height, margin) = UnscoredViewport(shapes, strokePadding, wideInk: false);
         // A moved frame can also drop the chord of an ARC; score origins when the
         // frame changed so a line or text anchor does not erase it.
         if (shapes.Any(s => s is SvgPath { ScoreViewportOrigin: true })
             || (frame.Scaled != default && shapes.Any(s => s is SvgArc)))
-            frame = ScoredViewportOrigin(shapes, frame, width, height, margin, strokePadding);
+            frame = ScoredViewportOrigin(shapes, frame, width, height, margin, strokePadding)
+                ?? KeepArcChords(shapes, frame, strokePadding);
 
-        (minX, minY, width, height) = ViewBox(shapes, frame);
+        (double minX, double minY, width, height) = ViewBox(shapes, frame);
         margin = Margin(width, height, strokePadding);
         return (frame, minX, minY, width, height, margin);
     }
+
+    // The frame chosen from the drawing's bounds alone, before any scored search.
+    private static (SvgPosition Frame, double Width, double Height, double Margin) UnscoredViewport(
+        List<SvgShape> shapes, double strokePadding, bool wideInk)
+    {
+        var (minX, minY, width, height) = ViewBox(shapes, default, wideInk);
+        double margin = Margin(width, height, strokePadding);
+        var frame = ViewportOrigin(shapes, minX - margin, minY - margin, width, height, margin, strokePadding);
+        if (frame.Scaled == default)
+            frame = FallbackOrigin(shapes, minX, minY, width, height, margin, strokePadding);
+        return (frame, width, height, margin);
+    }
+
+    // Without a scored search, a frame that draws ARCs as points gives way to the one
+    // selected with full text bounds, if that one draws more of them.
+    private static SvgPosition KeepArcChords(List<SvgShape> shapes, SvgPosition frame, double strokePadding)
+    {
+        int collapsed = CollapsedArcs(shapes, frame);
+        if (collapsed == 0) return frame;
+        var full = UnscoredViewport(shapes, strokePadding, wideInk: true).Frame;
+        return CollapsedArcs(shapes, full) < collapsed ? full : frame;
+    }
+
+    private static int CollapsedArcs(List<SvgShape> shapes, SvgPosition frame) => shapes.OfType<SvgArc>().Count(arc =>
+    {
+        var (x1, y1, x2, y2) = ArcEndpoints(InViewport(arc, frame));
+        return SvgDelta(x1, x2) is 0 && SvgDelta(y1, y2) is 0;
+    });
 
     private static SvgPosition FallbackOrigin(
         List<SvgShape> shapes, double minX, double minY, double width, double height, double margin, double strokePadding)
@@ -1898,7 +1923,7 @@ public static class DwgSvgExporter
         }
     }
 
-    // Comparing candidate frames costs a pass over every shape each, so very large drawings keep the baseline.
+    // Comparing candidate frames costs a pass over every shape each, so very large drawings are not searched.
     private const int ScoredShapeLimit = 20_000;
 
     // A distant projected conic can pull the shared viewport away from an ARC: SVG rebuilds the arc's
@@ -1906,19 +1931,21 @@ public static class DwgSvgExporter
     // chosen above stays unless another one fixes an ARC. Every candidate is judged with one measure,
     // the single-precision output a renderer reads back, and may not make any kind of defect worse
     // in any shape, so drawings without an ARC are written exactly as before.
-    private static SvgPosition ScoredViewportOrigin(
+    // Returns null when the drawing is over a scoring budget and the baseline was not judged.
+    private static SvgPosition? ScoredViewportOrigin(
         List<SvgShape> shapes, SvgPosition baseline, double drawingWidth, double drawingHeight,
         double margin, double strokePadding)
     {
-        if (shapes.Count > ScoredShapeLimit || !shapes.Any(s => s is SvgArc)) return baseline;
-        if (MeasureFrame(shapes, baseline, strokePadding) is not { } baselineBox) return baseline;
+        if (!shapes.Any(s => s is SvgArc)) return baseline;
+        if (shapes.Count > ScoredShapeLimit) return null;
+        if (MeasureFrame(shapes, baseline, strokePadding) is not { } baselineBox) return null;
         // Construction lines have no outline of their own: compare them where the chosen frame clips them.
         var (shiftX, shiftY) = baseline.Scaled;
         var reference = new ScoreReference(ClipConstructionLines(shapes, baseline, baselineBox)
             .Select(c => c is { } clip ? ((double, double, double, double)?)(clip.X1 + shiftX, clip.Y1 + shiftY, clip.X2 + shiftX, clip.Y2 + shiftY) : null)
             .ToArray());
         var baselineScore = ScoreFrame(shapes, baseline, strokePadding, null, reference);
-        if (baselineScore is null) return baseline;
+        if (baselineScore is null) return null;
         int baselineArcs = ArcDefects(baselineScore);
         if (baselineArcs == 0) return baseline;
 

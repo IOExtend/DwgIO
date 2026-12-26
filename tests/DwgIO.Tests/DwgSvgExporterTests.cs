@@ -3058,22 +3058,31 @@ public class DwgSvgExporterTests
     }
 
     [Theory]
-    [InlineData(0)]
-    [InlineData(15)]
-    public void Write_SlantedUnitWidthDashKeepsArcChord(double slantDegrees)
+    [InlineData(0, 0)]
+    [InlineData(15, 0)]
+    [InlineData(15, 19_996)]
+    [InlineData(15, 19_997)]
+    public void Write_SlantedUnitWidthDashKeepsArcChord(double slantDegrees, int shortLines)
     {
         var label = new DwgEntity
         {
             Handle = 4, TypeCode = 1, TypeName = "TEXT", Kind = DwgEntityKind.Text,
             Geometry = [50330880.5, 0, 0, 101, 0, 1, slantDegrees * Math.PI / 180, 0, 0], Text = "\u2E3B",
         };
-        var svg = System.Xml.Linq.XDocument.Parse(WriteToString(CreateDocument(
+        DwgEntity[] drawn =
+        [
             Entity(1, DwgEntityKind.Line, "LINE", [33554432, 0, 0, 33554433, 0, 0]),
             Entity(2, DwgEntityKind.Line, "LINE", [33554432, 0, 0, 50330880.5, 0, 0]),
             label,
-            Entity(3, DwgEntityKind.Arc, "ARC", [41943042, 4, 0, 1, Math.PI / 3, 2 * Math.PI / 3]))));
+            Entity(3, DwgEntityKind.Arc, "ARC", [41943042, 4, 0, 1, Math.PI / 3, 2 * Math.PI / 3]),
+        ];
+        // Short lines inside the same extents push the drawing past the frame scoring budget.
+        var filler = Enumerable.Range(0, shortLines).Select(i =>
+            Entity((ulong)(100 + i), DwgEntityKind.Line, "LINE", [33600000 + 16 * i, -8, 0, 33600008 + 16 * i, -7, 0]));
+        var svg = System.Xml.Linq.XDocument.Parse(WriteToString(CreateDocument([.. drawn, .. filler])));
         var lines = svg.Descendants(XName("line")).ToArray();
-        if (slantDegrees > 0)
+        // Above the budget the frame cannot be searched for one that keeps both the short line and the ARC.
+        if (slantDegrees > 0 && shortLines < 19_997)
             Assert.Equal(1, (double)(float)Parse(lines[0].Attribute("x2")!.Value) - (float)Parse(lines[0].Attribute("x1")!.Value));
         var arc = Assert.Single(svg.Descendants(XName("path"))).Attribute("d")!.Value.Split(' ');
         Assert.NotEqual(((float)Parse(arc[1]), (float)Parse(arc[2])),
