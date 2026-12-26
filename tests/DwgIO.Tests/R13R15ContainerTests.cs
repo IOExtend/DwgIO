@@ -340,6 +340,80 @@ public class R13R15ContainerTests
         Assert.DoesNotContain(doc.Diagnostics, d => d.Contains("inside a known section", StringComparison.Ordinal));
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void ObjectMap_RecordShapedThumbnailBytes_AreLeftOutOfTheObjectArea(bool validRecordCrc)
+    {
+        byte[] file = DrawingWithRecordInThumbnail(validRecordCrc, out int first, out int end);
+
+        var options = Verified;
+        options.ReadClasses = false;
+        options.Strict = false;
+        var doc = Open(file, options);
+
+        Assert.Equal(end - first, doc.Sections.Single(s => s.Name == "AcDb:AcDbObjects").Size);
+        Assert.Equal(file[first..end], doc.ReadSection("AcDb:AcDbObjects"));
+        Assert.Equal([0x30ul, 0x32ul], doc.Objects.Select(o => o.Handle));
+        string diagnostic = Assert.Single(doc.Diagnostics);
+        Assert.Contains("inside a known section", diagnostic, StringComparison.Ordinal);
+        Assert.Contains("handle 33", diagnostic, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void ObjectMap_RecordShapedThumbnailBytes_KeepTheRecordsUnderASectionCap()
+    {
+        byte[] file = DrawingWithRecordInThumbnail(validRecordCrc: false, out int first, out int end);
+
+        var options = Verified;
+        options.ReadClasses = false;
+        options.Strict = false;
+        options.MaxSectionBytes = 64;
+        var doc = Open(file, options);
+
+        Assert.Equal(end - first, doc.Sections.Single(s => s.Name == "AcDb:AcDbObjects").Size);
+        Assert.Equal(file[first..end], doc.ReadSection("AcDb:AcDbObjects"));
+        Assert.Equal([0x30ul, 0x32ul], doc.Objects.Select(o => o.Handle));
+    }
+
+    /// <summary>Two intact records after a confirmed thumbnail whose pixel data frames a record with handle 33.</summary>
+    private static byte[] DrawingWithRecordInThumbnail(bool validRecordCrc, out int first, out int end)
+    {
+        var nested = new FlatDrawingBuilder("AC1015", 0);
+        int recordStart = nested.Position;
+        nested.AddRecord(0x33, 0x13);
+        byte[] record = nested.Build()[recordStart..];
+        if (!validRecordCrc)
+        {
+            record[^1] ^= 1;
+        }
+
+        byte[] bmp = new byte[54 + record.Length + 100];
+        bmp[0] = (byte)'B';
+        bmp[1] = (byte)'M';
+        BinaryPrimitives.WriteUInt32LittleEndian(bmp.AsSpan(2), (uint)bmp.Length);
+        BinaryPrimitives.WriteUInt32LittleEndian(bmp.AsSpan(10), 54);
+        BinaryPrimitives.WriteUInt32LittleEndian(bmp.AsSpan(14), 40);
+        BinaryPrimitives.WriteInt32LittleEndian(bmp.AsSpan(18), 1);
+        BinaryPrimitives.WriteInt32LittleEndian(bmp.AsSpan(22), 1);
+        BinaryPrimitives.WriteUInt16LittleEndian(bmp.AsSpan(26), 1);
+        BinaryPrimitives.WriteUInt16LittleEndian(bmp.AsSpan(28), 24);
+        record.CopyTo(bmp, 54);
+
+        var builder = new FlatDrawingBuilder("AC1015", 3);
+        builder.AddSection(0, new byte[4]);
+        builder.AddSection(1, new byte[4]);
+        int previewOffset = builder.Position;
+        builder.AddPreview(bmp);
+        first = builder.Position;
+        builder.AddRecord(0x30, 0x13);
+        builder.AddRecord(0x32, 0x13);
+        end = builder.Position;
+        builder.Map.Add((0x33, previewOffset + 20 + 54));
+        builder.AddMap();
+        return builder.Build();
+    }
+
     [Fact]
     public void ObjectMap_TwoHandlesForOneRecord_KeepsTheRecordOnce()
     {

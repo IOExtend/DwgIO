@@ -29,7 +29,8 @@ internal sealed class R13R15Container : ISectionContainer
     private const string HandlesName = "AcDb:Handles";
 
     private readonly Dictionary<SectionEntry, int> _offsets;
-    private readonly (int Start, int End)[] _knownSectionRanges;
+    private readonly (int Start, int End)[] _confirmedSectionRanges;
+    private readonly (int Start, int End)[] _unconfirmedSectionRanges;
     private readonly List<string> _parseDiagnostics;
     private readonly long _maxSectionBytes;
     private readonly long _maxDecompressedBytes;
@@ -43,6 +44,7 @@ internal sealed class R13R15Container : ISectionContainer
     private R13R15Container(
         SectionMap sectionMap,
         Dictionary<SectionEntry, int> offsets,
+        IReadOnlySet<SectionEntry> confirmedSections,
         List<string> parseDiagnostics,
         int firstDataOffset,
         long maxDecompressedBytes,
@@ -52,10 +54,14 @@ internal sealed class R13R15Container : ISectionContainer
         _offsets = offsets;
         // Snapshot the locators and preview before adding the inferred object section. Merge overlaps so
         // each map offset can be checked in logarithmic time even when the table has unknown locator IDs.
-        var ranges = new List<(int Start, int End)>();
+        // Sections whose bounds are independently confirmed stay authoritative; the others allow record
+        // recovery when a damaged size stretches them over the object area.
+        var confirmed = new List<(int Start, int End)>();
+        var unconfirmed = new List<(int Start, int End)>();
         foreach (var (section, start) in offsets.OrderBy(pair => pair.Value))
         {
             int end = start + (int)section.Size;
+            var ranges = confirmedSections.Contains(section) ? confirmed : unconfirmed;
             if (ranges.Count > 0 && start <= ranges[^1].End)
             {
                 ranges[^1] = (ranges[^1].Start, Math.Max(ranges[^1].End, end));
@@ -65,7 +71,8 @@ internal sealed class R13R15Container : ISectionContainer
                 ranges.Add((start, end));
             }
         }
-        _knownSectionRanges = [.. ranges];
+        _confirmedSectionRanges = [.. confirmed];
+        _unconfirmedSectionRanges = [.. unconfirmed];
         _parseDiagnostics = parseDiagnostics;
         _firstDataOffset = firstDataOffset;
         _maxDecompressedBytes = maxDecompressedBytes;
@@ -77,6 +84,9 @@ internal sealed class R13R15Container : ISectionContainer
 
     private static ReadOnlySpan<byte> PreviewSentinel =>
         [0x1F, 0x25, 0x6D, 0x07, 0xD4, 0x36, 0x28, 0x28, 0x9D, 0x57, 0xCA, 0x3F, 0x9D, 0x44, 0x10, 0x2B];
+
+    private static ReadOnlySpan<byte> PreviewEndSentinel =>
+        [0xE0, 0xDA, 0x92, 0xF8, 0x2B, 0xC9, 0xD7, 0xD7, 0x62, 0xA8, 0x35, 0xC0, 0x62, 0xBB, 0xEF, 0xD4];
 
     /// <inheritdoc/>
     public SectionMap SectionMap { get; }
@@ -138,10 +148,11 @@ internal sealed class R13R15Container : ISectionContainer
             throw new DwgException("Section-locator table is missing its end sentinel.");
         }
 
-        CheckLocatorCrc(head, count, crcOffset, verifyChecksums, diagnostics);
+        bool locatorCrcValid = CheckLocatorCrc(head, count, crcOffset, verifyChecksums, diagnostics);
 
         var sections = new List<SectionEntry>();
         var offsets = new Dictionary<SectionEntry, int>(ReferenceEqualityComparer.Instance);
+        var confirmedSections = new HashSet<SectionEntry>(ReferenceEqualityComparer.Instance);
         var seen = new HashSet<byte>();
         for (int i = 0; i < (int)count; i++)
         {
@@ -166,7 +177,11 @@ internal sealed class R13R15Container : ISectionContainer
                     $"offset {offset}, size {size}, file length {fileLength}.");
             }
 
-            AddSection(sections, offsets, SectionName(number), number, (int)offset, (int)size);
+            var entry = AddSection(sections, offsets, SectionName(number), number, (int)offset, (int)size);
+            if (locatorCrcValid || IsFramedBoundsConfirmed(source, number, (int)offset, (int)size))
+            {
+                confirmedSections.Add(entry);
+            }
         }
 
         foreach (byte required in (ReadOnlySpan<byte>)[0, 1, 2])
@@ -177,10 +192,10 @@ internal sealed class R13R15Container : ISectionContainer
             }
         }
 
-        LocatePreview(source, head, fileLength, tableEnd, sections, offsets, diagnostics);
+        LocatePreview(source, head, fileLength, tableEnd, sections, offsets, diagnostics, confirmedSections);
 
-        var container = new R13R15Container(new SectionMap { Sections = sections }, offsets, diagnostics,
-            tableEnd, maxDecompressedBytes, maxSectionBytes);
+        var container = new R13R15Container(new SectionMap { Sections = sections }, offsets, confirmedSections,
+            diagnostics, tableEnd, maxDecompressedBytes, maxSectionBytes);
         container.LocateObjects(source, sections, verifyChecksums, maxObjectCount,
             hasObjectSize: head.AsSpan().StartsWith("AC1015"u8));
         return container;
@@ -297,14 +312,18 @@ internal sealed class R13R15Container : ISectionContainer
     private bool IsInsideData(ulong offset, long fileLength) =>
         offset >= (ulong)_firstDataOffset && offset < (ulong)fileLength;
 
-    private bool IsInsideKnownSection(ulong offset)
+    private bool IsInsideConfirmedSection(ulong offset) => IsInsideRange(_confirmedSectionRanges, offset);
+
+    private bool IsInsideUnconfirmedSection(ulong offset) => IsInsideRange(_unconfirmedSectionRanges, offset);
+
+    private static bool IsInsideRange((int Start, int End)[] ranges, ulong offset)
     {
         int lo = 0;
-        int hi = _knownSectionRanges.Length - 1;
+        int hi = ranges.Length - 1;
         while (lo <= hi)
         {
             int mid = (lo + hi) / 2;
-            var (start, end) = _knownSectionRanges[mid];
+            var (start, end) = ranges[mid];
             if (offset < (ulong)start)
             {
                 hi = mid - 1;
@@ -322,7 +341,7 @@ internal sealed class R13R15Container : ISectionContainer
     }
 
     // The stored CRC is XOR'd with a constant that depends on the number of records.
-    private static void CheckLocatorCrc(byte[] file, uint count, int crcOffset, bool verifyChecksums, List<string> diagnostics)
+    private static bool CheckLocatorCrc(byte[] file, uint count, int crcOffset, bool verifyChecksums, List<string> diagnostics)
     {
         int mask = count switch
         {
@@ -343,7 +362,7 @@ internal sealed class R13R15Container : ISectionContainer
             int computed = DwgCrc.Crc16(0, file.AsSpan(0, crcOffset)) ^ mask;
             if (computed == stored)
             {
-                return;
+                return true;
             }
 
             problem = $"Section-locator table failed CRC verification (stored {stored:X4}, computed {computed:X4}).";
@@ -354,13 +373,15 @@ internal sealed class R13R15Container : ISectionContainer
         }
 
         diagnostics.Add(problem);
+        return false;
     }
 
     private static uint ReadUInt32(ByteSource source, int offset) =>
         BinaryPrimitives.ReadUInt32LittleEndian(source.ReadBytes(offset, 4));
 
     private static void LocatePreview(ByteSource source, byte[] head, long fileLength, int tableEnd,
-        List<SectionEntry> sections, Dictionary<SectionEntry, int> offsets, List<string> diagnostics)
+        List<SectionEntry> sections, Dictionary<SectionEntry, int> offsets, List<string> diagnostics,
+        HashSet<SectionEntry> confirmedSections)
     {
         uint offset = BinaryPrimitives.ReadUInt32LittleEndian(head.AsSpan(0x0D));
         if (offset == 0)
@@ -391,7 +412,39 @@ internal sealed class R13R15Container : ISectionContainer
             return;
         }
 
-        AddSection(sections, offsets, PreviewName, NoLocatorId, (int)offset, (int)size);
+        var entry = AddSection(sections, offsets, PreviewName, NoLocatorId, (int)offset, (int)size);
+        long endSentinel = offset + size - SentinelSize;
+        if (source.ReadBytes((int)endSentinel, SentinelSize).AsSpan().SequenceEqual(PreviewEndSentinel))
+        {
+            confirmedSections.Add(entry);
+        }
+    }
+
+    // Header and classes frame themselves with a size field and an end sentinel, so their bounds can be
+    // checked without the locator table.
+    private static bool IsFramedBoundsConfirmed(ByteSource source, byte number, int offset, int size)
+    {
+        if (number is not (0 or 1) || size < SentinelSize + 4 + CrcSize + SentinelSize)
+        {
+            return false;
+        }
+
+        byte[] frame = source.ReadBytes(offset, SentinelSize + 4);
+        uint dataSize = BinaryPrimitives.ReadUInt32LittleEndian(frame.AsSpan(SentinelSize));
+        if (SentinelSize + 4L + dataSize + CrcSize + SentinelSize != size)
+        {
+            return false;
+        }
+
+        ReadOnlySpan<byte> end = source.ReadBytes(offset + size - SentinelSize, SentinelSize);
+        for (int i = 0; i < SentinelSize; i++)
+        {
+            if (end[i] != (byte)~frame[i])
+            {
+                return false;
+            }
+        }
+        return true;
     }
 
     /// <summary>Adds <c>AcDb:AcDbObjects</c>: the range from the first to the end of the last mapped record.</summary>
@@ -429,14 +482,17 @@ internal sealed class R13R15Container : ISectionContainer
         _handleMapSection = handles;
         _handleMapBytes = mapBytes;
         long fileLength = source.Length;
+        long readLimit = Math.Min(_maxSectionBytes, _maxDecompressedBytes - _bytesRead);
         var inside = new List<DwgHandleMapEntry>();
         DwgHandleMapEntry? firstInSection = null;
         int inSectionCount = 0;
         foreach (var entry in map.Entries)
         {
-            // A damaged size can stretch a section over sound records, so a record with the mapped handle counts.
-            if (IsInsideKnownSection(entry.Offset)
-                && ObjectStreamWalker.ReadFrame(source, (int)entry.Offset, hasObjectSize).Handle != entry.Handle)
+            // Bounds confirmed without the map are authoritative. A section with no confirmed end can be
+            // stretched over sound records by a damaged size, so a validated record with the mapped handle counts.
+            if (IsInsideConfirmedSection(entry.Offset)
+                || (IsInsideUnconfirmedSection(entry.Offset)
+                    && !IsMappedRecord(source, entry, hasObjectSize, verifyChecksums, readLimit)))
             {
                 _inSectionEntries.Add(entry);
                 firstInSection ??= entry;
@@ -459,7 +515,6 @@ internal sealed class R13R15Container : ISectionContainer
 
         inside.Sort((a, b) => a.Offset.CompareTo(b.Offset));
         long start = (long)inside[0].Offset;
-        long readLimit = Math.Min(_maxSectionBytes, _maxDecompressedBytes - _bytesRead);
         long end = ObjectsEnd(source, inside, hasObjectSize, verifyChecksums, readLimit);
 
         // Keep the marker in front of the first record, so the section starts as it does in later releases.
@@ -470,6 +525,25 @@ internal sealed class R13R15Container : ISectionContainer
 
         _objectsOffset = (int)start;
         AddSection(sections, _offsets, ObjectsName, NoLocatorId, (int)start, (int)(end - start));
+    }
+
+    private static bool IsMappedRecord(ByteSource source, DwgHandleMapEntry entry, bool hasObjectSize,
+        bool verifyChecksums, long readLimit)
+    {
+        int offset = (int)entry.Offset;
+        var (end, handle) = ObjectStreamWalker.ReadFrame(source, offset, hasObjectSize);
+        if (handle != entry.Handle)
+        {
+            return false;
+        }
+
+        if (!verifyChecksums)
+        {
+            return true;
+        }
+
+        long length = end - offset;
+        return length <= readLimit && HasRecordCrc(source, offset, end);
     }
 
     /// <summary>
@@ -600,7 +674,7 @@ internal sealed class R13R15Container : ISectionContainer
         _ => $"Locator:{recordNumber}",
     };
 
-    private static void AddSection(List<SectionEntry> sections, Dictionary<SectionEntry, int> offsets,
+    private static SectionEntry AddSection(List<SectionEntry> sections, Dictionary<SectionEntry, int> offsets,
         string name, uint id, int offset, int size)
     {
         var entry = new SectionEntry
@@ -616,5 +690,6 @@ internal sealed class R13R15Container : ISectionContainer
         };
         sections.Add(entry);
         offsets.Add(entry, offset);
+        return entry;
     }
 }
