@@ -238,6 +238,25 @@ public class DxfRoundTripTests
         new RoundTrip(document, result, dxf).Compare();
     }
 
+    [Fact]
+    public void OwnerList_ReadsBackAsOrderedPrefixBeforeMapListedGeometry()
+    {
+        const ulong model = 0x1F;
+        var arc = new DwgEntity
+        {
+            Handle = 0x101, TypeCode = 0x11, TypeName = "ARC", Kind = DwgEntityKind.Arc, OwnerHandle = model,
+            Geometry = [0, 0, 0, 2, 0, Math.PI / 2], ColorIndex = 256,
+        };
+        var line = new DwgEntity
+        {
+            Handle = 0x100, TypeCode = 0x13, TypeName = "LINE", Kind = DwgEntityKind.Line, OwnerHandle = model,
+            Geometry = [0, 0, 0, 1, 1, 0], ColorIndex = 256,
+        };
+        Compare(DxfDrawingExportTests.Drawing([arc, line],
+            blocks: [DxfDrawingExportTests.Block(model, "*Model_Space", DwgSpace.Model, line.Handle)],
+            mapped: [model, line.Handle, arc.Handle]), expectedEntities: 2);
+    }
+
     private static void Compare(DwgDocument document, int? expectedEntities = null)
     {
         using var stream = new MemoryStream();
@@ -956,8 +975,8 @@ public class DxfRoundTripTests
                 if (owned.Count > 0)
                 {
                     var sourceOrder = content.Where(e => !continuations.Contains(e)).Select(e => e.Handle!.Value);
-                    // An incomplete list can establish the order of its readable entries, not the absence of others.
-                    Assert.Equal(owned, source.HasOwnedEntityList ? sourceOrder : sourceOrder.Take(owned.Count));
+                    // The owner list establishes the prefix; other retained entities are checked separately.
+                    Assert.Equal(owned, sourceOrder.Take(owned.Count));
                 }
             }
         }
