@@ -33,7 +33,11 @@ internal sealed class CurrentRecords
 
     public bool IsMapped(DwgObjectInfo info) => _mapped.Contains((info.Handle, (ulong)info.StreamOffset));
 
-    public bool IsListed(ulong handle) => (_listed ??= _mapped.Select(entry => entry.Handle).ToHashSet()).Contains(handle);
+    private HashSet<ulong> ListedHandles => _listed ??= _mapped.Select(entry => entry.Handle).ToHashSet();
+
+    public int ListedHandleCount => ListedHandles.Count;
+
+    public bool IsListed(ulong handle) => ListedHandles.Contains(handle);
 
     public bool TryGetValue(ulong handle, [NotNullWhen(true)] out DwgObjectInfo? info) => _byHandle.TryGetValue(handle, out info);
 

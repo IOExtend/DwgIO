@@ -96,7 +96,7 @@ public sealed partial class DwgDocument
                 options.Progress?.Report(new DwgReadProgress("handles"));
                 HandleMap = ReadOptionalHandleMap(options.MaxObjectCount);
                 options.Progress?.Report(new DwgReadProgress("objects"));
-                Objects = ReadOptionalObjects(options.MaxObjectCount, classesByCode);
+                Objects = ReadOptionalObjects(options.MaxObjectCount, classesByCode, out bool hasUnreachedMapEntries);
                 var current = new CurrentRecords(Objects, HandleMap); // without replaced copies
                 if (fileHeader.Version.Year >= 2000)
                 {
@@ -125,7 +125,7 @@ public sealed partial class DwgDocument
                 if (options.ReadEntities)
                 {
                     options.Progress?.Report(new DwgReadProgress("entities", 0, Objects.Count));
-                    var erased = ErasedEntities.Find(Version.Year, HandleMap, current, BlockTable, classesByCode, AddDiagnostic,
+                    var erased = ErasedEntities.Find(Version.Year, HandleMap, hasUnreachedMapEntries, current, BlockTable, classesByCode, AddDiagnostic,
                         out bool mapContradicted);
                     IsHandleMapContradicted = mapContradicted;
                     Entities = ReadOptionalEntities(current.Values, classesByCode, layersByHandle, erased);
@@ -963,8 +963,10 @@ public sealed partial class DwgDocument
         }
     }
 
-    private IReadOnlyList<DwgObjectInfo> ReadOptionalObjects(int maxObjectCount, Dictionary<ushort, DwgClassInfo>? classesByCode)
+    private IReadOnlyList<DwgObjectInfo> ReadOptionalObjects(int maxObjectCount, Dictionary<ushort, DwgClassInfo>? classesByCode,
+        out bool hasUnreachedMapEntries)
     {
+        hasUnreachedMapEntries = false;
         if (!TryGetReadableSection("AcDb:AcDbObjects", out var entry))
         {
             return [];
@@ -1000,6 +1002,7 @@ public sealed partial class DwgDocument
                 var missing = FindUnreachedEntries(objects, map);
                 if (missing.Count > 0)
                 {
+                    hasUnreachedMapEntries = true;
                     AddDiagnostic($"AcDb:AcDbObjects: inventory holds {objects.Count} records; {missing.Count} of {map.Count} handle-map entries were unreached; first: handle {missing[0].Handle:X} at {missing[0].Offset}");
                 }
             }

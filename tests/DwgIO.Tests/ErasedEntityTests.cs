@@ -37,6 +37,32 @@ public class ErasedEntityTests
     }
 
     [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void CompleteButUnreliableMap_KeepsRecoveredLineAndStillUsesMappedCopy(bool duplicateRow)
+    {
+        var stream = NewObjectStream();
+        int block = AppendBlock(stream, 0x40, "*Model_Space", [(3, 0x50)]);
+        int mapped = Line(stream, 2018, 0x50, 1);
+        Line(stream, 2018, 0x50, 9);
+        Line(stream, 2018, 0x51, 2);
+        byte[] handles = Map((0x40, block), (0x50, mapped), duplicateRow ? (0x50UL, mapped) : (0x52UL, 0));
+
+        var doc = OpenSyntheticObjectStream(stream, handles: handles);
+
+        Assert.True(doc.HandleMap!.IsComplete);
+        Assert.Equal([0x50UL, 0x51UL], doc.Entities.Select(e => e.Handle));
+        Assert.Equal([1d, 2d], doc.Entities.Select(e => e.Geometry![0]));
+        Assert.Contains(doc.Diagnostics, message => message.Contains(duplicateRow ? "duplicate" : "unreached", StringComparison.Ordinal));
+        Assert.Throws<DwgException>(() => OpenSyntheticObjectStream(stream, strict: true, handles));
+        using var output = new MemoryStream();
+        var report = DwgDxfExporter.WriteDrawing(doc, output);
+        output.Position = 0;
+        Assert.Equal([1d, 2d], DxfReader.Read(output).Entities.Where(e => e.Type == "LINE").Select(e => e.Point(10).X));
+        Assert.DoesNotContain(report.Skipped, skip => skip.Handle == 0x51);
+    }
+
+    [Theory]
     [InlineData(false)]
     [InlineData(true)]
     public void ListedHandle_UsesMappedCopyOrFallsBackToLastCopy(bool mappedOffsetUsable)

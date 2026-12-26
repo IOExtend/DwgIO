@@ -5,7 +5,7 @@ namespace DwgIO.Internal.Parsing;
 internal static class ErasedEntities
 {
     public static HashSet<ulong>? Find(
-        int year, DwgHandleMap? map, CurrentRecords current, BlockTable blocks,
+        int year, DwgHandleMap? map, bool hasUnreachedMapEntries, CurrentRecords current, BlockTable blocks,
         Dictionary<ushort, DwgClassInfo>? classes, Action<string> diagnostic, out bool mapContradicted)
     {
         mapContradicted = false;
@@ -27,12 +27,18 @@ internal static class ErasedEntities
         {
             return null;
         }
-        // A checksum-valid index can still be unusable: if none of its rows reaches a record,
-        // the object walker falls back to reading the whole stream. Do not erase its recovery.
-        if (!map.IsComplete || !current.Values.Any(current.IsMapped))
+        // A complete index can still be unusable as evidence of absence. Individual rows can
+        // select the current record even when the inventory did not reach every mapped offset.
+        if (!map.IsComplete || hasUnreachedMapEntries)
         {
             mapContradicted = map.IsComplete;
             diagnostic($"handle map: incomplete; {unlisted.Count} entities it does not list are kept and may be erased");
+            return null;
+        }
+        if (current.ListedHandleCount != map.Count)
+        {
+            mapContradicted = true;
+            diagnostic($"handle map: duplicate handles; {unlisted.Count} entities it does not list are kept and may be erased");
             return null;
         }
 
