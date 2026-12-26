@@ -38,6 +38,7 @@ public static partial class DwgDxfExporter
             public DwgBlockInfo? Info { get; init; }
             public DwgSpace Kind { get; init; } = DwgSpace.BlockDefinition;
             public (string Name, ulong Handle)? Layout { get; set; }
+            public ulong? OverallViewportHandle { get; set; }
             public List<DwgEntity> Entities { get; set; } = [];
         }
 
@@ -207,6 +208,7 @@ public static partial class DwgDxfExporter
             {
                 var layout = LayoutOf(space);
                 space.Layout = (names.Add(layout?.Name, "Layout"), KeepHandle(layout?.Handle ?? 0));
+                space.OverallViewportHandle = layout?.OverallViewportHandle;
             }
         }
 

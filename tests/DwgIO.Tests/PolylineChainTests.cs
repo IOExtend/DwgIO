@@ -1,5 +1,6 @@
 using System.Text;
 using System.Text.Json;
+using DwgIO.Dxf;
 using DwgIO.Internal.Container;
 using DwgIO.Internal.Parsing;
 using DwgIO.Json;
@@ -69,6 +70,39 @@ public class PolylineChainTests
 
             return data;
         }
+    }
+
+    [Theory]
+    [InlineData(Polyline2d, 0, false, 3)]
+    [InlineData(Polyline2d, 0, true, 3)]
+    [InlineData(Polyline3d, 0x0B, false, 3)]
+    [InlineData(Polyline3d, 0x0B, true, 0)]
+    [InlineData(PolyfaceMesh, 0x0D, false, 4)]
+    [InlineData(PolygonMesh, 0x0C, false, 3)]
+    public void WriteDrawing_MergesOnlyChildrenRepresentedInTheDxfSequence(ushort type, ushort extraVertexType, bool missingTerminator,
+        int writtenVertices)
+    {
+        const int year = 2018;
+        var records = Chain(year, type, missingTerminator ? Damage.MissingSeqEnd : null, vertexFlags: type == Polyline3d ? (byte)32 : null);
+        const ulong extraVertex = 0x60, extraTerminator = 0x61;
+        if (extraVertexType != 0)
+            records.Add(Vertex(year, extraVertexType, extraVertex, Parent, 4));
+        records.Add(new EntityRecordBuilder(year, 0x06, extraTerminator, Parent).Build());
+        var decoded = Open(year, records);
+        var document = new DwgDocument("synthetic.dwg", decoded.FileHeader, decoded.Entities, blocks:
+            [new() { Handle = EntityRecordBuilder.OwnerHandle, Name = "*Model_Space", Space = DwgSpace.Model }]);
+
+        using var output = new MemoryStream();
+        var result = DwgDxfExporter.WriteDrawing(document, output);
+        var lines = Encoding.UTF8.GetString(output.ToArray()).Split("\r\n");
+        var entityTypes = lines.Chunk(2).Where(pair => pair[0] == "0").Select(pair => pair[1]).ToArray();
+        Assert.Equal(writtenVertices, entityTypes.Count(t => t == "VERTEX"));
+        Assert.Equal(writtenVertices == 0 ? 0 : 1, entityTypes.Count(t => t == "SEQEND"));
+        Assert.Equal(writtenVertices + (missingTerminator ? 0 : 1), result.Merged);
+        Assert.Equal(document.Entities.Count, result.Written + result.Merged + result.Skipped.Count);
+        Assert.Contains(result.Skipped, s => s.Handle == extraTerminator && s.Reason == DwgDxfSkipReason.MissingReference);
+        if (extraVertexType != 0)
+            Assert.Contains(result.Skipped, s => s.Handle == extraVertex && s.Reason == DwgDxfSkipReason.MissingReference);
     }
 
     [Theory]
@@ -555,7 +589,7 @@ public class PolylineChainTests
     }
 
     // The header, three vertices 51 to 53, the face 54 of a polyface mesh, then SEQEND.
-    private static List<EntityRecord> Chain(int year, ushort type, Damage? damage = null, bool reverseRecords = false)
+    private static List<EntityRecord> Chain(int year, ushort type, Damage? damage = null, bool reverseRecords = false, byte? vertexFlags = null)
     {
         List<ulong> references = type == PolyfaceMesh ? [0x51, 0x52, 0x53, 0x54, SeqEnd] : [0x51, 0x52, 0x53, SeqEnd];
         uint count = damage == Damage.ImplausibleCount ? 0x7FFFFFFF : (uint)references.Count - 1;
@@ -574,7 +608,8 @@ public class PolylineChainTests
             }
 
             ulong owner = i == 1 && damage == Damage.ForeignVertex ? 0x60UL : Parent;
-            children.Add(Vertex(year, vertexType, 0x51 + (ulong)i, owner, i, truncated: i == 1 && damage == Damage.TruncatedVertex));
+            children.Add(Vertex(year, vertexType, 0x51 + (ulong)i, owner, i,
+                truncated: i == 1 && damage == Damage.TruncatedVertex, flags: vertexFlags));
         }
 
         if (type == PolyfaceMesh)
@@ -633,11 +668,11 @@ public class PolylineChainTests
     }
 
     private static EntityRecord Vertex(int year, ushort type, ulong handle, ulong owner, int index,
-        double? x = null, bool truncated = false)
+        double? x = null, bool truncated = false, byte? flags = null)
     {
         var builder = new EntityRecordBuilder(year, type, handle, owner);
         var w = builder.Body;
-        w.WriteRawByte((byte)(64 + 8 * index));
+        w.WriteRawByte(flags ?? (byte)(64 + 8 * index));
         WriteDoubles(w, x ?? 1 + 3 * index, 2 + 3 * index);
         if (truncated)
         {

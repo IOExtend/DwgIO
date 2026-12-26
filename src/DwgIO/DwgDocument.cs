@@ -1345,6 +1345,7 @@ public sealed partial class DwgDocument
                 {
                     double elevation = entity.Geometry is { Length: > 1 } ? entity.Geometry[1] : verts[0].Z;
                     ulong[]? verifiedChildren = null;
+                    ulong? validatedTerminator = null;
                     bool usesStoredOrder = false;
                     if (vertexLists2d.TryGetValue(entity.Handle, out var referenceList)
                         && !referenceList.Failed
@@ -1353,6 +1354,7 @@ public sealed partial class DwgDocument
                             twoDimensionalTerminatorClaims, seqEndClaimOwners)
                         && !verts.Exists(v => v.OwnerReadFailed))
                     {
+                        validatedTerminator = referenceList.Terminator;
                         // Require a complete, distinct stored vertex sequence, rather than
                         // certifying geometry assembled from the fallback record order.
                         var byHandle = new Dictionary<ulong, (double X, double Y, double Z, double Bulge, ulong Handle, bool OwnerReadFailed, DwgPoint2D? Widths, byte? Flags)>(verts.Count);
@@ -1401,6 +1403,11 @@ public sealed partial class DwgDocument
                     byte[]? flags = verts.All(v => v.Flags.HasValue) ? verts.Select(v => v.Flags!.Value).ToArray() : null;
                     entities[i] = WithGeometry(entity, payload, legacyPolylineVertexWidths: widths, polyline2dVertexFlags: flags,
                         polyline2dChildHandles: verifiedChildren);
+                    if (verifiedChildren is null)
+                    {
+                        var handles = verts.Select(v => v.Handle);
+                        entities[i].AssembledChildHandles = validatedTerminator is ulong terminator ? [.. handles, terminator] : [.. handles];
+                    }
                 }
                 else
                 {
@@ -1415,6 +1422,7 @@ public sealed partial class DwgDocument
                     }
 
                     entities[i] = WithGeometry(entity, payload);
+                    entities[i].AssembledChildHandles = verts.Select(v => v.Handle).ToArray();
                 }
             }
         }

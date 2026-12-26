@@ -73,12 +73,13 @@ public class DxfDrawingExportTests
     {
         // The DXF reader of Autodesk Navisworks does not open a file with four-byte UTF-8 characters.
         const string face = "\U0001F600", escaped = "\\U+D83D\\U+DE00";
-        var (dxf, _) = Export(Drawing([Line(0x100, 0, 0, layer: face), MText(0x101, face + face)],
+        var (dxf, _) = Export(Drawing([Line(0x100, 0, 0, layer: face), MText(0x101, face + face), Text(0x102, face + "^\t")],
             header: new DwgHeaderVariables { HyperlinkBase = face }), escapeSupplementaryCharacters: true);
 
         Assert.Contains(escaped, dxf.Names("LAYER"));
         Assert.Equal(escaped, dxf.Single("LINE")[8]);
         Assert.Equal(escaped + escaped, dxf.Single("MTEXT")[1]);
+        Assert.Equal(escaped + "^ ^I", dxf.Single("TEXT")[1]);
         Assert.Equal(escaped, dxf.Header("$HYPERLINKBASE"));
     }
 
@@ -395,7 +396,8 @@ public class DxfDrawingExportTests
     [Fact]
     public void WriteDrawing_WritesInsertAndMInsertWithAttributes()
     {
-        const ulong Door = 0x60, InsertHandle = 0x100, AttribHandle = 0x101, MInsertHandle = 0x103;
+        const ulong Door = 0x60, InsertHandle = 0x100, AttribHandle = 0x101, EndHandle = 0x102, MInsertHandle = 0x103,
+            ExtraEnd = 0x104, EmptyInsertEnd = 0x105;
         var attribute = new DwgEntity
         {
             Handle = AttribHandle,
@@ -413,6 +415,7 @@ public class DxfDrawingExportTests
         var insert = new DwgEntity
         {
             Handle = InsertHandle,
+            SeqEndHandle = EndHandle,
             TypeCode = 0x07,
             TypeName = "INSERT",
             Kind = DwgEntityKind.Insert,
@@ -427,6 +430,7 @@ public class DxfDrawingExportTests
         var minsert = new DwgEntity
         {
             Handle = MInsertHandle,
+            SeqEndHandle = EmptyInsertEnd,
             TypeCode = 0x08,
             TypeName = "MINSERT",
             Kind = DwgEntityKind.Insert,
@@ -439,7 +443,9 @@ public class DxfDrawingExportTests
             },
         };
         var (dxf, result) = Export(Drawing(
-            [insert, attribute, minsert],
+            [insert, attribute, minsert, Entity(EndHandle, 6, "SEQEND", DwgEntityKind.SeqEnd, owner: InsertHandle),
+                Entity(ExtraEnd, 6, "SEQEND", DwgEntityKind.SeqEnd, owner: InsertHandle),
+                Entity(EmptyInsertEnd, 6, "SEQEND", DwgEntityKind.SeqEnd, owner: MInsertHandle)],
             blocks:
             [
                 Block(Model, "*Model_Space", DwgSpace.Model, InsertHandle, AttribHandle, MInsertHandle),
@@ -449,7 +455,8 @@ public class DxfDrawingExportTests
 
         AssertStructure(dxf);
         Assert.Equal(3, result.Written);
-        Assert.Empty(result.Skipped);
+        Assert.Equal(1, result.Merged);
+        Assert.Equal([ExtraEnd, EmptyInsertEnd], result.Skipped.Select(s => s.Handle));
         var records = dxf.In("ENTITIES").ToList();
         var insertRecord = records.Single(r => r.Type == "INSERT" && r.Handle == InsertHandle);
         Assert.Equal(["AcDbEntity", "AcDbBlockReference"], insertRecord.Values(100));
@@ -490,6 +497,45 @@ public class DxfDrawingExportTests
 
         Assert.Equal("Notes", dxf.Single("TEXT")[7]);
         Assert.Equal("Notes", dxf.Single("MTEXT")[7]);
+    }
+
+    [Fact]
+    public void WriteDrawing_DecodesTextEscapesWithoutIntroducingDxfTokens()
+    {
+        var document = Drawing([Text(0x100, @"10\U+00B0", NotesStyle.Handle), Text(0x101, "10°"),
+            Text(0x102, @"\U+0025%d"), Text(0x103, "%%d")], styles: [NotesStyle]);
+        var (dxf, result) = Export(document);
+        Assert.Equal(3, result.Written);
+        var skipped = Assert.Single(result.Skipped);
+        Assert.Equal((0x102UL, DwgDxfSkipReason.InvalidData), (skipped.Handle, skipped.Reason));
+        Assert.Equal(["10°", "10°", "%%d"], dxf.Records.Where(r => r.Type == "TEXT").Select(r => r[1]));
+        Assert.Equal("Notes", dxf.Records.Single(r => r.Handle == 0x100)[7]);
+    }
+
+    [Theory]
+    [InlineData(3)]
+    [InlineData(5)]
+    public void WriteDrawing_RequiresMeasurablePlanarAndWorldSpanForFittedText(int justification)
+    {
+        var (dxf, result) = Export(Drawing([
+            Label(0x100, new(0, 0, 0)), Label(0x101, new(0, 0, 8)), Label(0x102, new(8, 0, 1e200)),
+            Label(0x103, new(8, 0, 0)),
+        ], styles: [NotesStyle]));
+        Assert.Equal(1, result.Written);
+        Assert.Equal([0x100UL, 0x101UL, 0x102UL], result.Skipped.Select(skip => skip.Handle));
+        Assert.All(result.Skipped, skip => Assert.Equal(DwgDxfSkipReason.InvalidData, skip.Reason));
+        var text = dxf.Single("TEXT");
+        Assert.Equal(0x103UL, text.Handle);
+        Assert.Equal("Notes", text[7]);
+        Assert.Equal(justification, text.Number(72));
+        Assert.Equal((8, 0, 0), (text.Number(11) - text.Number(10), text.Number(21) - text.Number(20), text.Number(31) - text.Number(30)));
+
+        DwgEntity Label(ulong handle, DwgPoint3D end) => new()
+        {
+            Handle = handle, TypeCode = 1, TypeName = "TEXT", Kind = DwgEntityKind.Text,
+            Geometry = [0, 0, 0, 2.5, 0, 1, 0, justification, 0], TextPlacement = new(default, end, 0, 0),
+            Text = "Fitted", TextStyleHandle = NotesStyle.Handle,
+        };
     }
 
     [Fact]
@@ -678,6 +724,7 @@ public class DxfDrawingExportTests
                 Block(Model, "*Model_Space", DwgSpace.Model),
                 Block(Paper, "*Paper_Space", DwgSpace.Paper, ViewportHandle),
             ],
+            layouts: [new() { Handle = 0x24, Name = "Sheet", BlockHeaderHandle = Paper, OverallViewportHandle = ViewportHandle }],
             layers: [new DwgLayerInfo { Handle = FrozenLayer, Name = "Frozen" }]));
 
         AssertStructure(dxf);
@@ -696,6 +743,34 @@ public class DxfDrawingExportTests
         Assert.Equal(20, record.Number(45));
         Assert.Equal(90, record.Number(51));
         Assert.Equal("12", record[331]);
+    }
+
+    [Theory]
+    [InlineData(true, true)]
+    [InlineData(true, false)]
+    [InlineData(false, true)]
+    [InlineData(false, false)]
+    public void WriteDrawing_ReservesViewportOneForTheLayoutOverallViewport(bool hasOverall, bool active)
+    {
+        const ulong overall = 0x40, floating = 0x41, secondFloating = 0x42, otherPaper = 0x43;
+        ulong sheet = active ? Paper : otherPaper;
+        ulong[] order = hasOverall ? [floating, overall, secondFloating] : [floating, secondFloating];
+        var (dxf, result) = Export(Drawing(order.Select(handle => new DwgEntity
+        {
+            Handle = handle, TypeCode = 0x22, TypeName = "VIEWPORT", Kind = DwgEntityKind.Viewport,
+            OwnerHandle = sheet, IsModelSpace = false,
+            Viewport = new() { Center = new(5, 6, 0), Width = 10, Height = 8, ViewHeight = 20 },
+        }).ToArray(), blocks:
+        [
+            Block(Paper, "*Paper_Space", DwgSpace.Paper, active ? order : []),
+            Block(otherPaper, "*Paper_Space0", DwgSpace.Paper, active ? [] : order),
+        ], layouts: [new() { Handle = 0x44, Name = "Sheet", BlockHeaderHandle = sheet, OverallViewportHandle = overall,
+            ViewportHandles = [floating, secondFloating] }]));
+
+        Assert.Empty(result.Skipped);
+        var viewports = dxf.In(active ? "ENTITIES" : "BLOCKS").Where(r => r.Type == "VIEWPORT");
+        Assert.Equal(hasOverall ? [(overall, "1"), (floating, "2"), (secondFloating, "3")]
+            : new[] { (floating, "2"), (secondFloating, "3") }, viewports.Select(v => (v.Handle, v[69])));
     }
 
     [Fact]
@@ -837,6 +912,60 @@ public class DxfDrawingExportTests
         Assert.Equal(["2", "-1"], hatch.Values(49));
 
         static string Rounded(string v) => Math.Round(double.Parse(v, CultureInfo.InvariantCulture), 9).ToString(CultureInfo.InvariantCulture);
+    }
+
+    [Theory]
+    [InlineData(0.25, true)]
+    [InlineData(0.25, false)]
+    [InlineData(1.0, true)]
+    public void WriteDrawing_ReopenedHatchEllipseJoinsItsClosingLine(double ratio, bool ccw)
+    {
+        const double start = 7 * Math.PI / 4, end = Math.PI / 3;
+        // An off-axis major vector, with the stored span crossing the zero angle.
+        var ellipse = new DwgHatchEllipseEdge(new(3, 7), new(0, 8), ratio, start, end, ccw);
+        var line = new DwgHatchLineEdge(At(end), At(start));
+        var (dxf, result) = Export(Drawing([Hatch(0x100, new DwgHatchLoop { Edges = [ellipse, line], BoundaryHandles = [0] },
+            [new(0, new(0, 0), new(0, 1), [])], 0)]));
+        Assert.Empty(result.Skipped);
+        var record = dxf.Single("HATCH");
+        Assert.Equal(ccw ? "1" : "0", record.Values(73).Single());
+
+        var reopenedStart = Reopen(50);
+        var reopenedEnd = Reopen(51);
+        Assert.Equal(record.Number(11, 1), reopenedStart.X, 10);
+        Assert.Equal(record.Number(21, 1), reopenedStart.Y, 10);
+        Assert.Equal(record.Number(10, 2), reopenedEnd.X, 10);
+        Assert.Equal(record.Number(20, 2), reopenedEnd.Y, 10);
+
+        DwgPoint2D At(double t) => new(3 - 8 * ratio * Math.Sin(ccw ? t : -t), 7 + 8 * Math.Cos(t));
+
+        DwgPoint2D Reopen(int code)
+        {
+            double polar = record.Number(code) * Math.PI / 180;
+            double axisRatio = record.Number(40);
+            double parameter = Math.Atan2(Math.Sin(polar), axisRatio * Math.Cos(polar));
+            if (!ccw) parameter = -parameter;
+            double c = Math.Cos(parameter), s = Math.Sin(parameter);
+            double mx = record.Number(11), my = record.Number(21);
+            return new(record.Number(10, 1) + mx * c - my * axisRatio * s,
+                record.Number(20, 1) + my * c + mx * axisRatio * s);
+        }
+    }
+
+    [Theory]
+    [InlineData(0, Math.Tau, true)]
+    [InlineData(0, Math.Tau, false)]
+    [InlineData(Math.PI / 4, Math.PI / 4, true)]
+    public void WriteDrawing_UsesExplicitFullTurnForHatchEllipse(double start, double end, bool ccw)
+    {
+        var ellipse = new DwgHatchEllipseEdge(new(3, 7), new(8, 0), 0.25, start, end, ccw);
+        var (dxf, result) = Export(Drawing([Hatch(0x100, new DwgHatchLoop { Edges = [ellipse], BoundaryHandles = [0] },
+            [new(0, new(0, 0), new(0, 1), [])], 0)]));
+        Assert.Empty(result.Skipped);
+        var record = dxf.Single("HATCH");
+        Assert.Equal(0, record.Number(50));
+        Assert.Equal(360, record.Number(51), 10);
+        Assert.Equal(ccw ? "1" : "0", record.Values(73).Single());
     }
 
     [Theory]
@@ -1329,7 +1458,7 @@ public class DxfDrawingExportTests
 
         public int IndexOf(int code, string value) => _groups.FindIndex(g => g.Code == code && g.Value.StartsWith(value, StringComparison.Ordinal));
 
-        public double Number(int code) => double.Parse(this[code], CultureInfo.InvariantCulture);
+        public double Number(int code, int index = 0) => double.Parse(Values(code)[index], CultureInfo.InvariantCulture);
 
         public void Add(int code, string value) => _groups.Add((code, value));
     }

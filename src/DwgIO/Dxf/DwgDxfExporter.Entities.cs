@@ -8,13 +8,19 @@ public static partial class DwgDxfExporter
     {
         private void WriteEntities(Space space)
         {
-            _viewports = 0;
+            _viewports = 1; // Reserve ID 1 even when the sheet's overall viewport is missing.
+            var overall = space.OverallViewportHandle is > 0
+                ? space.Entities.Find(e => e.Kind == DwgEntityKind.Viewport && e.Handle == space.OverallViewportHandle)
+                : null;
+            if (overall is not null)
+            {
+                Emit(overall);
+            }
             foreach (var entity in space.Entities)
             {
-                if (Capture(space, entity, () => WriteEntity(space, entity)) is { } text)
+                if (entity != overall)
                 {
-                    _dxf.Raw(text);
-                    CountWritten(entity);
+                    Emit(entity);
                 }
             }
 
@@ -27,7 +33,40 @@ public static partial class DwgDxfExporter
             {
                 Skip(entity, DwgDxfSkipReason.MissingReference, "The block or block reference that contains it is not in the drawing.");
             }
+
+            void Emit(DwgEntity entity)
+            {
+                if (Capture(space, entity, () => WriteEntity(space, entity)) is { } text)
+                {
+                    _dxf.Raw(text);
+                    CountWritten(entity);
+                    CountPolylineChildren(entity);
+                }
+            }
         }
+
+        private void CountPolylineChildren(DwgEntity entity)
+        {
+            var children = entity.Kind switch
+            {
+                DwgEntityKind.Polyline when entity.TypeCode == 0x0F => entity.Polyline2dChildHandles ?? entity.AssembledChildHandles,
+                DwgEntityKind.Polyline3d => entity.Polyline3dChildHandles ?? entity.AssembledChildHandles,
+                DwgEntityKind.PolyfaceMesh or DwgEntityKind.PolygonMesh => entity.AssembledChildHandles,
+                _ => null,
+            };
+            foreach (ulong handle in children ?? [])
+            {
+                if (SequenceChild(entity, handle) is { Kind: DwgEntityKind.Vertex or DwgEntityKind.SeqEnd })
+                {
+                    _mergedChildren.Add(handle);
+                }
+            }
+        }
+
+        private DwgEntity? SequenceChild(DwgEntity parent, ulong handle) =>
+            _entitiesByHandle.TryGetValue(handle, out var child) && (child.OwnerHandle is null || child.OwnerHandle == parent.Handle)
+                ? child
+                : null;
 
         private void CountWritten(DwgEntity entity)
         {
@@ -99,8 +138,11 @@ public static partial class DwgDxfExporter
                 case DwgEntityKind.Spline:
                     WriteSplineDefinition(entity, Require(entity.Spline, "curve"));
                     break;
-                case DwgEntityKind.Text or DwgEntityKind.AttDef:
-                    WriteTextEntity(entity, insert: null);
+                case DwgEntityKind.Text:
+                    WriteTextEntity(entity);
+                    break;
+                case DwgEntityKind.AttDef:
+                    WriteAttribute(entity, insert: null);
                     break;
                 case DwgEntityKind.MText:
                     WriteMText(entity);
@@ -121,7 +163,7 @@ public static partial class DwgDxfExporter
                     WriteHatch(entity, Require(entity.Hatch, "boundary"));
                     break;
                 case DwgEntityKind.Viewport:
-                    WriteViewport(entity, Require(entity.Viewport, "view"));
+                    WriteViewport(entity, Require(entity.Viewport, "view"), entity.Handle != 0 && entity.Handle == space.OverallViewportHandle);
                     break;
                 default:
                     throw new DxfSkipException(DwgDxfSkipReason.NotDecoded, "This entity type is not decoded.");
@@ -378,7 +420,7 @@ public static partial class DwgDxfExporter
             var attributes = new List<(DwgEntity Entity, string Text)>();
             foreach (var attribute in _attributes.GetValueOrDefault(entity.Handle, []))
             {
-                if (Capture(space, attribute, () => WriteTextEntity(attribute, handle)) is { } text)
+                if (Capture(space, attribute, () => WriteAttribute(attribute, handle)) is { } text)
                 {
                     attributes.Add((attribute, text));
                 }
@@ -419,17 +461,20 @@ public static partial class DwgDxfExporter
             }
 
             BeginOwnedEntity(_dxf, "SEQEND", handle, layer);
+            if (entity.SeqEndHandle is ulong terminatorHandle && SequenceChild(entity, terminatorHandle) is { Kind: DwgEntityKind.SeqEnd })
+            {
+                _mergedChildren.Add(terminatorHandle);
+            }
         }
 
-        private void WriteViewport(DwgEntity entity, DwgViewportData view)
+        private void WriteViewport(DwgEntity entity, DwgViewportData view, bool isOverall)
         {
             bool hasView = view.ViewHeight > 0 && double.IsFinite(view.ViewHeight);
             Begin(entity, "VIEWPORT", "AcDbViewport");
             _dxf.Point(10, view.Center);
             _dxf.Pair(40, view.Width);
             _dxf.Pair(41, view.Height);
-            // The first viewport of a sheet is the sheet itself and has the number 1.
-            int number = ++_viewports;
+            int number = isOverall ? 1 : ++_viewports;
             _dxf.Pair(68, (view.StatusFlags & 0x20000) != 0 ? 0 : number);
             _dxf.Pair(69, number);
             _dxf.Point(12, view.ViewCenter);

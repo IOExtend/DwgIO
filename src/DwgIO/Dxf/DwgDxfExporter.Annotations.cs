@@ -7,24 +7,37 @@ public static partial class DwgDxfExporter
 {
     private sealed partial class DrawingWriter
     {
-        /// <summary>Writes a TEXT or ATTDEF, or an ATTRIB of <paramref name="insert"/>.</summary>
-        private void WriteTextEntity(DwgEntity entity, ulong? insert)
+        private void WriteTextEntity(DwgEntity entity)
+        {
+            if (!IsValidGeometry(entity, out string? text))
+            {
+                throw Invalid("The text content or placement cannot be safely represented in DXF.");
+            }
+
+            // The caret pairs are in place already.
+            text = EncodeControls(text!, encodeCaret: false, _escapeSupplementaryCharacters);
+            if (Utf8.GetByteCount(text) > TextGroupByteLimit)
+            {
+                throw Invalid("The text is longer than a DXF string can be.");
+            }
+
+            Begin(entity, "TEXT", "AcDbText");
+            WriteTextGroups(_dxf, entity, entity.Geometry!, text, StyleOf(entity.TextStyleHandle).Name);
+        }
+
+        /// <summary>Writes an ATTDEF or an ATTRIB of <paramref name="insert"/>.</summary>
+        private void WriteAttribute(DwgEntity entity, ulong? insert)
         {
             if (entity.Geometry is not { Length: >= 9 } geometry || entity.TextPlacement is not { } placement
-                || !(geometry[3] > 0) || (entity.Kind != DwgEntityKind.Text && entity.Attrib is null))
+                || !(geometry[3] > 0) || entity.Attrib is not { } attribute)
             {
                 throw Invalid("The text has no complete placement or no height.");
             }
 
-            string type = entity.Kind switch
-            {
-                DwgEntityKind.Attrib => "ATTRIB",
-                DwgEntityKind.AttDef => "ATTDEF",
-                _ => "TEXT",
-            };
+            string type = entity.Kind == DwgEntityKind.Attrib ? "ATTRIB" : "ATTDEF";
 
             // A multiline attribute has MTEXT codes, which a single-line value would show.
-            string text = entity.Attrib is { HasMTextValue: true } ? (entity.PlainText ?? "").ReplaceLineEndings(" ") : entity.Text ?? "";
+            string text = attribute.HasMTextValue ? (entity.PlainText ?? "").ReplaceLineEndings(" ") : entity.Text ?? "";
             text = EncodeString(text, _escapeSupplementaryCharacters);
             if (Utf8.GetByteCount(text) > TextGroupByteLimit)
             {
@@ -54,14 +67,6 @@ public static partial class DwgDxfExporter
             }
 
             Normal(entity.TextExtrusion);
-            int vertical = (int)geometry[8];
-            if (entity.Attrib is not { } attribute || type == "TEXT")
-            {
-                _dxf.Pair(100, "AcDbText");
-                _dxf.Pair(73, vertical);
-                return;
-            }
-
             _dxf.Pair(100, type == "ATTRIB" ? "AcDbAttribute" : "AcDbAttributeDefinition");
             if (type == "ATTDEF")
             {
@@ -70,7 +75,7 @@ public static partial class DwgDxfExporter
 
             _dxf.Text(2, attribute.Tag);
             _dxf.Pair(70, attribute.Flags & 0xF);
-            _dxf.Pair(74, vertical);
+            _dxf.Pair(74, (int)geometry[8]);
         }
 
         private void WriteMText(DwgEntity entity)
@@ -556,14 +561,31 @@ public static partial class DwgDxfExporter
                         _dxf.Point(10, ellipse.Center);
                         _dxf.Point(11, ellipse.MajorAxisEndPoint);
                         _dxf.Pair(40, ellipse.AxisRatio);
-                        _dxf.Angle(50, ellipse.StartAngleRadians);
-                        _dxf.Angle(51, ellipse.EndAngleRadians);
+                        WriteHatchEllipseAngles(ellipse);
                         _dxf.Flag(73, ellipse.IsCounterClockwise);
                         break;
                     case DwgHatchSplineEdge spline:
                         WriteHatchSpline(spline);
                         break;
                 }
+            }
+        }
+
+        private void WriteHatchEllipseAngles(DwgHatchEllipseEdge ellipse)
+        {
+            double start = ellipse.StartAngleRadians % Math.Tau;
+            double end = ellipse.EndAngleRadians % Math.Tau;
+            // DWG equal parameters denote a full turn. Use the explicit full range in DXF.
+            bool full = (end - start) % Math.Tau == 0;
+            _dxf.Angle(50, full ? 0 : Polar(start));
+            _dxf.Angle(51, full ? Math.Tau : Polar(end));
+
+            // Both formats mirror clockwise angles. This conversion preserves that convention
+            // because the polar angle of a mirrored ellipse parameter is itself mirrored.
+            double Polar(double parameter)
+            {
+                double angle = Math.Atan2(ellipse.AxisRatio * Math.Sin(parameter), Math.Cos(parameter));
+                return angle < 0 ? angle + Math.Tau : angle;
             }
         }
 
