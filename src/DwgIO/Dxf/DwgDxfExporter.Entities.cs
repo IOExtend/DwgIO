@@ -164,9 +164,11 @@ public static partial class DwgDxfExporter
                 if (Math.Abs(start) > Math.Tau || Math.Abs(end) > Math.Tau)
                 {
                     double sweep = end - start;
-                    // A difference rounded to exactly one turn can still be a trim. Let the shared
-                    // writer classify it from the endpoint phases, just like an in-range ellipse.
-                    entity = double.IsFinite(sweep) && sweep > Math.Tau
+                    // Reducing a rounded start ± Tau can separate the phases of a whole ellipse.
+                    // A difference rounded to Tau alone is not enough: it can still be a trim.
+                    bool whole = double.IsFinite(sweep)
+                        && (sweep > Math.Tau || end == start + Math.Tau || end == start - Math.Tau);
+                    entity = whole
                         ? WithParameters(entity, ellipse, 0, Math.Tau)
                         : WithParameters(entity, ellipse, start % Math.Tau, end % Math.Tau);
                 }

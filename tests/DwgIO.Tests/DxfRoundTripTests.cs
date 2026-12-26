@@ -140,6 +140,8 @@ public class DxfRoundTripTests
     [InlineData(-0.125, 5e-12, 2)]
     [InlineData(-0.125, 5e-7, 1)]
     [InlineData(-0.125, 0, 1)]
+    [InlineData(0.2, 0, 1)] // reducing a rounded full turn can create a tiny positive sweep
+    [InlineData(1.1, 0, 1)] // or an apparent near-full trim
     public void EllipticalTrim_ReadsBackWithItsOpening(double start, double gap, int pieces)
     {
         var source = new DwgEntity
@@ -164,7 +166,7 @@ public class DxfRoundTripTests
     [InlineData(0, Math.Tau - 8.881784197001252e-16, 2)] // one ULP short of a whole turn
     [InlineData(Math.Tau - 8.881784197001252e-16, 0, 0)] // the same endpoints in reverse order
     [InlineData(0, Math.PI / 2, 1)]
-    [InlineData(1.0000000000000002, 1 + Math.Tau, 2)] // difference rounds to Tau across the normalization boundary
+    [InlineData(1.0000000000000007, 1 + Math.Tau, 2)] // distinct from start + Tau, beyond the first turn
     public void EllipseAtTurnBoundary_KeepsDistinctStoredEndpoints(double start, double end, int pieces)
     {
         var source = new DwgEntity
@@ -462,10 +464,11 @@ public class DxfRoundTripTests
             double start = Start(first), end = End(first);
             double roundoff = ellipse ? 4e-15 : Tolerance * (Math.PI / 180);
             if (ellipse && (PhaseGap(sourceStart, sourceEnd) == 0
-                || (Math.Abs(sourceStart) > Math.Tau || Math.Abs(sourceEnd) > Math.Tau) && sourceEnd - sourceStart > Math.Tau))
+                || (Math.Abs(sourceStart) > Math.Tau || Math.Abs(sourceEnd) > Math.Tau)
+                && (sourceEnd - sourceStart > Math.Tau || sourceEnd == sourceStart + Math.Tau || sourceEnd == sourceStart - Math.Tau)))
             {
                 Assert.Null(second);
-                Near(Math.Tau, end - start);
+                Assert.Equal((0, Math.Tau), (start, end));
                 return;
             }
 

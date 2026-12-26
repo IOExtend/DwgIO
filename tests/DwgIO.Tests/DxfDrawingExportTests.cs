@@ -843,7 +843,10 @@ public class DxfDrawingExportTests
     [InlineData(7, 8, 7 - Math.Tau, 8 - Math.Tau)]
     [InlineData(6, 7, 6, 7 - Math.Tau)] // crosses the start of the turn
     [InlineData(1, 1 + 2 * Math.Tau, 0, Math.Tau)]
-    [InlineData(1.125, 1.125 + Math.Tau, 0, Math.Tau)]
+    [InlineData(0.2, 0.2 + Math.Tau, 0, Math.Tau)]
+    [InlineData(1.1, 1.1 + Math.Tau, 0, Math.Tau)]
+    [InlineData(-1.1, -1.1 - Math.Tau, 0, Math.Tau)]
+    [InlineData(1.0000000000000002, 1 + Math.Tau, 0, Math.Tau)] // same stored end as start + Tau
     [InlineData(5.3, 5.3 + Math.Tau, 0, Math.Tau)]
     [InlineData(1, 2, 1, 2)]
     [InlineData(7, 0.5, 7 - Math.Tau, 0.5)] // the end is more than a turn below the start
