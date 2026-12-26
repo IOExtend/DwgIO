@@ -43,7 +43,7 @@ public static partial class DwgDxfExporter
             string type = entity.Kind == DwgEntityKind.Attrib ? "ATTRIB" : "ATTDEF";
 
             // PlainText already interpreted the multiline formatting, including escaped literal backslashes.
-            string text = attribute.HasMTextValue ? (entity.PlainText ?? "").ReplaceLineEndings(" ") : entity.Text ?? "";
+            string text = attribute.HasMTextValue ? EscapePercentCodes((entity.PlainText ?? "").ReplaceLineEndings(" ")) : entity.Text ?? "";
             geometry = [.. geometry];
             geometry[5] = geometry[5] > 0 ? geometry[5] : 1.0;
             placement = placement with { GenerationFlags = placement.GenerationFlags & 6 };
@@ -68,6 +68,11 @@ public static partial class DwgDxfExporter
             _dxf.Pair(70, attribute.Flags & 0xF);
             _dxf.Pair(74, (int)geometry[8]);
         }
+
+        // %%% stands for one percent sign, so a literal %%d stays text instead of becoming a degree sign.
+        private static string EscapePercentCodes(string text) =>
+            System.Text.RegularExpressions.Regex.Replace(text, "%%(?:[cdkopuCDKOPU%]|[0-9]{3})",
+                code => code.Value.Replace("%", "%%%", StringComparison.Ordinal));
 
         private void WriteMText(DwgEntity entity)
         {
@@ -717,6 +722,14 @@ public static partial class DwgDxfExporter
 
         private void WriteHatchSpline(DwgHatchSplineEdge spline)
         {
+            var (knots, controls) = (spline.Knots, spline.ControlPoints);
+            if (spline.Degree < 1 || controls.Count <= spline.Degree || knots.Count != controls.Count + spline.Degree + 1
+                || (spline.Weights is { } weights && weights.Count != controls.Count)
+                || knots.Zip(knots.Skip(1)).Any(pair => !(pair.First <= pair.Second)))
+            {
+                throw Invalid("The curve definition of a boundary edge is incomplete or inconsistent.");
+            }
+
             bool isRational = spline.IsRational && spline.Weights is not null;
             _dxf.Pair(72, 4);
             _dxf.Pair(94, spline.Degree);

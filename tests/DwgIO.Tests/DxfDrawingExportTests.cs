@@ -605,11 +605,13 @@ public class DxfDrawingExportTests
     [InlineData(true, @"10\\U+00B0\PLabel", @"10\U+00B0 Label")]
     [InlineData(true, @"10\U+00B0\PLabel", "10° Label")]
     [InlineData(true, @"10°\PLabel", "10° Label")]
+    [InlineData(true, "10%{%}dRoom", "10%%%%%%dRoom")] // %%% is one percent sign
+    [InlineData(true, "100%{%}%", "100%%%%%%%%%")]
     [InlineData(false, @"10\U+00B0 Label", "10° Label")]
     public void WriteDrawing_DoesNotDecodeFlattenedAttributeTextAgain(bool multiline, string value, string expected)
     {
         var entity = MultilineAttributeTests.DecodeAttDef(value, multiline);
-        Assert.Equal(expected, entity.PlainText!.ReplaceLineEndings(" "));
+        Assert.Equal(expected.Replace("%%%", "%", StringComparison.Ordinal), entity.PlainText!.ReplaceLineEndings(" "));
         var (dxf, result) = Export(Drawing([entity], blocks:
             [Block(entity.OwnerHandle!.Value, "Label", DwgSpace.BlockDefinition, entity.Handle)]));
 
@@ -882,6 +884,24 @@ public class DxfDrawingExportTests
         Assert.Equal(active == 0 ? [] : [active.ToString("X", CultureInfo.InvariantCulture)], layout.Values(331));
     }
 
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void WriteDrawing_DoesNotTakeAFloatingViewportForASheetViewportThatWasNotDecoded(bool isDecoded)
+    {
+        const ulong sheet = 0x40, floating = 0x41;
+        var (dxf, _) = Export(Drawing((isDecoded ? new[] { sheet, floating } : [floating]).Select(handle => new DwgEntity
+        {
+            Handle = handle, TypeCode = 0x22, TypeName = "VIEWPORT", Kind = DwgEntityKind.Viewport,
+            OwnerHandle = Paper, IsModelSpace = false,
+            Viewport = new() { Center = new(5, 6, 0), Width = 10, Height = 8, ViewHeight = 20 },
+        }).ToArray(), blocks: [Block(Paper, "*Paper_Space", DwgSpace.Paper, sheet, floating)],
+            layouts: [new() { Handle = 0x44, Name = "Sheet", BlockHeaderHandle = Paper }]));
+
+        Assert.Equal(isDecoded ? [(sheet, "1"), (floating, "2")] : new[] { (floating, "2") },
+            dxf.In("ENTITIES").Where(r => r.Type == "VIEWPORT").Select(v => (v.Handle, v[69])));
+    }
+
     [Fact]
     public void WriteDrawing_DoesNotGuessTheSheetViewportFromAmbiguousGeometryAndNoOrder()
     {
@@ -1057,6 +1077,30 @@ public class DxfDrawingExportTests
         Assert.Equal([0x101UL, 0x102UL], dxf.Single("LINE").Reactors);
 
         static string Rounded(string v) => Math.Round(double.Parse(v, CultureInfo.InvariantCulture), 9).ToString(CultureInfo.InvariantCulture);
+    }
+
+    [Theory]
+    [InlineData(8, 4, true)]
+    [InlineData(4, 4, false)] // too few knots
+    [InlineData(0, 0, false)] // fit points only
+    public void WriteDrawing_ChecksTheDefinitionOfAHatchSplineEdge(int knots, int controls, bool isWritten)
+    {
+        DwgPoint2D[] points = [new(0, 0), new(1, 2), new(3, 2), new(4, 0)];
+        var loop = new DwgHatchLoop
+        {
+            Flags = 1,
+            Edges =
+            [
+                new DwgHatchLineEdge(new(4, 0), new(0, 0)),
+                new DwgHatchSplineEdge(3, false, false, new double[] { 0, 0, 0, 0, 1, 1, 1, 1 }[..knots], points[..controls], null,
+                    controls == 0 ? points : [], null, null),
+            ],
+            BoundaryHandles = [0x100],
+        };
+        var (dxf, result) = Export(Drawing([Hatch(0x101, loop, [new(0, new(0, 0), new(0, 1), [])], 0x100)]));
+
+        Assert.Equal(isWritten ? 1 : 0, dxf.Records.Count(r => r.Type == "HATCH"));
+        Assert.Equal(isWritten ? [] : [DwgDxfSkipReason.InvalidData], result.Skipped.Select(s => s.Reason));
     }
 
     [Theory]

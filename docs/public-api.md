@@ -406,6 +406,8 @@ A recovered entity is classified as deleted only when a complete handle map and 
 Each slot must name a distinct member of that block or a distinct ATTRIB of that INSERT; an explicitly empty list is valid.
 The block's references must reach the end of its handle stream, and an INSERT's stored SEQEND must belong to that INSERT.
 Inconsistent references do not prevent recovery; readable references still determine order.
+A 2D POLYLINE with a damaged vertex sequence is still written, with the vertices the reader recovered;
+`DwgDocument.Diagnostics` reports it.
 
 Not kept, because the reader does not decode it: dimension styles and multileader styles (dimensions and leaders refer to
 a style `Standard`, which has the current dimension variables of the drawing, the current arrowhead blocks and the
