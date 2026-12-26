@@ -38,6 +38,7 @@ internal sealed class R13R15Container : ISectionContainer
     private readonly HashSet<DwgHandleMapEntry> _inSectionEntries = [];
     private SectionEntry? _handleMapSection;
     private byte[]? _handleMapBytes;
+    private DwgHandleMap? _parsedHandleMap;
     private int _objectsOffset;
     private long _bytesRead;
 
@@ -256,7 +257,11 @@ internal sealed class R13R15Container : ISectionContainer
 
     /// <summary>Drops the bytes <see cref="TryGetHandleMapSection"/> hands out. They are a raw section buffer, so
     /// the document releases them once it has read the object map, or has not asked for it.</summary>
-    public void ReleaseHandleMapSection() => _handleMapBytes = null;
+    public void ReleaseHandleMapSection()
+    {
+        _handleMapBytes = null;
+        _parsedHandleMap = null;
+    }
 
     /// <summary>Parses the object map and converts its file offsets to positions in <c>AcDb:AcDbObjects</c>.
     /// Repeated rows are coalesced; out-of-file offsets and conflicting mappings are dropped and reported.
@@ -264,7 +269,9 @@ internal sealed class R13R15Container : ISectionContainer
     /// during catalog discovery.</summary>
     public DwgHandleMap ReadHandleMap(byte[] section, long fileLength, Action<string>? diagnostic, int maxEntries)
     {
-        var stored = DwgHandleMap.Parse(section, diagnostic, maxEntries);
+        var stored = _parsedHandleMap is { } parsed && ReferenceEquals(section, _handleMapBytes)
+            ? parsed
+            : DwgHandleMap.Parse(section, diagnostic, maxEntries);
         var entries = new List<DwgHandleMapEntry>(stored.Count);
         var offsetsByHandle = new Dictionary<ulong, ulong>(stored.Count);
         HashSet<ulong>? conflicts = null;
@@ -469,18 +476,21 @@ internal sealed class R13R15Container : ISectionContainer
         }
 
         DwgHandleMap map;
+        var mapDiagnostics = new List<string>();
         try
         {
-            map = DwgHandleMap.Parse(mapBytes, maxEntries: maxObjectCount);
+            map = DwgHandleMap.Parse(mapBytes, mapDiagnostics.Add, maxObjectCount);
         }
         catch (DwgException ex)
         {
             RejectHandleMap($"{HandlesName}: {ex.Message}");
             return;
         }
+        _parseDiagnostics.AddRange(mapDiagnostics);
 
         _handleMapSection = handles;
         _handleMapBytes = mapBytes;
+        _parsedHandleMap = map;
         long fileLength = source.Length;
         long readLimit = Math.Min(_maxSectionBytes, _maxDecompressedBytes - _bytesRead);
         var inside = new List<DwgHandleMapEntry>();

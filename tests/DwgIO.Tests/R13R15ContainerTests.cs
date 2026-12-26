@@ -506,6 +506,52 @@ public class R13R15ContainerTests
         Assert.Contains("overlaps the next", Assert.Single(doc.Diagnostics), StringComparison.Ordinal);
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void ObjectMap_UnreadablePair_IsReportedEvenWithoutTheInventory(bool readObjects)
+    {
+        var builder = new FlatDrawingBuilder("AC1015", 3);
+        builder.AddSection(0, new byte[4]);
+        builder.AddSection(1, new byte[4]);
+        int recordOffset = builder.Position;
+        builder.AddRecord(0x30, 0x13);
+        builder.AddSection(2, MapWithUnreadablePair(0x30, recordOffset));
+        byte[] file = builder.Build();
+
+        var options = Verified;
+        options.ReadClasses = false;
+        options.Strict = false;
+        options.ReadObjects = readObjects;
+        var doc = Open(file, options);
+        Assert.Contains("unreadable delta pair", Assert.Single(doc.Diagnostics), StringComparison.Ordinal);
+
+        options.Strict = true;
+        Assert.Contains("unreadable delta pair", Assert.Throws<DwgException>(() => Open(file, options)).Message, StringComparison.Ordinal);
+    }
+
+    /// <summary>A valid first block, a second block with only a handle delta, and the empty end block.</summary>
+    private static byte[] MapWithUnreadablePair(ulong handle, long offset)
+    {
+        var pair = new List<byte>();
+        ulong unsigned = handle;
+        while (unsigned > 0x7F)
+        {
+            pair.Add((byte)(unsigned | 0x80));
+            unsigned >>= 7;
+        }
+        pair.Add((byte)unsigned);
+        ulong magnitude = (ulong)Math.Abs(offset);
+        while (magnitude > 0x3F)
+        {
+            pair.Add((byte)(magnitude | 0x80));
+            magnitude >>= 7;
+        }
+        pair.Add((byte)(magnitude | (offset < 0 ? 0x40u : 0u)));
+
+        return [.. HandleMapTests.Block([.. pair]), .. HandleMapTests.Block(0x01), .. HandleMapTests.Block()];
+    }
+
     [Fact]
     public void ObjectMap_UnusableInnerOffset_DoesNotHideAChecksumValidRecord()
     {
