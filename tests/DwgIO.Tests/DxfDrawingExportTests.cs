@@ -1113,8 +1113,9 @@ public class DxfDrawingExportTests
         // An off-axis major vector, with the stored span crossing the zero angle.
         var ellipse = new DwgHatchEllipseEdge(new(3, 7), new(0, 8), ratio, start, end, ccw);
         var line = new DwgHatchLineEdge(At(end), At(start));
-        var (dxf, result) = Export(Drawing([Hatch(0x100, new DwgHatchLoop { Edges = [ellipse, line], BoundaryHandles = [0] },
-            [new(0, new(0, 0), new(0, 1), [])], 0)]));
+        var document = Drawing([Hatch(0x100, new DwgHatchLoop { Edges = [ellipse, line], BoundaryHandles = [0] },
+            [new(0, new(0, 0), new(0, 1), [])], 0)]);
+        var (dxf, result) = Export(document);
         Assert.Empty(result.Skipped);
         var record = dxf.Single("HATCH");
         Assert.Equal(ccw ? "1" : "0", record.Values(73).Single());
@@ -1125,6 +1126,7 @@ public class DxfDrawingExportTests
         Assert.Equal(record.Number(21, 1), reopenedStart.Y, 10);
         Assert.Equal(record.Number(10, 2), reopenedEnd.X, 10);
         Assert.Equal(record.Number(20, 2), reopenedEnd.Y, 10);
+        DxfRoundTripTests.Compare(document, expectedEntities: 1);
 
         DwgPoint2D At(double t) => new(3 - 8 * ratio * Math.Sin(ccw ? t : -t), 7 + 8 * Math.Cos(t));
 

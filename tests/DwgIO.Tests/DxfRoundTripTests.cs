@@ -795,8 +795,7 @@ public class DxfRoundTripTests
             var starts = new List<DxfPoint> { new(0, 0, hatch.Elevation) };
             var ends = new List<DxfPoint>();
             var radii = new List<double>();
-            var startAngles = new List<double>();
-            var endAngles = new List<double>();
+            var curves = new List<(double Start, double End, double? EllipseRatio)>();
             foreach (var loop in hatch.Loops)
             {
                 starts.AddRange((loop.Vertices ?? []).Select(v => new DxfPoint(v.X, v.Y, 0)));
@@ -811,15 +810,13 @@ public class DxfRoundTripTests
                         case DwgHatchArcEdge arc:
                             starts.Add(Point(arc.Center));
                             radii.Add(arc.Radius);
-                            startAngles.Add(arc.StartAngleRadians);
-                            endAngles.Add(arc.EndAngleRadians);
+                            curves.Add((arc.StartAngleRadians, arc.EndAngleRadians, null));
                             break;
                         case DwgHatchEllipseEdge ellipse:
                             starts.Add(Point(ellipse.Center));
                             ends.Add(Point(ellipse.MajorAxisEndPoint));
                             radii.Add(ellipse.AxisRatio);
-                            startAngles.Add(ellipse.StartAngleRadians);
-                            endAngles.Add(ellipse.EndAngleRadians);
+                            curves.Add((ellipse.StartAngleRadians, ellipse.EndAngleRadians, ellipse.AxisRatio));
                             break;
                         case DwgHatchSplineEdge spline:
                             starts.AddRange(spline.ControlPoints.Select(Point));
@@ -836,11 +833,24 @@ public class DxfRoundTripTests
             if (!hatch.Loops.Any(l => l.Edges?.Any(e => e is DwgHatchSplineEdge) == true))
                 Near(radii, written.Doubles(40));
             var (writtenStarts, writtenEnds) = (written.Doubles(50), written.Doubles(51));
-            Assert.Equal(startAngles.Count, writtenStarts.Count);
-            for (int i = 0; i < startAngles.Count; i++)
+            Assert.Equal(curves.Count, writtenStarts.Count);
+            Assert.Equal(curves.Count, writtenEnds.Count);
+            for (int i = 0; i < curves.Count; i++)
             {
-                NearAngle(startAngles[i], writtenStarts[i]);
-                NearAngle(endAngles[i], writtenEnds[i]);
+                var (start, end, ratio) = curves[i];
+                NearAngle(start, ParameterDegrees(writtenStarts[i], ratio));
+                NearAngle(end, ParameterDegrees(writtenEnds[i], ratio));
+            }
+
+            // DXF stores polar angles for elliptical edges; DWG stores ellipse parameters.
+            // Both formats use the same reflected convention for clockwise edges.
+            static double ParameterDegrees(double degrees, double? ratio)
+            {
+                if (ratio is not double axisRatio)
+                    return degrees;
+
+                double polar = degrees * (Math.PI / 180);
+                return Math.Atan2(Math.Sin(polar), axisRatio * Math.Cos(polar)) * (180 / Math.PI);
             }
         }
 
