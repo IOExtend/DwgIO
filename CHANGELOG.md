@@ -82,6 +82,9 @@ API between minor releases.
 
 ### Fixed
 
+- Read the layout names of R2004 (AC1018) drawings. Layouts appeared as `Layout_<handle>` in
+  `DwgDocument.Layouts`, scenes, the HTML viewer and DXF export.
+
 - Apply stored nonunit TEXT and ATTRIB width factors in model-space SVG, including the projected label bounds.
 
 - The handle map now ends at its empty end block. Bytes that an earlier, longer map left behind it no longer

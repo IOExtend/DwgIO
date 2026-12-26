@@ -29,6 +29,7 @@ anything, no attribution needed."
 - two HATCHes (`ANSI31` and `SOLID`) and two DIMENSIONs (linear 60, aligned about 67.082);
 - TEXT `BASIC TEXT 2004` at (0, 190) and MTEXT `BASIC MTEXT` at (80, 195), both of height 5 (the text is the same
   in every release).
+- the layouts `Model`, `Layout1` and `Layout2`.
 
 The source repository holds AutoCAD's own DXF of each drawing (`basics-<year>.dxf`), an independent reference for
 expected values. Each DXF was saved after its DWG, so `$HANDSEED` differs.
