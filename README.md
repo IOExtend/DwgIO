@@ -9,7 +9,7 @@ DwgIO is a .NET library and command line tool that reads Autodesk AutoCAD drawin
 ## What it does
 
 - Detects the DWG version of a file, from AC1012 (R13) to AC1032 (R2018).
-- Opens the container of AutoCAD 2004 and later drawings (AC1018, AC1024, AC1027, AC1032): file header, page map, section map and compressed data pages, with optional checksum verification.
+- Opens the container of AutoCAD 2004 and later drawings (AC1018, AC1021, AC1024, AC1027, AC1032): file header, page map, section map and compressed data pages, with optional checksum verification. Damaged bytes of AutoCAD 2007 drawings are repaired where the error correction in the file allows it.
 - Reads named sections (`AcDb:Header`, `AcDb:AcDbObjects`, ...) as decompressed bytes.
 - Parses drawing metadata: summary information with custom properties and dates, application information, file dependencies and the embedded thumbnail preview.
 - Lists drawing objects through the handle map, resolves class-defined type names and decodes supported entity geometry, text, block references, and hatch boundaries and patterns.
@@ -249,7 +249,7 @@ The decoded drawing is still held in memory during export.
 | 0 | The command succeeded. |
 | 1 | The command line is wrong. |
 | 2 | The input file does not exist. |
-| 3 | The DWG version is not supported yet (R13 to R2000, R2007) or not recognised. |
+| 3 | The DWG version is not supported yet (R13 to R2000) or not recognised. |
 | 4 | The file could not be parsed, or an unexpected error occurred. |
 | 5 | The drawing has no thumbnail preview (`preview`). |
 
@@ -319,7 +319,7 @@ The documentation site with the API reference is at <https://ioextend.github.io/
 | Entity decoding: primitives, polylines, splines, text, blocks, hatches and supported dimensions/leaders | partial; see below |
 | IOScene scene conversion (`DwgIO.Scene`): geometry, annotations, blocks, colours and layouts | partial |
 | OBJ, GLB, SVG and standalone 2D/3D HTML viewer export (`DwgIO.Cli`) | done (partial) |
-| AutoCAD 2007 container (AC1021) | raw section extraction, class table and stored header inspection |
+| AutoCAD 2007 container (AC1021): file header, page map, section map, data pages, Reed–Solomon error correction, CRC checks | done |
 | R13 to R2000 container (AC1012 to AC1015) | planned |
 
 ## Supported versions
@@ -330,7 +330,7 @@ The documentation site with the API reference is at <https://ioextend.github.io/
 | AC1014 | R14 | flat section locators | planned |
 | AC1015 | R2000 | flat section locators | planned |
 | AC1018 | R2004 | paged, compressed sections | partial; container opens real drawings, entity parity incomplete |
-| AC1021 | R2007 | Reed-Solomon coded pages | raw section extraction, class table and stored header inspection |
+| AC1021 | R2007 | Reed-Solomon coded pages | done |
 | AC1024 | R2010 | paged, compressed sections | done |
 | AC1027 | R2013 | paged, compressed sections | done |
 | AC1032 | R2018 | paged, compressed sections | done |
@@ -338,8 +338,9 @@ The documentation site with the API reference is at <https://ioextend.github.io/
 ## Limitations
 
 - The library is pre-1.0. The API can change before 1.0.
-- Drawings saved as R13 to R2000 or R2007 are refused by normal open/inspect/export (`DwgUnsupportedVersionException`, exit code 3). For AC1021, `dwgio extract` and `DwgDocument.ReadRawSection` can read unencrypted sections (such as `AcDb:AcDbObjects`); these return raw bytes, not entities. Bytes damaged within the limits of the Reed–Solomon code (8 per 255 in the header and maps, 2 per 255 in section data) are repaired when the stored CRC confirms the result; larger damage is an error. Encrypted sections are not supported. For a supported `AcDb:Header` or `AcDb:Classes` section, `dwgio inspect drawing.dwg --header-only` / `DwgDocument.ReadStoredHeaderVariables` and `dwgio classes drawing.dwg` (JSON) / `DwgDocument.ReadClassTable(path)` read the stored header or class table without opening the geometry.
-- `dwgio inspect drawing.dwg --header-only` and `DwgDocument.ReadStoredHeaderVariables` read the stored header without opening drawing objects, including supported AC1021 header sections. The current layer is shown by handle only and stored extents are not recomputed.
+- Drawings saved as R13 to R2000 are refused (`DwgUnsupportedVersionException`, exit code 3).
+- In AutoCAD 2007 (AC1021) drawings, bytes damaged within the limits of the Reed–Solomon code (8 per 255 in the header and maps, 2 per 255 in section data) are repaired when the stored CRC confirms the result, and each repair is listed in `DwgDocument.Diagnostics`. Larger damage to the header or maps is an error; in a section it is reported and that section is skipped. The backup copies of the header and maps are not used. `ReadRawSection`, `ReadStoredHeaderVariables`, `ReadClassTable` and the commands `extract`, `inspect --header-only` and `classes` repair without reporting it. Encrypted sections are not supported. A file with more than 1024 sections or more than one unnamed section is rejected, as is one whose sections together declare more than 16 MiB that no stored page covers, or more than 16 MiB plus 64 times the file length in total. `ContainerHeader` is null for these drawings.
+- `dwgio inspect drawing.dwg --header-only` and `DwgDocument.ReadStoredHeaderVariables` read the stored header without opening drawing objects. The current layer is shown by handle only and stored extents are not recomputed.
 - Entity support is partial. LINE, CIRCLE, ARC, POINT, LWPOLYLINE, 2D/3D POLYLINE, ELLIPSE, SPLINE, SOLID/TRACE, 3DFACE, RAY/XLINE, TEXT/MTEXT, ATTRIB/ATTDEF, INSERT/MINSERT, HATCH, DIMENSION (including ARC_DIMENSION), LEADER and MULTILEADER have decoders, but not every variant or export is supported. Jogged radius dimensions (LARGE_RADIAL_DIMENSION) are listed as `Unknown` without dimension data. MULTILEADER is available in the API and in JSON only: the scene, SVG and DXF exports leave it out, and the values of its MLEADERSTYLE are not decoded. RAY/XLINE are clipped to rectangular paper-space viewports in the HTML export, and to the finite drawing view in SVG; they remain undrawn in the unbounded scene model. TEXT and single-line attribute anchors use their stored object coordinate system; SVG projects the text plane, while scene annotations use a position and planar rotation rather than full 3D glyph geometry. Model-space SVG projects MTEXT using its stored plane; edge-on MTEXT is omitted. HTML paper-space viewports project tilted MTEXT baselines using the stored 3D direction. SVG previews fill unshifted two-colour LINEAR gradients with stored RGB endpoints; other SVG gradients and all scene-based gradient hatches still show outlines. Hatch pattern lines are decoded but not drawn. Unsupported or undecodable bodies are not guaranteed to have geometry; inspect `DwgDocument.Diagnostics`.
 - Sheet labels follow their projected 3D baselines, and a label whose baseline points along the view is omitted. Labels otherwise retain their screen-facing size; glyphs are not skewed.
 - Polyface and polygon meshes (the other two kinds of POLYLINE) have decoders too, but are not drawn or exported to DXF. Curve-fit and spline-fit polylines keep their stored vertices and are not rebuilt, and LWPOLYLINE vertex identifiers are not exposed.
@@ -356,7 +357,7 @@ dotnet build DwgIO.slnx -c Release
 dotnet test
 ```
 
-CI uses committed public drawings for R2004, R2010, R2013 and R2018. Set `DWGIO_TEST_FILES` or use a
+CI uses committed public drawings for R2004, R2007, R2010, R2013 and R2018. Set `DWGIO_TEST_FILES` or use a
 `test_files` folder to include private drawings in local tests. See [test fixtures](docs/test-fixtures.md).
 
 ## Contributing

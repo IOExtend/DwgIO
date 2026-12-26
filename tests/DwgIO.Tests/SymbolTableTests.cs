@@ -17,7 +17,7 @@ public class SymbolTableTests
         "symbol-tables-ac1018.dwg", "symbol-tables-ac1024.dwg", "symbol-tables-ac1027.dwg", "symbol-tables-ac1032.dwg",
     ];
 
-    public static TheoryData<int> SupportedYears => new() { 2004, 2010, 2013, 2018 };
+    public static TheoryData<int> SupportedYears => new() { 2004, 2007, 2010, 2013, 2018 };
 
     [Theory]
     [MemberData(nameof(Drawings))]

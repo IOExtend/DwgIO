@@ -32,11 +32,8 @@ internal static class TestFiles
         throw new FileNotFoundException($"Required public DWG fixture '{fileName}' is missing from the test output.", path);
     }
 
-    /// <summary>The build's copies of the public drawings that <c>DwgDocument.Open</c> accepts. R2007 is left out:
-    /// only its class table, stored header and raw sections can be read.</summary>
-    public static IEnumerable<string> OpenablePublicDrawings() =>
-        Directory.GetFiles(PublicFolder, "*.dwg")
-            .Where(path => !path.EndsWith("-ac1021.dwg", StringComparison.Ordinal));
+    /// <summary>The build's copies of the public drawings, without those in subfolders.</summary>
+    public static IEnumerable<string> PublicDrawings() => Directory.GetFiles(PublicFolder, "*.dwg");
 
     /// <summary>Every *.dwg in the fixture folders (root plus one level of subfolders, so a mistyped variable cannot sweep a
     /// whole tree), sorted ordinally.</summary>

@@ -7,7 +7,7 @@ using Xunit;
 namespace DwgIO.Tests;
 
 /// <summary>
-/// Builds one entity record in the layout of AutoCAD 2004, 2010, 2013 or 2018. Write the type-specific fields to
+/// Builds one entity record in the layout of AutoCAD 2004, 2007, 2010, 2013 or 2018. Write the type-specific fields to
 /// <see cref="Body"/>, the strings with <see cref="AddString"/> at their place among the fields, and the
 /// type-specific references with <see cref="AddHandle"/>.
 /// </summary>
@@ -35,7 +35,7 @@ internal sealed class EntityRecordBuilder
 
     public EntityRecordBuilder(int year, ushort typeCode, ulong handle = EntityHandle, ulong ownerHandle = OwnerHandle)
     {
-        if (year is not (2004 or 2010 or 2013 or 2018))
+        if (year is not (2004 or 2007 or 2010 or 2013 or 2018))
         {
             throw new ArgumentOutOfRangeException(nameof(year));
         }

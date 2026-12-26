@@ -36,23 +36,22 @@ public sealed class DwgClassTableTests
 
     [Fact]
     [Trait("Category", "Fixtures")]
-    public void Public2007ClassTableDoesNotEnableDrawingOpen()
+    public void Public2007ClassTableMatchesNormalOpenAndCliJson()
     {
-        var classes = AssertClassTableOnly(TestFiles.PublicDrawing("autocad-basics-ac1021.dwg"), 18);
+        var classes = AssertClassTable(TestFiles.PublicDrawing("autocad-basics-ac1021.dwg"), 18);
         // AutoCAD's own DXF of this drawing lists these classes in this order, without ACDBPLACEHOLDER and LAYOUT.
         Assert.Equal(AutoCad2007DxfClasses,
             classes.Select(c => c.DxfName).Where(name => name is not ("ACDBPLACEHOLDER" or "LAYOUT")));
 
         // LibreDWG test/test-data/example_2007.dwg stays outside the repository; it is checked too when configured.
         if (Environment.GetEnvironmentVariable("DWGIO_AC1021_CLASS_FIXTURE") is { Length: > 0 } external)
-            AssertClassTableOnly(external, 35);
+            AssertClassTable(external, 35);
     }
 
-    private static IReadOnlyList<DwgIO.Model.DwgClassInfo> AssertClassTableOnly(string path, int count)
+    private static IReadOnlyList<DwgIO.Model.DwgClassInfo> AssertClassTable(string path, int count)
     {
-        Assert.Throws<DwgUnsupportedVersionException>(() => DwgDocument.Open(path));
-
         var classes = DwgDocument.ReadClassTable(path);
+        Assert.Equal(DwgDocument.Open(path).Classes.Select(Values), classes.Select(Values));
         Assert.Equal(count, classes.Count);
         Assert.Equal(("ACDBDICTIONARYWDFLT", "AcDbDictionaryWithDefault", "ObjectDBX Classes"),
             (classes[0].DxfName, classes[0].CppClassName, classes[0].AppName));
@@ -147,15 +146,13 @@ public sealed class DwgClassTableTests
     }
 
     [Fact]
-    public void Synthetic2007ClassTableDecodesValuesAndCliJsonWithoutOpeningTheDrawing()
+    public void Synthetic2007ClassTableDecodesValuesAndCliJson()
     {
         byte[] section = SyntheticClassDrawing.ClassSection(2007,
             ("ObjectDBX Classes", "AcDbScale", "SCALE"));
         byte[] file = SyntheticClassDrawing.R2007File(section);
         SyntheticClassDrawing.WithFile(file, path =>
         {
-            Assert.Throws<DwgUnsupportedVersionException>(() => DwgDocument.Open(path));
-
             var classes = DwgDocument.ReadClassTable(path);
             var cls = Assert.Single(classes);
             Assert.Equal(500, cls.ClassNumber);

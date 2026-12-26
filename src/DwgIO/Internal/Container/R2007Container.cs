@@ -19,6 +19,24 @@ internal sealed class R2007Container : ISectionContainer
     private const int SequentialEncoding = 1;
     private const int InterleavedEncoding = 4;
 
+    /// <summary>Real drawings have fewer than 20 sections.</summary>
+    private const int MaxSections = 1024;
+
+    /// <summary>
+    /// Writers omit pages of zeroes, so a section may declare more bytes than its pages cover. This bounds
+    /// those bytes over all sections: they cost nothing in the file but have to be allocated.
+    /// </summary>
+    private const ulong MaxUncoveredBytes = 16 * 1024 * 1024;
+
+    /// <summary>
+    /// A page may declare far more bytes than it stores, and a section is allocated before its pages are
+    /// decoded. All sections together may declare this much plus a multiple of the file length.
+    /// </summary>
+    private const ulong MaxDeclaredBytesBase = 16 * 1024 * 1024;
+
+    /// <inheritdoc cref="MaxDeclaredBytesBase"/>
+    private const ulong MaxDeclaredBytesPerFileByte = 64;
+
     private readonly Dictionary<SectionEntry, Section> _sections;
     private readonly long _maxSectionBytes;
     private readonly long _maxDecompressedBytes;
@@ -136,7 +154,7 @@ internal sealed class R2007Container : ISectionContainer
             out _);
         return new R2007Container(
             pageMap,
-            ReadSectionMap(sectionBytes, pageMap),
+            ReadSectionMap(sectionBytes, pageMap, file.Length),
             header,
             maxSectionBytes,
             maxDecompressedBytes,
@@ -156,7 +174,8 @@ internal sealed class R2007Container : ISectionContainer
     /// <inheritdoc/>
     /// <remarks>
     /// Pages that hold only zeroes are not stored, so ranges no page covers are filled with zeroes.
-    /// Parity is always checked. The CRC and checksum of a page are compared when
+    /// The parity of interleaved pages is always checked, that of sequential pages only when the CRC of the
+    /// stored bytes does not match. The CRC and checksum of a page are compared when
     /// <paramref name="verifyChecksums"/> is set, and always after a repair: with two wrong bytes per
     /// codeword the data code sits at its limit, and worse damage can look repairable.
     /// </remarks>
@@ -405,13 +424,22 @@ internal sealed class R2007Container : ISectionContainer
         return new PageMap { Entries = entries };
     }
 
-    private static List<KeyValuePair<SectionEntry, Section>> ReadSectionMap(ReadOnlySpan<byte> bytes, PageMap pages)
+    private static List<KeyValuePair<SectionEntry, Section>> ReadSectionMap(
+        ReadOnlySpan<byte> bytes, PageMap pages, long fileLength)
     {
         const int descriptorSize = 64;
         var sections = new List<KeyValuePair<SectionEntry, Section>>();
         var names = new HashSet<string>(StringComparer.Ordinal);
+        ulong uncovered = 0;
+        ulong declared = 0;
+        ulong maxDeclared = MaxDeclaredBytesBase + (MaxDeclaredBytesPerFileByte * (ulong)fileLength);
         while (!bytes.IsEmpty)
         {
+            if (sections.Count == MaxSections)
+            {
+                throw new DwgException($"R2007 section map has more than {MaxSections} sections.");
+            }
+
             if (bytes.Length < descriptorSize)
             {
                 throw new DwgException("R2007 section map descriptor is truncated.");
@@ -426,9 +454,11 @@ internal sealed class R2007Container : ISectionContainer
             }
 
             bytes = bytes[consumed..];
-            if (name.Length != 0 && !names.Add(name))
+            if (!names.Add(name))
             {
-                throw new DwgException($"Duplicate R2007 section name '{name}'.");
+                throw new DwgException(name.Length == 0
+                    ? "R2007 section map has more than one unnamed section."
+                    : $"Duplicate R2007 section name '{name}'.");
             }
 
             // The section catalog of the other releases uses 32-bit fields. Values that do not fit are
@@ -450,10 +480,44 @@ internal sealed class R2007Container : ISectionContainer
                 }),
             };
             references.Sort((a, b) => a.Offset.CompareTo(b.Offset));
+            if (entry.Size > maxDeclared - declared)
+            {
+                throw new DwgException(
+                    $"R2007 sections declare more than {maxDeclared} bytes, the limit for a file of {fileLength} bytes.");
+            }
+
+            declared += entry.Size;
+            ulong sectionUncovered = UncoveredBytes(entry.Size, references);
+            if (sectionUncovered > MaxUncoveredBytes - uncovered)
+            {
+                throw new DwgException(
+                    $"R2007 sections declare more than {MaxUncoveredBytes} bytes that no stored page covers.");
+            }
+
+            uncovered += sectionUncovered;
             sections.Add(new(entry, new Section(U64(descriptor, 48), references)));
         }
 
         return sections;
+    }
+
+    // The pages are sorted by offset. Their ranges are checked only when the section is read, so clip them here.
+    private static ulong UncoveredBytes(ulong sectionSize, List<SectionPage> pages)
+    {
+        ulong uncovered = 0;
+        ulong end = 0;
+        foreach (var page in pages)
+        {
+            ulong start = Math.Min(page.Offset, sectionSize);
+            if (start > end)
+            {
+                uncovered += start - end;
+            }
+
+            end = Math.Max(end, start + Math.Min(page.Size, sectionSize - start));
+        }
+
+        return uncovered + (sectionSize - end);
     }
 
     private static bool TryReadSectionEntry(
