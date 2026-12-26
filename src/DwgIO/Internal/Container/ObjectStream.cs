@@ -206,8 +206,8 @@ internal sealed class ObjectStreamWalker
     /// </summary>
     private void ReadAroundListedRecords(List<(Record Record, bool Confirmed)> listed, int[] offsets, int start, int maxRecords)
     {
-        int room = Math.Max(0, maxRecords - listed.Count);
-        bool full = false;
+        int room = maxRecords - listed.Count; // below 0 when the listed records alone exceed the limit
+        bool limitReported = false;
         int pos = start;
         int nextOffset = 0;
         for (int i = 0; i <= listed.Count; i++)
@@ -221,7 +221,7 @@ internal sealed class ObjectStreamWalker
             int limit = tail ? _data.Length : listed[i].Record.Offset;
             int lastStart = tail ? limit - 2 : limit; // one or two bytes at the stream end hold no record
             bool overridden = false;
-            while (pos < lastStart && !full)
+            while (pos < lastStart) // also past the limit: a damaged map match can still be replaced
             {
                 while (nextOffset < offsets.Length && offsets[nextOffset] <= pos)
                 {
@@ -252,14 +252,13 @@ internal sealed class ObjectStreamWalker
                     }
 
                     CloseGap(pos);
-                    if (room == 0)
+                    int replaced = 1;
+                    while (i + replaced < listed.Count && listed[i + replaced].Record.Offset < record.End)
                     {
-                        ReportMaxRecords(maxRecords);
-                        full = true;
-                        break;
+                        replaced++;
                     }
 
-                    room--;
+                    room += replaced - 1; // it takes one of the freed slots, so the limit never stops it
                     Add(record, crcValid: true);
                     pos = record.End;
                     overridden = true;
@@ -279,15 +278,17 @@ internal sealed class ObjectStreamWalker
                 else
                 {
                     CloseGap(pos);
-                    if (room == 0)
+                    if (room > 0)
+                    {
+                        room--;
+                        Add(record, crcValid: true);
+                    }
+                    else if (!limitReported)
                     {
                         ReportMaxRecords(maxRecords);
-                        full = true;
-                        break;
+                        limitReported = true;
                     }
 
-                    room--;
-                    Add(record, crcValid: true);
                     pos = record.End;
                 }
             }

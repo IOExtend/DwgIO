@@ -93,6 +93,96 @@ public class ObjectStreamRecordTests
         Assert.Equal(1, DwgDocument.CountUnreachedObjects(objects, Map((8, innerAt), (9, last))));
     }
 
+    [Theory]
+    [InlineData(3, true)] // both covered map matches free their slot, one of them for record 6
+    [InlineData(2, false)] // the listed records alone exceed the limit, so one freed slot is no room yet
+    [InlineData(int.MaxValue, true)]
+    public void RecordOverTwoDamagedMapMatches_ReplacesBoth(int maxRecords, bool keepsUnlisted)
+    {
+        byte[] first = Damaged(Record(8));
+        byte[] second = Damaged(Record(10));
+        var stream = new TestStream();
+        int sound = stream.Add(Enclosing(7, first, second));
+        int secondAt = stream.Length - 2 - second.Length;
+        int firstAt = secondAt - first.Length;
+        int unlisted = stream.Add(Record(6));
+        int last = stream.Add(Record(9));
+        var diagnostics = new List<string>();
+
+        var objects = ObjectStreamWalker.Walk(stream.ToArray(), r2010Plus: true,
+            Map((8, firstAt), (10, secondAt), (9, last)).Entries, diagnostics.Add, maxRecords);
+
+        Assert.Equal(keepsUnlisted ? [(7UL, sound), (6UL, unlisted), (9UL, last)] : [(7UL, sound), (9UL, last)], Places(objects));
+        Assert.Equal(keepsUnlisted ? [] : [$"object stream: stopped after reaching MaxObjectCount ({maxRecords})"], diagnostics);
+    }
+
+    [Fact]
+    public void SoundRecordOverADamagedMapMatch_ReplacesItAfterTheLimitWasReached()
+    {
+        byte[] inner = Damaged(Record(8));
+        var stream = new TestStream();
+        int first = stream.Add(Record(5));
+        stream.Add(Record(6));
+        int sound = stream.Add(Enclosing(7, inner));
+        int innerAt = stream.Length - 2 - inner.Length;
+        int last = stream.Add(Record(9));
+        var diagnostics = new List<string>();
+
+        var objects = ObjectStreamWalker.Walk(
+            stream.ToArray(), r2010Plus: true, Map((8, innerAt), (9, last)).Entries, diagnostics.Add, maxRecords: 3);
+
+        Assert.Equal([(5UL, first), (7UL, sound), (9UL, last)], Places(objects));
+        Assert.Equal("object stream: stopped after reaching MaxObjectCount (3)", Assert.Single(diagnostics));
+    }
+
+    [Fact]
+    public void RecordWithHandleZero_DoesNotReplaceADamagedMapMatch()
+    {
+        byte[] inner = Damaged(Record(8));
+        var stream = new TestStream();
+        int outer = stream.Add(Enclosing(0, inner));
+        int innerAt = stream.Length - 2 - inner.Length;
+        int last = stream.Add(Record(9));
+
+        var (objects, diagnostics) = Walk(stream, (8, innerAt), (9, last));
+
+        Assert.Equal([(8UL, innerAt), (9UL, last)], Places(objects));
+        Assert.StartsWith($"object stream: gap at {outer}: ", diagnostics[0], StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void RecordThatRunsIntoASoundListedRecord_DoesNotReplaceADamagedOne()
+    {
+        byte[] damaged = Damaged(Record(8));
+        byte[] sound = Record(2);
+        var stream = new TestStream();
+        stream.Add(Enclosing(7, damaged, sound));
+        int soundAt = stream.Length - 2 - sound.Length;
+        int damagedAt = soundAt - damaged.Length;
+
+        var (objects, _) = Walk(stream, (8, damagedAt), (2, soundAt));
+
+        Assert.Equal([(8UL, damagedAt), (2UL, soundAt)], Places(objects));
+    }
+
+    [Fact]
+    public void GapBeforeAReplacingRecord_EndsWhereThatRecordStarts()
+    {
+        byte[] inner = Damaged(Record(8));
+        var stream = new TestStream();
+        int damaged = stream.Add(Damaged(Record(0x98)));
+        int sound = stream.Add(Enclosing(7, inner));
+        int innerAt = stream.Length - 2 - inner.Length;
+        int last = stream.Add(Record(9));
+
+        var (objects, diagnostics) = Walk(stream, (8, innerAt), (9, last));
+
+        Assert.Equal([(7UL, sound), (9UL, last)], Places(objects));
+        Assert.Equal(
+            $"object stream: gap at {damaged}: record with a wrong CRC; skipped {sound - damaged} bytes to the next record and resumed",
+            Assert.Single(diagnostics));
+    }
+
     [Fact]
     public void DamagedListedRecord_GivesWayToASoundOneItRunsOver()
     {
