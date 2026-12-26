@@ -389,9 +389,10 @@ the partial export; an attribute can have an empty value. The sheet viewport has
 was active last. A hatch stays associative when all its boundary entities are written as one entity each in the same
 block. A hatch arc or ellipse that is nearly a whole turn becomes two edges when readback can preserve the opening. A
 hatch is skipped as invalid when readers would collapse a short curved edge or move its endpoints too far from their joins,
-or when a straight boundary path cannot enclose an area. Control-point splines, including hatch edges, need a nonempty
-knot domain. A HATCH boundary or an INSERT or MINSERT insertion point that would not be finite in world coordinates is invalid
-too. HATCH, INSERT and MINSERT with an ambiguous object-coordinate basis are skipped rather than rotated.
+when a boundary curve has no size, or when a boundary path fills nothing: what it does not trace twice lies on one straight
+line. A HATCH boundary or an INSERT or MINSERT insertion point that would not be finite in world coordinates is invalid
+too. Control-point splines, including hatch edges, need a nonempty
+knot domain. HATCH, INSERT and MINSERT with an ambiguous object-coordinate basis are skipped rather than rotated.
 MULTILEADER keeps resolved per-line custom arrowheads, separately from its overall arrowhead.
 MTEXT converts Unicode escapes for non-ASCII characters to UTF-8 without changing formatting or literal backslashes.
 Escapes for ASCII or control characters that cannot be substituted safely are reported as unsupported.

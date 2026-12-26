@@ -1144,20 +1144,99 @@ public class DxfDrawingExportTests
     [InlineData("point", false)]
     [InlineData("empty", false)]
     [InlineData("collinear", false)]
+    [InlineData("collinear edges", false)] // open, so nothing cancels
+    [InlineData("point edge", false)]
+    [InlineData("not finite", false)]
     [InlineData("retraced", false)]
+    [InlineData("retraced corner", false)]
+    [InlineData("retraced in parts", false)]
+    [InlineData("retraced edges", false)]
+    [InlineData("retraced bulges", false)]
+    [InlineData("retraced arcs", false)]
+    [InlineData("zero circle", false)]
+    [InlineData("zero ellipse", false)]
+    [InlineData("flat ellipse", false)]
+    [InlineData("point spline", false)]
     [InlineData("rectangle", true)]
+    [InlineData("triangle", true)]
+    [InlineData("sliver", true)] // rounded differences from the far vertex look parallel
+    [InlineData("sliver from a near vertex", true)]
     [InlineData("bulges", true)]
+    [InlineData("half disk", true)]
+    [InlineData("two half circles", true)] // their ends coincide
     [InlineData("circle", true)]
     public void WriteDrawing_RequiresAHatchBoundaryThatCanEncloseArea(string shape, bool isWritten)
     {
+        const double far = 9007199254740992; // 2^53
+        DwgPoint2D a = new(0, 0), b = new(10, 0), c = new(10, 10);
         DwgHatchLoop loop = shape switch
         {
             "point" => new() { IsClosed = true, Vertices = [new(0, 0, 1)] },
             "empty" => new() { Edges = [] },
             "collinear" => new() { IsClosed = true, Vertices = [new(0, 0, 0), new(2, 0, 0), new(4, 0, 0)] },
+            "collinear edges" => new() { Edges = [new DwgHatchLineEdge(a, b), new DwgHatchLineEdge(b, new(20, 0))] },
+            "point edge" => new() { Edges = [new DwgHatchLineEdge(a, a)] },
+            "not finite" => new() { IsClosed = true, Vertices = [new(double.NaN, 0, 0), new(1, 0, 0), new(1, 1, 0)] },
             "retraced" => new() { IsClosed = true, Vertices = [new(0, 0, 1), new(4, 0, -1)] },
+            "retraced corner" => new() { IsClosed = true, Vertices = [new(0, 0, 0), new(10, 0, 0), new(10, 10, 0), new(10, 0, 0)] },
+            "retraced in parts" => new()
+            {
+                IsClosed = true, Vertices = [new(0, 0, 0), new(10, 0, 0), new(10, 10, 0), new(10, 5, 0), new(10, 0, 0)],
+            },
+            "retraced edges" => new()
+            {
+                Edges =
+                [
+                    new DwgHatchLineEdge(a, b), new DwgHatchLineEdge(b, c), new DwgHatchLineEdge(c, b),
+                    new DwgHatchLineEdge(b, a),
+                ],
+            },
+            "retraced bulges" => new() { IsClosed = true, Vertices = [new(0, 0, 1), new(4, 0, 0), new(4, 4, 0), new(4, 0, -1)] },
+            "retraced arcs" => new()
+            {
+                Edges =
+                [
+                    new DwgHatchArcEdge(new(2, 0), 2, 0, Math.PI, IsCounterClockwise: true),
+                    new DwgHatchArcEdge(new(2, 0), 2, Math.PI, Math.Tau, IsCounterClockwise: false),
+                ],
+            },
+            "zero circle" => new() { Edges = [new DwgHatchArcEdge(new(2, 0), 0, 0, Math.Tau, IsCounterClockwise: true)] },
+            "zero ellipse" => new()
+            {
+                Edges = [new DwgHatchEllipseEdge(new(2, 0), new(0, 0), 0.5, 0, Math.Tau, IsCounterClockwise: true)],
+            },
+            "flat ellipse" => new()
+            {
+                Edges = [new DwgHatchEllipseEdge(new(2, 0), new(2, 0), 0, 0, Math.Tau, IsCounterClockwise: true)],
+            },
+            "point spline" => new()
+            {
+                Edges = [new DwgHatchSplineEdge(1, false, false, [0, 0, 1, 1], [new(1, 1), new(1, 1)], null, [], null, null)],
+            },
             "rectangle" => new() { IsClosed = true, Vertices = [new(0, 0, 0), new(4, 0, 0), new(4, 2, 0), new(0, 2, 0)] },
+            "triangle" => new()
+            {
+                Edges = [new DwgHatchLineEdge(a, b), new DwgHatchLineEdge(b, c), new DwgHatchLineEdge(c, a)],
+            },
+            "sliver" => new() { IsClosed = true, Vertices = [new(-far, 0, 0), new(0, 1, 0), new(1, 1, 0)] },
+            "sliver from a near vertex" => new() { IsClosed = true, Vertices = [new(0, 1, 0), new(1, 1, 0), new(-far, 0, 0)] },
             "bulges" => new() { IsClosed = true, Vertices = [new(0, 0, 1), new(4, 0, 1)] },
+            "half disk" => new()
+            {
+                Edges =
+                [
+                    new DwgHatchArcEdge(new(2, 0), 2, 0, Math.PI, IsCounterClockwise: true),
+                    new DwgHatchLineEdge(new(0, 0), new(4, 0)),
+                ],
+            },
+            "two half circles" => new()
+            {
+                Edges =
+                [
+                    new DwgHatchArcEdge(new(2, 0), 2, 0, Math.PI, IsCounterClockwise: true),
+                    new DwgHatchArcEdge(new(2, 0), 2, Math.PI, Math.Tau, IsCounterClockwise: true),
+                ],
+            },
             _ => new() { Edges = [new DwgHatchArcEdge(new(2, 0), 2, 0, Math.Tau, IsCounterClockwise: true)] },
         };
         var hatch = new DwgEntity
