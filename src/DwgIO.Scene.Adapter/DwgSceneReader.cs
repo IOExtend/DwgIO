@@ -1,4 +1,5 @@
 using System.Globalization;
+using System.Numerics;
 using System.Reflection;
 using DwgIO.Model;
 using IOScene;
@@ -678,6 +679,7 @@ public static class DwgSceneReader
                 AddAnnotation(dimensionLabel, dimensionBaseline, recordForViewports, layers);
             }
 
+            List<(int From, int To)>? polyfaceEdges = recordForViewports && entity.Kind == DwgEntityKind.PolyfaceMesh ? [] : null;
             (SceneTopology topology, Vector3d[] vertices, IReadOnlyList<int> indices)? built = entity.Kind switch
             {
                 DwgEntityKind.Line when entity.Geometry is { Length: 6 } g =>
@@ -711,6 +713,8 @@ public static class DwgSceneReader
                     BuildQuad(g, WithOcs(transform, entity.SolidExtrusion), scale, bowtieOrder: true),
                 DwgEntityKind.Face3d when entity.Geometry is { Length: 12 } g =>
                     BuildQuad(g, transform, scale, bowtieOrder: false),
+                DwgEntityKind.PolyfaceMesh when entity.PolyfaceMesh is { } mesh =>
+                    BuildPolyface(mesh, transform, scale, polyfaceEdges),
                 _ => null,
             };
 
@@ -774,6 +778,12 @@ public static class DwgSceneReader
                     var to = vertices[Math.Min((edge + 1) % 4, vertices.Length - 1)];
                     if (from != to) _modelSegments.Add((from, to, instanceColor, entity.LayerName, layers));
                 }
+            }
+
+            if (polyfaceEdges is not null)
+            {
+                foreach (var (from, to) in polyfaceEdges)
+                    _modelSegments.Add((built.Value.vertices[from], built.Value.vertices[to], instanceColor, entity.LayerName, layers));
             }
 
             // SOLID and TRACE are planar fills; 3DFACE remains a boundary-only sheet projection.
@@ -1828,6 +1838,359 @@ public static class DwgSceneReader
         Vector3d[] vertices = bowtieOrder ? [p0, p1, p3, p2] : [p0, p1, p2, p3];
         int[] indices = [0, 1, 2, 0, 2, 3];
         return (SceneTopology.Triangles, vertices, indices);
+    }
+
+    private static (SceneTopology, Vector3d[], IReadOnlyList<int>)? BuildPolyface(
+        DwgPolyfaceMeshData mesh, Affine3d transform, double scale, List<(int From, int To)>? edges)
+    {
+        if (mesh.Faces.Count == 0 || mesh.Vertices.Count == 0)
+            return null;
+
+        // Compact to referenced vertices; unused control points must not enlarge the scene bounds.
+        var remap = new Dictionary<int, int>();
+        var vertices = new List<Vector3d>();
+        var localVertices = new List<Vector3d>();
+        var indices = new List<int>();
+        if (!IsFinite(transform.XAxis) || !IsFinite(transform.YAxis) || !IsFinite(transform.ZAxis))
+            return null;
+        bool identity = transform == Affine3d.Identity;
+        bool unchanged = identity && scale == 1;
+        bool translationOnly = transform.XAxis == Vector3d.UnitX && transform.YAxis == Vector3d.UnitY
+            && transform.ZAxis == Vector3d.UnitZ;
+        int axisExponent = ExactMeshVector.CommonExponent(transform.XAxis, transform.YAxis, transform.ZAxis);
+        var xAxis = ExactMeshVector.From(transform.XAxis, axisExponent);
+        var yAxis = ExactMeshVector.From(transform.YAxis, axisExponent);
+        var zAxis = ExactMeshVector.From(transform.ZAxis, axisExponent);
+        var cofactorX = ExactMeshVector.Cross(yAxis, zAxis);
+        var cofactorY = ExactMeshVector.Cross(zAxis, xAxis);
+        var cofactorZ = ExactMeshVector.Cross(xAxis, yAxis);
+        foreach (var face in mesh.Faces)
+        {
+            int a = Map(face.Vertex1), b = Map(face.Vertex2), c = Map(face.Vertex3);
+            bool triangle = face.Vertex4 == 0;
+            int d = triangle ? c : Map(face.Vertex4);
+            if (a < 0 || b < 0 || c < 0 || d < 0 || a == b || a == c || b == c
+                || !triangle && (d == a || d == b || d == c))
+                return null;
+
+            if (translationOnly && TryFastPolyfaceSplit(localVertices[a], localVertices[b], localVertices[c], localVertices[d],
+                    vertices[a], vertices[b], vertices[c], vertices[d], triangle, unchanged, out bool alternate))
+            {
+                // Reliable projected signs also establish winding after positive unit scaling.
+                if (triangle)
+                    indices.AddRange([a, b, c]);
+                else if (alternate)
+                    indices.AddRange([a, b, d, b, c, d]);
+                else
+                    indices.AddRange([a, b, c, a, c, d]);
+            }
+            else
+            {
+                var local = ExactCorners(localVertices, a, b, c, d);
+                var placed = unchanged ? local : ExactCorners(vertices, a, b, c, d);
+                var abc = ExactMeshVector.Normal(local.A, local.B, local.C);
+                if (triangle)
+                {
+                    if (!PreservesWinding(abc, ExactMeshVector.Normal(placed.A, placed.B, placed.C)))
+                        return null;
+                    indices.AddRange([a, b, c]);
+                }
+                else
+                {
+                    var acd = ExactMeshVector.Normal(local.A, local.C, local.D);
+                    // Project onto the dominant coordinate plane of the oriented boundary.
+                    // Folded faces can have obtuse triangle normals and still have valid winding.
+                    var abd = ExactMeshVector.Normal(local.A, local.B, local.D);
+                    var bcd = ExactMeshVector.Normal(local.B, local.C, local.D);
+                    int axis = (abc + acd).DominantAxis;
+                    // A folded boundary can cross in one projection but not another.
+                    // Prefer the dominant projection; only search others if neither split
+                    // works locally. Never choose a new projection just to repair placement.
+                    if (!SameWinding(abc, acd, axis) && !SameWinding(abd, bcd, axis))
+                    {
+                        int secondAxis = (axis + 1) % 3, thirdAxis = (axis + 2) % 3;
+                        if (SameWinding(abc, acd, secondAxis) || SameWinding(abd, bcd, secondAxis))
+                            axis = secondAxis;
+                        else if (SameWinding(abc, acd, thirdAxis) || SameWinding(abd, bcd, thirdAxis))
+                            axis = thirdAxis;
+                    }
+                    bool firstValid = SameWinding(abc, acd, axis);
+                    if (firstValid && PreservesPair(abc, acd,
+                            ExactMeshVector.Normal(placed.A, placed.B, placed.C),
+                            ExactMeshVector.Normal(placed.A, placed.C, placed.D)))
+                    {
+                        indices.AddRange([a, b, c, a, c, d]);
+                    }
+                    else
+                    {
+                        // Only a planar face can change a previously selected diagonal without
+                        // changing its source surface.
+                        if (firstValid && !ExactMeshVector.Dot(abc, local.D - local.A).IsZero)
+                            return null;
+                        if (!SameWinding(abd, bcd, axis) || !PreservesPair(abd, bcd,
+                                ExactMeshVector.Normal(placed.A, placed.B, placed.D),
+                                ExactMeshVector.Normal(placed.B, placed.C, placed.D)))
+                            return null;
+                        indices.AddRange([a, b, d, b, c, d]);
+                    }
+                }
+            }
+
+            // Signs control only the outgoing wire edges, not the filled surface.
+            AddEdge(a, b, face.Vertex1);
+            AddEdge(b, c, face.Vertex2);
+            if (!triangle)
+                AddEdge(c, d, face.Vertex3);
+            AddEdge(d, a, face.Vertex4 == 0 ? face.Vertex3 : face.Vertex4);
+        }
+
+        return (SceneTopology.Triangles, vertices.ToArray(), indices);
+
+        int Map(short index)
+        {
+            int source = Math.Abs((int)index) - 1;
+            if ((uint)source >= (uint)mesh.Vertices.Count)
+                return -1;
+            if (remap.TryGetValue(source, out int mapped))
+                return mapped;
+
+            var p = mesh.Vertices[source];
+            var local = new Vector3d(p.X, p.Y, p.Z);
+            var vertex = transform.Apply(local) * scale;
+            if (!IsFinite(local) || !IsFinite(vertex))
+                return -1;
+            remap.Add(source, mapped = vertices.Count);
+            vertices.Add(vertex);
+            localVertices.Add(local);
+            return mapped;
+        }
+
+        static (ExactMeshVector A, ExactMeshVector B, ExactMeshVector C, ExactMeshVector D) ExactCorners(
+            List<Vector3d> points, int a, int b, int c, int d)
+        {
+            int exponent = ExactMeshVector.CommonExponent(points[a], points[b], points[c], points[d]);
+            return (ExactMeshVector.From(points[a], exponent), ExactMeshVector.From(points[b], exponent),
+                ExactMeshVector.From(points[c], exponent), ExactMeshVector.From(points[d], exponent));
+        }
+
+        static bool SameWinding(ExactMeshVector first, ExactMeshVector second, int axis)
+        {
+            int sign = first.Component(axis).Sign;
+            return sign != 0 && sign == second.Component(axis).Sign;
+        }
+
+        bool PreservesWinding(ExactMeshVector local, ExactMeshVector placed)
+        {
+            // Compare with the exact cofactor-transformed normal, not rounded transformed
+            // edge differences. Positive unit scaling does not alter the direction.
+            var expected = cofactorX * local.X + cofactorY * local.Y + cofactorZ * local.Z;
+            return ExactMeshVector.Dot(expected, placed).Sign > 0;
+        }
+
+        bool PreservesPair(ExactMeshVector first, ExactMeshVector second,
+            ExactMeshVector placedFirst, ExactMeshVector placedSecond)
+        {
+            if (!PreservesWinding(first, placedFirst) || !PreservesWinding(second, placedSecond))
+                return false;
+
+            // Each triangle can face its expected normal yet rounding can flatten the fold.
+            // Coplanar triangles sharing a diagonal overlap if their oriented normals oppose.
+            return ExactMeshVector.Dot(placedFirst, placedSecond).Sign >= 0
+                || !ExactMeshVector.Cross(placedFirst, placedSecond).IsZero;
+        }
+
+        void AddEdge(int from, int to, short signed)
+        {
+            if (signed > 0 && from != to)
+                edges?.Add((from, to));
+        }
+    }
+
+    // For translation-only placement, ordinary well-conditioned faces can be decided
+    // by conservative sign filters, including ordinary conversion to metres.
+    // All uncertain signs and changes to the linear transform use exact arithmetic.
+    private static bool TryFastPolyfaceSplit(Vector3d a, Vector3d b, Vector3d c, Vector3d d,
+        Vector3d pa, Vector3d pb, Vector3d pc, Vector3d pd, bool triangle, bool unchanged, out bool alternate)
+    {
+        alternate = false;
+        if (triangle && unchanged)
+            return Orient(a.X, a.Y, b.X, b.Y, c.X, c.Y) != 0
+                || Orient(a.Y, a.Z, b.Y, b.Z, c.Y, c.Z) != 0
+                || Orient(a.Z, a.X, b.Z, b.X, c.Z, c.X) != 0;
+
+        int axis;
+        if (a.X == b.X && a.X == c.X && a.X == d.X) axis = 0;
+        else if (a.Y == b.Y && a.Y == c.Y && a.Y == d.Y) axis = 1;
+        else if (a.Z == b.Z && a.Z == c.Z && a.Z == d.Z) axis = 2;
+        else return TryFilteredSpatialSplit(a, b, c, d, pa, pb, pc, pd, triangle, unchanged);
+
+        int first = Project(a, b, c);
+        if (triangle)
+            return first != 0 && first == Project(pa, pb, pc);
+        int second = Project(a, c, d);
+        // An uncertain preferred split must fall back even when the alternate is reliable:
+        // the exact preferred split might be valid.
+        if (first == 0 || second == 0)
+            return false;
+        if (first == second)
+            return unchanged || first == Project(pa, pb, pc) && second == Project(pa, pc, pd);
+        first = Project(a, b, d);
+        second = Project(b, c, d);
+        alternate = first != 0 && first == second
+            && (unchanged || first == Project(pa, pb, pd) && second == Project(pb, pc, pd));
+        return alternate;
+
+        int Project(Vector3d u, Vector3d v, Vector3d w) => axis switch
+        {
+            0 => Orient(u.Y, u.Z, v.Y, v.Z, w.Y, w.Z),
+            1 => Orient(u.Z, u.X, v.Z, v.X, w.Z, w.X),
+            _ => Orient(u.X, u.Y, v.X, v.Y, w.X, w.Y),
+        };
+
+        static int Orient(double ax, double ay, double bx, double by, double cx, double cy)
+        {
+            double ux = bx - ax, uy = by - ay, vx = cx - ax, vy = cy - ay;
+            double p = ux * vy, q = uy * vx, det = p - q;
+            // Exclude underflow/overflow before bounding the rounding error of two
+            // differences and a multiplication per product, then the final subtraction.
+            const double minNormal = 2.2250738585072014e-308;
+            if (!Safe(ux) || !Safe(uy) || !Safe(vx) || !Safe(vy) ||
+                !Safe(p) || !Safe(q) || !Safe(det) ||
+                p == 0 && ux != 0 && vy != 0 || q == 0 && uy != 0 && vx != 0)
+                return 0;
+            double sum = Math.Abs(p) + Math.Abs(q);
+            // 32 times binary64 unit roundoff is conservative for these operations.
+            return Math.Abs(det) > 3.552713678800501e-15 * sum ? Math.Sign(det) : 0;
+
+            static bool Safe(double value) =>
+                double.IsFinite(value) && (value == 0 || Math.Abs(value) >= minNormal);
+        }
+    }
+
+    // Enclose cross products and dot products using outward-rounded intervals.
+    // A tied dominant axis is harmless if every possible dominant axis agrees.
+    // This admits tilted planar grids without accepting uncertain winding.
+    private static bool TryFilteredSpatialSplit(Vector3d a, Vector3d b, Vector3d c, Vector3d d,
+        Vector3d pa, Vector3d pb, Vector3d pc, Vector3d pd, bool triangle, bool unchanged)
+    {
+        var first = MeshIntervalVector.Normal(a, b, c);
+        var placedFirst = unchanged ? first : MeshIntervalVector.Normal(pa, pb, pc);
+        if (!MeshIntervalVector.Dot(first, placedFirst).Positive)
+            return false;
+        if (triangle)
+            return true;
+        var second = MeshIntervalVector.Normal(a, c, d);
+        var boundary = first + second;
+        double largest = Math.Max(boundary.X.MinAbs, Math.Max(boundary.Y.MinAbs, boundary.Z.MinAbs));
+        if (!(largest > 0)
+            || !Agrees(first.X, second.X, boundary.X)
+            || !Agrees(first.Y, second.Y, boundary.Y)
+            || !Agrees(first.Z, second.Z, boundary.Z))
+            return false;
+        var placedSecond = unchanged ? second : MeshIntervalVector.Normal(pa, pc, pd);
+        // A strictly positive dot product also excludes coplanar opposing triangles.
+        return MeshIntervalVector.Dot(second, placedSecond).Positive
+            && MeshIntervalVector.Dot(placedFirst, placedSecond).Positive;
+
+        bool Agrees(MeshInterval u, MeshInterval v, MeshInterval sum) =>
+            sum.MaxAbs < largest || u.Positive && v.Positive || u.Negative && v.Negative;
+    }
+
+    private readonly record struct MeshInterval(double Low, double High)
+    {
+        public bool Positive => double.IsFinite(Low) && double.IsFinite(High) && Low > 0;
+        public bool Negative => double.IsFinite(Low) && double.IsFinite(High) && High < 0;
+        public double MinAbs => Positive ? Low : Negative ? -High : 0;
+        public double MaxAbs => Math.Max(Math.Abs(Low), Math.Abs(High));
+
+        private static MeshInterval Enclose(double low, double high) =>
+            new(Math.BitDecrement(low), Math.BitIncrement(high));
+
+        public static MeshInterval operator +(MeshInterval a, MeshInterval b) => Enclose(a.Low + b.Low, a.High + b.High);
+        public static MeshInterval operator -(MeshInterval a, MeshInterval b) => Enclose(a.Low - b.High, a.High - b.Low);
+        public static MeshInterval operator *(MeshInterval a, MeshInterval b)
+        {
+            double p = a.Low * b.Low, q = a.Low * b.High, r = a.High * b.Low, s = a.High * b.High;
+            return Enclose(Math.Min(Math.Min(p, q), Math.Min(r, s)), Math.Max(Math.Max(p, q), Math.Max(r, s)));
+        }
+    }
+
+    private readonly record struct MeshIntervalVector(MeshInterval X, MeshInterval Y, MeshInterval Z)
+    {
+        private static MeshIntervalVector Point(Vector3d p) => new(new(p.X, p.X), new(p.Y, p.Y), new(p.Z, p.Z));
+        public static MeshIntervalVector operator +(MeshIntervalVector a, MeshIntervalVector b) =>
+            new(a.X + b.X, a.Y + b.Y, a.Z + b.Z);
+        public static MeshIntervalVector operator -(MeshIntervalVector a, MeshIntervalVector b) =>
+            new(a.X - b.X, a.Y - b.Y, a.Z - b.Z);
+        public static MeshIntervalVector Normal(Vector3d a, Vector3d b, Vector3d c)
+        {
+            var u = Point(b) - Point(a);
+            var v = Point(c) - Point(a);
+            return new(u.Y * v.Z - u.Z * v.Y, u.Z * v.X - u.X * v.Z, u.X * v.Y - u.Y * v.X);
+        }
+        public static MeshInterval Dot(MeshIntervalVector a, MeshIntervalVector b) => a.X * b.X + a.Y * b.Y + a.Z * b.Z;
+    }
+
+    // Binary64 coordinates are exact dyadic rationals. Express each group in a common
+    // power-of-two unit so cross products and winding comparisons use integer arithmetic,
+    // including when subtracting a distant corner would round away a short edge.
+    private readonly record struct ExactMeshVector(BigInteger X, BigInteger Y, BigInteger Z)
+    {
+        public static int CommonExponent(params Vector3d[] points)
+        {
+            int exponent = int.MaxValue;
+            foreach (var p in points)
+            {
+                if (p.X != 0) exponent = Math.Min(exponent, Parts(p.X).Exponent);
+                if (p.Y != 0) exponent = Math.Min(exponent, Parts(p.Y).Exponent);
+                if (p.Z != 0) exponent = Math.Min(exponent, Parts(p.Z).Exponent);
+            }
+            return exponent == int.MaxValue ? 0 : exponent;
+        }
+
+        public static ExactMeshVector From(Vector3d point, int exponent) =>
+            new(Integer(point.X, exponent), Integer(point.Y, exponent), Integer(point.Z, exponent));
+
+        private static (long Mantissa, int Exponent) Parts(double value)
+        {
+            int exponent = Math.Max(-1074, Math.ILogB(value) - 52);
+            long mantissa = (long)Math.ScaleB(value, -exponent);
+            int trailing = BitOperations.TrailingZeroCount((ulong)mantissa);
+            return (mantissa >> trailing, exponent + trailing);
+        }
+
+        private static BigInteger Integer(double value, int exponent)
+        {
+            if (value == 0) return BigInteger.Zero;
+            var (mantissa, power) = Parts(value);
+            return new BigInteger(mantissa) << (power - exponent);
+        }
+
+        public bool IsZero => X.IsZero && Y.IsZero && Z.IsZero;
+
+        public BigInteger Component(int axis) => axis == 0 ? X : axis == 1 ? Y : Z;
+
+        public int DominantAxis =>
+            BigInteger.Abs(X) >= BigInteger.Abs(Y) && BigInteger.Abs(X) >= BigInteger.Abs(Z) ? 0
+                : BigInteger.Abs(Y) >= BigInteger.Abs(Z) ? 1 : 2;
+
+        public static ExactMeshVector operator +(ExactMeshVector a, ExactMeshVector b) =>
+            new(a.X + b.X, a.Y + b.Y, a.Z + b.Z);
+
+        public static ExactMeshVector operator -(ExactMeshVector a, ExactMeshVector b) =>
+            new(a.X - b.X, a.Y - b.Y, a.Z - b.Z);
+
+        public static ExactMeshVector operator *(ExactMeshVector a, BigInteger b) =>
+            new(a.X * b, a.Y * b, a.Z * b);
+
+        public static ExactMeshVector Cross(ExactMeshVector a, ExactMeshVector b) =>
+            new(a.Y * b.Z - a.Z * b.Y, a.Z * b.X - a.X * b.Z, a.X * b.Y - a.Y * b.X);
+
+        public static BigInteger Dot(ExactMeshVector a, ExactMeshVector b) =>
+            a.X * b.X + a.Y * b.Y + a.Z * b.Z;
+
+        public static ExactMeshVector Normal(ExactMeshVector a, ExactMeshVector b, ExactMeshVector c) =>
+            Cross(b - a, c - a);
     }
 
     private static Vector3d[] LineVertices(double[] g) => [new(g[0], g[1], g[2]), new(g[3], g[4], g[5])];
