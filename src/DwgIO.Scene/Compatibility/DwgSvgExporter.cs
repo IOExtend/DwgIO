@@ -1646,21 +1646,82 @@ public static class DwgSvgExporter
     private static (SvgPosition Frame, double MinX, double MinY, double Width, double Height, double Margin) SelectViewport(
         List<SvgShape> shapes, double strokePadding)
     {
-        var (minX, minY, width, height) = ViewBox(shapes, default);
-        double margin = Margin(width, height, strokePadding);
-        var frame = ViewportOrigin(shapes, minX - margin, minY - margin, width, height, margin, strokePadding);
-        if (frame.Scaled == default)
-            frame = FallbackOrigin(shapes, minX, minY, width, height, margin, strokePadding);
-        if (shapes.Any(s => s is SvgPath { ScoreViewportOrigin: true }))
-            frame = ScoredViewportOrigin(shapes, frame, width, height, margin, strokePadding);
-
-        if (frame.Scaled != default)
+        var (frame, width, height, margin) = UnscoredViewport(shapes, strokePadding, wideInk: false);
+        // A moved frame can also drop the chord of an ARC; score origins when the
+        // frame changed so a line or text anchor does not erase it.
+        if (shapes.Any(s => s is SvgPath { ScoreViewportOrigin: true })
+            || (frame.Scaled != default && shapes.Any(s => s is SvgArc)))
         {
-            (minX, minY, width, height) = ViewBox(shapes, frame);
-            margin = Margin(width, height, strokePadding);
+            var scored = ScoredViewportOrigin(shapes, frame, width, height, margin, strokePadding);
+            frame = KeepArcChords(shapes, scored ?? frame, strokePadding, searchSkipped: scored is null);
         }
 
+        (double minX, double minY, width, height) = ViewBox(shapes, frame);
+        margin = Margin(width, height, strokePadding);
         return (frame, minX, minY, width, height, margin);
+    }
+
+    // The frame chosen from the drawing's bounds alone, before any scored search.
+    private static (SvgPosition Frame, double Width, double Height, double Margin) UnscoredViewport(
+        List<SvgShape> shapes, double strokePadding, bool wideInk, bool firstLineOrigin = false)
+    {
+        var (minX, minY, width, height) = ViewBox(shapes, default, wideInk);
+        double margin = Margin(width, height, strokePadding);
+        var frame = ViewportOrigin(shapes, minX - margin, minY - margin, width, height, margin, strokePadding, firstLineOrigin);
+        if (frame.Scaled == default)
+            frame = FallbackOrigin(shapes, minX, minY, width, height, margin, strokePadding);
+        return (frame, width, height, margin);
+    }
+
+    // The scorer protects the frame it starts from, which may already have lost an ARC.
+    // Keep the former origin available, and try just two extra candidates when the
+    // full search was skipped. Neither needs the scorer's joins or overlap checks.
+    private static SvgPosition KeepArcChords(List<SvgShape> shapes, SvgPosition frame, double strokePadding, bool searchSkipped)
+    {
+        var collapsed = shapes.OfType<SvgArc>().FirstOrDefault(arc => Collapsed(arc, frame));
+        if (collapsed is null) return frame;
+
+        var original = UnscoredViewport(shapes, strokePadding, wideInk: true, firstLineOrigin: true).Frame;
+        if (searchSkipped)
+        {
+            if (RecoversArcs(collapsed.Center) && KeepsLines(collapsed.Center)) return collapsed.Center;
+            var full = UnscoredViewport(shapes, strokePadding, wideInk: true).Frame;
+            if (RecoversArcs(full) && KeepsLines(full)) return full;
+        }
+
+        // Don't keep a newly collapsed chord just because the scorer didn't find
+        // a candidate that improves the chosen frame without worsening anything else.
+        return original != frame && shapes.OfType<SvgArc>().Any(arc => Collapsed(arc, frame) && !Collapsed(arc, original))
+            && HasUsableBounds(original) ? original : frame;
+
+        bool RecoversArcs(SvgPosition candidate)
+        {
+            if (candidate == frame) return false;
+            bool recovers = false;
+            foreach (var arc in shapes.OfType<SvgArc>())
+            {
+                bool before = Collapsed(arc, frame), after = Collapsed(arc, candidate);
+                if (after && (!before || !Collapsed(arc, original))) return false;
+                recovers |= before && !after;
+            }
+            return recovers && HasUsableBounds(candidate);
+        }
+
+        bool HasUsableBounds(SvgPosition candidate)
+        {
+            var (x, y, width, height) = ViewBox(shapes, candidate);
+            return PaddedViewportUsable(x, y, width, height, Margin(width, height, strokePadding));
+        }
+
+        bool KeepsLines(SvgPosition candidate) => !shapes.OfType<SvgLine>().Any(line => LosesExtent(
+            line.Start.RelativeTo(frame), line.End.RelativeTo(frame),
+            line.Start.RelativeTo(candidate), line.End.RelativeTo(candidate)));
+
+        static bool Collapsed(SvgArc arc, SvgPosition at)
+        {
+            var (x1, y1, x2, y2) = ArcEndpoints(InViewport(arc, at));
+            return SvgDelta(x1, x2) is 0 && SvgDelta(y1, y2) is 0;
+        }
     }
 
     private static SvgPosition FallbackOrigin(
@@ -1689,7 +1750,8 @@ public static class DwgSvgExporter
     }
 
     private static SvgPosition ViewportOrigin(
-        List<SvgShape> shapes, double minX, double minY, double drawingWidth, double drawingHeight, double margin, double strokePadding)
+        List<SvgShape> shapes, double minX, double minY, double drawingWidth, double drawingHeight, double margin, double strokePadding,
+        bool firstLineOrigin = false)
     {
         double width = drawingWidth + 2 * margin, height = drawingHeight + 2 * margin;
         double svgMinX = ParseSvgFloat(Num(minX)), svgMinY = ParseSvgFloat(Num(minY));
@@ -1761,7 +1823,7 @@ public static class DwgSvgExporter
             bool KeepsEndpoint(SvgConstructionLine line)
             {
                 // An off-screen anchor is replaced by the clip boundary in the candidate frame.
-                var (x, y, w, h) = localBounds ??= ViewBox(shapes, frame);
+                var (x, y, w, h) = localBounds ??= ViewBox(shapes, frame, wideInk: false);
                 double pad = Margin(w, h, strokePadding);
                 var (ax, ay) = line.Anchor.RelativeTo(frame);
                 return ax >= x - pad && ax <= x + w + pad && ay >= y - pad && ay <= y + h + pad
@@ -1806,28 +1868,116 @@ public static class DwgSvgExporter
             }
         }
 
-        SvgPosition WithLineOrigin(SvgPosition frame) => LineOrigin(shapes, frame, width, height);
+        SvgPosition WithLineOrigin(SvgPosition frame) => LineOrigin(shapes, frame, width, height, strokePadding, firstLineOrigin);
     }
 
     // A flat path may need only one axis. Leave the other available for
     // line endpoints that would round together before viewport translation.
-    private static SvgPosition LineOrigin(List<SvgShape> shapes, SvgPosition frame, double width, double height)
+    private static SvgPosition LineOrigin(
+        List<SvgShape> shapes, SvgPosition frame, double width, double height, double strokePadding, bool firstLineOrigin = false)
     {
-        if (frame.X != 0 && frame.Y != 0) return frame;
+        if (frame.X is not 0 && frame.Y is not 0) return frame;
+        SvgLine? losing = null;
         foreach (var line in shapes.OfType<SvgLine>())
         {
             var start = line.Start.Scaled;
             var end = line.End.Scaled;
-            if ((frame.X == 0 && LosesLineAxis(start.X, end.X, width)) ||
-                (frame.Y == 0 && LosesLineAxis(start.Y, end.Y, height)))
-                return new(frame.X == 0 ? line.Start.X : frame.X,
-                    frame.Y == 0 ? line.Start.Y : frame.Y, line.Start.Scale);
+            if ((frame.X is 0 && LosesLineAxis(start.X, end.X, width)) ||
+                (frame.Y is 0 && LosesLineAxis(start.Y, end.Y, height)))
+            {
+                losing = line;
+                break;
+            }
         }
 
-        return frame;
+        if (losing is null) return frame;
+        double x = frame.X, y = frame.Y, scale = losing.Start.Scale;
+        if (firstLineOrigin) return new(x is 0 ? losing.Start.X : x, y is 0 ? losing.Start.Y : y, scale);
+
+        var runs = shapes.OfType<SvgLine>().Select(l => (X1: l.Start.X, Y1: l.Start.Y, X2: l.End.X, Y2: l.End.Y)).ToList();
+        // Construction anchors need not be on screen. Compare the runs that will actually be
+        // drawn, so rebasing does not trade a good finite line for a closed construction-line gap.
+        if (shapes.Any(s => s is SvgConstructionLine))
+        {
+            var (minX, minY, w, h) = ViewBox(shapes, default);
+            double pad = Margin(w, h, strokePadding);
+            foreach (var line in shapes.OfType<SvgConstructionLine>())
+            {
+                if (ClipConstructionLine(line, default, minX - pad, minY - pad, minX + w + pad, minY + h + pad) is { } clip
+                    && IsUsable(clip.X1 / scale, clip.Y1 / scale, clip.X2 / scale, clip.Y2 / scale))
+                    runs.Add((clip.X1 / scale, clip.Y1 / scale, clip.X2 / scale, clip.Y2 / scale));
+            }
+        }
+        // A renderer rounds X and Y separately, so each free axis gets its own origin.
+        if (x is 0) x = AxisOrigin(runs.Select(l => (l.X1, l.X2)).ToArray(), losing.Start.X, scale);
+        if (y is 0) y = AxisOrigin(runs.Select(l => (l.Y1, l.Y2)).ToArray(), losing.Start.Y, scale);
+        return new(x, y, scale);
     }
 
-    // Comparing candidate frames costs a pass over every shape each, so very large drawings keep the baseline.
+    // The origin of one axis: the losing line's start, the drawing origin, or the middle of the lines.
+    private static double AxisOrigin((double From, double To)[] lines, double lineStart, double scale)
+    {
+        var ends = new double[2 * lines.Length];
+        for (int i = 0; i < lines.Length; i++)
+            (ends[2 * i], ends[2 * i + 1]) = lines[i];
+        Array.Sort(ends);
+
+        var best = Measure(lineStart);
+        if (best.WithinPixel) return lineStart;
+        double origin = lineStart;
+        var unmoved = Measure(0);
+        if (Wins(unmoved))
+            (origin, best) = (0, unmoved);
+
+        // An origin at one end can stretch the runs at the other; the middle halves the largest coordinate.
+        double middle = (float)((ends[0] / 2 + ends[^1] / 2) * scale) / scale;
+        return double.IsFinite(middle) && Wins(Measure(middle)) ? middle : origin;
+
+        // Move only to save lines or gaps, or to lose nothing at all; other trades stay where they are.
+        bool Wins((int Collapsed, int Closed, bool WithinPixel) candidate) =>
+            candidate.Collapsed < best.Collapsed
+            || (candidate.Collapsed == 0 && candidate.Closed < best.Closed)
+            || (candidate.WithinPixel && !best.WithinPixel);
+
+        // What a renderer reading floats loses in this origin.
+        (int Collapsed, int Closed, bool WithinPixel) Measure(double at)
+        {
+            int collapsed = 0, closed = 0;
+            bool stretched = false;
+            foreach (var (from, to) in lines)
+            {
+                if (Math.Abs(to - from) * scale >= 1e-6 && Read(from).Equals(Read(to))) collapsed++;
+                stretched |= Off(from, to);
+            }
+
+            // Neighbouring coordinates, whichever lines they belong to: a pixel apart must stay apart.
+            double first = ends[0];
+            float shown = Read(first);
+            for (int i = 1; i < ends.Length; i++)
+            {
+                stretched |= Off(ends[i - 1], ends[i]);
+                float read = Read(ends[i]);
+                if (!read.Equals(shown))
+                {
+                    (first, shown) = (ends[i], read);
+                }
+                else if (Math.Abs((ends[i] - first) * scale) >= 1)
+                {
+                    closed++;
+                    first = ends[i];
+                }
+            }
+
+            return (collapsed, closed, collapsed == 0 && closed == 0 && !stretched);
+
+            float Read(double value) => (float)((value - at) * scale);
+
+            // A length or a gap drawn a pixel or more from its size, or not finite at all.
+            bool Off(double from, double to) => Math.Abs((double)Read(to) - Read(from) - (to - from) * scale) is not < 1;
+        }
+    }
+
+    // Comparing candidate frames costs a pass over every shape each, so very large drawings are not searched.
     private const int ScoredShapeLimit = 20_000;
 
     // A distant projected conic can pull the shared viewport away from an ARC: SVG rebuilds the arc's
@@ -1835,19 +1985,21 @@ public static class DwgSvgExporter
     // chosen above stays unless another one fixes an ARC. Every candidate is judged with one measure,
     // the single-precision output a renderer reads back, and may not make any kind of defect worse
     // in any shape, so drawings without an ARC are written exactly as before.
-    private static SvgPosition ScoredViewportOrigin(
+    // Returns null when the drawing is over a scoring budget and the baseline was not judged.
+    private static SvgPosition? ScoredViewportOrigin(
         List<SvgShape> shapes, SvgPosition baseline, double drawingWidth, double drawingHeight,
         double margin, double strokePadding)
     {
-        if (shapes.Count > ScoredShapeLimit || !shapes.Any(s => s is SvgArc)) return baseline;
-        if (MeasureFrame(shapes, baseline, strokePadding) is not { } baselineBox) return baseline;
+        if (!shapes.Any(s => s is SvgArc)) return baseline;
+        if (shapes.Count > ScoredShapeLimit) return null;
+        if (MeasureFrame(shapes, baseline, strokePadding) is not { } baselineBox) return null;
         // Construction lines have no outline of their own: compare them where the chosen frame clips them.
         var (shiftX, shiftY) = baseline.Scaled;
         var reference = new ScoreReference(ClipConstructionLines(shapes, baseline, baselineBox)
             .Select(c => c is { } clip ? ((double, double, double, double)?)(clip.X1 + shiftX, clip.Y1 + shiftY, clip.X2 + shiftX, clip.Y2 + shiftY) : null)
             .ToArray());
         var baselineScore = ScoreFrame(shapes, baseline, strokePadding, null, reference);
-        if (baselineScore is null) return baseline;
+        if (baselineScore is null) return null;
         int baselineArcs = ArcDefects(baselineScore);
         if (baselineArcs == 0) return baseline;
 
@@ -1855,7 +2007,7 @@ public static class DwgSvgExporter
         int bestTotal = baselineScore.Sum();
         // The frames tried share a work limit, so a drawing with many shapes tries fewer of them.
         int frames = Math.Max(MinFrames, FrameWorkLimit / shapes.Count);
-        foreach (var candidate in CandidateOrigins(shapes, baseline, drawingWidth, drawingHeight, margin).Take(frames))
+        foreach (var candidate in CandidateOrigins(shapes, baseline, drawingWidth, drawingHeight, margin, strokePadding).Take(frames))
         {
             if (ScoreFrame(shapes, candidate, strokePadding, baselineScore, reference) is not { } score) continue;
             int total = score.Sum();
@@ -1891,7 +2043,7 @@ public static class DwgSvgExporter
     private const int MaxCandidateOrigins = 12;
 
     private static IEnumerable<SvgPosition> CandidateOrigins(
-        List<SvgShape> shapes, SvgPosition baseline, double drawingWidth, double drawingHeight, double margin)
+        List<SvgShape> shapes, SvgPosition baseline, double drawingWidth, double drawingHeight, double margin, double strokePadding)
     {
         double width = drawingWidth + 2 * margin, height = drawingHeight + 2 * margin;
         var seen = new HashSet<SvgPosition> { Normalize(baseline) };
@@ -1912,7 +2064,7 @@ public static class DwgSvgExporter
             foreach (var axes in new[] { origin, origin with { Y = 0 }, origin with { X = 0 } })
             {
                 // A line or circle can claim an axis the origin leaves free.
-                var filled = CircleOrigin(shapes, drawingWidth, drawingHeight, LineOrigin(shapes, axes, width, height));
+                var filled = CircleOrigin(shapes, drawingWidth, drawingHeight, LineOrigin(shapes, axes, width, height, strokePadding));
                 foreach (var candidate in new[] { Normalize(axes), Normalize(filled) })
                 {
                     if (seen.Add(candidate)) yield return candidate;
@@ -1967,7 +2119,7 @@ public static class DwgSvgExporter
 
     private static FrameBox? MeasureFrame(List<SvgShape> shapes, SvgPosition frame, double strokePadding)
     {
-        var (minX, minY, width, height) = ViewBox(shapes, frame);
+        var (minX, minY, width, height) = ViewBox(shapes, frame, wideInk: false);
         double margin = Margin(width, height, strokePadding);
         return IsUsable(minX - margin, minY - margin, width + 2 * margin, height + 2 * margin)
             ? new FrameBox(minX, minY, width, height, margin) : null;
@@ -2693,7 +2845,8 @@ public static class DwgSvgExporter
         }
     }
 
-    private static (double MinX, double MinY, double MaxX, double MaxY) TextBounds(SvgText label, SvgPosition frame)
+    private static (double MinX, double MinY, double MaxX, double MaxY) TextBounds(
+        SvgText label, SvgPosition frame, bool wideInk = true)
     {
         var (labelX, labelY) = label.Position.RelativeTo(frame);
         // Estimate projected glyphs in their local coordinates: adding a small
@@ -2705,12 +2858,14 @@ public static class DwgSvgExporter
         if (label.HasObliqueShear || label.HasWidthScale)
         {
             // Ink can extend past the alignment-resolved box; shearing and width
-            // scaling magnify that overhang. Estimate at least one em per character,
-            // with the nominal advances of the two- and three-em dashes. Actual
+            // scaling magnify that overhang. Frame selection keeps the smaller
+            // one-em estimate for unit-width labels, then the fixed frame sizes
+            // the viewport with the nominal multi-em dash advances. Actual
             // advances still depend on the renderer's selected font.
             double inkWidth = Math.Max(textBounds.MaxX - textBounds.MinX,
-                label.Height * label.Text.Split('\n').Max(line =>
-                    line.Sum(c => c switch { '\u2E3A' => 2.0, '\u2E3B' => 3.0, _ => 1.0 })));
+                label.Height * label.Text.Split('\n').Max(line => wideInk || label.HasWidthScale
+                    ? line.Sum(c => c switch { '\u2E3A' => 2.0, '\u2E3B' => 3.0, _ => 1.0 })
+                    : line.Length));
             double overhang = label.Height * TextInkOverhang;
             textBounds.MinX = -inkWidth * label.Column / 2 - overhang;
             textBounds.MaxX = inkWidth * (1 - label.Column / 2.0) + overhang;
@@ -2746,7 +2901,7 @@ public static class DwgSvgExporter
     }
 
     private static (double MinX, double MinY, double Width, double Height) ViewBox(
-        List<SvgShape> shapes, SvgPosition frame)
+        List<SvgShape> shapes, SvgPosition frame, bool wideInk = true)
     {
         double minX = double.PositiveInfinity, minY = double.PositiveInfinity;
         double maxX = double.NegativeInfinity, maxY = double.NegativeInfinity;
@@ -2793,7 +2948,7 @@ public static class DwgSvgExporter
                     Expand(marker.X, marker.Y);
                     break;
                 case SvgText label:
-                    var textBounds = TextBounds(label, frame);
+                    var textBounds = TextBounds(label, frame, wideInk);
                     Expand(textBounds.MinX, textBounds.MinY);
                     Expand(textBounds.MaxX, textBounds.MaxY);
                     break;

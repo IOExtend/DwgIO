@@ -732,20 +732,21 @@ public class DwgSvgExporterTests
     }
 
     [Theory]
-    [InlineData(0, 2)]
-    [InlineData(33554432, 1)]
-    [InlineData(33554432, 2)]
-    public void Write_WidthScaleDoesNotCollapseShortLine(double start, double factor)
+    [InlineData(0, 2, "DOOR", 16776700.5, 0)]
+    [InlineData(33554432, 1, "DOOR", 16776700.5, 0)]
+    [InlineData(33554432, 1, "\u2E3B", 16776448.5, Math.PI / 12)]
+    [InlineData(33554432, 2, "DOOR", 16776700.5, 0)]
+    public void Write_WidthScaleDoesNotCollapseShortLine(double start, double factor, string glyphs, double span, double oblique)
     {
-        double far = start + 16776700.5;
+        double far = start + span;
         var label = new DwgEntity
         {
             Handle = 3,
             TypeCode = 1,
             TypeName = "TEXT",
             Kind = DwgEntityKind.Text,
-            Geometry = [far, 0, 0, 101, 0, factor, 0, 0, 0],
-            Text = "DOOR",
+            Geometry = [far, 0, 0, 101, 0, factor, oblique, 0, 0],
+            Text = glyphs,
         };
         var svg = System.Xml.Linq.XDocument.Parse(WriteToString(CreateDocument(
             Entity(1, DwgEntityKind.Line, "LINE", [start, 0, 0, start + 1, 0, 0]),
@@ -2977,6 +2978,166 @@ public class DwgSvgExporterTests
 
         Assert.Equal(WriteLine(0), WriteLine(100_000_004));
     }
+
+    [Fact]
+    public void Write_SlantedUnitWidthMultiEmDashFitsViewport()
+    {
+        var label = new DwgEntity
+        {
+            Handle = 1, TypeCode = 1, TypeName = "TEXT", Kind = DwgEntityKind.Text,
+            Geometry = [0, 0, 0, 101, 0, 1, 15 * Math.PI / 180, 0, 0], Text = "\u2E3B",
+        };
+        var svg = System.Xml.Linq.XDocument.Parse(WriteToString(CreateDocument(label)));
+        var box = svg.Root!.Attribute("viewBox")!.Value.Split(' ').Select(Parse).ToArray();
+        var text = Assert.Single(svg.Descendants(XName("text")));
+        Assert.StartsWith("matrix(1 0 -0.267949 1 0 0)", (string?)text.Attribute("transform"));
+        // The viewport includes the multi-em dash advance, not just one em.
+        Assert.True(box[0] + box[2] >= 3 * 101);
+    }
+
+    [Fact]
+    public void Write_SlantedUnitWidthDashKeepsShortLinesOnBothAxes()
+    {
+        var label = new DwgEntity
+        {
+            Handle = 4, TypeCode = 1, TypeName = "TEXT", Kind = DwgEntityKind.Text,
+            Geometry = [50330880.625, 0, 0, 100.5, 0, 1, 15 * Math.PI / 180, 0, 0], Text = "\u2E3B",
+        };
+        var svg = System.Xml.Linq.XDocument.Parse(WriteToString(CreateDocument(
+            Entity(1, DwgEntityKind.Line, "LINE", [33554432, 33554432, 0, 33554433, 33554432, 0]),
+            Entity(2, DwgEntityKind.Line, "LINE", [33554432, 33554432, 0, 50330880.625, 33554432, 0]),
+            Entity(3, DwgEntityKind.Line, "LINE", [33554432, 0, 0, 33554432, 1, 0]),
+            label)));
+        var lines = svg.Descendants(XName("line")).ToArray();
+        Assert.Equal(3, lines.Length);
+        Assert.Equal(1, (double)(float)Parse(lines[0].Attribute("x2")!.Value) - (float)Parse(lines[0].Attribute("x1")!.Value));
+        Assert.Equal(1, Math.Abs((double)(float)Parse(lines[2].Attribute("y2")!.Value) - (float)Parse(lines[2].Attribute("y1")!.Value)));
+    }
+
+    [Fact]
+    public void Write_DistantShortLinesKeepBothAxesInTheFrame()
+    {
+        var svg = System.Xml.Linq.XDocument.Parse(WriteToString(CreateDocument(
+            Entity(1, DwgEntityKind.Line, "LINE", [33554432, 8388608.5, 0, 33554433, 8388608.5, 0]),
+            Entity(2, DwgEntityKind.Line, "LINE", [33554432, 8388608.75, 0, 33554432, 8388609.25, 0]))));
+        var lines = svg.Descendants(XName("line")).ToArray();
+        Assert.Equal(2, lines.Length);
+        Assert.Equal(1, (double)(float)Parse(lines[0].Attribute("x2")!.Value) - (float)Parse(lines[0].Attribute("x1")!.Value));
+        Assert.Equal(0.5, Math.Abs((double)(float)Parse(lines[1].Attribute("y2")!.Value) - (float)Parse(lines[1].Attribute("y1")!.Value)));
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void Write_ShortLineSurvivesWithoutStretchingLongerRuns(bool vertical)
+    {
+        var svg = System.Xml.Linq.XDocument.Parse(WriteToString(CreateDocument(
+            AxisLine(1, vertical, 16777216, 16777217, 0),
+            AxisLine(2, vertical, 1048576.5, 1048677.5, 2),
+            AxisLine(3, vertical, 1048576.5, 1048677.5, 4))));
+
+        Assert.Equal([1, 101, 101], svg.Descendants(XName("line")).Select(line => RenderedLength(line, vertical ? "y" : "x")));
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void Write_RebasedFrameKeepsTheGapBetweenShortLines(bool vertical)
+    {
+        var svg = System.Xml.Linq.XDocument.Parse(WriteToString(CreateDocument(
+            AxisLine(1, vertical, 33554432, 33554433, 16777219),
+            AxisLine(2, vertical, 33554432, 33554433, 16777221),
+            AxisLine(3, !vertical, 0, 1, 33554432))));
+        var lines = svg.Descendants(XName("line")).ToArray();
+        string along = vertical ? "y" : "x", across = vertical ? "x" : "y";
+
+        Assert.Equal([1, 1], lines.Take(2).Select(line => RenderedLength(line, along)));
+        Assert.Equal(2, Math.Abs((double)(float)Parse(lines[1].Attribute(across + "1")!.Value)
+            - (float)Parse(lines[0].Attribute(across + "1")!.Value)));
+        Assert.Equal(1, RenderedLength(lines[2], across));
+    }
+
+    [Theory]
+    [InlineData(0)]
+    [InlineData(-8912898)]
+    public void Write_RebasedFrameKeepsTheGapBetweenClippedConstructionLines(double dy)
+    {
+        var svg = System.Xml.Linq.XDocument.Parse(WriteToString(CreateDocument(
+            AxisLine(1, false, 33554432, 33554433, 16777220 + dy),
+            AxisLine(2, true, 1048576.5 + dy, 1048677.5 + dy, 33554432),
+            Entity(3, DwgEntityKind.XLine, "XLINE", [33554432, 16777220 + dy, 0, 1, 0, 0]),
+            Entity(4, DwgEntityKind.XLine, "XLINE", [33554432, 16777221 + dy, 0, 1, 0, 0]))));
+        var lines = svg.Descendants(XName("line")).ToArray();
+        Assert.Equal(4, lines.Length);
+        Assert.Equal(1, RenderedLength(lines[0], "x"));
+        Assert.Equal(101, RenderedLength(lines[1], "y"));
+        Assert.Equal(1, Math.Abs((double)(float)Parse(lines[3].Attribute("y1")!.Value)
+            - (float)Parse(lines[2].Attribute("y1")!.Value)));
+    }
+
+    [Theory]
+    [InlineData(0)]
+    [InlineData(19_996)]
+    public void Write_RebasedFrameDoesNotCollapsePreviouslyDrawableArc(int shortLines)
+    {
+        DwgEntity[] drawn =
+        [
+            AxisLine(1, false, 33554432, 33554433, 16777219),
+            AxisLine(2, false, 33554432, 33554433, 16777221),
+            AxisLine(3, true, 0, 1, 33554432),
+            AxisLine(4, false, 33554432, 33554433, 16777222),
+            Entity(5, DwgEntityKind.Arc, "ARC", [33554435, 16777221, 0, 1, -Math.PI / 6, Math.PI / 6]),
+        ];
+        var filler = Enumerable.Range(0, shortLines).Select(i =>
+            AxisLine((ulong)(100 + i), true, 16.0 * i, 16.0 * i + 8, 33554432));
+        var svg = System.Xml.Linq.XDocument.Parse(WriteToString(CreateDocument([.. drawn, .. filler])));
+        AssertUnitArcChord(svg);
+    }
+
+    [Theory]
+    [InlineData(0, 0)]
+    [InlineData(15, 0)]
+    [InlineData(15, 19_996)]
+    [InlineData(15, 19_997)]
+    public void Write_SlantedUnitWidthDashKeepsArcChord(double slantDegrees, int shortLines)
+    {
+        var label = new DwgEntity
+        {
+            Handle = 4, TypeCode = 1, TypeName = "TEXT", Kind = DwgEntityKind.Text,
+            Geometry = [50330880.5, 0, 0, 101, 0, 1, slantDegrees * Math.PI / 180, 0, 0], Text = "\u2E3B",
+        };
+        DwgEntity[] drawn =
+        [
+            Entity(1, DwgEntityKind.Line, "LINE", [33554432, 0, 0, 33554433, 0, 0]),
+            Entity(2, DwgEntityKind.Line, "LINE", [33554432, 0, 0, 50330880.5, 0, 0]),
+            label,
+            Entity(3, DwgEntityKind.Arc, "ARC", [41943042, 4, 0, 1, Math.PI / 3, 2 * Math.PI / 3]),
+        ];
+        // Short lines inside the same extents push the drawing past the frame scoring budget.
+        var filler = Enumerable.Range(0, shortLines).Select(i =>
+            Entity((ulong)(100 + i), DwgEntityKind.Line, "LINE", [33600000 + 16.0 * i, -8, 0, 33600008 + 16.0 * i, -7, 0]));
+        var svg = System.Xml.Linq.XDocument.Parse(WriteToString(CreateDocument([.. drawn, .. filler])));
+        var lines = svg.Descendants(XName("line")).ToArray();
+        if (slantDegrees > 0)
+            Assert.Equal(1, RenderedLength(lines[0], "x"));
+        AssertUnitArcChord(svg);
+    }
+
+    private static void AssertUnitArcChord(System.Xml.Linq.XDocument svg)
+    {
+        var arc = Assert.Single(svg.Descendants(XName("path"))).Attribute("d")!.Value.Split(' ');
+        double dx = (double)(float)Parse(arc[^2]) - (float)Parse(arc[1]);
+        double dy = (double)(float)Parse(arc[^1]) - (float)Parse(arc[2]);
+        Assert.Equal(1, double.Hypot(dx, dy), 5);
+    }
+
+    // A LINE along X at the given Y, or along Y at the given X.
+    private static DwgEntity AxisLine(ulong handle, bool vertical, double from, double to, double at) =>
+        Entity(handle, DwgEntityKind.Line, "LINE", vertical ? [at, from, 0, at, to, 0] : [from, at, 0, to, at, 0]);
+
+    // The extent of a line along one axis as a renderer reading floats draws it.
+    private static double RenderedLength(System.Xml.Linq.XElement line, string axis) => Math.Abs(
+        (double)(float)Parse(line.Attribute(axis + "2")!.Value) - (float)Parse(line.Attribute(axis + "1")!.Value));
 
     private static DwgDocument SingleLineSvgDocument() => CreateDocument(
         Entity(0x2A, DwgEntityKind.Line, "LINE", [0.0, 0.0, 0.0, 10.0, 0.0, 0.0]));
