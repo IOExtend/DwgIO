@@ -203,6 +203,75 @@ public class DwgSceneReaderTests
     }
 
     [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void Read_PolyfaceFoldedQuadUsesConsistentProjectedWinding(bool reverse)
+    {
+        var mesh = new DwgEntity
+        {
+            Handle = 0x52, TypeCode = 0x1D, TypeName = "POLYLINE_PFACE", Kind = DwgEntityKind.PolyfaceMesh,
+            PolyfaceMesh = new()
+            {
+                Vertices = [new(0, 0, 1), new(1, 0, -1), new(1, 1, 1), new(0, 1, -1)],
+                Faces = reverse ? [new(4, 3, 2, 1)] : [new(1, 2, 3, 4)],
+            },
+        };
+        var result = DwgSceneReader.Read(CreateDocument(mesh), new DwgSceneOptions { ModelKey = "folded", LengthUnit = "m" });
+        var geometry = Assert.Single(result.Document.Geometries);
+        Assert.Equal([0, 1, 2, 0, 2, 3], geometry.Indices);
+        for (int i = 0; i < geometry.Indices.Count; i += 3)
+        {
+            var a = geometry.Vertices[geometry.Indices[i]];
+            var b = geometry.Vertices[geometry.Indices[i + 1]];
+            var c = geometry.Vertices[geometry.Indices[i + 2]];
+            Assert.Equal(reverse ? -1 : 1, Vector3d.Cross(b - a, c - a).Z);
+        }
+    }
+
+    [Theory]
+    [InlineData(false, 1, 2, 3)]
+    [InlineData(false, 2, 3, 1)]
+    [InlineData(false, 3, 1, 2)]
+    [InlineData(true, 1, 2, 3)]
+    [InlineData(true, 2, 3, 1)]
+    [InlineData(true, 3, 1, 2)]
+    public void Read_PolyfaceAreaIsIndependentOfCornerOrder(bool collinear, int a, int b, int c)
+    {
+        double n = Math.ScaleB(1, 52);
+        var mesh = new DwgEntity
+        {
+            Handle = 0x52, TypeCode = 0x1D, TypeName = "POLYLINE_PFACE", Kind = DwgEntityKind.PolyfaceMesh,
+            PolyfaceMesh = new()
+            {
+                Vertices = collinear ? [new(n, 3 * n, 0), new(0, 0, 0), new(1, 3, 0)]
+                    : [new(-2 * n, 0, 0), new(0, 1, 0), new(1, 1, 0)],
+                Faces = [new((short)a, (short)b, (short)c, 0)],
+            },
+        };
+        var result = DwgSceneReader.Read(CreateDocument(mesh), new DwgSceneOptions { ModelKey = "area", LengthUnit = "m" });
+        if (collinear)
+            Assert.Empty(result.Document.Geometries);
+        else
+            Assert.Equal([0, 1, 2], Assert.Single(result.Document.Geometries).Indices);
+    }
+
+    [Fact]
+    public void Read_PolyfaceCrossingQuadIsNotFilled()
+    {
+        var mesh = new DwgEntity
+        {
+            Handle = 0x52, TypeCode = 0x1D, TypeName = "POLYLINE_PFACE", Kind = DwgEntityKind.PolyfaceMesh,
+            PolyfaceMesh = new()
+            {
+                Vertices = [new(0, 0, 0), new(4, 3, 0), new(0, 3, 0), new(4, 0, 0)],
+                Faces = [new(1, 2, 3, 4)],
+            },
+        };
+        var result = DwgSceneReader.Read(CreateDocument(mesh), new DwgSceneOptions { ModelKey = "crossing", LengthUnit = "m" });
+        Assert.Empty(result.Document.Geometries);
+    }
+
+    [Theory]
     [InlineData(0, 0)]
     [InlineData(4, 0)]
     [InlineData(-32768, 0)]

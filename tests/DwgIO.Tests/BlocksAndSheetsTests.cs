@@ -121,6 +121,48 @@ public class BlocksAndSheetsTests
         Assert.Equal(new RgbaColor(255, 0, 0), Assert.Single(scene.Instances).Color);
     }
 
+    [Theory]
+    [InlineData(false, false)]
+    [InlineData(false, true)]
+    [InlineData(true, false)]
+    [InlineData(true, true)]
+    public void PolyfaceInsert_RejectsReversedRoundedTrianglesButKeepsReflections(bool translate, bool reflect)
+    {
+        const ulong model = 0x1F, block = 0x50;
+        double u = Math.ScaleB(1, -7);
+        var mesh = new DwgEntity
+        {
+            Handle = 0x102, TypeCode = 0x1D, TypeName = "POLYLINE_PFACE", Kind = DwgEntityKind.PolyfaceMesh,
+            IsModelSpace = false, OwnerHandle = block,
+            PolyfaceMesh = new()
+            {
+                Vertices = [new(0, 0, 0), new(2, 0.49 * u, 0), new(3, 0.51 * u, 0), new(1, 0.02 * u, 0)],
+                Faces = [new(1, 2, 3, 4)],
+            },
+        };
+        var insert = new DwgEntity
+        {
+            Handle = 0x101, TypeCode = 0x07, TypeName = "INSERT", Kind = DwgEntityKind.Insert,
+            OwnerHandle = model, BlockHeaderHandle = block,
+            Geometry = [0, translate ? Math.ScaleB(1, 45) : 0, 0, reflect ? -1 : 1, 1, 1, 0, 0, 0, 1, 1, 1, 0, 0],
+        };
+        var doc = new DwgDocument("mesh.dwg", TestHeader, [mesh, insert], blocks:
+        [
+            new() { Handle = model, Name = "*Model_Space", OwnedEntityHandles = [0x101] },
+            new() { Handle = block, Name = "Mesh", OwnedEntityHandles = [0x102] },
+        ]);
+        var scene = DwgSceneReader.Read(doc, new DwgSceneOptions { ModelKey = "mesh", LengthUnit = "m" }).Document;
+        if (translate)
+            Assert.Empty(scene.Geometries);
+        else
+        {
+            var geometry = Assert.Single(scene.Geometries);
+            Assert.Equal([0, 1, 2, 0, 2, 3], geometry.Indices);
+            Assert.Equal(reflect ? 1 : -1, Math.Sign(Vector3d.Cross(geometry.Vertices[1] - geometry.Vertices[0],
+                geometry.Vertices[2] - geometry.Vertices[0]).Z));
+        }
+    }
+
     [Fact]
     public void NestedInserts_ResolveLayerZeroByLayerSeparatelyFromByBlock()
     {
