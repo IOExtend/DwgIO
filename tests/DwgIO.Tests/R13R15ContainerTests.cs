@@ -925,6 +925,29 @@ public class R13R15ContainerTests
     }
 
     [Theory]
+    [InlineData((byte)4, 0x42ul, false, true)] // explicit owner names another block
+    [InlineData((byte)7, 0x42ul, false, true)] // unreadable owner reference
+    [InlineData((byte)4, 0ul, true, false)]    // genuinely stored null owner
+    public void Open_R2000_RequiresAKnownOwnerToAcceptANullOwner(byte ownerCode, ulong owner, bool member, bool broken)
+    {
+        var builder = new FlatDrawingBuilder("AC1015", 3);
+        builder.AddSection(0, new byte[4]);
+        builder.AddSection(1, new byte[4]);
+        if (owner != 0)
+        {
+            builder.AddBlockRecord(0x42, "*Paper_Space", firstEntity: 0x30, lastEntity: 0x30);
+        }
+        builder.AddOwnedLineRecord(0x30, owner, ownerCode: ownerCode);
+        builder.AddBlockRecord(0x41, "*Model_Space", firstEntity: 0x30, lastEntity: 0x30);
+        builder.AddMap();
+
+        var doc = Open(builder.Build(), new DwgReaderOptions { ReadHeader = false, ReadMetadata = false, ReadClasses = false });
+
+        Assert.Equal(member ? [0x30ul] : [], doc.Blocks.Single(b => b.Handle == 0x41).OwnedEntityHandles);
+        Assert.Equal(broken, doc.Diagnostics.Any(d => d.StartsWith("block 41: the stored entity sequence", StringComparison.Ordinal)));
+    }
+
+    [Theory]
     [InlineData("*Model_Space", 2u, true)]
     [InlineData("*Paper_Space", 1u, true)]
     [InlineData("*Paper_Space0", 1u, true)]  // the mode does not name the sheet

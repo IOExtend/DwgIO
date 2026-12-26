@@ -219,7 +219,9 @@ internal sealed class BlockTable
             {
                 1 => record.Info.Space == DwgSpace.Paper,
                 2 => record.Info.Space == DwgSpace.Model,
-                _ => entity.OwnerHandle is not ulong owner || owner == record.Info.Handle,
+                _ => entity.OwnerHandle is ulong owner
+                    ? owner == record.Info.Handle
+                    : entity.CommonHandles is { IsOwnerKnown: true },
             };
             if (!belongs)
             {

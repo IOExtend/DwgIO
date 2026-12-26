@@ -164,7 +164,7 @@ internal sealed class FlatDrawingBuilder
     /// Appends an R2000 LINE record with a stored owner and the previous and next entity links of its block.
     /// An <paramref name="entityMode"/> of 1 (paper space) or 2 (model space) stores no owner.
     /// </summary>
-    public void AddOwnedLineRecord(ulong handle, ulong owner, ulong? previous = null, ulong? next = null, uint entityMode = 0)
+    public void AddOwnedLineRecord(ulong handle, ulong owner, ulong? previous = null, ulong? next = null, uint entityMode = 0, byte ownerCode = 4)
     {
         Map.Add((handle, Position));
         var body = new RecordBitWriter();
@@ -193,7 +193,7 @@ internal sealed class FlatDrawingBuilder
         body.PatchRawUInt32(sizeBit, (uint)body.BitsUsed);
         if (entityMode == 0)
         {
-            body.WriteHandle(4, 1, owner);        // owner
+            body.WriteHandle(ownerCode, 1, owner);   // owner
         }
 
         body.WriteHandle(3, 1, 0);                // extension dictionary
