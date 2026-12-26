@@ -528,9 +528,16 @@ public static partial class DwgDxfExporter
             }
 
             var edges = loop.Edges ?? throw Invalid("A boundary path has no stored edges.");
+            // An arc or ellipse that is nearly a whole turn takes two edges, so the angles come before the count.
+            var sweeps = edges.Select(e => e switch
+            {
+                DwgHatchArcEdge arc => HatchArcSweeps(arc),
+                DwgHatchEllipseEdge ellipse => HatchEllipseSweeps(ellipse.StartAngleRadians, ellipse.EndAngleRadians, ellipse.AxisRatio),
+                _ => [default],
+            }).ToList();
             _dxf.Pair(92, (int)(loop.Flags & ~2u));
-            _dxf.Pair(93, edges.Count);
-            foreach (var edge in edges)
+            _dxf.Pair(93, sweeps.Sum(s => s.Length));
+            foreach (var (edge, (start, end)) in edges.Zip(sweeps).SelectMany(e => e.Second.Select(s => (e.First, s))))
             {
                 switch (edge)
                 {
@@ -544,8 +551,8 @@ public static partial class DwgDxfExporter
                         _dxf.Pair(72, 2);
                         _dxf.Point(10, arc.Center);
                         _dxf.Pair(40, arc.Radius);
-                        _dxf.Angle(50, arc.StartAngleRadians);
-                        _dxf.Angle(51, arc.EndAngleRadians);
+                        _dxf.Pair(50, start);
+                        _dxf.Pair(51, end);
                         _dxf.Flag(73, arc.IsCounterClockwise);
                         break;
                     case DwgHatchEllipseEdge ellipse:
@@ -553,7 +560,8 @@ public static partial class DwgDxfExporter
                         _dxf.Point(10, ellipse.Center);
                         _dxf.Point(11, ellipse.MajorAxisEndPoint);
                         _dxf.Pair(40, ellipse.AxisRatio);
-                        WriteHatchEllipseAngles(ellipse);
+                        _dxf.Pair(50, start);
+                        _dxf.Pair(51, end);
                         _dxf.Flag(73, ellipse.IsCounterClockwise);
                         break;
                     case DwgHatchSplineEdge spline:
@@ -563,22 +571,82 @@ public static partial class DwgDxfExporter
             }
         }
 
-        private void WriteHatchEllipseAngles(DwgHatchEllipseEdge ellipse)
+        /// <summary>The angles of a hatch arc in degrees, as stored unless its ends nearly meet.</summary>
+        private static (double Start, double End)[] HatchArcSweeps(DwgHatchArcEdge arc)
         {
-            double start = ellipse.StartAngleRadians % Math.Tau;
-            double end = ellipse.EndAngleRadians % Math.Tau;
+            double start = arc.StartAngleRadians, end = arc.EndAngleRadians;
+            return IsWholeTurn(start, end) || Math.Abs(PhaseGap(start, end)) > NearbyHatchAngles * (Math.PI / 180)
+                ? [(start * (180 / Math.PI), end * (180 / Math.PI))]
+                : HatchEllipseSweeps(start, end, 1);
+        }
+
+        // Some readers take angles this close, in degrees, for the same one.
+        private const double NearbyHatchAngles = 1e-6;
+
+        /// <summary>
+        /// The polar angles in degrees that a hatch ellipse has in DXF, for its stored start and end parameters. One that is
+        /// nearly a whole turn is split in the middle. The entity is skipped when rounding moves an end too far.
+        /// </summary>
+        private static (double Start, double End)[] HatchEllipseSweeps(double start, double end, double ratio)
+        {
             // DWG equal parameters denote a full turn. Use the explicit full range in DXF.
-            bool full = (end - start) % Math.Tau == 0;
-            _dxf.Angle(50, full ? 0 : Polar(start));
-            _dxf.Angle(51, full ? Math.Tau : Polar(end));
+            if (IsWholeTurn(start, end))
+            {
+                return [(0, 360)];
+            }
+
+            double gap = PhaseGap(start, end), first = Polar(start), last = Polar(end);
+            // The ends of the curve join other edges, so they may move by a small part of the distance between them only.
+            double middle = Math.IEEERemainder(start, Math.Tau) + gap / 2;
+            double chord = 2 * Math.Abs(Math.Sin(gap / 2)) * PointSpeed(middle);
+            if (first == last || !(Displacement(start, first) <= 0.01 * chord) || !(Displacement(end, last) <= 0.01 * chord))
+            {
+                throw Invalid("The ends of a curved boundary edge are too close together for DXF angles.");
+            }
+
+            if (gap > 0 || Math.Abs(Math.IEEERemainder(last - first, 360)) > NearbyHatchAngles)
+            {
+                return [(first, last)];
+            }
+
+            double split = Polar(middle + Math.PI);
+            return [(first, split), (split, last)];
 
             // Both formats mirror clockwise angles. This conversion preserves that convention
             // because the polar angle of a mirrored ellipse parameter is itself mirrored.
             double Polar(double parameter)
             {
-                double angle = Math.Atan2(ellipse.AxisRatio * Math.Sin(parameter), Math.Cos(parameter));
-                return angle < 0 ? angle + Math.Tau : angle;
+                parameter %= Math.Tau;
+                double angle = Math.Atan2(ratio * Math.Sin(parameter), Math.Cos(parameter));
+                return (angle < 0 ? angle + Math.Tau : angle) * (180 / Math.PI);
             }
+
+            // How far a reader's point is from the stored one, for a major radius of 1.
+            double Displacement(double parameter, double degrees)
+            {
+                double polar = degrees * (Math.PI / 180);
+                double reopened = Math.Atan2(Math.Sin(polar) / ratio, Math.Cos(polar));
+                return Math.Abs(PhaseGap(parameter, reopened)) * PointSpeed(parameter);
+            }
+
+            double PointSpeed(double parameter) => double.Hypot(Math.Sin(parameter), ratio * Math.Cos(parameter));
+        }
+
+        // The end can be a whole turn away from the start only as far as a number of that size can tell.
+        private static bool IsWholeTurn(double start, double end) =>
+            PhaseGap(start, end) == 0 || end == start + Math.Tau || start == end + Math.Tau
+                || end == start - Math.Tau || start == end - Math.Tau;
+
+        /// <summary>The angle from <paramref name="start"/> to <paramref name="end"/>, at most half a turn either way.</summary>
+        private static double PhaseGap(double start, double end)
+        {
+            start = Math.IEEERemainder(start, Math.Tau);
+            end = Math.IEEERemainder(end, Math.Tau);
+            double gap = end - start;
+            // Across the half turn, subtract it from both before the difference, which would round a small gap away.
+            return gap > Math.PI ? (end - Math.PI) - (start + Math.PI)
+                : gap < -Math.PI ? (end + Math.PI) - (start - Math.PI)
+                : gap;
         }
 
         private void WriteHatchSpline(DwgHatchSplineEdge spline)

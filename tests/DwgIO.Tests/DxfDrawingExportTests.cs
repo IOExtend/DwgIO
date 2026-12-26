@@ -958,6 +958,77 @@ public class DxfDrawingExportTests
     }
 
     [Theory]
+    [InlineData(0.25, true)]
+    [InlineData(0.25, false)]
+    [InlineData(1.0, true)]
+    [InlineData(null, true)] // a circular arc edge
+    [InlineData(null, false)]
+    public void WriteDrawing_SplitsNearlyWholeHatchTurnAndKeepsItsOuterJoins(double? ratio, bool ccw)
+    {
+        const double radius = 1e6, start = 7 * Math.PI / 4 + 1e-9, end = 7 * Math.PI / 4;
+        double minor = ratio ?? 1;
+        DwgHatchEdge curve = ratio is null
+            ? new DwgHatchArcEdge(new(0, 0), radius, start, end, ccw)
+            : new DwgHatchEllipseEdge(new(0, 0), new(radius, 0), minor, start, end, ccw);
+        var line = new DwgHatchLineEdge(At(end), At(start));
+        var (dxf, result) = Export(Drawing([Hatch(0x100, new DwgHatchLoop { Edges = [curve, line], BoundaryHandles = [0] },
+            [new(0, new(0, 0), new(0, 1), [])], 0)]));
+
+        Assert.Empty(result.Skipped);
+        var record = dxf.Single("HATCH");
+        string type = ratio is null ? "2" : "3";
+        Assert.Equal("3", record[93]);
+        Assert.Equal([type, type, "1"], record.Values(72));
+        Assert.Equal(ccw ? ["1", "1"] : ["0", "0"], record.Values(73));
+        Assert.Equal(record.Values(51)[0], record.Values(50)[1]); // the seam
+        for (int i = 0; i < 2; i++)
+        {
+            Assert.Equal(180, (record.Number(51, i) - record.Number(50, i) + 360) % 360, 4);
+        }
+
+        double chord = Distance(At(start), At(end));
+        Assert.InRange(chord, 1e-4, 1e-2);
+        Assert.InRange(Distance(At(start), Reopen(record.Number(50, 0))), 0, 0.01 * chord);
+        Assert.InRange(Distance(At(end), Reopen(record.Number(51, 1))), 0, 0.01 * chord);
+
+        DwgPoint2D At(double t) => new(radius * Math.Cos(t), (ccw ? 1 : -1) * radius * minor * Math.Sin(t));
+
+        DwgPoint2D Reopen(double degrees) =>
+            At(Math.Atan2(Math.Sin(degrees * Math.PI / 180), minor * Math.Cos(degrees * Math.PI / 180)));
+
+        static double Distance(DwgPoint2D a, DwgPoint2D b) => double.Hypot(a.X - b.X, a.Y - b.Y);
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void WriteDrawing_SkipsHatchWhoseCurveEndsRoundToOneAngle(bool isNearlyWhole)
+    {
+        const double angle = 7 * Math.PI / 4;
+        double next = Math.BitIncrement(angle);
+        var (start, end) = isNearlyWhole ? (next, angle) : (angle, next);
+        var ellipse = new DwgHatchEllipseEdge(new(0, 0), new(1e14, 0), 0.25, start, end, IsCounterClockwise: true);
+        var (dxf, result) = Export(Drawing([Hatch(0x100, new DwgHatchLoop { Edges = [ellipse], BoundaryHandles = [0] },
+            [new(0, new(0, 0), new(0, 1), [])], 0)]));
+
+        Assert.Equal((0x100UL, DwgDxfSkipReason.InvalidData), Assert.Single(result.Skipped) is var s ? (s.Handle!.Value, s.Reason) : default);
+        Assert.DoesNotContain(dxf.Records, r => r.Type == "HATCH");
+    }
+
+    [Theory]
+    [InlineData(0.3, 0.3 + Math.Tau)]
+    [InlineData(1.1 + Math.Tau, 1.1)]
+    public void WriteDrawing_TakesRoundedWholeTurnOfHatchEllipseAsFull(double start, double end)
+    {
+        var ellipse = new DwgHatchEllipseEdge(new(3, 7), new(8, 0), 0.25, start, end, IsCounterClockwise: true);
+        var (dxf, result) = Export(Drawing([Hatch(0x100, new DwgHatchLoop { Edges = [ellipse], BoundaryHandles = [0] },
+            [new(0, new(0, 0), new(0, 1), [])], 0)]));
+
+        Assert.Empty(result.Skipped);
+        Assert.Equal((0, 360), (dxf.Single("HATCH").Number(50), dxf.Single("HATCH").Number(51)));
+    }
+
+    [Theory]
     [InlineData(7, 8, 7 - Math.Tau, 8 - Math.Tau)]
     [InlineData(6, 7, 6, 7 - Math.Tau)] // crosses the start of the turn
     [InlineData(1, 1 + 2 * Math.Tau, 0, Math.Tau)]
