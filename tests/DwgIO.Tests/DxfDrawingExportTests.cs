@@ -1109,15 +1109,19 @@ public class DxfDrawingExportTests
     }
 
     [Theory]
-    [InlineData(true)]
-    [InlineData(false)]
-    public void WriteDrawing_SkipsHatchWhoseCurveEndsRoundToOneAngle(bool isNearlyWhole)
+    [InlineData(true, false)]
+    [InlineData(false, false)]
+    [InlineData(true, true)]
+    [InlineData(false, true)]
+    public void WriteDrawing_SkipsHatchWhoseCurveEndsRoundToOneAngle(bool isNearlyWhole, bool isArc)
     {
         const double angle = 7 * Math.PI / 4;
         double next = Math.BitIncrement(angle);
         var (start, end) = isNearlyWhole ? (next, angle) : (angle, next);
-        var ellipse = new DwgHatchEllipseEdge(new(0, 0), new(1e14, 0), 0.25, start, end, IsCounterClockwise: true);
-        var (dxf, result) = Export(Drawing([Hatch(0x100, new DwgHatchLoop { Edges = [ellipse], BoundaryHandles = [0] },
+        DwgHatchEdge edge = isArc
+            ? new DwgHatchArcEdge(new(0, 0), 1e14, start, end, IsCounterClockwise: true)
+            : new DwgHatchEllipseEdge(new(0, 0), new(1e14, 0), 0.25, start, end, IsCounterClockwise: true);
+        var (dxf, result) = Export(Drawing([Hatch(0x100, new DwgHatchLoop { Edges = [edge], BoundaryHandles = [0] },
             [new(0, new(0, 0), new(0, 1), [])], 0)]));
 
         Assert.Equal((0x100UL, DwgDxfSkipReason.InvalidData), Assert.Single(result.Skipped) is var s ? (s.Handle!.Value, s.Reason) : default);
@@ -1125,12 +1129,18 @@ public class DxfDrawingExportTests
     }
 
     [Theory]
-    [InlineData(0.3, 0.3 + Math.Tau)]
-    [InlineData(1.1 + Math.Tau, 1.1)]
-    public void WriteDrawing_TakesRoundedWholeTurnOfHatchEllipseAsFull(double start, double end)
+    [InlineData(0.3, 0.3 + Math.Tau, false)]
+    [InlineData(1.1 + Math.Tau, 1.1, false)]
+    [InlineData(0, Math.Tau - 4e-15, false)]
+    [InlineData(-1e-15, Math.Tau, false)]
+    [InlineData(0, Math.Tau - 4e-15, true)]
+    [InlineData(-1e-15, Math.Tau, true)]
+    public void WriteDrawing_TakesRoundedWholeTurnOfHatchEdgeAsFull(double start, double end, bool isArc)
     {
-        var ellipse = new DwgHatchEllipseEdge(new(3, 7), new(8, 0), 0.25, start, end, IsCounterClockwise: true);
-        var (dxf, result) = Export(Drawing([Hatch(0x100, new DwgHatchLoop { Edges = [ellipse], BoundaryHandles = [0] },
+        DwgHatchEdge edge = isArc
+            ? new DwgHatchArcEdge(new(3, 7), 8, start, end, IsCounterClockwise: true)
+            : new DwgHatchEllipseEdge(new(3, 7), new(8, 0), 0.25, start, end, IsCounterClockwise: true);
+        var (dxf, result) = Export(Drawing([Hatch(0x100, new DwgHatchLoop { Edges = [edge], BoundaryHandles = [0] },
             [new(0, new(0, 0), new(0, 1), [])], 0)]));
 
         Assert.Empty(result.Skipped);

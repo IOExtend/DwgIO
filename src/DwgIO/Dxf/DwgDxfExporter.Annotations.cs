@@ -554,7 +554,8 @@ public static partial class DwgDxfExporter
             var sweeps = edges.Select(e => e switch
             {
                 DwgHatchArcEdge arc => HatchArcSweeps(arc),
-                DwgHatchEllipseEdge ellipse => HatchEllipseSweeps(ellipse.StartAngleRadians, ellipse.EndAngleRadians, ellipse.AxisRatio),
+                DwgHatchEllipseEdge ellipse => HatchEllipseSweeps(ellipse.StartAngleRadians, ellipse.EndAngleRadians, ellipse.AxisRatio,
+                    double.Hypot(ellipse.MajorAxisEndPoint.X, ellipse.MajorAxisEndPoint.Y)),
                 _ => [default],
             }).ToList();
             _dxf.Pair(92, (int)(loop.Flags & ~2u));
@@ -597,9 +598,9 @@ public static partial class DwgDxfExporter
         private static (double Start, double End)[] HatchArcSweeps(DwgHatchArcEdge arc)
         {
             double start = arc.StartAngleRadians, end = arc.EndAngleRadians;
-            return IsWholeTurn(start, end) || Math.Abs(PhaseGap(start, end)) > NearbyHatchAngles * (Math.PI / 180)
+            return Math.Abs(PhaseGap(start, end)) > NearbyHatchAngles * (Math.PI / 180)
                 ? [(start * (180 / Math.PI), end * (180 / Math.PI))]
-                : HatchEllipseSweeps(start, end, 1);
+                : HatchEllipseSweeps(start, end, 1, arc.Radius);
         }
 
         // Some readers take angles this close, in degrees, for the same one.
@@ -609,10 +610,10 @@ public static partial class DwgDxfExporter
         /// The polar angles in degrees that a hatch ellipse has in DXF, for its stored start and end parameters. One that is
         /// nearly a whole turn is split in the middle. The entity is skipped when rounding moves an end too far.
         /// </summary>
-        private static (double Start, double End)[] HatchEllipseSweeps(double start, double end, double ratio)
+        private static (double Start, double End)[] HatchEllipseSweeps(double start, double end, double ratio, double radius)
         {
             // DWG equal parameters denote a full turn. Use the explicit full range in DXF.
-            if (IsWholeTurn(start, end))
+            if (IsWholeTurn(start, end, radius))
             {
                 return [(0, 360)];
             }
@@ -654,10 +655,18 @@ public static partial class DwgDxfExporter
             double PointSpeed(double parameter) => double.Hypot(Math.Sin(parameter), ratio * Math.Cos(parameter));
         }
 
-        // The end can be a whole turn away from the start only as far as a number of that size can tell.
-        private static bool IsWholeTurn(double start, double end) =>
-            PhaseGap(start, end) == 0 || end == start + Math.Tau || start == end + Math.Tau
-                || end == start - Math.Tau || start == end - Math.Tau;
+        private static bool IsWholeTurn(double start, double end, double radius)
+        {
+            double gap = PhaseGap(start, end);
+            if (gap == 0 || end == start + Math.Tau || start == end - Math.Tau)
+            {
+                return true;
+            }
+
+            // Drawings store whole circles whose ends are some roundings apart. On a very large radius the same difference
+            // of the angles is a real opening. A gap forwards is a whole turn only when the angles are a turn apart.
+            return Math.Abs(gap) <= 1e-12 && Math.Abs(gap) * radius <= 1e-9 && (gap < 0 || Math.Abs(end - start) > Math.PI);
+        }
 
         /// <summary>The angle from <paramref name="start"/> to <paramref name="end"/>, at most half a turn either way.</summary>
         private static double PhaseGap(double start, double end)
