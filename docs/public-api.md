@@ -395,7 +395,8 @@ hatch is skipped as invalid when readers would collapse a short curved edge or m
 the handle, the type name, a `DwgDxfSkipReason` and a sentence; `SkippedByType` counts them by type and reason. A skipped
 entity never stops the export. Skipped are types without a decoder, damaged or inconsistent records, curve-fit and
 spline-fit 3D polylines, references to missing blocks, references that make a block contain itself, and older copies left
-by incremental saves.
+by incremental saves. A 2D POLYLINE with a damaged vertex sequence is still written, with the vertices the reader
+recovered; `DwgDocument.Diagnostics` reports it.
 
 Not kept, because the reader does not decode it: dimension styles and multileader styles (dimensions and leaders refer to
 a style `Standard`, which has the current dimension variables of the drawing, the current arrowhead blocks and the

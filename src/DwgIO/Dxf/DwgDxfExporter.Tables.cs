@@ -296,9 +296,11 @@ public static partial class DwgDxfExporter
             }
 
             // Without a layout list, the sheet is the first viewport in the block's stored order. Object-stream
-            // order is not a substitute: more than one viewport can show its paper coordinates at 1:1.
+            // order is not a substitute: more than one viewport can show its paper coordinates at 1:1. An entity
+            // before it that was not decoded can be the sheet viewport itself.
             if (space.Info is { OwnedEntityHandles.Count: > 0 } block && viewports.Count > 0
-                && block.OwnedEntityHandles.Contains(viewports[0].Handle))
+                && block.OwnedEntityHandles.Contains(viewports[0].Handle)
+                && block.OwnedEntityHandles.TakeWhile(h => h != viewports[0].Handle).All(_entitiesByHandle.ContainsKey))
             {
                 space.SheetViewport = viewports[0];
                 return;
