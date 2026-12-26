@@ -1219,6 +1219,7 @@ public class DxfDrawingExportTests
     [InlineData(0.2, 0.2 - 2 * Math.Tau, 0, Math.Tau)]
     [InlineData(0.4 + Math.Tau, 0.4, 0, Math.Tau)] // the start is the rounded end
     [InlineData(0.4 + 3 * Math.Tau, 0.4, 0, Math.Tau)]
+    [InlineData(0.4 + 1309 * Math.Tau, 0.4, 0, Math.Tau)]
     public void WriteDrawing_KeepsEllipticalArcsStoredBeyondOneTurn(double start, double end, double expectedStart, double expectedEnd)
     {
         var (dxf, result) = Export(Drawing(

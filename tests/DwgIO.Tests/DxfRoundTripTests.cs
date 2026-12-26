@@ -149,6 +149,7 @@ public class DxfRoundTripTests
     [InlineData(0.4, 0.4 - 2 * Math.Tau)]
     [InlineData(0.2, 0.2 - 2 * Math.Tau)]
     [InlineData(0.4 + 3 * Math.Tau, 0.4)]
+    [InlineData(0.4 + 1309 * Math.Tau, 0.4)]
     public void WholeEllipseStoredTurnsApart_ReadsBackWhole(double start, double end) =>
         AssertEllipseReadsBack(start, end, pieces: 1);
 
@@ -507,11 +508,14 @@ public class DxfRoundTripTests
             double sourceStart = g[ellipse ? 7 : 4], sourceEnd = g[ellipse ? 8 : 5];
             double start = Start(first), end = End(first);
             double roundoff = ellipse ? 4e-15 : Tolerance * (Math.PI / 180);
-            double turns = Math.Round((sourceEnd - sourceStart) / Math.Tau);
+            double offset = Math.Round((sourceEnd - sourceStart) / Math.Tau) * Math.Tau;
+            double gap = Math.Abs(PhaseGap(sourceStart, sourceEnd));
+            // Bound the phase error by the precision of the stored endpoints and turn product.
+            double rounding = (Math.Abs(sourceStart) + Math.Abs(sourceEnd) + Math.Abs(offset) + Math.Tau) * Math.ScaleB(1, -52);
             if (ellipse && (PhaseGap(sourceStart, sourceEnd) == 0
                 || (Math.Abs(sourceStart) > Math.Tau || Math.Abs(sourceEnd) > Math.Tau)
-                && (sourceEnd - sourceStart > Math.Tau || Math.Abs(PhaseGap(sourceStart, sourceEnd)) <= 1e-12
-                    && (sourceEnd == sourceStart + turns * Math.Tau || sourceStart == sourceEnd - turns * Math.Tau))))
+                && (sourceEnd - sourceStart > Math.Tau || gap < 1e-8 && gap <= rounding
+                    && (sourceEnd == sourceStart + offset || sourceStart == sourceEnd - offset))))
             {
                 Assert.Null(second);
                 Assert.Equal((0, Math.Tau), (start, end));

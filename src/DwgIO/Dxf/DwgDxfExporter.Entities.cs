@@ -206,15 +206,15 @@ public static partial class DwgDxfExporter
                 if (Math.Abs(start) > Math.Tau || Math.Abs(end) > Math.Tau)
                 {
                     double sweep = end - start;
-                    double turns = Math.Round(sweep / Math.Tau);
+                    double offset = Math.Round(sweep / Math.Tau) * Math.Tau;
                     // Reducing each end of a pair rounded whole turns apart can separate the phases of a whole
                     // ellipse. Either end can be the rounded one. A difference rounded to Tau alone is not
                     // enough: it can still be a trim. So can equal sums when one end is so large that they
                     // round a real gap away, which then shows between the reduced ends.
-                    double gap = Math.IEEERemainder(end % Math.Tau - start % Math.Tau, Math.Tau);
+                    double gap = Math.Abs(Math.IEEERemainder(end % Math.Tau - start % Math.Tau, Math.Tau));
                     bool whole = double.IsFinite(sweep)
-                        && (sweep > Math.Tau || (Math.Abs(gap) <= 1e-12
-                            && (end == start + turns * Math.Tau || start == end - turns * Math.Tau)));
+                        && (sweep > Math.Tau || offset != 0 && gap < EllipseParameterTolerance
+                            && (MatchesRoundedTurn(start, end, offset, gap) || MatchesRoundedTurn(end, start, -offset, gap)));
                     entity = whole
                         ? WithParameters(entity, ellipse, 0, Math.Tau)
                         : WithParameters(entity, ellipse, start % Math.Tau, end % Math.Tau);
@@ -234,6 +234,12 @@ public static partial class DwgDxfExporter
                 _split.Add(source);
             }
         }
+
+        // Allow rounding the turn product, the resulting endpoint and the reduced phases, not a resolvable short trim.
+        private static bool MatchesRoundedTurn(double from, double to, double offset, double gap) =>
+            to == from + offset && gap <= (Ulp(offset) + Ulp(to)) * 0.5 + Ulp(Math.Tau);
+
+        private static double Ulp(double value) => Math.BitIncrement(Math.Abs(value)) - Math.Abs(value);
 
         /// <summary>
         /// Drawings can store elliptical arcs that start or end after a whole turn. DXF readers expect parameters within

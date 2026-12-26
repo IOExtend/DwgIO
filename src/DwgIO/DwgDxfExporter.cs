@@ -17,6 +17,7 @@ public static partial class DwgDxfExporter
     private const string LayerTable = "10";
     private const ulong FirstLayerHandle = 0x100;
     private const int TextGroupByteLimit = 2049;
+    private const double EllipseParameterTolerance = 1e-8;
     private const double OcsAxisCutoff = 1.0 / 64.0;
     private const double OcsAxisNudge = 1e-14;
     // The relative distance from the cutoff that a direction kept as is must have. Readers'
@@ -1087,17 +1088,16 @@ public static partial class DwgDxfExporter
 
             // Some DXF readers treat near-coincident parameters as a zero sweep.
             // The tolerance covers relative comparisons across the 0–2π range.
-            const double parameterTolerance = 1e-8;
             if (signedGap == 0)
             {
                 start = 0;
                 end = Math.Tau;
             }
-            else if (signedGap > 0 && signedGap <= parameterTolerance)
+            else if (signedGap > 0 && signedGap <= EllipseParameterTolerance)
             {
                 return 0;
             }
-            else if (signedGap < 0 && signedGap >= -parameterTolerance)
+            else if (signedGap < 0 && signedGap >= -EllipseParameterTolerance)
             {
                 double middle = (startPhase + (Math.Tau + signedGap) / 2) % Math.Tau;
                 if (middle < 0) middle += Math.Tau;
