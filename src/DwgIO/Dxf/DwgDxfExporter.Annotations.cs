@@ -705,6 +705,7 @@ public static partial class DwgDxfExporter
         {
             var (knots, controls) = (spline.Knots, spline.ControlPoints);
             if (spline.Degree < 1 || controls.Count <= spline.Degree || knots.Count != controls.Count + spline.Degree + 1
+                || !(knots[spline.Degree] < knots[controls.Count])
                 || (spline.Weights is { } weights && weights.Count != controls.Count)
                 || knots.Zip(knots.Skip(1)).Any(pair => !(pair.First <= pair.Second)))
             {

@@ -368,6 +368,7 @@ public static partial class DwgDxfExporter
             bool isControlled = controls.Count > 0;
             if (spline.Degree < 1 || Math.Max(knots.Count, fits.Count) > short.MaxValue
                 || (isControlled ? controls.Count <= spline.Degree || knots.Count != controls.Count + spline.Degree + 1 : fits.Count < 2)
+                || (isControlled && !(knots[spline.Degree] < knots[controls.Count]))
                 || (spline.Weights is { } weights && weights.Count != controls.Count)
                 || knots.Zip(knots.Skip(1)).Any(pair => !(pair.First <= pair.Second)))
             {

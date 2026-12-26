@@ -1025,10 +1025,11 @@ public class DxfDrawingExportTests
     }
 
     [Theory]
-    [InlineData(8, 4, true)]
-    [InlineData(4, 4, false)] // too few knots
-    [InlineData(0, 0, false)] // fit points only
-    public void WriteDrawing_ChecksTheDefinitionOfAHatchSplineEdge(int knots, int controls, bool isWritten)
+    [InlineData(8, 4, 1, true)]
+    [InlineData(8, 4, 0, false)] // empty parameter domain
+    [InlineData(4, 4, 1, false)] // too few knots
+    [InlineData(0, 0, 1, false)] // fit points only
+    public void WriteDrawing_ChecksTheDefinitionOfAHatchSplineEdge(int knots, int controls, double end, bool isWritten)
     {
         DwgPoint2D[] points = [new(0, 0), new(1, 2), new(3, 2), new(4, 0)];
         var loop = new DwgHatchLoop
@@ -1037,7 +1038,7 @@ public class DxfDrawingExportTests
             Edges =
             [
                 new DwgHatchLineEdge(new(4, 0), new(0, 0)),
-                new DwgHatchSplineEdge(3, false, false, new double[] { 0, 0, 0, 0, 1, 1, 1, 1 }[..knots], points[..controls], null,
+                new DwgHatchSplineEdge(3, false, false, new double[] { 0, 0, 0, 0, end, end, end, end }[..knots], points[..controls], null,
                     controls == 0 ? points : [], null, null),
             ],
             BoundaryHandles = [0x100],
@@ -1046,6 +1047,26 @@ public class DxfDrawingExportTests
 
         Assert.Equal(isWritten ? 1 : 0, dxf.Records.Count(r => r.Type == "HATCH"));
         Assert.Equal(isWritten ? [] : [DwgDxfSkipReason.InvalidData], result.Skipped.Select(s => s.Reason));
+    }
+
+    [Theory]
+    [InlineData(0, false)]
+    [InlineData(1, true)]
+    public void WriteDrawing_RequiresANonemptyControlPointSplineDomain(double end, bool isWritten)
+    {
+        var spline = new DwgEntity
+        {
+            Handle = 0x150, TypeCode = 0x24, TypeName = "SPLINE", Kind = DwgEntityKind.Spline, ColorIndex = 256,
+            Spline = new() { Degree = 2, Knots = [0, 0, 0, end, end, end], ControlPoints = [new(0, 0, 0), new(1, 2, 0), new(2, 0, 0)] },
+        };
+        var (dxf, result) = Export(Drawing([spline]));
+
+        Assert.Equal(isWritten ? 1 : 0, result.Written);
+        Assert.Equal(isWritten ? [] : [DwgDxfSkipReason.InvalidData], result.Skipped.Select(s => s.Reason));
+        if (isWritten)
+        {
+            Assert.Equal(["0", "0", "0", "1", "1", "1"], dxf.Single("SPLINE").Values(40));
+        }
     }
 
     [Theory]
