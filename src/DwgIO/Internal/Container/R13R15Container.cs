@@ -104,6 +104,9 @@ internal sealed class R13R15Container : ISectionContainer
     /// Its offsets are not to be used; <see cref="ParseDiagnostics"/> reports it.</summary>
     public bool IsHandleMapRejected { get; private set; }
 
+    /// <summary>Offset within the object section after the stream marker, or zero if none was included.</summary>
+    public int ObjectRecordsStartOffset { get; private set; }
+
     /// <summary>Parses the locator table and locates the preview and the object area.</summary>
     /// <exception cref="DwgException">The table is truncated, has no end sentinel, repeats a record number or
     /// points outside the file, or its CRC is wrong while <paramref name="verifyChecksums"/> is set.</exception>
@@ -573,7 +576,8 @@ internal sealed class R13R15Container : ISectionContainer
         // Keep the marker in front of the first record, so the section starts as it does in later releases.
         if (start - 4 >= _firstDataOffset && ObjectStreamWalker.HasStreamPrefix(source.ReadBytes((int)start - 4, 4)))
         {
-            start -= 4;
+            ObjectRecordsStartOffset = 4;
+            start -= ObjectRecordsStartOffset;
         }
 
         _objectsOffset = (int)start;

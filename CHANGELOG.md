@@ -12,6 +12,8 @@ API between minor releases.
   `DwgUnsupportedVersionException`: the section locators are checked and listed under the section names of
   later releases, and the object map gives the object inventory. R2000 header variables, layers, linetypes, text
   styles and block records are read too; for R13 and R14 a diagnostic reports that the table records are not read.
+  A record that the object map lists and whose checksum is wrong is kept and reported unless another listed
+  record contradicts it; `VerifyChecksums` leaves it out.
   Entity data of these releases is not decoded reliably yet, and opening one with
   entity decoding reports a diagnostic in `DwgDocument.Diagnostics` (#30).
 - Decode polyface meshes and polygon meshes (`POLYLINE_PFACE`, `POLYLINE_MESH`) with their vertices and faces.

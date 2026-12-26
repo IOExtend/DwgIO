@@ -214,7 +214,8 @@ public class R13R15ContainerTests
                         if (entry.Name == "AcDb:Handles" && container.SectionMap.FindByName("AcDb:AcDbObjects") is { } objects)
                         {
                             ObjectStreamWalker.ReadMapped(container.ReadSection(new MemoryByteSource(damaged), objects),
-                                container.ReadHandleMap(bytes, damaged.Length, null, 100), hasObjectSize: true);
+                                container.ReadHandleMap(bytes, damaged.Length, null, 100),
+                                container.ObjectRecordsStartOffset, hasObjectSize: true);
                         }
                     }
                 }
@@ -587,18 +588,142 @@ public class R13R15ContainerTests
         Assert.Contains("runs past the end", Assert.Single(doc.Diagnostics), StringComparison.Ordinal);
     }
 
-    [Fact]
-    public void ObjectMap_RecordOverlappingTheNext_IsLeftOutAndReported()
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void ObjectMap_FirstRecordResemblingTheStreamPrefix_IsKept(bool hasPrefix)
     {
-        var doc = OpenWithMap(b =>
+        byte[] prefix = [0xCA, 0x0D, 0, 0];
+        var builder = new FlatDrawingBuilder("AC1015", 3);
+        builder.AddSection(0, new byte[4]);
+        builder.AddSection(1, new byte[4]);
+        if (hasPrefix)
         {
-            b.Map.Add((0x30, b.Position));
-            b.AddBytes(0x10, 0);
-            b.AddRecord(0x31, 0x13);
+            builder.AddBytes(prefix);
+        }
+
+        int first = builder.Position;
+        builder.AddObjectRecord(0x30, 512, body =>
+        {
+            // A 3,530-byte payload and type 512 encode the four marker bytes without a marker.
+            while ((body.BitsUsed + 7) / 8 < 3530)
+            {
+                body.WriteRawByte(0);
+            }
+        });
+        builder.AddLineRecord(0x32);
+        builder.AddMap();
+        byte[] file = builder.Build();
+        Assert.Equal(prefix, file[first..(first + prefix.Length)]);
+
+        var options = Verified;
+        options.ReadClasses = false;
+        options.Strict = false;
+        var doc = Open(file, options);
+        Assert.Equal([0x30ul, 0x32ul], doc.Objects.Select(o => o.Handle));
+        Assert.Equal(512, doc.Objects[0].TypeCode);
+        Assert.Equal(hasPrefix ? prefix.Length : 0, doc.Objects[0].StreamOffset);
+        Assert.Empty(doc.Diagnostics);
+
+        options.Strict = true;
+        Assert.Equal([0x30ul, 0x32ul], Open(file, options).Objects.Select(o => o.Handle));
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void ObjectMap_DamagedSizeOverASoundRecord_LeavesOutOnlyTheDamagedRecord(bool verifyChecksums)
+    {
+        var builder = new FlatDrawingBuilder("AC1015", 3);
+        builder.AddSection(0, new byte[4]);
+        builder.AddSection(1, new byte[4]);
+        builder.AddRecord(0x2A, 0x13);
+        builder.AddRecord(0x30, 0x13);
+        builder.AddRecord(0x31, 0x13);
+        builder.AddMap();
+        byte[] file = builder.Build();
+        file[builder.Map[1].Offset] += 5; // the size of record 30 now runs into record 31
+
+        var doc = Open(file, new DwgReaderOptions
+        {
+            ReadHeader = false, ReadMetadata = false, ReadClasses = false, ReadEntities = false, VerifyChecksums = verifyChecksums,
         });
 
         Assert.Equal([0x2Aul, 0x31ul], doc.Objects.Select(o => o.Handle));
-        Assert.Contains("overlaps the next", Assert.Single(doc.Diagnostics), StringComparison.Ordinal);
+        string diagnostic = Assert.Single(doc.Diagnostics);
+        Assert.StartsWith("object map: 1 of 3 entries have no usable record; first: handle 30 at ", diagnostic, StringComparison.Ordinal);
+        Assert.EndsWith(
+            verifyChecksums ? "the record failed CRC verification" : "the record has a wrong CRC and conflicts with another record",
+            diagnostic, StringComparison.Ordinal);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void ReadMapped_WrongCrcRecord_GivesWayOnlyToBetterEvidence(bool verifyChecksums)
+    {
+        var builder = new FlatDrawingBuilder("AC1015", 0);
+        int start = builder.Position;
+        builder.AddBytes(0xCA, 0x0D, 0, 0);
+        builder.AddRecord(0x30, 0x13); // damaged, and another listed record starts inside its size
+        builder.AddRecord(0x32, 0x13); // damaged, nothing speaks against it
+        builder.AddRecord(0x31, 0x13); // sound
+        builder.AddRecord(0x31, 0x13); // damaged copy of the sound one
+        byte[] data = builder.Build()[start..];
+        var map = MapWithin(builder, start);
+        int[] offsets = [.. map.Entries.Select(e => (int)e.Offset)];
+        data[offsets[0]] += 5;
+        data[offsets[2] - 1] ^= 1;
+        data[^1] ^= 1;
+
+        var diagnostics = new List<string>();
+        var objects = ObjectStreamWalker.ReadMapped(data, map, startOffset: 4, hasObjectSize: true, verifyChecksums, diagnostics.Add);
+
+        static string Rejected(int count, string why) =>
+            $"object map: {count} of 4 entries have no usable record; first: handle 30 at 4: the record {why}";
+        if (verifyChecksums)
+        {
+            Assert.Equal([(0x31ul, (long)offsets[2])], objects.Select(o => (o.Handle, o.StreamOffset)));
+            Assert.Equal([Rejected(3, "failed CRC verification")], diagnostics);
+        }
+        else
+        {
+            Assert.Equal([(0x32ul, (long)offsets[1]), (0x31ul, offsets[2])], objects.Select(o => (o.Handle, o.StreamOffset)));
+            Assert.Equal(
+                [
+                    $"object stream: 1 records have a wrong CRC and are kept; first: handle 32 at {offsets[1]}",
+                    Rejected(2, "has a wrong CRC and conflicts with another record"),
+                ],
+                diagnostics);
+        }
+    }
+
+    [Fact]
+    public void ReadMapped_OffsetsOutOfRange_AreReportedAndTheOtherRecordsKept()
+    {
+        var builder = new FlatDrawingBuilder("AC1015", 0);
+        int start = builder.Position;
+        builder.AddBytes(0xCA, 0x0D, 0, 0);
+        builder.AddRecord(0x30, 0x13);
+        builder.AddRecord(0x32, 0x13);
+        byte[] data = builder.Build()[start..];
+        ulong length = (ulong)data.Length;
+        DwgHandleMapEntry[] sound = [.. MapWithin(builder, start).Entries];
+        DwgHandleMapEntry[] entries =
+        [
+            new(10, 0), new(11, 3), new(12, length - 2), new(13, length - 1), new(14, length), new(15, length + 100),
+            new(16, (ulong)int.MaxValue + 1), new(17, (1UL << 32) + sound[0].Offset), new(18, ulong.MaxValue),
+            .. sound,
+        ];
+
+        var diagnostics = new List<string>();
+        var objects = ObjectStreamWalker.ReadMapped(data, new DwgHandleMap { Entries = entries }, startOffset: 4,
+            hasObjectSize: true, diagnostic: diagnostics.Add);
+
+        Assert.Equal([0x30ul, 0x32ul], objects.Select(o => o.Handle));
+        Assert.Equal(
+            "object map: 9 of 11 entries have no usable record; first: handle A at 0: the offset is outside the object data",
+            Assert.Single(diagnostics));
     }
 
     [Theory]
@@ -704,33 +829,51 @@ public class R13R15ContainerTests
         }
     }
 
+    [Theory]
+    [InlineData(false, false)]
+    [InlineData(false, true)]
+    [InlineData(true, false)]
+    [InlineData(true, true)]
+    public void ObjectMap_StrayEntryInsideASoundRecord_DoesNotRemoveIt(bool strayCrcValid, bool verifyChecksums)
+    {
+        var builder = new FlatDrawingBuilder("AC1015", 3);
+        builder.AddSection(0, new byte[4]);
+        builder.AddSection(1, new byte[4]);
+        int innerOffset = AddRecordAroundRecord33(builder, strayCrcValid);
+        builder.AddRecord(0x34, 0x13); // the stray offset is not the last one, so it does not end the object area
+        builder.Map.Add((0x33, innerOffset));
+        builder.AddMap();
+
+        var doc = Open(builder.Build(), new DwgReaderOptions
+        {
+            ReadHeader = false, ReadMetadata = false, ReadClasses = false, ReadEntities = false, VerifyChecksums = verifyChecksums,
+        });
+
+        // With a valid CRC the inner record is listed and sound too, so both stay.
+        Assert.Equal(strayCrcValid ? [0x32ul, 0x33ul, 0x34ul] : [0x32ul, 0x34ul], doc.Objects.Select(o => o.Handle));
+        if (strayCrcValid)
+        {
+            Assert.Empty(doc.Diagnostics);
+        }
+        else
+        {
+            string diagnostic = Assert.Single(doc.Diagnostics);
+            Assert.StartsWith("object map: 1 of 3 entries have no usable record; first: handle 33 at ", diagnostic, StringComparison.Ordinal);
+            Assert.EndsWith(
+                verifyChecksums ? "the record failed CRC verification" : "the record has a wrong CRC and conflicts with another record",
+                diagnostic, StringComparison.Ordinal);
+        }
+    }
+
     [Fact]
     public void VerifyChecksums_BadInnerRecordDoesNotShortenTheObjectArea()
     {
-        var nested = new FlatDrawingBuilder("AC1015", 0);
-        int nestedStart = nested.Position;
-        nested.AddRecord(0x33, 0x13);
-        byte[] inner = nested.Build()[nestedStart..];
-        inner[^1] ^= 1; // header and handle still match; the enclosing record will have a valid CRC
-
         var builder = new FlatDrawingBuilder("AC1015", 3);
         builder.AddSection(0, new byte[4]);
         builder.AddSection(1, new byte[4]);
         int first = builder.Position;
         builder.AddLineRecord(0x30);
-        int last = builder.Position;
-        int innerOffset = 0;
-        builder.AddObjectRecord(0x32, 0x13, data =>
-        {
-            int alignedBytes = (data.BitsUsed + 7) / 8;
-            data.WriteBits(0, alignedBytes * 8 - data.BitsUsed);
-            innerOffset = last + 2 + alignedBytes; // the outer size prefix is two bytes
-            foreach (byte value in inner)
-            {
-                data.WriteRawByte(value);
-            }
-            data.WriteRawUInt32(0); // the outer record extends past the inner candidate
-        });
+        int innerOffset = AddRecordAroundRecord33(builder, innerCrcValid: false);
         int end = builder.Position;
         builder.Map.Add((0x33, innerOffset));
         builder.AddMap();
@@ -758,7 +901,13 @@ public class R13R15ContainerTests
 
         byte[] badRecord = [.. file];
         badRecord[OffsetOf(intact, file, "AcDb:AcDbObjects") + 4 + 2 + 3] ^= 1; // the unused object size
-        Assert.Equal(2, Open(badRecord).Objects.Count);
+        var unverified = Open(badRecord);
+        Assert.Equal([0x2Aul, 0x12ul], unverified.Objects.Select(o => o.Handle));
+        Assert.Equal("object stream: 1 records have a wrong CRC and are kept; first: handle 2A at 4",
+            Assert.Single(unverified.Diagnostics));
+        var strict = new DwgReaderOptions { ReadHeader = false, ReadMetadata = false, ReadEntities = false, Strict = true };
+        Assert.Contains("wrong CRC", Assert.Throws<DwgException>(() => Open(badRecord, strict)).Message, StringComparison.Ordinal);
+
         var doc = Open(badRecord, options);
         Assert.Equal([0x12ul], doc.Objects.Select(o => o.Handle));
         Assert.Contains("CRC", Assert.Single(doc.Diagnostics), StringComparison.Ordinal);
@@ -1474,6 +1623,42 @@ public class R13R15ContainerTests
             ReadHeader = false, ReadMetadata = false, ReadEntities = false, ReadClasses = false,
         });
     }
+
+    /// <summary>
+    /// Appends record 32, sound, whose data holds what frames as record 33, and returns the offset of the latter.
+    /// The outer record goes on after it.
+    /// </summary>
+    private static int AddRecordAroundRecord33(FlatDrawingBuilder builder, bool innerCrcValid)
+    {
+        var nested = new FlatDrawingBuilder("AC1015", 0);
+        int nestedStart = nested.Position;
+        nested.AddRecord(0x33, 0x13);
+        byte[] inner = nested.Build()[nestedStart..];
+        if (!innerCrcValid)
+        {
+            inner[^1] ^= 1; // header and handle still match
+        }
+
+        int outer = builder.Position;
+        int innerOffset = 0;
+        builder.AddObjectRecord(0x32, 0x13, data =>
+        {
+            int alignedBytes = (data.BitsUsed + 7) / 8;
+            data.WriteBits(0, alignedBytes * 8 - data.BitsUsed);
+            innerOffset = outer + 2 + alignedBytes; // the outer size prefix is two bytes
+            foreach (byte value in inner)
+            {
+                data.WriteRawByte(value);
+            }
+
+            data.WriteRawUInt32(0);
+        });
+        return innerOffset;
+    }
+
+    /// <summary>The map of a builder without locators, with offsets from <paramref name="start"/>.</summary>
+    private static DwgHandleMap MapWithin(FlatDrawingBuilder builder, int start) =>
+        new() { Entries = [.. builder.Map.Select(e => new DwgHandleMapEntry(e.Handle, (ulong)(e.Offset - start)))] };
 
     private static int OffsetOf(R13R15Container container, byte[] file, string name)
     {

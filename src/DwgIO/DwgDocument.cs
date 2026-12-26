@@ -954,13 +954,14 @@ public sealed partial class DwgDocument
         try
         {
             _objectStreamBytes = ReadSectionCore(entry);
-            if (_container is R13R15Container)
+            if (_container is R13R15Container flat)
             {
                 return HandleMap is null
                     ? []
                     : ObjectStreamWalker.ReadMapped(
                         _objectStreamBytes,
                         HandleMap,
+                        flat.ObjectRecordsStartOffset,
                         hasObjectSize: FileHeader.Version.Year >= 2000,
                         _verifyChecksums,
                         AddDiagnostic,
