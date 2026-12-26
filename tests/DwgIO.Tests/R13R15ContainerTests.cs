@@ -399,6 +399,49 @@ public class R13R15ContainerTests
             r => r.Offset < mapOffset + (long)handles.Size && r.Offset + r.Count > mapOffset);
     }
 
+    [Theory]
+    [InlineData(false, false)]
+    [InlineData(false, true)]
+    [InlineData(true, false)]
+    [InlineData(true, true)]
+    public void LocateObjects_ReportsHandleMapLimitsOnce(bool readObjects, bool limitEntries)
+    {
+        byte[] file = FlatDrawingBuilder.Complete("AC1015").Build();
+        var options = Verified;
+        options.ReadClasses = false;
+        options.ReadObjects = readObjects;
+        var intact = Open(file, options);
+        Assert.Contains(intact.Sections, s => s.Name == "AcDb:AcDbObjects");
+        Assert.Equal(readObjects ? 2 : 0, intact.Objects.Count);
+        long mapSize = (long)intact.Sections.Single(s => s.Name == "AcDb:Handles").Size;
+
+        string expected;
+        if (limitEntries)
+        {
+            options.MaxObjectCount = 1;
+            expected = "entry cap";
+        }
+        else
+        {
+            options.MaxSectionBytes = mapSize - 1;
+            expected = "more than the limit";
+        }
+
+        string message = Assert.Throws<DwgException>(() => Open(file, options)).Message;
+        Assert.Contains("1 diagnostic(s)", message, StringComparison.Ordinal);
+        Assert.Contains(expected, message, StringComparison.Ordinal);
+
+        options.Strict = false;
+        var limited = Open(file, options);
+        Assert.Contains(limited.Sections, s => s.Name == "AcDb:Handles");
+        Assert.DoesNotContain(limited.Sections, s => s.Name == "AcDb:AcDbObjects");
+        Assert.Null(limited.HandleMap);
+        Assert.Empty(limited.Objects);
+        string diagnostic = Assert.Single(limited.Diagnostics);
+        Assert.Contains("AcDb:AcDbObjects", diagnostic, StringComparison.Ordinal);
+        Assert.Contains(expected, diagnostic, StringComparison.Ordinal);
+    }
+
     [Fact]
     public void Open_R2000_ReusesTheCheckedHandleMapForTheObjectInventory()
     {

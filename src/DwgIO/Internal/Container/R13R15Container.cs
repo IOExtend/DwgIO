@@ -69,8 +69,8 @@ internal sealed class R13R15Container : ISectionContainer
     /// <summary>Findings of the parse that do not prevent reading the file.</summary>
     public IReadOnlyList<string> ParseDiagnostics => _parseDiagnostics;
 
-    /// <summary>Whether <c>AcDb:Handles</c> failed checksum verification while the file was parsed. Its offsets are
-    /// not to be used; <see cref="ParseDiagnostics"/> reports it.</summary>
+    /// <summary>Whether catalog discovery rejected <c>AcDb:Handles</c> because of a checksum or read limit.
+    /// Its offsets are not to be used; <see cref="ParseDiagnostics"/> reports it.</summary>
     public bool IsHandleMapRejected { get; private set; }
 
     /// <summary>Parses the locator table and locates the preview and the object area.</summary>
@@ -347,32 +347,36 @@ internal sealed class R13R15Container : ISectionContainer
     /// <summary>Adds <c>AcDb:AcDbObjects</c>: the range from the first to the end of the last mapped record.</summary>
     private void LocateObjects(ByteSource source, List<SectionEntry> sections, bool verifyChecksums, int maxObjectCount)
     {
-        if (SectionMap.FindByName(HandlesName) is not { } handles || handles.Size > (ulong)_maxSectionBytes)
+        if (SectionMap.FindByName(HandlesName) is not { } handles)
         {
+            return;
+        }
+        if (handles.Size > (ulong)_maxSectionBytes)
+        {
+            RejectHandleMap($"{HandlesName} has {handles.Size} bytes, more than the limit of {_maxSectionBytes}.");
             return;
         }
 
         byte[] mapBytes = ReadSection(source, handles);
         if (verifyChecksums && !AreMapBlockCrcsValid(mapBytes))
         {
-            // Reported here, so that it is also seen when the object inventory is off.
-            IsHandleMapRejected = true;
-            _parseDiagnostics.Add($"{HandlesName}: the section failed CRC verification; the object map and object area are not read.");
+            RejectHandleMap($"{HandlesName}: the section failed CRC verification.");
             return;
         }
 
-        _handleMapSection = handles;
-        _handleMapBytes = mapBytes;
         DwgHandleMap map;
         try
         {
             map = DwgHandleMap.Parse(mapBytes, maxEntries: maxObjectCount);
         }
-        catch (DwgException)
+        catch (DwgException ex)
         {
-            return; // reported when the document reads the map itself
+            RejectHandleMap($"{HandlesName}: {ex.Message}");
+            return;
         }
 
+        _handleMapSection = handles;
+        _handleMapBytes = mapBytes;
         long fileLength = source.Length;
         long start = long.MaxValue;
         long last = -1;
@@ -404,6 +408,13 @@ internal sealed class R13R15Container : ISectionContainer
 
         _objectsOffset = (int)start;
         AddSection(sections, _offsets, ObjectsName, NoLocatorId, (int)start, (int)(end - start));
+    }
+
+    private void RejectHandleMap(string reason)
+    {
+        // Discovery runs even when the inventory is off. Do not retry a rejected map for the inventory.
+        IsHandleMapRejected = true;
+        _parseDiagnostics.Add($"{reason} The object map is not read and {ObjectsName} is not cataloged.");
     }
 
     private static void VerifySectionCrc(SectionEntry entry, byte[] data)
