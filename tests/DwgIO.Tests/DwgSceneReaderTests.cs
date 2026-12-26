@@ -166,6 +166,66 @@ public class DwgSceneReaderTests
     }
 
     [Fact]
+    public void Read_PolyfaceMeshPreservesSignedIndicesUnitsAndReferencedBounds()
+    {
+        var mesh = new DwgEntity
+        {
+            Handle = 0x52, TypeCode = 0x1D, TypeName = "POLYLINE_PFACE", Kind = DwgEntityKind.PolyfaceMesh,
+            ColorIndex = 1,
+            PolyfaceMesh = new()
+            {
+                Vertices = [new(0, 0, 0), new(4000, 0, 0), new(4000, 3000, 0), new(0, 3000, 0), new(0, 3000, 4000), new(99999, 99999, 99999)],
+                Faces = [new(1, -2, 3, 4), new(1, 4, 5, 0)],
+            },
+        };
+        var result = DwgSceneReader.Read(CreateDocument(mesh), new DwgSceneOptions { ModelKey = "polyface", LengthUnit = "mm" });
+        var geometry = Assert.Single(result.Document.Geometries);
+        Assert.Equal(SceneTopology.Triangles, geometry.Topology);
+        Assert.Equal([new(0, 0, 0), new(4, 0, 0), new(4, 3, 0), new(0, 3, 0), new(0, 3, 4)], geometry.Vertices);
+        Assert.Equal([0, 1, 2, 0, 2, 3, 0, 3, 4], geometry.Indices);
+        Assert.Equal("52", Assert.Single(result.Document.Elements).SourceId);
+        Assert.Equal(new RgbaColor(255, 0, 0), Assert.Single(result.Document.Instances).Color);
+    }
+
+    [Fact]
+    public void Read_PolyfaceConcaveQuadUsesInteriorDiagonal()
+    {
+        var result = DwgSceneReader.Read(CreateDocument(new DwgEntity
+        {
+            Handle = 0x52, TypeCode = 0x1D, TypeName = "POLYLINE_PFACE", Kind = DwgEntityKind.PolyfaceMesh,
+            PolyfaceMesh = new()
+            {
+                Vertices = [new(0, 0, 0), new(1, 1, 0), new(4, 0, 0), new(0, 4, 0)],
+                Faces = [new(1, 2, 3, 4)],
+            },
+        }), new DwgSceneOptions { ModelKey = "concave", LengthUnit = "m" });
+        Assert.Equal([0, 1, 3, 1, 2, 3], Assert.Single(result.Document.Geometries).Indices);
+    }
+
+    [Theory]
+    [InlineData(0, 0)]
+    [InlineData(4, 0)]
+    [InlineData(-32768, 0)]
+    [InlineData(2, 0)]
+    [InlineData(3, 9)]
+    public void Read_PolyfaceWithInvalidFaceKeepsElementWithoutPartialGeometry(int third, int fourth)
+    {
+        var result = DwgSceneReader.Read(CreateDocument(new DwgEntity
+        {
+            Handle = 0x52, TypeCode = 0x1D, TypeName = "POLYLINE_PFACE", Kind = DwgEntityKind.PolyfaceMesh,
+            PolyfaceMesh = new()
+            {
+                Vertices = [new(0, 0, 0), new(4, 0, 0), new(0, 3, 0)],
+                Faces = [new(1, 2, 3, 0), new(1, 2, (short)third, (short)fourth)],
+            },
+        }), new DwgSceneOptions { ModelKey = "invalid", LengthUnit = "m" });
+        Assert.Single(result.Document.Elements);
+        Assert.Empty(result.Document.Geometries);
+        Assert.Empty(result.Document.Instances);
+        Assert.Contains(result.Diagnostics, d => d.Code == "entities-without-geometry");
+    }
+
+    [Fact]
     public void Read_TessellatesCircleAndArc()
     {
         var document = CreateDocument(
