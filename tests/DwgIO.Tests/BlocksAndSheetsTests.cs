@@ -240,6 +240,22 @@ public class BlocksAndSheetsTests
         Assert.Equal(Math.Sign(sx), Math.Sign(normal.Z));
     }
 
+    [Fact]
+    public void PolyfaceInsert_PreservesObtuseNoncoplanarFoldUnderScale()
+    {
+        DwgPoint3D[] corners = [new(0, 0, 0), new(1, -1, 1), new(2, 0, 0), new(1, 1, 1)];
+        var scene = PlacePolyface(corners, new(1, 2, 3, 4), 0, 2, 3, 4);
+        var geometry = Assert.Single(scene.Geometries);
+        Assert.Equal([0, 1, 2, 0, 2, 3], geometry.Indices);
+        var first = Vector3d.Cross(geometry.Vertices[1] - geometry.Vertices[0],
+            geometry.Vertices[2] - geometry.Vertices[0]);
+        var second = Vector3d.Cross(geometry.Vertices[2] - geometry.Vertices[0],
+            geometry.Vertices[3] - geometry.Vertices[0]);
+        Assert.Equal(new Vector3d(0, 16, 12), first);
+        Assert.Equal(new Vector3d(0, -16, 12), second);
+        Assert.True(Vector3d.Dot(first, second) < 0);
+    }
+
     private static SceneDocument PlacePolyface(DwgPoint3D[] corners, DwgPolyfaceFace face, double y,
         double sx = 1, double sy = 1, double sz = 1, double rotation = 0)
     {

@@ -2087,11 +2087,16 @@ public static class DwgSceneReader
     {
         var first = MeshIntervalVector.Normal(a, b, c);
         var placedFirst = unchanged ? first : MeshIntervalVector.Normal(pa, pb, pc);
+        if (triangle)
+            return MeshIntervalVector.Dot(intervalFrame?.ApplyNormal(first) ?? first, placedFirst).Positive;
+        var second = MeshIntervalVector.Normal(a, c, d);
+        var placedSecond = unchanged ? second : MeshIntervalVector.Normal(pa, pc, pd);
+        // A common certified sign on any placed normal component rules out coplanar
+        // opposing triangles. Inconclusive signs use exact arithmetic.
+        if (!CommonSign(placedFirst, placedSecond))
+            return false;
         if (!MeshIntervalVector.Dot(intervalFrame?.ApplyNormal(first) ?? first, placedFirst).Positive)
             return false;
-        if (triangle)
-            return true;
-        var second = MeshIntervalVector.Normal(a, c, d);
         var boundary = first + second;
         double largest = Math.Max(boundary.X.MinAbs, Math.Max(boundary.Y.MinAbs, boundary.Z.MinAbs));
         if (!(largest > 0)
@@ -2099,10 +2104,12 @@ public static class DwgSceneReader
             || !Agrees(first.Y, second.Y, boundary.Y)
             || !Agrees(first.Z, second.Z, boundary.Z))
             return false;
-        var placedSecond = unchanged ? second : MeshIntervalVector.Normal(pa, pc, pd);
-        // A strictly positive dot product also excludes coplanar opposing triangles.
-        return MeshIntervalVector.Dot(intervalFrame?.ApplyNormal(second) ?? second, placedSecond).Positive
-            && MeshIntervalVector.Dot(placedFirst, placedSecond).Positive;
+        return MeshIntervalVector.Dot(intervalFrame?.ApplyNormal(second) ?? second, placedSecond).Positive;
+
+        static bool CommonSign(MeshIntervalVector u, MeshIntervalVector v) =>
+            u.X.Positive && v.X.Positive || u.X.Negative && v.X.Negative ||
+            u.Y.Positive && v.Y.Positive || u.Y.Negative && v.Y.Negative ||
+            u.Z.Positive && v.Z.Positive || u.Z.Negative && v.Z.Negative;
 
         bool Agrees(MeshInterval u, MeshInterval v, MeshInterval sum) =>
             sum.MaxAbs < largest || u.Positive && v.Positive || u.Negative && v.Negative;
