@@ -42,7 +42,7 @@ public class DxfRoundTripTests
                 continue; // a release or file that the reader refuses has nothing to export
             }
 
-            if (document.Version.Family == DwgContainerFamily.R13R15) continue; // entity data is incomplete (#30)
+            if (document.Version.Magic is "AC1012" or "AC1014") continue; // entity data is incomplete (#30)
 
             try
             {
