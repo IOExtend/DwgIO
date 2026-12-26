@@ -596,7 +596,8 @@ the SEQEND is missing or belongs to another entity, or when a vertex or face wit
 than one polyline. `Geometry` stays null. Native JSON has the same data, unrounded, in
 `polyfaceMesh` and `polygonMesh`. The polygon mesh layout follows the format specification and was checked with
 drawings from one independent writer only. The scene adapter draws complete polyface meshes using referenced
-vertices, triangulates quads in a consistent local boundary projection (dominant axis first) and respects
+vertices, triangulates quads in a consistent local boundary projection (dominant axis first), or in two distinct planes
+sharing the first-to-third corner diagonal for a sharp fold with no valid coordinate projection, and respects
 negative outgoing edge indices in paper viewports. Area and winding checks use the stored binary64 coordinates, including after INSERT placement
 and conversion to metres. Coplanar overlap after placement is rejected; a planar quad may use its other
 locally valid diagonal if rounding collapses or reverses the preferred split. A missing vertex, repeated index in a
