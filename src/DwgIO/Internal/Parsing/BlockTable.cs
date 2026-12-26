@@ -214,14 +214,15 @@ internal sealed class BlockTable
             }
 
             // Only mode 0 stores an owner. Modes 1 and 2 state the space instead, without naming the paper sheet, and
-            // the owner is assigned after this walk.
+            // the owner is assigned after this walk. Mode 3 is reserved: it states neither, so it proves no membership.
             bool belongs = entity.CommonHandles?.Flags.EntityMode switch
             {
-                1 => record.Info.Space == DwgSpace.Paper,
-                2 => record.Info.Space == DwgSpace.Model,
-                _ => entity.OwnerHandle is ulong owner
+                0 => entity.OwnerHandle is ulong owner
                     ? owner == record.Info.Handle
                     : entity.CommonHandles is { IsOwnerKnown: true },
+                1 => record.Info.Space == DwgSpace.Paper,
+                2 => record.Info.Space == DwgSpace.Model,
+                _ => false,
             };
             if (!belongs)
             {

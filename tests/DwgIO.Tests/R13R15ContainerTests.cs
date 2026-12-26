@@ -955,6 +955,8 @@ public class R13R15ContainerTests
     [InlineData("Part", 1u, false)]
     [InlineData("*Model_Space", 1u, false)]
     [InlineData("*Paper_Space", 2u, false)]
+    [InlineData("*Model_Space", 3u, false)]  // reserved: it stores no owner and names no space
+    [InlineData("*Paper_Space", 3u, false)]
     public void Open_R2000_ChecksTheEntityModeAgainstTheSpaceOfTheBlock(string name, uint entityMode, bool belongs)
     {
         var builder = new FlatDrawingBuilder("AC1015", 3);
