@@ -94,26 +94,42 @@ public class ObjectStreamRecordTests
     }
 
     [Theory]
-    [InlineData(3, true)] // both covered map matches free their slot, one of them for record 6
-    [InlineData(2, false)] // the listed records alone exceed the limit, so one freed slot is no room yet
-    [InlineData(int.MaxValue, true)]
-    public void RecordOverTwoDamagedMapMatches_ReplacesBoth(int maxRecords, bool keepsUnlisted)
+    [InlineData(3, false, true, false)]
+    [InlineData(3, true, true, false)] // the freed slot also goes to a record before the replacement
+    [InlineData(3, true, true, true)] // one freed slot: keep the earlier of the two candidates
+    [InlineData(2, false, false, false)]
+    [InlineData(2, true, false, false)] // one freed slot is not enough when the listed records already exceed the cap
+    [InlineData(int.MaxValue, false, true, false)]
+    public void RecordOverTwoDamagedMapMatches_ReplacesBoth(int maxRecords, bool unlistedFirst, bool keepsUnlisted, bool extraUnlisted)
     {
         byte[] first = Damaged(Record(8));
         byte[] second = Damaged(Record(10));
         var stream = new TestStream();
+        byte[] candidate = Record(6);
+        int unlisted = unlistedFirst ? stream.Add(candidate) : -1;
+        if (extraUnlisted)
+        {
+            stream.Add(Record(5));
+        }
+
         int sound = stream.Add(Enclosing(7, first, second));
         int secondAt = stream.Length - 2 - second.Length;
         int firstAt = secondAt - first.Length;
-        int unlisted = stream.Add(Record(6));
+        if (!unlistedFirst)
+        {
+            unlisted = stream.Add(candidate);
+        }
+
         int last = stream.Add(Record(9));
         var diagnostics = new List<string>();
 
         var objects = ObjectStreamWalker.Walk(stream.ToArray(), r2010Plus: true,
             Map((8, firstAt), (10, secondAt), (9, last)).Entries, diagnostics.Add, maxRecords);
 
-        Assert.Equal(keepsUnlisted ? [(7UL, sound), (6UL, unlisted), (9UL, last)] : [(7UL, sound), (9UL, last)], Places(objects));
-        Assert.Equal(keepsUnlisted ? [] : [$"object stream: stopped after reaching MaxObjectCount ({maxRecords})"], diagnostics);
+        (ulong, int)[] expected = !keepsUnlisted ? [(7, sound), (9, last)]
+            : unlistedFirst ? [(6, unlisted), (7, sound), (9, last)] : [(7, sound), (6, unlisted), (9, last)];
+        Assert.Equal(expected, Places(objects));
+        Assert.Equal(keepsUnlisted && !extraUnlisted ? [] : [$"object stream: stopped after reaching MaxObjectCount ({maxRecords})"], diagnostics);
     }
 
     [Fact]

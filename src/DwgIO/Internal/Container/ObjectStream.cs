@@ -206,8 +206,10 @@ internal sealed class ObjectStreamWalker
     /// </summary>
     private void ReadAroundListedRecords(List<(Record Record, bool Confirmed)> listed, int[] offsets, int start, int maxRecords)
     {
-        int room = maxRecords - listed.Count; // below 0 when the listed records alone exceed the limit
-        bool limitReported = false;
+        int room = maxRecords - listed.Count;
+        int provisional = listed.Count(entry => !entry.Confirmed);
+        List<int>? tentative = null;
+        bool excluded = false;
         int pos = start;
         int nextOffset = 0;
         for (int i = 0; i <= listed.Count; i++)
@@ -259,6 +261,7 @@ internal sealed class ObjectStreamWalker
                     }
 
                     room += replaced - 1; // it takes one of the freed slots, so the limit never stops it
+                    provisional -= replaced;
                     Add(record, crcValid: true);
                     pos = record.End;
                     overridden = true;
@@ -278,15 +281,21 @@ internal sealed class ObjectStreamWalker
                 else
                 {
                     CloseGap(pos);
-                    if (room > 0)
+                    if (room > 0 || room + provisional > 0)
                     {
+                        if (room <= 0)
+                        {
+                            // Later replacements may free slots. Keep the earliest candidates in place
+                            // until then, without buffering more than the unresolved matches can free.
+                            (tentative ??= []).Add(_objects.Count);
+                        }
+
                         room--;
                         Add(record, crcValid: true);
                     }
-                    else if (!limitReported)
+                    else
                     {
-                        ReportMaxRecords(maxRecords);
-                        limitReported = true;
+                        excluded = true;
                     }
 
                     pos = record.End;
@@ -297,14 +306,50 @@ internal sealed class ObjectStreamWalker
             {
                 CloseGap(limit);
                 Add(listed[i].Record, listed[i].Confirmed);
+                if (!listed[i].Confirmed)
+                {
+                    provisional--;
+                }
+
                 pos = Math.Max(pos, listed[i].Record.End);
             }
+        }
+
+        if (room < 0 && tentative is not null)
+        {
+            DropTentativeTail(tentative, Math.Min(-room, tentative.Count));
+            excluded = true;
+        }
+
+        if (excluded)
+        {
+            ReportMaxRecords(maxRecords);
         }
 
         if (_gapStart >= 0 && _brokenReason is not null) // a zero size behind the last mapped offset counts as padding
         {
             Report($"object stream: stopped at {_brokenAt}: {_brokenReason}");
         }
+    }
+
+    /// <summary>Removes the latest tentative records, preserving the stream order of the records between them.</summary>
+    private void DropTentativeTail(List<int> tentative, int count)
+    {
+        int next = tentative.Count - count;
+        int write = tentative[next];
+        for (int read = write; read < _objects.Count; read++)
+        {
+            if (next < tentative.Count && read == tentative[next])
+            {
+                next++;
+            }
+            else
+            {
+                _objects[write++] = _objects[read];
+            }
+        }
+
+        _objects.RemoveRange(write, count);
     }
 
     /// <summary>Whether a kept record reaching <paramref name="end"/> covers a listed record with a valid CRC.</summary>
