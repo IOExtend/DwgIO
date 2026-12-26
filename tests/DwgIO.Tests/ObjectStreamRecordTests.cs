@@ -574,7 +574,7 @@ public class ObjectStreamRecordTests
 
         var diagnostics = new List<string>();
         ObjectStreamWalker.ReadMapped(data, Map([.. Enumerable.Range(0, Count).Select(i => ((ulong)i + 1, i * Step))]),
-            hasObjectSize: true, verifyChecksums: true, diagnostics.Add);
+            startOffset: 0, hasObjectSize: true, verifyChecksums: true, diagnostics.Add);
 
         Assert.Contains("the CRC check stopped at its limit", diagnostics[0], StringComparison.Ordinal);
     }

@@ -214,7 +214,8 @@ public class R13R15ContainerTests
                         if (entry.Name == "AcDb:Handles" && container.SectionMap.FindByName("AcDb:AcDbObjects") is { } objects)
                         {
                             ObjectStreamWalker.ReadMapped(container.ReadSection(new MemoryByteSource(damaged), objects),
-                                container.ReadHandleMap(bytes, damaged.Length, null, 100), hasObjectSize: true);
+                                container.ReadHandleMap(bytes, damaged.Length, null, 100),
+                                container.ObjectRecordsStartOffset, hasObjectSize: true);
                         }
                     }
                 }
@@ -590,6 +591,47 @@ public class R13R15ContainerTests
     [Theory]
     [InlineData(false)]
     [InlineData(true)]
+    public void ObjectMap_FirstRecordResemblingTheStreamPrefix_IsKept(bool hasPrefix)
+    {
+        byte[] prefix = [0xCA, 0x0D, 0, 0];
+        var builder = new FlatDrawingBuilder("AC1015", 3);
+        builder.AddSection(0, new byte[4]);
+        builder.AddSection(1, new byte[4]);
+        if (hasPrefix)
+        {
+            builder.AddBytes(prefix);
+        }
+
+        int first = builder.Position;
+        builder.AddObjectRecord(0x30, 512, body =>
+        {
+            // A 3,530-byte payload and type 512 encode the four marker bytes without a marker.
+            while ((body.BitsUsed + 7) / 8 < 3530)
+            {
+                body.WriteRawByte(0);
+            }
+        });
+        builder.AddLineRecord(0x32);
+        builder.AddMap();
+        byte[] file = builder.Build();
+        Assert.Equal(prefix, file[first..(first + prefix.Length)]);
+
+        var options = Verified;
+        options.ReadClasses = false;
+        options.Strict = false;
+        var doc = Open(file, options);
+        Assert.Equal([0x30ul, 0x32ul], doc.Objects.Select(o => o.Handle));
+        Assert.Equal(512, doc.Objects[0].TypeCode);
+        Assert.Equal(hasPrefix ? prefix.Length : 0, doc.Objects[0].StreamOffset);
+        Assert.Empty(doc.Diagnostics);
+
+        options.Strict = true;
+        Assert.Equal([0x30ul, 0x32ul], Open(file, options).Objects.Select(o => o.Handle));
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
     public void ObjectMap_DamagedSizeOverASoundRecord_LeavesOutOnlyTheDamagedRecord(bool verifyChecksums)
     {
         var builder = new FlatDrawingBuilder("AC1015", 3);
@@ -635,7 +677,7 @@ public class R13R15ContainerTests
         data[^1] ^= 1;
 
         var diagnostics = new List<string>();
-        var objects = ObjectStreamWalker.ReadMapped(data, map, hasObjectSize: true, verifyChecksums, diagnostics.Add);
+        var objects = ObjectStreamWalker.ReadMapped(data, map, startOffset: 4, hasObjectSize: true, verifyChecksums, diagnostics.Add);
 
         static string Rejected(int count, string why) =>
             $"object map: {count} of 4 entries have no usable record; first: handle 30 at 4: the record {why}";
@@ -675,8 +717,8 @@ public class R13R15ContainerTests
         ];
 
         var diagnostics = new List<string>();
-        var objects = ObjectStreamWalker.ReadMapped(data, new DwgHandleMap { Entries = entries }, hasObjectSize: true,
-            diagnostic: diagnostics.Add);
+        var objects = ObjectStreamWalker.ReadMapped(data, new DwgHandleMap { Entries = entries }, startOffset: 4,
+            hasObjectSize: true, diagnostic: diagnostics.Add);
 
         Assert.Equal([0x30ul, 0x32ul], objects.Select(o => o.Handle));
         Assert.Equal(

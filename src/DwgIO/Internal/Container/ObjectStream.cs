@@ -145,6 +145,7 @@ internal sealed class ObjectStreamWalker
     /// </summary>
     /// <param name="data">The object area.</param>
     /// <param name="map">Object map with offsets into <paramref name="data"/>.</param>
+    /// <param name="startOffset">First record offset determined by the flat section catalog.</param>
     /// <param name="hasObjectSize">R2000 records store a 32-bit object size between the type and the handle.</param>
     /// <param name="verifyChecksums">Also leave out every record whose CRC does not match.</param>
     /// <param name="diagnostic">Receives the messages about damaged records, limits and entries without a record.</param>
@@ -152,13 +153,14 @@ internal sealed class ObjectStreamWalker
     public static IReadOnlyList<DwgObjectInfo> ReadMapped(
         byte[] data,
         DwgHandleMap map,
+        int startOffset,
         bool hasObjectSize,
         bool verifyChecksums = false,
         Action<string>? diagnostic = null,
         IReadOnlyDictionary<ushort, DwgClassInfo>? classesByCode = null)
     {
         var walker = new ObjectStreamWalker(data, r2010Plus: false, diagnostic, classesByCode, hasObjectSize);
-        var (offsets, handles) = walker.SortByOffset(map.Entries, StartOffset(data));
+        var (offsets, handles) = walker.SortByOffset(map.Entries, startOffset);
         foreach (var (record, confirmed) in walker.ReadListedRecords(offsets, handles))
         {
             if (confirmed || !verifyChecksums)
@@ -168,11 +170,11 @@ internal sealed class ObjectStreamWalker
         }
 
         walker.ReportCrcFindings();
-        walker.ReportEntriesWithoutRecord(map.Entries, verifyChecksums);
+        walker.ReportEntriesWithoutRecord(map.Entries, startOffset, verifyChecksums);
         return walker._objects;
     }
 
-    private void ReportEntriesWithoutRecord(IReadOnlyList<DwgHandleMapEntry> entries, bool verifyChecksums)
+    private void ReportEntriesWithoutRecord(IReadOnlyList<DwgHandleMapEntry> entries, int startOffset, bool verifyChecksums)
     {
         var kept = _objects.Select(o => (o.Handle, (ulong)o.StreamOffset)).ToHashSet();
         var missing = entries.Where(e => !kept.Contains((e.Handle, e.Offset))).ToList();
@@ -180,14 +182,14 @@ internal sealed class ObjectStreamWalker
         {
             var first = missing.MinBy(e => e.Offset)!;
             Report($"object map: {missing.Count} of {entries.Count} entries have no usable record; " +
-                $"first: handle {first.Handle:X} at {first.Offset}: {WhyNotKept(first, verifyChecksums)}");
+                $"first: handle {first.Handle:X} at {first.Offset}: {WhyNotKept(first, startOffset, verifyChecksums)}");
         }
     }
 
     /// <summary>Why <see cref="ReadMapped"/> has no record for <paramref name="entry"/>.</summary>
-    private string WhyNotKept(DwgHandleMapEntry entry, bool verifyChecksums)
+    private string WhyNotKept(DwgHandleMapEntry entry, int startOffset, bool verifyChecksums)
     {
-        if (entry.Offset < (ulong)StartOffset(_data) || entry.Offset >= (ulong)_data.Length)
+        if (entry.Offset < (ulong)startOffset || entry.Offset >= (ulong)_data.Length)
         {
             return "the offset is outside the object data";
         }
