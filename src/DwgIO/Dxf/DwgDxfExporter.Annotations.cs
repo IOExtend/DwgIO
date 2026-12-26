@@ -353,6 +353,17 @@ public static partial class DwgDxfExporter
                 }
             }
 
+            // From R2010 a leader line holds its own block, and override bit 32 says that it is used.
+            foreach (var line in leader.Roots.SelectMany(root => root.Lines))
+            {
+                if ((line.OverrideFlags.GetValueOrDefault() & 32) != 0
+                    && Find(line.ArrowheadHandle) is { Kind: DwgSpace.BlockDefinition } custom)
+                {
+                    _dxf.Pair(94, line.LineIndex);
+                    _dxf.Handle(345, custom.Record);
+                }
+            }
+
             foreach (var label in leader.BlockLabels)
             {
                 if (WrittenHandle(label.AttributeDefinitionHandle) is ulong definition)

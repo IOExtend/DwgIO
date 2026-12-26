@@ -391,7 +391,7 @@ block. A hatch arc or ellipse that is nearly a whole turn becomes two edges when
 hatch is skipped as invalid when readers would collapse a short curved edge or move its endpoints too far from their joins,
 or when a straight boundary path cannot enclose an area. Control-point splines, including hatch edges, need a nonempty
 knot domain. HATCH, INSERT and MINSERT with an ambiguous object-coordinate basis are skipped rather than rotated.
-MULTILEADER keeps resolved per-line custom arrowheads decoded from pre-2010 drawings, separately from its overall arrowhead.
+MULTILEADER keeps resolved per-line custom arrowheads, separately from its overall arrowhead.
 MTEXT converts Unicode escapes for non-ASCII characters to UTF-8 without changing formatting or literal backslashes.
 Escapes for ASCII or control characters that cannot be substituted safely are reported as unsupported.
 

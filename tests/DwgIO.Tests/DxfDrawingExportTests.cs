@@ -766,6 +766,40 @@ public class DxfDrawingExportTests
     }
 
     [Fact]
+    public void WriteDrawing_WritesArrowheadOverridesOfLeaderLinesByTheirStoredIndex()
+    {
+        const ulong Overall = 0x61, First = 0x62, Second = 0x63;
+        static DwgMultiLeaderLine ArrowLine(int index, uint flags, ulong arrowhead) => new()
+        {
+            Points = [new(0, index, 0)], LineIndex = index, OverrideFlags = flags, ArrowheadHandle = arrowhead,
+        };
+        var leader = new DwgEntity
+        {
+            Handle = 0x130, TypeCode = 0x77, TypeName = "MULTILEADER", Kind = DwgEntityKind.MultiLeader, ColorIndex = 256,
+            MultiLeader = new DwgMultiLeaderData
+            {
+                ArrowheadHandle = Overall,
+                Roots =
+                [
+                    new() { Lines = [ArrowLine(1, 32, First), ArrowLine(0, 31, Second)] }, // line 0 keeps the overall block
+                    new() { Lines = [ArrowLine(3, 33, Second), ArrowLine(2, 32, 0x99)] }, // no such block
+                ],
+            },
+        };
+        var (dxf, result) = Export(Drawing([leader], blocks:
+        [
+            Block(Model, "*Model_Space", DwgSpace.Model, 0x130), Block(Overall, "Arrow", DwgSpace.BlockDefinition),
+            Block(First, "FirstArrow", DwgSpace.BlockDefinition), Block(Second, "SecondArrow", DwgSpace.BlockDefinition),
+        ]));
+
+        Assert.Empty(result.Skipped);
+        var record = dxf.Single("MULTILEADER");
+        Assert.Equal("61", record[342]);
+        Assert.Equal(["1", "3"], record.Values(94));
+        Assert.Equal(["62", "63"], record.Values(345));
+    }
+
+    [Fact]
     public void WriteDrawing_WritesViewportGeometryTwistAndFrozenLayer()
     {
         const ulong FrozenLayer = 0x12, ViewportHandle = 0x130;
