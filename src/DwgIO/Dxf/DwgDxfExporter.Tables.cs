@@ -11,7 +11,7 @@ public static partial class DwgDxfExporter
         private readonly ulong _layerTable, _linetypeTable, _styleTable, _blockTable, _dimStyleTable;
         private readonly ulong _plotStyle, _multiLeaderStyle;
 
-        private readonly NameSet _layerNames = new(), _linetypeNames = new(), _styleNames = new(), _blockNames = new();
+        private readonly NameSet _layerNames, _linetypeNames, _styleNames, _blockNames;
         private readonly List<(DwgLayerInfo Layer, string Name, ulong Handle)> _layers = [];
         private readonly List<(DwgLinetypeInfo Linetype, string Name, ulong Handle)> _linetypes = [];
         private readonly List<(DwgTextStyleInfo Style, string Name, ulong Handle)> _styles = [];
@@ -156,11 +156,13 @@ public static partial class DwgDxfExporter
                 AddSpace(string.Create(CultureInfo.InvariantCulture, $"*Paper_Space{sheet++}"), block, DwgSpace.Paper);
             }
 
-            // The record of an anonymous block has no number. The BLOCK entity it owns stores the full name.
+            // The record of an anonymous block has no number. The BLOCK entity it owns usually stores the full name; a
+            // copy of a dynamic block can store the name of the block it was made from instead.
             var fullNames = begins.Where(b => b.Value.BlockName is { Length: > 0 }).ToDictionary(b => b.Key, b => b.Value.BlockName!);
 
             var definitions = blocks.Where(b => b.Space != DwgSpace.Paper && b != model)
-                .Select(b => (Block: b, Name: b.Name.StartsWith('*') ? fullNames.GetValueOrDefault(b.Handle, b.Name) : b.Name))
+                .Select(b => (Block: b, Name: b.Name.StartsWith('*') && fullNames.TryGetValue(b.Handle, out string? full)
+                    && full.StartsWith(b.Name, StringComparison.OrdinalIgnoreCase) ? full : b.Name))
                 .Select(b => (b.Block, b.Name, IsUnnumbered: b.Name.Length > 1 && b.Name[0] == '*' && !char.IsAsciiDigit(b.Name[^1])));
             int number = 0;
             var names = blocks.Select(b => fullNames.GetValueOrDefault(b.Handle, b.Name)).ToHashSet(StringComparer.OrdinalIgnoreCase);
@@ -217,7 +219,7 @@ public static partial class DwgDxfExporter
 
         private void NameLayouts()
         {
-            var names = new NameSet();
+            var names = new NameSet(_escapeSupplementaryCharacters);
             _modelSpace.Layout = (names.Add("Model", "Model"), KeepHandle(LayoutOf(_modelSpace)?.Handle ?? 0));
             foreach (var space in _blocks.Where(b => b.Kind == DwgSpace.Paper))
             {
@@ -255,15 +257,25 @@ public static partial class DwgDxfExporter
             }
 
             // The block record lists the entities in drawing order, the object stream does not.
-            foreach (var space in _blocks.Where(b => b.Info is { OwnedEntityHandles.Count: > 0 }))
+            foreach (var space in _blocks)
             {
                 var order = new Dictionary<ulong, int>();
-                foreach (ulong handle in space.Info!.OwnedEntityHandles)
+                foreach (ulong handle in space.Info?.OwnedEntityHandles ?? [])
                 {
                     order.TryAdd(handle, order.Count);
                 }
 
-                space.Entities = [.. space.Entities.OrderBy(e => order.GetValueOrDefault(e.Handle, int.MaxValue))];
+                // Trust absence only if every slot names a member of this block, or one that could not be decoded.
+                if (space.Info is { HasOwnedEntityList: true } info && _mapped.Contains(info.Handle)
+                    && (order.Count == 0 || space.Entities.Count(e => order.ContainsKey(e.Handle)
+                        && (e.OwnerHandle is null || e.OwnerHandle == info.Handle))
+                        + order.Keys.Count(h => IsUndecodedMember(h, info.Handle, isAttribute: false)) == order.Count))
+                {
+                    _erased.UnionWith(space.Entities.Where(e => (e.OwnerHandle is null || e.OwnerHandle == info.Handle)
+                        && !order.ContainsKey(e.Handle) && IsUnmapped(e)));
+                }
+                space.Entities = [.. space.Entities.Where(e => !_erased.Contains(e))
+                    .OrderBy(e => order.GetValueOrDefault(e.Handle, int.MaxValue))];
             }
 
             foreach (var space in _blocks.Where(b => b.Kind == DwgSpace.Paper))

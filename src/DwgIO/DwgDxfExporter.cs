@@ -6,7 +6,7 @@ using DwgIO.Model;
 
 namespace DwgIO.Dxf;
 
-/// <summary>Writes decoded drawings to ASCII DXF (UTF-8, AC1021): the whole drawing with <see cref="WriteDrawing"/>, or only
+/// <summary>Writes decoded drawings to ASCII DXF (UTF-8, AC1021): the whole drawing with <see cref="WriteDrawing(DwgDocument, Stream)"/>, or only
 /// supported model-space geometry with <see cref="Write"/>.</summary>
 public static partial class DwgDxfExporter
 {
@@ -17,6 +17,7 @@ public static partial class DwgDxfExporter
     private const string LayerTable = "10";
     private const ulong FirstLayerHandle = 0x100;
     private const int TextGroupByteLimit = 2049;
+    private const double EllipseParameterTolerance = 1e-8;
     private const double OcsAxisCutoff = 1.0 / 64.0;
     private const double OcsAxisNudge = 1e-14;
     // The relative distance from the cutoff that a direction kept as is must have. Readers'
@@ -1088,17 +1089,16 @@ public static partial class DwgDxfExporter
 
             // Some DXF readers treat near-coincident parameters as a zero sweep.
             // The tolerance covers relative comparisons across the 0–2π range.
-            const double parameterTolerance = 1e-8;
             if (signedGap == 0)
             {
                 start = 0;
                 end = Math.Tau;
             }
-            else if (signedGap > 0 && signedGap <= parameterTolerance)
+            else if (signedGap > 0 && signedGap <= EllipseParameterTolerance)
             {
                 return 0;
             }
-            else if (signedGap < 0 && signedGap >= -parameterTolerance)
+            else if (signedGap < 0 && signedGap >= -EllipseParameterTolerance)
             {
                 double middle = (startPhase + (Math.Tau + signedGap) / 2) % Math.Tau;
                 if (middle < 0) middle += Math.Tau;
@@ -2076,6 +2076,7 @@ public static partial class DwgDxfExporter
         public ulong? ReservedHandle { get; set; }
 
         public EntityPlacement? Placement { get; set; }
+        public bool EscapeSupplementaryCharacters { get; init; }
 
         public ulong NewHandle()
         {
@@ -2110,7 +2111,7 @@ public static partial class DwgDxfExporter
         public void Raw(string groups) => Output.Write(groups);
 
         /// <summary>Writes stored text; see <see cref="EncodeString"/>.</summary>
-        public void Text(int code, string value) => Pair(code, EncodeString(value));
+        public void Text(int code, string value) => Pair(code, EncodeString(value, EscapeSupplementaryCharacters));
 
         public void Flag(int code, bool value) => Pair(code, value ? 1 : 0);
         public void Point(int code, DwgPoint3D value) => Vector(code, value.X, value.Y, value.Z);

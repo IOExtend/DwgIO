@@ -1,3 +1,4 @@
+using DwgIO.Dxf;
 using DwgIO.Internal.Parsing;
 using DwgIO.Model;
 using Xunit;
@@ -85,6 +86,140 @@ public class BlockTableTests
     }
 
     [Theory]
+    [InlineData((byte)0, false, false)]
+    [InlineData((byte)0, false, true)]
+    [InlineData((byte)0, true, false)]
+    [InlineData((byte)0, true, true)]
+    [InlineData((byte)1, true, false)] // stored in paper space
+    [InlineData((byte)1, true, true)]
+    [InlineData((byte)2, false, false)] // stored in model space
+    [InlineData((byte)2, false, true)]
+    public void ModelOwnerList_RejectsForeignOwnerEvenWhenLineBodyIsTruncated(byte entityMode, bool foreign, bool truncated)
+    {
+        var stream = PolylineVertexOrderTests.NewObjectStream();
+        int blockOffset = stream.BytesUsed;
+        byte[] payload = BuildBlock(2018, [(5, 0), (3, 0), (3, 0x44), (3, 0x45), (3, 0x46), (5, 0)],
+            insertCount: 0, name: "*Model_Space");
+        stream.WriteRecord(w =>
+        {
+            foreach (byte value in payload) w.WriteRawByte(value);
+        }, handleSizeBytes: 2);
+        int first = AppendLine(0x44, Block, 1, false);
+        int second = AppendLine(0x45, foreign ? 0x41UL : Block, 2, truncated, entityMode);
+        new EntityRecordBuilder(2018, 0x05, 0x46, Block).Build().AppendTo(stream);
+        AppendLine(0x47, Block, 3, false);
+        var document = PolylineVertexOrderTests.OpenSyntheticObjectStream(stream, handles:
+            [.. HandleMapTests.CheckedBlock((Block, blockOffset), (4, first - blockOffset), (1, second - first)),
+                .. HandleMapTests.CheckedBlock()]);
+        Assert.True(document.HandleMap!.IsComplete);
+        Assert.Contains(document.Objects, o => o.Handle == 0x45);
+        Assert.Equal(!truncated, document.Entities.Any(e => e.Handle == 0x45));
+        Assert.Contains(document.Entities, e => e.Handle == 0x47);
+
+        using var output = new MemoryStream();
+        var result = DwgDxfExporter.WriteDrawing(document, output);
+        output.Position = 0;
+        var lines = DxfReader.Read(output).Entities.Where(e => e.Type == "LINE").ToArray();
+        Assert.Contains(lines, e => e.Handle == 0x44 && e.Point(10).X == 1);
+        Assert.Equal(foreign, lines.Any(e => e.Handle == 0x47 && e.Point(10).X == 3));
+        Assert.Equal(!foreign, result.Skipped.Any(e => e.Handle == 0x47 && e.Reason == DwgDxfSkipReason.Erased));
+
+        int AppendLine(ulong handle, ulong owner, double x, bool noBody, byte mode = 0)
+        {
+            int offset = stream.BytesUsed;
+            var line = new EntityRecordBuilder(2018, 0x13, handle, owner, entityMode: mode);
+            if (!noBody)
+            {
+                line.Body.WriteBit(true); // zero Z
+                line.Body.WriteRawDouble(x);
+                line.Body.WriteTwoBits(0); // end X equals start X
+                line.Body.WriteRawDouble(0);
+                line.Body.WriteTwoBits(0); // end Y equals start Y
+                line.Body.WriteBit(true); // default thickness
+                line.Body.WriteBit(true); // default extrusion
+            }
+            line.Build().AppendTo(stream);
+            return offset;
+        }
+    }
+
+    [Theory]
+    [InlineData(3, 0x45, 2, true, 2)] // intact list
+    [InlineData(3, 0x45, 1, false, 2)] // only the stored count changes; the next handle is a LINE, not ENDBLK
+    [InlineData(7, 0x45, 2, false, 2)] // invalid reference
+    [InlineData(3, 0, 2, false, 2)] // null slot within the list
+    [InlineData(3, 0x46, 2, false, 2)] // points to the closing ENDBLK
+    [InlineData(3, 0x44, 2, false, 2)] // repeated line
+    [InlineData(3, 0x49, 2, true, 2)] // readable handle, but no corresponding member
+    [InlineData(3, 0, 0, true, 1)] // an explicitly empty list still proves absence
+    public void ModelOwnerList_OnlyProvesAbsenceWhenConsistent(byte secondCode, ulong secondTarget, byte ownedCount,
+        bool complete, int written)
+    {
+        const ulong mapped = 0x44, recovered = 0x45, end = 0x46;
+        (byte, ulong)[] owned = ownedCount == 0 ? [] : [(3, mapped), (secondCode, secondTarget)];
+        byte[] payload = BuildBlock(2018, [(5, 0), (3, 0), .. owned, (3, end), (5, 0)],
+            ownedCount: ownedCount, insertCount: 0, name: "*Model_Space");
+        var stream = PolylineVertexOrderTests.NewObjectStream();
+        int blockOffset = stream.BytesUsed;
+        stream.WriteRecord(w =>
+        {
+            foreach (byte value in payload)
+                w.WriteRawByte(value);
+        }, handleSizeBytes: 2);
+        WriteLine(recovered, 2);
+        int lineOffset = stream.BytesUsed;
+        WriteLine(mapped, 1);
+        new EntityRecordBuilder(2018, 0x05, end, Block).Build().AppendTo(stream);
+        byte[] handles = [.. HandleMapTests.CheckedBlock((Block, blockOffset), (mapped - Block, lineOffset - blockOffset)),
+            .. HandleMapTests.CheckedBlock()];
+        var document = PolylineVertexOrderTests.OpenSyntheticObjectStream(stream, handles: handles);
+        Assert.True(document.HandleMap!.IsComplete);
+        Assert.Equal([Block, mapped], document.HandleMap.Entries.Select(e => e.Handle));
+        Assert.Equal([recovered, mapped], document.Entities.Where(e => e.Kind == DwgEntityKind.Line).Select(e => e.Handle));
+
+        using var output = new MemoryStream();
+        var result = DwgDxfExporter.WriteDrawing(document, output);
+        Assert.Equal(written, result.Written);
+        Assert.Equal(1, result.Merged);
+        output.Position = 0;
+        var lines = DxfReader.Read(output).Entities.Where(e => e.Type == "LINE").ToArray();
+        Assert.Equal(written, lines.Length);
+        Assert.Equal((mapped, 1d), (lines[0].Handle, lines[0].Point(10).X));
+        if (written == 2)
+        {
+            Assert.Equal((recovered, 2d), (lines[1].Handle, lines[1].Point(10).X));
+            Assert.Empty(result.Skipped);
+        }
+        else
+        {
+            var skipped = Assert.Single(result.Skipped);
+            Assert.Equal((recovered, DwgDxfSkipReason.Erased), (skipped.Handle, skipped.Reason));
+        }
+
+        var block = Assert.Single(document.Blocks);
+        Assert.Equal(complete, block.HasOwnedEntityList);
+        Assert.Equal(owned.Take(ownedCount).Where(r => r.Item1 != 7 && r.Item2 != 0).Select(r => r.Item2), block.OwnedEntityHandles);
+        if (!complete)
+            Assert.Contains(document.Diagnostics, d => d.Contains("owner list", StringComparison.Ordinal));
+        else
+            Assert.Empty(document.Diagnostics);
+
+        void WriteLine(ulong handle, double x)
+        {
+            var line = new EntityRecordBuilder(2018, 0x13, handle, Block);
+            line.Body.WriteBit(true); // Z coordinates are zero
+            line.Body.WriteRawDouble(x);
+            line.Body.WriteTwoBits(0); // end X equals start X
+            line.Body.WriteRawDouble(0);
+            line.Body.WriteTwoBits(3);
+            line.Body.WriteRawDouble(1); // end Y
+            line.Body.WriteBit(true); // zero thickness
+            line.Body.WriteBit(true); // default extrusion
+            line.Build().AppendTo(stream);
+        }
+    }
+
+    [Theory]
     [MemberData(nameof(ReferenceStates))]
     public void ExternalReferenceKeepsItsPathAndFlags(int year, bool overlay, bool unloaded)
     {
@@ -148,6 +283,7 @@ public class BlockTableTests
             Assert.Equal("*U", record.Info.Name);
             Assert.Equal(count > 1, record.BeginBlock is not null);
             Assert.Equal(count > 3 ? 2 : 0, record.OwnedEntities.Count);
+            Assert.False(record.Info.HasOwnedEntityList); // the readable prefix is not evidence of absence
             Assert.Equal(count > 4, record.EndBlock is not null);
             Assert.Equal(count > 6 ? 2 : 0, record.Inserts.Count);
             Assert.Null(record.Layout);
@@ -164,6 +300,7 @@ public class BlockTableTests
         Assert.False(record.IsComplete);
         Assert.Equal(0x43UL, record.BeginBlock!.Value.Target);
         Assert.Empty(record.Info.OwnedEntityHandles);
+        Assert.False(record.Info.HasOwnedEntityList);
         Assert.Null(record.EndBlock);
     }
 

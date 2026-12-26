@@ -36,7 +36,7 @@ public static partial class DwgDxfExporter
             (2, ["$FINGERPRINTGUID", "$VERSIONGUID"]),
         ];
 
-        // AutoCAD refuses zero for these scales and sizes.
+        // Zero is not a meaningful value for these scales and sizes, so it is left out.
         private static readonly string[] PositiveVariables = ["$LTSCALE", "$CELTSCALE", "$TEXTSIZE", "$TRACEWID"];
 
         // Dimension variables with their group code in the HEADER section and in a DIMSTYLE record.
@@ -103,8 +103,11 @@ public static partial class DwgDxfExporter
             }
 
             WriteVariable("$DIMJOGANG", "$DIMJOGANG", 40);
+            // The drawing stores universal time only, so it also stands in for the local time.
             WriteTime("$TDCREATE", header.CreatedUtc);
+            WriteTime("$TDUCREATE", header.CreatedUtc);
             WriteTime("$TDUPDATE", header.ModifiedUtc);
+            WriteTime("$TDUUPDATE", header.ModifiedUtc);
             foreach (string name in (string[])["$TDINDWG", "$TDUSRTIMER"])
             {
                 if (header.Variables.TryGetValue(name, out object? value) && value is TimeSpan duration)
@@ -150,9 +153,9 @@ public static partial class DwgDxfExporter
             {
                 if (time is { } value)
                 {
-                    // Days since noon, 1 January 4713 BC.
+                    // The Julian day number of the date plus the part of the day since midnight, not since noon.
                     _dxf.Pair(9, name);
-                    _dxf.Pair(40, 2451545 + (value - new DateTime(2000, 1, 1, 12, 0, 0, value.Kind)).TotalDays);
+                    _dxf.Pair(40, 2451545 + (value - new DateTime(2000, 1, 1, 0, 0, 0, value.Kind)).TotalDays);
                 }
             }
 

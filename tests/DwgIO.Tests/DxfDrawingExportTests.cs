@@ -69,6 +69,42 @@ public class DxfDrawingExportTests
     }
 
     [Fact]
+    public void WriteDrawing_EscapesCharactersOutsideTheBasicPlaneInEveryString()
+    {
+        // The DXF reader of Autodesk Navisworks does not open a file with four-byte UTF-8 characters.
+        const string face = "\U0001F600", escaped = "\\U+D83D\\U+DE00";
+        var (dxf, _) = Export(Drawing([Line(0x100, 0, 0, layer: face), MText(0x101, face + face), Text(0x102, face + "^\t")],
+            header: new DwgHeaderVariables { HyperlinkBase = face }), escapeSupplementaryCharacters: true);
+
+        Assert.Contains(escaped, dxf.Names("LAYER"));
+        Assert.Equal(escaped, dxf.Single("LINE")[8]);
+        Assert.Equal(escaped + escaped, dxf.Single("MTEXT")[1]);
+        Assert.Equal(escaped + "^ ^I", dxf.Single("TEXT")[1]);
+        Assert.Equal(escaped, dxf.Header("$HYPERLINKBASE"));
+    }
+
+    [Theory]
+    [InlineData(0, false)]
+    [InlineData(249, false)]
+    [InlineData(0, true)]
+    [InlineData(249, true)]
+    public void WriteDrawing_KeepsSupplementaryMText(int prefixLength, bool escapeSupplementaryCharacters)
+    {
+        string prefix = new('x', prefixLength);
+        string label = prefix + "\U0001F600°";
+        var (dxf, result) = Export(Drawing([MText(0x101, label)]), escapeSupplementaryCharacters);
+
+        Assert.Empty(result.Skipped);
+        var mtext = dxf.Single("MTEXT");
+        string stored = string.Concat(mtext.Values(3)) + mtext[1];
+        const string escaped = "\\U+D83D\\U+DE00";
+        Assert.Equal(prefix + (escapeSupplementaryCharacters ? escaped : "\U0001F600") + "°", stored);
+        Assert.Equal(label, stored.Replace(escaped, "\U0001F600", StringComparison.Ordinal));
+        if (prefixLength > 0 && !escapeSupplementaryCharacters)
+            Assert.Equal(prefix + "\U0001F600", Assert.Single(mtext.Values(3)));
+    }
+
+    [Fact]
     public void WriteDrawing_IgnoresCurrentCulture()
     {
         var culture = CultureInfo.CurrentCulture;
@@ -193,6 +229,23 @@ public class DxfDrawingExportTests
     }
 
     [Fact]
+    public void WriteDrawing_NumbersAnonymousBlockWhoseBlockEntityNamesAnotherBlock()
+    {
+        const ulong copy = 0x61, numbered = 0x62;
+        var (dxf, _) = Export(Drawing(
+            [Begin(0x100, "Door", copy), Begin(0x101, "*U7", numbered), Insert(0x102, copy, owner: Model)],
+            blocks:
+            [
+                Block(Model, "*Model_Space", DwgSpace.Model), Block(Door, "Door", DwgSpace.BlockDefinition),
+                Block(copy, "*U", DwgSpace.BlockDefinition), Block(numbered, "*U", DwgSpace.BlockDefinition),
+            ]));
+
+        AssertStructure(dxf);
+        Assert.Equal(["*Model_Space", "*Paper_Space", "Door", "*U1", "*U7"], dxf.Names("BLOCK_RECORD"));
+        Assert.Equal("*U1", dxf.Single("INSERT")[2]);
+    }
+
+    [Fact]
     public void WriteDrawing_ReportsBlockDelimitersThatTheFileDoesNotUse()
     {
         var (dxf, result) = Export(Drawing(
@@ -273,7 +326,9 @@ public class DxfDrawingExportTests
         Assert.Equal("4,5", dxf.Header("$LIMMAX"));
         Assert.Equal("25", dxf.Header("$CELWEIGHT"));
         Assert.Equal("1", dxf.Header("$AUNITS"));
-        Assert.Equal("2451546", dxf.Header("$TDCREATE"));
+        // Julian dates of a drawing count their fraction from midnight.
+        Assert.Equal("2451546.5", dxf.Header("$TDCREATE"));
+        Assert.Equal("2451546.5", dxf.Header("$TDUCREATE"));
         Assert.Equal("https://example.org/ä", dxf.Header("$HYPERLINKBASE"));
         Assert.Equal("0", dxf.Header("$INSUNITS")); // AC1021 has no US survey units
         Assert.Null(dxf.Header("$TEXTSIZE")); // zero is not a valid size
@@ -469,7 +524,9 @@ public class DxfDrawingExportTests
         var literal = MText(0x101, @"{\L10" + character + @"\l}\P10\\U+00B0");
         Assert.Equal("10" + character + Environment.NewLine + @"10\U+00B0", escaped.PlainText!.ReplaceLineEndings());
 
-        var (dxf, result) = Export(Drawing([escaped, literal]));
+        var drawing = Drawing([escaped, literal]);
+        var (dxf, result) = Export(drawing);
+        DxfRoundTripTests.Compare(drawing);
 
         Assert.Empty(result.Skipped);
         Assert.Equal([literal.Text, literal.Text], dxf.Records.Where(r => r.Type == "MTEXT").Select(r => r[1]));
@@ -495,6 +552,7 @@ public class DxfDrawingExportTests
         var document = Drawing([Text(0x100, @"10\U+00B0", NotesStyle.Handle), Text(0x101, "10°"),
             Text(0x102, @"\U+0025%d"), Text(0x103, "%%d")], styles: [NotesStyle]);
         var (dxf, result) = Export(document);
+        DxfRoundTripTests.Compare(document);
         Assert.Equal(3, result.Written);
         var skipped = Assert.Single(result.Skipped);
         Assert.Equal((0x102UL, DwgDxfSkipReason.InvalidData), (skipped.Handle, skipped.Reason));
@@ -590,8 +648,10 @@ public class DxfDrawingExportTests
     {
         var entity = MultilineAttributeTests.DecodeAttDef(value, multiline);
         Assert.Equal(expected.Replace("%%%", "%", StringComparison.Ordinal), entity.PlainText!.ReplaceLineEndings(" "));
-        var (dxf, result) = Export(Drawing([entity], blocks:
-            [Block(entity.OwnerHandle!.Value, "Label", DwgSpace.BlockDefinition, entity.Handle)]));
+        var drawing = Drawing([entity], blocks:
+            [Block(entity.OwnerHandle!.Value, "Label", DwgSpace.BlockDefinition, entity.Handle)]);
+        var (dxf, result) = Export(drawing);
+        DxfRoundTripTests.Compare(drawing);
 
         Assert.Empty(result.Skipped);
         Assert.Equal(expected, dxf.Single("ATTDEF")[1]);
@@ -1414,8 +1474,9 @@ public class DxfDrawingExportTests
         // An off-axis major vector, with the stored span crossing the zero angle.
         var ellipse = new DwgHatchEllipseEdge(new(3, 7), new(0, 8), ratio, start, end, ccw);
         var line = new DwgHatchLineEdge(At(end), At(start));
-        var (dxf, result) = Export(Drawing([Hatch(0x100, new DwgHatchLoop { Edges = [ellipse, line], BoundaryHandles = [0] },
-            [new(0, new(0, 0), new(0, 1), [])], 0)]));
+        var document = Drawing([Hatch(0x100, new DwgHatchLoop { Edges = [ellipse, line], BoundaryHandles = [0] },
+            [new(0, new(0, 0), new(0, 1), [])], 0)]);
+        var (dxf, result) = Export(document);
         Assert.Empty(result.Skipped);
         var record = dxf.Single("HATCH");
         Assert.Equal(ccw ? "1" : "0", record.Values(73).Single());
@@ -1426,6 +1487,7 @@ public class DxfDrawingExportTests
         Assert.Equal(record.Number(21, 1), reopenedStart.Y, 10);
         Assert.Equal(record.Number(10, 2), reopenedEnd.X, 10);
         Assert.Equal(record.Number(20, 2), reopenedEnd.Y, 10);
+        DxfRoundTripTests.Compare(document, expectedEntities: 1);
 
         DwgPoint2D At(double t) => new(3 - 8 * ratio * Math.Sin(ccw ? t : -t), 7 + 8 * Math.Cos(t));
 
@@ -1449,13 +1511,57 @@ public class DxfDrawingExportTests
     public void WriteDrawing_UsesExplicitFullTurnForHatchEllipse(double start, double end, bool ccw)
     {
         var ellipse = new DwgHatchEllipseEdge(new(3, 7), new(8, 0), 0.25, start, end, ccw);
-        var (dxf, result) = Export(Drawing([Hatch(0x100, new DwgHatchLoop { Edges = [ellipse], BoundaryHandles = [0] },
-            [new(0, new(0, 0), new(0, 1), [])], 0)]));
+        var drawing = Drawing([Hatch(0x100, new DwgHatchLoop { Edges = [ellipse], BoundaryHandles = [0] },
+            [new(0, new(0, 0), new(0, 1), [])], 0)]);
+        var (dxf, result) = Export(drawing);
         Assert.Empty(result.Skipped);
         var record = dxf.Single("HATCH");
         Assert.Equal(0, record.Number(50));
         Assert.Equal(360, record.Number(51), 10);
         Assert.Equal(ccw ? "1" : "0", record.Values(73).Single());
+        DxfRoundTripTests.Compare(drawing, expectedEntities: 1);
+    }
+
+    [Theory]
+    [InlineData(0.0001, 3)] // the DXF angles are too close, so the curve is split
+    [InlineData(0.01, 2)]
+    public void WriteDrawing_SplitsAFlatHatchEllipseWhoseDxfAnglesAreClose(double ratio, int edges)
+    {
+        const double radius = 1e6, start = 0.001, end = 0.0009;
+        var drawing = Drawing([Hatch(0x100, new DwgHatchLoop
+        {
+            Edges = [new DwgHatchEllipseEdge(default, new(radius, 0), ratio, start, end, IsCounterClockwise: true),
+                new DwgHatchLineEdge(At(end), At(start))],
+            BoundaryHandles = [0],
+        }, [new(0, new(0, 0), new(0, 1), [])], 0)]);
+        var (dxf, result) = Export(drawing);
+        Assert.Empty(result.Skipped);
+        Assert.Equal(edges, dxf.Single("HATCH").Number(93));
+        DxfRoundTripTests.Compare(drawing, expectedEntities: 1);
+
+        DwgPoint2D At(double t) => new(radius * Math.Cos(t), radius * ratio * Math.Sin(t));
+    }
+
+    [Fact]
+    public void WriteDrawing_KeepsAdjacentHatchArcsAsDistinctEdges()
+    {
+        const double radius = 1e6, join = 1e-7;
+        var drawing = Drawing([Hatch(0x100, new DwgHatchLoop
+        {
+            Edges = [new DwgHatchArcEdge(new(0, 0), radius, 0, join, true),
+                new DwgHatchArcEdge(new(0, 0), radius, join, Math.PI, true), new DwgHatchLineEdge(new(-radius, 0), new(radius, 0))],
+            BoundaryHandles = [0],
+        }, [new(0, new(0, 0), new(0, 1), [])], 0)]);
+        var (dxf, result) = Export(drawing);
+        Assert.Empty(result.Skipped);
+        var record = dxf.Single("HATCH");
+        Assert.Equal("3", record[93]);
+        Assert.Equal(["2", "2", "1"], record.Values(72));
+        Assert.Equal(record.Number(51, 0), record.Number(50, 1));
+        Assert.Equal(join, record.Number(51, 0) * Math.PI / 180, 15);
+        Assert.Equal(180, record.Number(51, 1), 10);
+        Assert.Equal((-radius, radius), (record.Number(10, 3), record.Number(11)));
+        DxfRoundTripTests.Compare(drawing, expectedEntities: 1);
     }
 
     [Theory]
@@ -1472,8 +1578,10 @@ public class DxfDrawingExportTests
             ? new DwgHatchArcEdge(new(0, 0), radius, start, end, ccw)
             : new DwgHatchEllipseEdge(new(0, 0), new(radius, 0), minor, start, end, ccw);
         var line = new DwgHatchLineEdge(At(end), At(start));
-        var (dxf, result) = Export(Drawing([Hatch(0x100, new DwgHatchLoop { Edges = [curve, line], BoundaryHandles = [0] },
-            [new(0, new(0, 0), new(0, 1), [])], 0)]));
+        var drawing = Drawing([Hatch(0x100, new DwgHatchLoop { Edges = [curve, line], BoundaryHandles = [0] },
+            [new(0, new(0, 0), new(0, 1), [])], 0)]);
+        var (dxf, result) = Export(drawing);
+        DxfRoundTripTests.Compare(drawing);
 
         Assert.Empty(result.Skipped);
         var record = dxf.Single("HATCH");
@@ -1618,12 +1726,20 @@ public class DxfDrawingExportTests
     [InlineData(7, 8, 7 - Math.Tau, 8 - Math.Tau)]
     [InlineData(6, 7, 6, 7 - Math.Tau)] // crosses the start of the turn
     [InlineData(1, 1 + 2 * Math.Tau, 0, Math.Tau)]
+    [InlineData(0.2, 0.2 + Math.Tau, 0, Math.Tau)]
     [InlineData(1.1, 1.1 + Math.Tau, 0, Math.Tau)]
+    [InlineData(-1.1, -1.1 - Math.Tau, 0, Math.Tau)]
+    [InlineData(1.0000000000000002, 1 + Math.Tau, 0, Math.Tau)] // same stored end as start + Tau
     [InlineData(5.3, 5.3 + Math.Tau, 0, Math.Tau)]
     [InlineData(1, 2, 1, 2)]
     [InlineData(7, 0.5, 7 - Math.Tau, 0.5)] // the end is more than a turn below the start
     [InlineData(-7, -14, Math.Tau - 7, 2 * Math.Tau - 14)]
-    [InlineData(0.3, 0.3 - 2 * Math.Tau, 0, Math.Tau)]
+    [InlineData(0.25, 0.25 - 2 * Math.Tau, 0, Math.Tau)]
+    [InlineData(0.4, 0.4 - 2 * Math.Tau, 0, Math.Tau)] // reducing each end alone leaves a tiny gap
+    [InlineData(0.2, 0.2 - 2 * Math.Tau, 0, Math.Tau)]
+    [InlineData(0.4 + Math.Tau, 0.4, 0, Math.Tau)] // the start is the rounded end
+    [InlineData(0.4 + 3 * Math.Tau, 0.4, 0, Math.Tau)]
+    [InlineData(0.4 + 1309 * Math.Tau, 0.4, 0, Math.Tau)]
     public void WriteDrawing_KeepsEllipticalArcsStoredBeyondOneTurn(double start, double end, double expectedStart, double expectedEnd)
     {
         var (dxf, result) = Export(Drawing(
@@ -1709,6 +1825,289 @@ public class DxfDrawingExportTests
         Assert.Equal("Standard", dimension[3]);
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void WriteDrawing_PreservesUnicodeSeparatorsInSingleLineText(bool escapeSupplementaryCharacters)
+    {
+        const string label = "LEFT\u2028MIDDLE\u2029RIGHT 10°";
+        var (dxf, result) = Export(Drawing([Text(0x100, label)]), escapeSupplementaryCharacters);
+        Assert.Empty(result.Skipped);
+        Assert.Equal(label, dxf.Single("TEXT")[1]);
+    }
+
+    [Fact]
+    public void WriteDrawing_LeavesOutDeletedEntitiesThatTheFileStillHolds()
+    {
+        // 0x100 is listed by its block, 0x102 by the handle map; nothing lists 0x101.
+        var (dxf, result) = Export(Drawing([Line(0x100, 0, 0), Line(0x101, 1, 0), Line(0x102, 2, 0)],
+            blocks: [Block(Model, "*Model_Space", DwgSpace.Model, 0x100)], mapped: [Model, 0x102]));
+
+        AssertStructure(dxf);
+        Assert.Equal(2, dxf.Records.Count(r => r.Type == "LINE"));
+        var skipped = Assert.Single(result.Skipped);
+        Assert.Equal((0x101UL, DwgDxfSkipReason.Erased), (skipped.Handle, skipped.Reason));
+    }
+
+    [Theory]
+    [InlineData(0x13, true)] // a LINE that was not decoded is still a member
+    [InlineData(null, true)] // the inventory does not have it either
+    [InlineData(0x2A, false)] // a DICTIONARY is not a member
+    [InlineData(0x05, false)] // nor is an ENDBLK
+    public void WriteDrawing_InfersErasureNextToAListedRecordThatWasNotDecoded(int? undecodedType, bool isErased)
+    {
+        DwgObjectInfo[] objects = undecodedType is int type
+            ? [new() { Handle = 0x101, TypeCode = (ushort)type, StreamOffset = 0, SizeBytes = 1, StreamHandle = new(0, 2, 0x101), BitsStart = 0, BitsLength = 8 }] : [];
+        var (_, result) = Export(Drawing([Line(0x100, 0, 0), Line(0x102, 2, 0)],
+            blocks: [Block(Model, "*Model_Space", DwgSpace.Model, 0x100, 0x101)], objects: objects, mapped: [Model, 0x100, 0x101]));
+
+        Assert.Equal(isErased, result.Skipped.Any(s => s.Handle == 0x102 && s.Reason == DwgDxfSkipReason.Erased));
+        Assert.Equal(isErased ? 1 : 2, result.Written);
+    }
+
+    [Theory]
+    [InlineData(false, false)]
+    [InlineData(false, true)]
+    [InlineData(true, false)]
+    [InlineData(true, true)]
+    public void WriteDrawing_RejectsForeignAttributeOwnerEvenWhenBodyIsTruncated(bool foreign, bool truncated)
+    {
+        var stream = new RecordBitWriter();
+        AppendInsert(stream, 3, 1, 0x77);
+        AppendAttribute(stream, "deleted");
+        int offset = stream.BytesUsed;
+        ulong owner = foreign ? 0x75UL : 0x70UL;
+        if (truncated)
+            new EntityRecordBuilder(2018, 0x02, handle: 0x77, ownerHandle: owner).Build().AppendTo(stream);
+        else
+            AppendAttribute(stream, "listed", handle: 0x77, owner: owner);
+        new EntityRecordBuilder(2018, 0x06, handle: 0x72, ownerHandle: 0x70).Build().AppendTo(stream);
+        AppendBlock(Door, "Door");
+        AppendBlock(Model, "*Model_Space");
+        var drawing = PolylineVertexOrderTests.OpenSyntheticObjectStream(stream, handles:
+            [.. HandleMapTests.CheckedBlock((0x70, 0), (7, offset)), .. HandleMapTests.CheckedBlock()]);
+        Assert.True(drawing.HandleMap!.IsComplete);
+        Assert.Contains(drawing.Objects, o => o.Handle == 0x77);
+        Assert.Equal(!truncated, drawing.Entities.Any(e => e.Handle == 0x77));
+
+        var (insert, result) = ReopenInsert(drawing);
+
+        (ulong?, string)[] expected = foreign ? [(0x71, "deleted")] : truncated ? [] : [(0x77, "listed")];
+        Assert.Equal(expected, insert.Children.Select(e => (e.Handle, e.Value(1))));
+        Assert.Equal(!foreign, result.Skipped.Any(s => s.Handle == 0x71 && s.Reason == DwgDxfSkipReason.Erased));
+
+        void AppendBlock(ulong handle, string name)
+        {
+            byte[] payload = BlockTableTests.BuildBlock(2018, [(5, 0), (3, 0), (3, 0), (5, 0)],
+                ownedCount: 0, insertCount: 0, name: name, handle: handle);
+            stream.WriteRecord(w =>
+            {
+                foreach (byte value in payload) w.WriteRawByte(value);
+            }, handleSizeBytes: 2);
+        }
+    }
+
+    [Theory]
+    [InlineData((byte)3, 1, 0x71, 0x70, true)]
+    [InlineData((byte)7, 1, 0x71, 0x70, true)] // unassigned reference code, not evidence of erasure
+    [InlineData((byte)3, 0, 0x71, 0x70, true)] // only the count changes; the claimed SEQEND is an ATTRIB
+    [InlineData((byte)3, 1, 0, 0x70, true)] // null slot
+    [InlineData((byte)3, 1, 0x72, 0x70, true)] // member slot points to SEQEND
+    [InlineData((byte)3, 1, 0x74, 0x70, true)] // target does not exist
+    [InlineData((byte)3, 1, 0x73, 0x70, false)] // a different, valid ATTRIB is listed
+    [InlineData((byte)3, 2, 0x73, 0x70, true)] // the same valid ATTRIB is listed twice
+    [InlineData((byte)3, 1, 0x76, 0x70, true)] // the listed ATTRIB belongs to a different INSERT
+    [InlineData((byte)0, 0, 0, 0x75, true)] // this SEQEND belongs to another owner
+    [InlineData((byte)0, 0, 0, 0x70, false)] // explicitly empty list with a valid SEQEND
+    public void WriteDrawing_RequiresAConsistentAttributeListToInferErasure(byte referenceCode, byte count, ulong target,
+        ulong seqEndOwner, bool retained)
+    {
+        var stream = new RecordBitWriter();
+        AppendInsert(stream, referenceCode, count, target);
+        AppendAttribute(stream, "value");
+        if (target == 0x73)
+            AppendAttribute(stream, "listed", handle: target);
+        if (target == 0x76)
+            AppendAttribute(stream, "other", handle: target, owner: 0x75);
+        new EntityRecordBuilder(2018, 0x06, handle: 0x72, ownerHandle: seqEndOwner).Build().AppendTo(stream);
+        var drawing = OpenAttributeDrawing(stream, HandleMapTests.CheckedBlock((0x70, 0)));
+        var (insert, result) = ReopenInsert(drawing);
+
+        var expected = new List<(ulong?, string)>();
+        if (target == 0x73) expected.Add((target, "listed"));
+        if (retained) expected.Add((0x71, "value"));
+        Assert.Equal(expected, insert.Children.Select(a => (a.Handle, a.Value(1))));
+        Assert.Equal(!retained, result.Skipped.Any(s => s.Handle == 0x71 && s.Reason == DwgDxfSkipReason.Erased));
+    }
+
+    [Theory]
+    [InlineData(true, "first")]
+    [InlineData(false, "later")]
+    [InlineData(null, "later")] // no usable mapped offset
+    public void MappedAttributeCopy_IsLinkedAndWritten(bool? mapFirst, string expected)
+    {
+        var stream = new RecordBitWriter();
+        AppendInsert(stream, 3);
+        int first = stream.BytesUsed;
+        AppendAttribute(stream, "first");
+        int later = stream.BytesUsed;
+        AppendAttribute(stream, "later");
+        new EntityRecordBuilder(2018, 0x06, handle: 0x72, ownerHandle: 0x70).Build().AppendTo(stream);
+        var drawing = OpenAttributeDrawing(stream,
+            HandleMapTests.CheckedBlock((0x70, 0), (1, mapFirst switch { true => first, false => later, null => 0 })));
+        Assert.Equal(2, drawing.Objects.Count(o => o.Handle == 0x71));
+        Assert.Single(drawing.Entities, e => e.Handle == 0x71); // the reader leaves the replaced copy out
+
+        var insert = Assert.Single(drawing.Entities, e => e.Kind == DwgEntityKind.Insert);
+        var (reopened, result) = ReopenInsert(drawing);
+        Assert.Equal((expected, expected), (Assert.Single(insert.Attributes).Text, Assert.Single(reopened.Children).Value(1)));
+        var skipped = Assert.Single(result.Skipped, s => s.Handle == 0x71);
+        Assert.Equal(DwgDxfSkipReason.Superseded, skipped.Reason);
+        Assert.Equal(drawing.Objects.Count, result.Written + result.Merged + result.Skipped.Count);
+        DxfRoundTripTests.Compare(drawing, expectedEntities: 2);
+    }
+
+    private static (DxfEntity Insert, DwgDxfDrawingResult Result) ReopenInsert(DwgDocument drawing)
+    {
+        using var stream = new MemoryStream();
+        var result = DwgDxfExporter.WriteDrawing(drawing, stream);
+        stream.Position = 0;
+        return (Assert.Single(DxfReader.Read(stream).Entities, e => e.Type == "INSERT"), result);
+    }
+
+    private static DwgDocument OpenAttributeDrawing(RecordBitWriter stream, byte[] map)
+    {
+        var decoded = PolylineVertexOrderTests.OpenSyntheticObjectStream(stream,
+            handles: [.. map, .. HandleMapTests.CheckedBlock()]);
+        return Drawing(decoded.Entities.ToArray(), blocks:
+            [Block(Model, "*Model_Space", DwgSpace.Model, 0x70), Block(Door, "Door", DwgSpace.BlockDefinition)],
+            objects: decoded.Objects.ToArray(), handleMap: decoded.HandleMap);
+    }
+
+    private static void AppendInsert(RecordBitWriter stream, byte referenceCode, byte count = 1, ulong target = 0x71)
+    {
+        var record = new EntityRecordBuilder(2018, 0x07, handle: 0x70, ownerHandle: Model);
+        var body = record.Body;
+        for (int i = 0; i < 3; i++) body.WriteTwoBits(2); // insertion at origin
+        body.WriteTwoBits(3); // unit scale
+        for (int i = 0; i < 3; i++) body.WriteTwoBits(2); // rotation, normal X and Y
+        body.WriteTwoBits(1); // normal Z
+        body.WriteBit(true); // attributes follow
+        body.WriteTwoBits(1);
+        body.WriteRawByte(count);
+        record.AddHandle(5, Door);
+        if (referenceCode != 0)
+        {
+            record.AddHandle(referenceCode, target);
+            if (count == 2) record.AddHandle(referenceCode, target);
+        }
+        record.AddHandle(3, 0x72).Build().AppendTo(stream);
+    }
+
+    private static void AppendAttribute(RecordBitWriter stream, string value, ulong handle = 0x71, ulong owner = 0x70)
+    {
+        var record = new EntityRecordBuilder(2018, 0x02, handle: handle, ownerHandle: owner);
+        var body = record.Body;
+        body.WriteRawByte(0xFF); // omit all optional text placement fields
+        body.WriteRawDouble(0);
+        body.WriteRawDouble(0);
+        body.WriteBit(true); // default extrusion
+        body.WriteBit(true); // zero thickness
+        body.WriteRawDouble(2); // height
+        body.WriteRawByte(0); // version
+        body.WriteRawByte(1); // single line
+        body.WriteTwoBits(2); // field length
+        body.WriteRawByte(0); // flags
+        body.WriteBit(false); // unlocked position
+        record.AddString(value).AddString("TAG").AddHandle(5, 0).Build().AppendTo(stream);
+    }
+
+    [Theory]
+    [InlineData((byte)7)] // unreadable forward reference, but both ATTRIB records name the INSERT
+    [InlineData((byte)3)] // the readable reference sets the prefix, even when the other ATTRIB is found first
+    public void RecoveredAttribute_ReadsBackWithItsInsert(byte referenceCode)
+    {
+        var stream = new RecordBitWriter();
+        AppendInsert(stream, referenceCode);
+        int recoveredOffset = stream.BytesUsed;
+        AppendAttribute(stream, "recovered", handle: 0x73);
+        AppendAttribute(stream, "value");
+        new EntityRecordBuilder(2018, 0x06, handle: 0x72, ownerHandle: 0x70).Build().AppendTo(stream);
+        var drawing = OpenAttributeDrawing(stream, referenceCode == 7 ? HandleMapTests.CheckedBlock((0x70, 0))
+            : HandleMapTests.CheckedBlock((0x70, 0), (3, recoveredOffset)));
+        var insert = Assert.Single(drawing.Entities, e => e.Kind == DwgEntityKind.Insert);
+        Assert.Equal(referenceCode == 7 ? [] : [0x71UL], insert.Attributes.Select(a => a.Handle));
+        DxfRoundTripTests.Compare(drawing, expectedEntities: 3);
+    }
+
+    [Fact]
+    public void WriteDrawing_LeavesOutDeletedEntitiesOfSpacesWhoseEntitiesAreAllDeleted()
+    {
+        // The blocks list nothing and the handle map lists none of the lines.
+        var blocks = new[]
+        {
+            Block(Model, "*Model_Space", DwgSpace.Model), Block(Paper, "*Paper_Space", DwgSpace.Paper),
+            Block(Sheet, "*Paper_Space", DwgSpace.Paper), Block(Door, "Door", DwgSpace.BlockDefinition),
+        };
+        DwgEntity[] lines = [Line(0x100, 0, 0, owner: Model), Line(0x101, 0, 0, owner: Paper),
+            Line(0x102, 0, 0, owner: Sheet), Line(0x103, 0, 0, owner: Door)];
+
+        var (dxf, result) = Export(Drawing(lines, blocks: blocks, mapped: [Model, Paper, Sheet, Door]));
+
+        AssertStructure(dxf);
+        Assert.Equal(0, result.Written);
+        Assert.DoesNotContain(dxf.Records, r => r.Type == "LINE");
+        Assert.Equal([0x100UL, 0x101UL, 0x102UL, 0x103UL], result.Skipped.Select(s => s.Handle!.Value));
+        Assert.All(result.Skipped, s => Assert.Equal(DwgDxfSkipReason.Erased, s.Reason));
+
+        // Without a handle map nothing tells that they are deleted.
+        Assert.Equal(4, Export(Drawing(lines, blocks: blocks)).Result.Written);
+    }
+
+    [Fact]
+    public void WriteDrawing_KeepsRecoveredEntitiesWithAnIncompleteHandleMap()
+    {
+        var block = Block(Model, "*Model_Space", DwgSpace.Model);
+        DwgEntity[] lines = [Line(0x100, 0, 0, owner: Model), Line(0x101, 2, 0, owner: Model)];
+        byte[] first = HandleMapTests.CheckedBlock((Model, 0), (0x100 - Model, 30));
+        byte[] second = HandleMapTests.CheckedBlock((0x101, 70));
+        byte[] end = HandleMapTests.CheckedBlock();
+        var complete = DwgHandleMap.Parse([.. first, .. second, .. end]);
+        var (control, _) = Export(Drawing(lines, blocks: [block], handleMap: complete));
+        foreach (byte[] data in new byte[][] { [.. first, .. second[..^1]], first, [.. first, .. end[..^1], (byte)(end[^1] ^ 1)] })
+        {
+            var partial = DwgHandleMap.Parse(data);
+            Assert.Contains(partial.Entries, e => e.Handle == 0x100);
+            Assert.DoesNotContain(partial.Entries, e => e.Handle == 0x101);
+            var (dxf, result) = Export(Drawing(lines, blocks: [block], handleMap: partial));
+            Assert.Empty(result.Skipped);
+            Assert.Equal(2, result.Written);
+            Assert.Equal(control.Records.Where(r => r.Type == "LINE").Select(r => (r.Handle, r.Number(10))),
+                dxf.Records.Where(r => r.Type == "LINE").Select(r => (r.Handle, r.Number(10))));
+        }
+    }
+
+    [Fact]
+    public void WriteDrawing_KeepsModelGeometryWhenNoOwnerListWasRead()
+    {
+        var (dxf, result) = Export(Drawing([Line(0x100, 0, 0), Line(0x101, 2, 0)], mapped: [0x100]));
+        Assert.Empty(result.Skipped);
+        Assert.Equal(2, result.Written);
+        Assert.Equal(2, dxf.Records.Single(r => r.Type == "LINE" && r.Handle == 0x101).Number(10));
+    }
+
+    [Fact]
+    public void WriteDrawing_WritesTheObliqueAngleWithTheCommonDimensionGroups()
+    {
+        var (dxf, _) = Export(Drawing([Entity(0x100, 0x15, "DIMENSION_LINEAR", DwgEntityKind.Dimension,
+            dimension: new DwgDimensionData { RotationRadians = 0, ExtensionLineAngleRadians = Math.PI / 4 })]));
+
+        var dimension = dxf.Single("DIMENSION");
+        Assert.Equal(45, dimension.Number(52), 12);
+        // The DXF reader of Autodesk Navisworks does not open a file that has it after the subclass marker of the aligned dimension.
+        Assert.True(dimension.IndexOf(52, "45") < dimension.IndexOf(100, "AcDbAlignedDimension"));
+    }
+
     /// <summary>Checks that hold for every file: pairs, sections, unique handles below the seed, owners and names that exist.</summary>
     private static void AssertStructure(Dxf dxf)
     {
@@ -1747,16 +2146,17 @@ public class DxfDrawingExportTests
         }
     }
 
-    private static (Dxf Dxf, DwgDxfDrawingResult Result) Export(DwgDocument document)
+    private static (Dxf Dxf, DwgDxfDrawingResult Result) Export(DwgDocument document, bool escapeSupplementaryCharacters = false)
     {
         using var stream = new MemoryStream();
-        var result = DwgDxfExporter.WriteDrawing(document, stream);
+        var result = escapeSupplementaryCharacters ? DwgDxfExporter.WriteDrawing(document, stream, true)
+            : DwgDxfExporter.WriteDrawing(document, stream);
         return (new Dxf(new UTF8Encoding(false, throwOnInvalidBytes: true).GetString(stream.ToArray())), result);
     }
 
-    private static DwgDocument Drawing(DwgEntity[] entities, DwgBlockInfo[]? blocks = null, DwgLayoutInfo[]? layouts = null,
+    internal static DwgDocument Drawing(DwgEntity[] entities, DwgBlockInfo[]? blocks = null, DwgLayoutInfo[]? layouts = null,
         DwgLayerInfo[]? layers = null, DwgLinetypeInfo[]? linetypes = null, DwgTextStyleInfo[]? styles = null,
-        DwgHeaderVariables? header = null, DwgObjectInfo[]? objects = null) =>
+        DwgHeaderVariables? header = null, DwgObjectInfo[]? objects = null, ulong[]? mapped = null, DwgHandleMap? handleMap = null) =>
         new("synthetic.dwg", new DwgFileHeader
         {
             Version = new DwgVersionInfo { Magic = "AC1032", Release = "R2018", Year = 2018, Family = DwgContainerFamily.R2004Family },
@@ -1764,10 +2164,14 @@ public class DxfDrawingExportTests
             PreviewOffset = 0,
             Codepage = 30,
         }, entities, headerVariables: header, layers: layers, blocks: blocks, layouts: layouts, linetypes: linetypes,
-            textStyles: styles, objects: objects);
+            textStyles: styles, objects: objects,
+            handleMap: handleMap ?? (mapped is null ? null : new DwgHandleMap
+            {
+                Entries = [.. mapped.Select(h => new DwgHandleMapEntry(h, 0))], IsComplete = true,
+            }));
 
-    private static DwgBlockInfo Block(ulong handle, string name, DwgSpace space, params ulong[] entities) =>
-        new() { Handle = handle, Name = name, Space = space, OwnedEntityHandles = entities };
+    internal static DwgBlockInfo Block(ulong handle, string name, DwgSpace space, params ulong[] entities) =>
+        new() { Handle = handle, Name = name, Space = space, OwnedEntityHandles = entities, HasOwnedEntityList = true };
 
     private static DwgEntity Entity(ulong handle, ushort typeCode, string type, DwgEntityKind kind, double[]? geometry = null,
         ulong? owner = null, bool fitted = false, DwgDimensionData? dimension = null) => new()
@@ -1823,6 +2227,16 @@ public class DxfDrawingExportTests
         Geometry = [0, 0, 0, 2.5, 0, 0, 1],
         Text = text,
         ColorIndex = 256,
+    };
+
+    private static DwgEntity Begin(ulong handle, string name, ulong record) => new()
+    {
+        Handle = handle,
+        TypeCode = 4,
+        TypeName = "BLOCK",
+        Kind = DwgEntityKind.Block,
+        BlockName = name,
+        OwnerHandle = record,
     };
 
     private static DwgEntity Insert(ulong handle, ulong block, ulong? owner = null) => new()
@@ -1936,6 +2350,8 @@ public class DxfDrawingExportTests
         public bool Has(int code) => _groups.Exists(g => g.Code == code);
 
         public List<string> Values(int code) => [.. _groups.Where(g => g.Code == code).Select(g => g.Value)];
+
+        public int IndexOf(int code, string value) => _groups.FindIndex(g => g.Code == code && g.Value.StartsWith(value, StringComparison.Ordinal));
 
         public double Number(int code, int index = 0) => double.Parse(Values(code)[index], CultureInfo.InvariantCulture);
 

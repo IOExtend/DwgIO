@@ -2,7 +2,7 @@ using DwgIO.Model;
 
 namespace DwgIO.Dxf;
 
-/// <summary>Why <see cref="DwgDxfExporter.WriteDrawing"/> left an entity out.</summary>
+/// <summary>Why <see cref="DwgDxfExporter.WriteDrawing(DwgDocument, Stream)"/> left an entity out.</summary>
 public enum DwgDxfSkipReason
 {
     /// <summary>The reader has no decoder for this entity type.</summary>
@@ -22,9 +22,12 @@ public enum DwgDxfSkipReason
 
     /// <summary>An older copy of an entity, left in the file by an incremental save.</summary>
     Superseded,
+
+    /// <summary>A deleted entity whose record the file still holds: neither the handle map nor its owner lists it.</summary>
+    Erased,
 }
 
-/// <summary>An entity that <see cref="DwgDxfExporter.WriteDrawing"/> left out.</summary>
+/// <summary>An entity that <see cref="DwgDxfExporter.WriteDrawing(DwgDocument, Stream)"/> left out.</summary>
 /// <param name="Handle">Handle of the entity in the drawing; null when the drawing stores none.</param>
 /// <param name="TypeName">Type name as in <see cref="DwgEntity.TypeName"/>, for example <c>3DSOLID</c>.</param>
 /// <param name="Reason">Reason category, for grouping.</param>
@@ -38,7 +41,7 @@ public sealed record DwgDxfSkippedEntity(ulong? Handle, string TypeName, DwgDxfS
 public sealed record DwgDxfSkipCount(string TypeName, DwgDxfSkipReason Reason, int Count);
 
 /// <summary>
-/// What <see cref="DwgDxfExporter.WriteDrawing"/> did with every entity record of the drawing: each one is counted in
+/// What <see cref="DwgDxfExporter.WriteDrawing(DwgDocument, Stream)"/> did with every entity record of the drawing: each one is counted in
 /// <see cref="Written"/> or <see cref="Merged"/>, or listed in <see cref="Skipped"/>.
 /// </summary>
 public sealed class DwgDxfDrawingResult

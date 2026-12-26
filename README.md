@@ -67,7 +67,16 @@ Export decoded model-space LINE, POINT, CIRCLE, ARC, LWPOLYLINE, plain 2D/3D POL
 dwgio dxf drawing.dwg drawing.dxf
 ```
 
-The library method `DwgDxfExporter.WriteDrawing` writes the whole decoded drawing instead, with tables, blocks, layouts
+Convert the whole decoded drawing to ASCII DXF (AutoCAD 2007, UTF-8), including tables, blocks, layouts and every decoded entity type:
+
+```sh
+dwgio convert drawing.dwg drawing.dxf
+```
+
+`dwgio convert` calls `DwgDxfExporter.WriteDrawing`. It prints the number of written entities. Standard error lists the reader's diagnostics and the skipped entities by type and reason; neither makes the command fail. When no object of the drawing can be read, the command ends with exit code 4 and leaves an existing target file as it was.
+For Autodesk Navisworks Manage 2027 only, append `--navisworks-compatible` to escape supplementary Unicode characters.
+Other readers may show the escapes literally, so ordinary UTF-8 is the default.
+The library method `DwgDxfExporter.WriteDrawing` writes the whole decoded drawing, with tables, blocks, layouts
 and all decoded entity types; see [Full DXF export](docs/public-api.md#full-dxf-export-dwgiodxf).
 
 `dwgio dxf` is a partial export, not a full DWG-to-DXF conversion. Source coordinates and circular
@@ -253,7 +262,7 @@ The decoded drawing is still held in memory during export.
 | 1 | The command line is wrong. |
 | 2 | The input file does not exist. |
 | 3 | The DWG version is not supported yet (R13 to R2000) or not recognised. |
-| 4 | The file could not be parsed, or an unexpected error occurred. |
+| 4 | The file could not be parsed, no object of it could be read (`convert`), or an unexpected error occurred. |
 | 5 | The drawing has no thumbnail preview (`preview`). |
 
 ## Library

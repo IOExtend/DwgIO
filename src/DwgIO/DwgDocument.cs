@@ -18,6 +18,7 @@ public sealed partial class DwgDocument
     private ByteSource? _source; // null for a file that is opened again for each later read, and after release
     private ReopenableFile? _file;
     private byte[]? _objectStreamBytes; // only while the constructor decodes the records
+    private Dictionary<ulong, (uint EntityMode, ulong? Owner)>? _undecodedEntityOwners;
     private bool _buffersReleased;
 
     private DwgDocument(
@@ -230,6 +231,13 @@ public sealed partial class DwgDocument
     internal BlockTable BlockTable { get; } = BlockTable.Empty;
 
     /// <summary>
+    /// The entity mode of a current entity record whose body could not be decoded, and its explicit owner in mode 0.
+    /// Null when the common fields could not be read either.
+    /// </summary>
+    internal (uint EntityMode, ulong? Owner)? UndecodedEntityOwner(ulong handle) =>
+        _undecodedEntityOwners?.TryGetValue(handle, out var owner) == true ? owner : null;
+
+    /// <summary>
     /// Layouts decoded from <c>LAYOUT</c> objects in <c>AcDb:AcDbObjects</c>, without the copies that an incremental
     /// save has replaced.
     /// </summary>
@@ -249,7 +257,8 @@ public sealed partial class DwgDocument
         DwgPreview? preview = null, IReadOnlyList<DwgObjectInfo>? objects = null, IEnumerable<string>? diagnostics = null,
         DwgHeaderVariables? headerVariables = null, IReadOnlyList<DwgLayerInfo>? layers = null,
         IReadOnlyList<DwgBlockInfo>? blocks = null, IReadOnlyList<DwgLayoutInfo>? layouts = null,
-        IReadOnlyList<DwgLinetypeInfo>? linetypes = null, IReadOnlyList<DwgTextStyleInfo>? textStyles = null)
+        IReadOnlyList<DwgLinetypeInfo>? linetypes = null, IReadOnlyList<DwgTextStyleInfo>? textStyles = null,
+        DwgHandleMap? handleMap = null)
     {
         Path = path;
         SourcePath = null;
@@ -267,6 +276,7 @@ public sealed partial class DwgDocument
         Linetypes = linetypes ?? [];
         TextStyles = textStyles ?? [];
         Objects = objects ?? [];
+        HandleMap = handleMap;
         _diagnostics.AddRange(diagnostics ?? []);
     }
 
@@ -1045,6 +1055,10 @@ public sealed partial class DwgDocument
                 {
                     AddDiagnostic($"block {info.Handle:X} @{info.StreamOffset}: not all handle references could be read.");
                 }
+                else if (!record.Info.IsXref && !record.Info.IsXrefOverlay && !record.Info.HasOwnedEntityList)
+                {
+                    AddDiagnostic($"block {info.Handle:X} @{info.StreamOffset}: the owner list or its trailing references are inconsistent.");
+                }
             }
             catch (Exception ex) when (IsParseFailure(ex))
             {
@@ -1232,6 +1246,14 @@ public sealed partial class DwgDocument
             catch (Exception ex) when (IsParseFailure(ex))
             {
                 AddEntityDiagnostic(info, ex.Message);
+                try
+                {
+                    (_undecodedEntityOwners ??= [])[info.Handle] = EntityDecoder.ReadOwner(info, _objectStreamBytes, year);
+                }
+                catch (Exception ownerError) when (IsParseFailure(ownerError))
+                {
+                    // The common fields can also be damaged. The original decode failure was already reported.
+                }
             }
         }
 
@@ -1423,14 +1445,14 @@ public sealed partial class DwgDocument
 
         LinkOwnedAttributes(entities);
         EntityLinker.Link(entities, SymbolTables, BlockTable, HeaderVariables?.Handles);
-        LinkBlockReferences(entities, Blocks, AddDiagnostic);
+        LinkBlockReferences(entities, Blocks, AddDiagnostic, HandleMap);
         return entities;
     }
 
     /// <summary>Gives each INSERT and MINSERT its block name and ATTRIB entities by following its handle
     /// references. Run after <see cref="LinkOwnedAttributes"/>, which settles the ATTRIB owners.</summary>
     internal static void LinkBlockReferences(IReadOnlyList<DwgEntity> entities,
-        IReadOnlyList<DwgBlockInfo> blocks, Action<string> report)
+        IReadOnlyList<DwgBlockInfo> blocks, Action<string> report, DwgHandleMap? handleMap = null)
     {
         var blockNames = new Dictionary<ulong, string>(blocks.Count);
         foreach (var block in blocks)
@@ -1440,16 +1462,12 @@ public sealed partial class DwgDocument
 
         // An anonymous block record is named without its number ("*U"); the BLOCK it owns has it ("*U25").
         var ownedBlockNames = new Dictionary<ulong, string>();
-        var children = new Dictionary<ulong, DwgEntity>();
+        var children = CurrentRecords.SelectEntities(entities.Where(e => e.Kind is DwgEntityKind.Attrib or DwgEntityKind.SeqEnd), handleMap);
         foreach (var entity in entities)
         {
-            if (entity.Kind is DwgEntityKind.Attrib or DwgEntityKind.SeqEnd)
+            if (entity is { Kind: DwgEntityKind.Block, OwnerHandle: ulong record, BlockName: { Length: > 0 } stored })
             {
-                children.TryAdd(entity.Handle, entity);
-            }
-            else if (entity is { Kind: DwgEntityKind.Block, OwnerHandle: ulong record, BlockName: { Length: > 0 } stored })
-            {
-                ownedBlockNames.TryAdd(record, stored);
+                ownedBlockNames[record] = stored;
             }
         }
 
@@ -1676,6 +1694,7 @@ public sealed partial class DwgDocument
         byte[]? polyline2dVertexFlags = null, ulong[]? polyline2dChildHandles = null) => new()
     {
         Handle = source.Handle,
+        StreamOffset = source.StreamOffset,
         TypeCode = source.TypeCode,
         TypeName = source.TypeName,
         Kind = source.Kind,

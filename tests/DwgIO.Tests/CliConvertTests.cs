@@ -1,0 +1,279 @@
+using System.Text;
+using DwgIO.Cli;
+using DwgIO.Model;
+using Xunit;
+
+namespace DwgIO.Tests;
+
+/// <summary>The convert command: whole drawing to ASCII DXF, with a skip report (#31).</summary>
+public class CliConvertTests : IDisposable
+{
+    private readonly string _directory = Path.Combine(Path.GetTempPath(), "dwgio-convert-" + Guid.NewGuid().ToString("N"));
+
+    public CliConvertTests()
+    {
+        Directory.CreateDirectory(_directory);
+    }
+
+    public void Dispose()
+    {
+        GC.SuppressFinalize(this);
+        try
+        {
+            Directory.Delete(_directory, recursive: true);
+        }
+        catch (DirectoryNotFoundException)
+        {
+        }
+    }
+
+    private static DwgDocument SampleDrawing(params DwgEntity[] entities) => SampleDrawing([], entities);
+
+    private static DwgDocument SampleDrawing(string[] diagnostics, params DwgEntity[] entities) =>
+        new(
+            "synthetic.dwg",
+            new DwgFileHeader
+            {
+                Version = new DwgVersionInfo
+                {
+                    Magic = "AC1032",
+                    Release = "R2018",
+                    Family = DwgContainerFamily.R2004Family,
+                    Year = 2018,
+                },
+                MaintenanceVersion = 0,
+                PreviewOffset = 0,
+                Codepage = 30,
+            },
+            entities,
+            objects: [.. entities.Select(e => new DwgObjectInfo
+            {
+                StreamOffset = 0, SizeBytes = 1, BitsStart = 0, BitsLength = 0, TypeCode = e.TypeCode, Handle = e.Handle,
+                StreamHandle = new(0, 2, e.Handle),
+            })],
+            diagnostics: diagnostics);
+
+    private static DwgEntity Line(ulong handle, double x = 0) => new()
+    {
+        Handle = handle,
+        TypeCode = 0x13,
+        TypeName = "LINE",
+        Kind = DwgEntityKind.Line,
+        Geometry = [x, 0, 0, 1, 1, 1],
+        ColorIndex = 256,
+    };
+
+    private static DwgEntity Unknown(ulong handle, string typeName) => new()
+    {
+        Handle = handle,
+        TypeCode = 0x26,
+        TypeName = typeName,
+        Kind = DwgEntityKind.Unknown,
+        ColorIndex = 256,
+    };
+
+    [Fact]
+    public void Convert_WritesAsciiDxfFromSampleDrawing()
+    {
+        string source = TestFiles.PublicDrawing("primitives-ac1032.dwg");
+        string target = Path.Combine(_directory, "primitives.dxf");
+        using var output = new StringWriter();
+        using var error = new StringWriter();
+
+        int exit = Program.Run(["convert", source, target], output, error);
+
+        Assert.Equal(DwgExitCodes.Ok, exit);
+        // The drawing has two empty metadata sections, which do not matter for the export.
+        Assert.Equal(DwgDocument.Open(source).Diagnostics.Select(d => $"warning: {d}"), Lines(error));
+        Assert.Contains("DXF: wrote ", output.ToString(), StringComparison.Ordinal);
+        Assert.Contains("entities, skipped 0", output.ToString(), StringComparison.Ordinal);
+        byte[] bytes = File.ReadAllBytes(target);
+        Assert.NotEqual(0xEF, bytes[0]); // no byte order mark
+        string dxf = Encoding.UTF8.GetString(bytes);
+        Assert.StartsWith("0\r\nSECTION\r\n2\r\nHEADER\r\n", dxf, StringComparison.Ordinal);
+        Assert.Contains("$ACADVER\r\n1\r\nAC1021\r\n", dxf, StringComparison.Ordinal);
+        Assert.Contains("\r\nSECTION\r\n2\r\nENTITIES\r\n", dxf, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void Convert_NavisworksFlagChangesOnlySupplementaryCharacterEncoding()
+    {
+        string source = TestFiles.PublicDrawing("mtext-long-ac1032.dwg");
+        string normal = Path.Combine(_directory, "normal.dxf"), compatible = Path.Combine(_directory, "compatible.dxf");
+        Assert.Equal(DwgExitCodes.Ok, Program.Run(["convert", source, normal], TextWriter.Null, TextWriter.Null));
+        Assert.Equal(DwgExitCodes.Ok, Program.Run(["convert", source, compatible, "--navisworks-compatible"], TextWriter.Null, TextWriter.Null));
+
+        string[] normalLabels = Labels(normal), compatibleLabels = Labels(compatible);
+        Assert.Contains(new string('Ж', 249) + "🙂ZZZZZ", normalLabels);
+        Assert.Contains(new string('Ж', 249) + "\\U+D83D\\U+DE42ZZZZZ", compatibleLabels);
+        Assert.Equal(normalLabels, compatibleLabels.Select(s => s.Replace("\\U+D83D\\U+DE42", "🙂", StringComparison.Ordinal)));
+
+        static string[] Labels(string path)
+        {
+            using var stream = File.OpenRead(path);
+            return [.. DxfReader.Read(stream).Entities.Where(e => e.Type == "MTEXT")
+                .Select(e => string.Concat(e.Values(3)) + e.Value(1))];
+        }
+    }
+
+    [Fact]
+    public void ConvertDocument_ReportsSkippedEntitiesByTypeAndReasonAndStillSucceeds()
+    {
+        var document = SampleDrawing(
+            Line(0x100),
+            Unknown(0x101, "3DSOLID"),
+            Unknown(0x102, "3DSOLID"),
+            Line(0x103, double.NaN));
+        string target = Path.Combine(_directory, "skipped.dxf");
+        using var output = new StringWriter();
+        using var error = new StringWriter();
+
+        int exit = Program.ConvertDocument(document, target, output, error);
+
+        Assert.Equal(DwgExitCodes.Ok, exit);
+        Assert.True(File.Exists(target));
+        Assert.Contains("skipped 3", output.ToString(), StringComparison.Ordinal);
+        string warnings = error.ToString();
+        Assert.Contains("warning: skipped 2 3DSOLID entities (NotDecoded).", warnings, StringComparison.Ordinal);
+        Assert.Contains("warning: skipped 1 LINE entities (InvalidData).", warnings, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void Convert_UnreadableObjectDataFailsAndKeepsTheTarget()
+    {
+        string source = DamagedDrawing(offset: 0x1500, count: 16);
+        string target = Path.Combine(_directory, "out.dxf");
+        File.WriteAllText(target, "previous export");
+        using var output = new StringWriter();
+        using var error = new StringWriter();
+
+        int exit = Program.Run(["convert", source, target], output, error);
+
+        Assert.Equal(DwgExitCodes.ParseError, exit);
+        Assert.Empty(output.ToString());
+        Assert.Contains(Lines(error), l => l.StartsWith("warning: AcDb:AcDbObjects: ", StringComparison.Ordinal));
+        Assert.StartsWith("error: no objects could be read from ", Lines(error)[^1], StringComparison.Ordinal);
+        Assert.Equal("previous export", File.ReadAllText(target));
+        Assert.Equal(2, Directory.EnumerateFiles(_directory).Count()); // the damaged drawing and the target
+    }
+
+    [Fact]
+    public void ConvertDocument_EmptyObjectInventoryFailsEvenWithoutDiagnostics()
+    {
+        string target = Path.Combine(_directory, "out.dxf");
+        using var output = new StringWriter();
+        using var error = new StringWriter();
+
+        Assert.Equal(DwgExitCodes.ParseError, Program.ConvertDocument(SampleDrawing(), target, output, error));
+        Assert.StartsWith("error: no objects could be read from ", Assert.Single(Lines(error)), StringComparison.Ordinal);
+        Assert.False(File.Exists(target));
+    }
+
+    [Fact]
+    public void ConvertDocument_PartialLossWritesTheFileAndReportsEveryDiagnostic()
+    {
+        string[] diagnostics = [.. Enumerable.Range(1, 12).Select(i => $"entity {i:X}: damaged")];
+        string target = Path.Combine(_directory, "partial.dxf");
+        using var output = new StringWriter();
+        using var error = new StringWriter();
+
+        int exit = Program.ConvertDocument(SampleDrawing(diagnostics, Line(0x100)), target, output, error);
+
+        Assert.Equal(DwgExitCodes.Ok, exit);
+        Assert.True(File.Exists(target));
+        Assert.Contains("wrote 1 entities", output.ToString(), StringComparison.Ordinal);
+        Assert.Equal(diagnostics.Select(d => $"warning: {d}"), Lines(error));
+    }
+
+    [Fact]
+    public void ConvertDocument_WarnsWhenNothingIsWritten()
+    {
+        string target = Path.Combine(_directory, "empty.dxf");
+        using var output = new StringWriter();
+        using var error = new StringWriter();
+
+        int exit = Program.ConvertDocument(SampleDrawing(Unknown(0x100, "3DSOLID")), target, output, error);
+
+        Assert.Equal(DwgExitCodes.Ok, exit);
+        Assert.True(File.Exists(target));
+        Assert.Equal(["warning: the DXF file has no entities.", "warning: skipped 1 3DSOLID entities (NotDecoded)."], Lines(error));
+    }
+
+    private static string[] Lines(StringWriter writer) =>
+        writer.ToString().Split(Environment.NewLine, StringSplitOptions.RemoveEmptyEntries);
+
+    /// <summary>A copy of a public drawing with a run of its bytes overwritten.</summary>
+    private string DamagedDrawing(int offset, int count)
+    {
+        byte[] bytes = File.ReadAllBytes(TestFiles.PublicDrawing("primitives-ac1032.dwg"));
+        bytes.AsSpan(offset, count).Fill(0xFF);
+        string path = Path.Combine(_directory, "damaged.dwg");
+        File.WriteAllBytes(path, bytes);
+        return path;
+    }
+
+    [Fact]
+    public void Convert_MissingInputFailsWithClearMessage()
+    {
+        string source = Path.Combine(_directory, "missing.dwg");
+        string target = Path.Combine(_directory, "out.dxf");
+        using var output = new StringWriter();
+        using var error = new StringWriter();
+
+        int exit = Program.Run(["convert", source, target], output, error);
+
+        Assert.Equal(DwgExitCodes.FileNotFound, exit);
+        Assert.Contains("error:", error.ToString(), StringComparison.Ordinal);
+        Assert.Contains("missing.dwg", error.ToString(), StringComparison.Ordinal);
+        Assert.False(File.Exists(target));
+    }
+
+    [Fact]
+    public void Convert_CorruptInputFailsWithClearMessage()
+    {
+        string source = Path.Combine(_directory, "damaged.dwg");
+        File.WriteAllText(source, "not a DWG file");
+        string target = Path.Combine(_directory, "out.dxf");
+        using var output = new StringWriter();
+        using var error = new StringWriter();
+
+        int exit = Program.Run(["convert", source, target], output, error);
+
+        Assert.Equal(DwgExitCodes.ParseError, exit);
+        Assert.Contains("error:", error.ToString(), StringComparison.Ordinal);
+        Assert.False(File.Exists(target));
+    }
+
+    [Fact]
+    public void Convert_UnwritableOutputFailsWithClearMessageAndLeavesNoTemporaryFile()
+    {
+        string source = TestFiles.PublicDrawing("primitives-ac1032.dwg");
+        string target = Path.Combine(_directory, "missing-directory", "out.dxf");
+        using var output = new StringWriter();
+        using var error = new StringWriter();
+
+        int exit = Program.Run(["convert", source, target], output, error);
+
+        Assert.Equal(DwgExitCodes.ParseError, exit);
+        Assert.Contains($"error: cannot write '{target}'", error.ToString(), StringComparison.Ordinal);
+        Assert.False(File.Exists(target));
+        Assert.Empty(Directory.EnumerateFiles(_directory));
+    }
+
+    [Theory]
+    [InlineData("convert")]
+    [InlineData("convert", "drawing.dwg")]
+    [InlineData("convert", "drawing.dwg", "drawing.txt")]
+    [InlineData("convert", "--bogus", "drawing.dxf")]
+    [InlineData("convert", "drawing.dwg", "drawing.dxf", "--bogus")]
+    public void Convert_InvalidArgumentsReturnUsage(params string[] args)
+    {
+        using var output = new StringWriter();
+        using var error = new StringWriter();
+
+        int exit = Program.Run(args, output, error);
+
+        Assert.Equal(DwgExitCodes.Usage, exit);
+        Assert.Contains("error: use dwgio convert <file.dwg> <out.dxf> [--navisworks-compatible].", error.ToString(), StringComparison.Ordinal);
+    }
+}

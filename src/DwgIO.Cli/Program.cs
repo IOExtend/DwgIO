@@ -50,6 +50,7 @@ internal static class Program
                 "scene" => Scene(args, output, error),
                 "svg" => Svg(args, output, error),
                 "dxf" => Dxf(args, output, error),
+                "convert" => Convert(args, output, error),
                 "entities" => Entities(args, output, error, stdout),
                 string option when option.StartsWith('-') => UnknownOption(option, output, error),
                 _ => Export(args, output, error, stdout),
@@ -121,6 +122,8 @@ internal static class Program
               dwgio scene <file.dwg> <out.json> [--unit u]  Export a neutral IOScene scene document
                                                        (u: mm, cm, m (default), ft, in or auto)
               dwgio dxf <file.dwg> <out.dxf>             Export supported model-space primitives to ASCII DXF
+              dwgio convert <file.dwg> <out.dxf> [--navisworks-compatible]
+                                                        Convert the whole decoded drawing to ASCII DXF with a skip report
               dwgio svg <file.dwg> <out.svg> [--scale s]    Draw model space to SVG (s: px per unit, default 1)
               dwgio entities <file.dwg> [--type LINE,CIRCLE] [--json]
                                                        List decoded entities, one line each or as JSON
@@ -586,6 +589,83 @@ internal static class Program
         foreach (var (kind, count) in result.UnsupportedByKind)
         {
             error.WriteLine($"warning: skipped {Count(count)} unsupported model-space entities ({kind}).");
+        }
+
+        return DwgExitCodes.Ok;
+    }
+
+    private static int Convert(string[] args, TextWriter output, TextWriter error)
+    {
+        bool navisworksCompatible = args.Length == 4 && args[3] == "--navisworks-compatible";
+        if ((args.Length != 3 && !navisworksCompatible) || args[1].StartsWith('-') || args[2].StartsWith('-')
+            || !Path.GetExtension(args[2]).Equals(".dxf", StringComparison.OrdinalIgnoreCase))
+        {
+            error.WriteLine("error: use dwgio convert <file.dwg> <out.dxf> [--navisworks-compatible].");
+            return DwgExitCodes.Usage;
+        }
+
+        if (!CheckOutputDistinct(args[1], args[2], error))
+        {
+            return DwgExitCodes.Usage;
+        }
+
+        DwgDocument document;
+        try
+        {
+            document = DwgDocument.Open(args[1]);
+        }
+        catch (FileNotFoundException)
+        {
+            throw;
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            error.WriteLine($"error: cannot read '{args[1]}': {ex.Message}");
+            return DwgExitCodes.ParseError;
+        }
+
+        return ConvertDocument(document, args[2], output, error, navisworksCompatible);
+    }
+
+    /// <summary>
+    /// Writes an opened drawing to a DXF path and reports what the reader could not read and the entities left out.
+    /// A drawing without any object record is an error and leaves the target as it was. Internal for the CLI tests.
+    /// </summary>
+    internal static int ConvertDocument(DwgDocument document, string target, TextWriter output, TextWriter error,
+        bool navisworksCompatible = false)
+    {
+        foreach (string diagnostic in document.Diagnostics)
+        {
+            error.WriteLine($"warning: {diagnostic}");
+        }
+
+        // Every drawing has at least its table objects, so an empty inventory means that the object data is lost.
+        if (document.Objects.Count == 0)
+        {
+            error.WriteLine($"error: no objects could be read from '{document.Path}'; '{target}' was not written.");
+            return DwgExitCodes.ParseError;
+        }
+
+        DwgDxfDrawingResult result = null!;
+        try
+        {
+            AtomicOutput.Write(target, stream => result = DwgDxfExporter.WriteDrawing(document, stream, navisworksCompatible));
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            error.WriteLine($"error: cannot write '{target}': {ex.Message}");
+            return DwgExitCodes.ParseError;
+        }
+
+        output.WriteLine($"DXF: wrote {Count(result.Written)} entities, skipped {Count(result.Skipped.Count)}  ->  {target}");
+        if (result.Written == 0)
+        {
+            error.WriteLine("warning: the DXF file has no entities.");
+        }
+
+        foreach (var skip in result.SkippedByType)
+        {
+            error.WriteLine($"warning: skipped {Count(skip.Count)} {skip.TypeName} entities ({skip.Reason}).");
         }
 
         return DwgExitCodes.Ok;

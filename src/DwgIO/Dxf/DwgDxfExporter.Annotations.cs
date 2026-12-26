@@ -14,8 +14,21 @@ public static partial class DwgDxfExporter
                 throw Invalid("The text content or placement cannot be safely represented in DXF.");
             }
 
+            text = EscapeLine(text!);
             Begin(entity, "TEXT", "AcDbText");
-            WriteTextGroups(_dxf, entity, entity.Geometry!, text!, StyleOf(entity.TextStyleHandle).Name);
+            WriteTextGroups(_dxf, entity, entity.Geometry!, text, StyleOf(entity.TextStyleHandle).Name);
+        }
+
+        /// <summary>Applies the option for supplementary characters to a text whose caret pairs are in place.</summary>
+        private string EscapeLine(string encoded)
+        {
+            if (_escapeSupplementaryCharacters)
+            {
+                encoded = EncodeControls(encoded, encodeCaret: false, escapeSupplementaryCharacters: true, controlsAlreadyEncoded: true);
+            }
+            return Utf8.GetByteCount(encoded) <= TextGroupByteLimit
+                ? encoded
+                : throw Invalid("The text is longer than a DXF string can be.");
         }
 
         /// <summary>Writes an ATTDEF or an ATTRIB of <paramref name="insert"/>.</summary>
@@ -40,10 +53,11 @@ public static partial class DwgDxfExporter
                 throw Invalid("The text content or placement cannot be safely represented in DXF.");
             }
 
+            encoded = EscapeLine(encoded!);
             var parent = _dxf.Placement!;
             _dxf.Placement = parent with { Owner = insert ?? parent.Owner };
             Begin(entity, type, "AcDbText");
-            WriteTextLine(_dxf, placement, geometry, entity.TextExtrusion, encoded!, StyleOf(entity.TextStyleHandle).Name);
+            WriteTextLine(_dxf, placement, geometry, entity.TextExtrusion, encoded, StyleOf(entity.TextStyleHandle).Name);
             _dxf.Pair(100, type == "ATTRIB" ? "AcDbAttribute" : "AcDbAttributeDefinition");
             if (type == "ATTDEF")
             {
@@ -90,8 +104,9 @@ public static partial class DwgDxfExporter
             }
         }
 
-        /// <summary>Writes genuine DWG Unicode escapes as UTF-8 without interpreting the MTEXT formatting.</summary>
-        private static string EncodeMText(string text)
+        /// <summary>Writes genuine DWG Unicode escapes as UTF-8 without interpreting the MTEXT formatting.
+        /// The codes, carets included, are the same in DWG and DXF; only real control characters change.</summary>
+        private string EncodeMText(string text)
         {
             StringBuilder? decoded = null;
             int copied = 0;
@@ -135,7 +150,7 @@ public static partial class DwgDxfExporter
                 copied = last + 1;
             }
 
-            return EncodeControls(decoded?.Append(text.AsSpan(copied)).ToString() ?? text, encodeCaret: false);
+            return EncodeControls(decoded?.Append(text.AsSpan(copied)).ToString() ?? text, encodeCaret: false, _escapeSupplementaryCharacters);
         }
 
         private void WriteDimension(DwgEntity entity, DwgDimensionData dimension)
@@ -201,6 +216,12 @@ public static partial class DwgDxfExporter
 
             Normal(dimension.Extrusion);
             _dxf.Pair(3, Standard);
+            // The oblique angle goes with the common dimension groups: the DXF reader of Autodesk Navisworks does not
+            // open a file that has it in the subclass of the aligned or rotated dimension.
+            if (entity.TypeCode is 0x15 or 0x16 && dimension.ExtensionLineAngleRadians is { } oblique && oblique != 0)
+            {
+                _dxf.Angle(52, oblique);
+            }
 
             _dxf.Pair(100, subclass);
             if (dimension.CurvePoint is { } curvePoint)
@@ -223,11 +244,6 @@ public static partial class DwgDxfExporter
                 if (dimension.RotationRadians is { } rotation)
                 {
                     _dxf.Angle(50, rotation);
-                }
-
-                if (dimension.ExtensionLineAngleRadians is { } oblique && oblique != 0)
-                {
-                    _dxf.Angle(52, oblique);
                 }
 
                 if (entity.TypeCode == 0x15)
