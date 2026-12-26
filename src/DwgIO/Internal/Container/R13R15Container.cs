@@ -33,6 +33,8 @@ internal sealed class R13R15Container : ISectionContainer
     private readonly long _maxSectionBytes;
     private readonly long _maxDecompressedBytes;
     private readonly int _firstDataOffset;
+    private SectionEntry? _handleMapSection;
+    private byte[]? _handleMapBytes;
     private int _objectsOffset;
     private long _bytesRead;
 
@@ -198,6 +200,28 @@ internal sealed class R13R15Container : ISectionContainer
         return data;
     }
 
+    /// <summary>
+    /// Returns the <c>AcDb:Handles</c> bytes already read and accounted for while locating the object area.
+    /// The result is reused by the document so the section is not read or charged twice.
+    /// </summary>
+    /// <exception cref="DwgException">The section was read, and its CRC is wrong while <paramref name="verifyChecksums"/> is set.</exception>
+    public bool TryGetHandleMapSection(SectionEntry entry, bool verifyChecksums, out byte[] bytes)
+    {
+        if (_handleMapBytes is { } data && ReferenceEquals(_handleMapSection, entry))
+        {
+            if (verifyChecksums)
+            {
+                VerifySectionCrc(entry, data);
+            }
+
+            bytes = data;
+            return true;
+        }
+
+        bytes = [];
+        return false;
+    }
+
     /// <summary>Parses the object map and converts its file offsets to positions in <c>AcDb:AcDbObjects</c>.
     /// Entries that cannot point at a record of this file are dropped and reported.</summary>
     public DwgHandleMap ReadHandleMap(byte[] section, long fileLength, Action<string>? diagnostic, int maxEntries)
@@ -311,10 +335,13 @@ internal sealed class R13R15Container : ISectionContainer
             return;
         }
 
+        byte[] mapBytes = ReadSection(source, handles);
+        _handleMapSection = handles;
+        _handleMapBytes = mapBytes;
         DwgHandleMap map;
         try
         {
-            map = DwgHandleMap.Parse(source.ReadBytes(_offsets[handles], (int)handles.Size), maxEntries: maxObjectCount);
+            map = DwgHandleMap.Parse(mapBytes, maxEntries: maxObjectCount);
         }
         catch (DwgException)
         {

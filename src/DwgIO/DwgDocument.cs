@@ -925,9 +925,12 @@ public sealed partial class DwgDocument
 
         try
         {
-            byte[] bytes = ReadSectionCore(entry);
-            return _container is R13R15Container flat
-                ? flat.ReadHandleMap(bytes, _source!.Length, AddDiagnostic, maxObjectCount)
+            byte[] bytes = _container is R13R15Container flat
+                && flat.TryGetHandleMapSection(entry, _verifyChecksums, out var checkedBytes)
+                ? checkedBytes
+                : ReadSectionCore(entry);
+            return _container is R13R15Container r13R15
+                ? r13R15.ReadHandleMap(bytes, _source!.Length, AddDiagnostic, maxObjectCount)
                 : DwgHandleMap.Parse(bytes, AddDiagnostic, maxObjectCount);
         }
         catch (Exception ex) when (IsParseFailure(ex))

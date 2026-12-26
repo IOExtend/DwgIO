@@ -329,6 +329,41 @@ public class R13R15ContainerTests
     }
 
     [Fact]
+    public void LocateObjects_HonoursTheBudgetBeforeReadingTheHandleMap()
+    {
+        byte[] file = FlatDrawingBuilder.Complete("AC1015").Build();
+        var intact = R13R15Container.Parse(file);
+        var handles = intact.SectionMap.FindByName("AcDb:Handles")!;
+        int mapOffset = OffsetOf(intact, file, "AcDb:Handles");
+        var source = new CountingSource(new MemoryByteSource(file));
+
+        Assert.Throws<DwgException>(() =>
+            R13R15Container.Parse(source, maxDecompressedBytes: (int)handles.Size - 1));
+        Assert.DoesNotContain(source.Reads,
+            r => r.Offset < mapOffset + (long)handles.Size && r.Offset + r.Count > mapOffset);
+    }
+
+    [Fact]
+    public void Open_R2000_ReusesTheCheckedHandleMapForTheObjectInventory()
+    {
+        byte[] file = FlatDrawingBuilder.Complete("AC1015").Build();
+        var intact = R13R15Container.Parse(file);
+        long handles = (long)intact.SectionMap.FindByName("AcDb:Handles")!.Size;
+        long objects = (long)intact.SectionMap.FindByName("AcDb:AcDbObjects")!.Size;
+        var options = new DwgReaderOptions
+        {
+            ReadHeader = false, ReadMetadata = false, ReadClasses = false, ReadEntities = false,
+            MaxDecompressedBytes = handles + objects,
+        };
+
+        var doc = Open(file, options);
+
+        Assert.Empty(doc.Diagnostics);
+        Assert.Equal(2, doc.Objects.Count);
+        Assert.Equal(2, doc.HandleMap!.Count);
+    }
+
+    [Fact]
     public void Open_R2000_ReadsTheTablesAndBlocks()
     {
         var builder = new FlatDrawingBuilder("AC1015", 3);
@@ -610,5 +645,18 @@ public class R13R15ContainerTests
         var layout = new List<SectionPageLayout>();
         container.ReadSection(new MemoryByteSource(file), container.SectionMap.FindByName(name)!, pageLayout: layout);
         return (int)layout[0].FileOffset;
+    }
+
+    private sealed class CountingSource(ByteSource inner) : ByteSource
+    {
+        public List<(long Offset, int Count)> Reads { get; } = [];
+
+        public override long Length => inner.Length;
+
+        protected override void ReadCore(long offset, Span<byte> destination)
+        {
+            Reads.Add((offset, destination.Length));
+            inner.Read(offset, destination);
+        }
     }
 }
