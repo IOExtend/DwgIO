@@ -611,6 +611,40 @@ public class R13R15ContainerTests
     }
 
     [Theory]
+    [InlineData("*Paper_Space0", 0, false)]
+    [InlineData("*Paper_Space0", 0, true)]
+    [InlineData("DOOR", 0, false)]
+    [InlineData("DOOR", 0, true)]
+    [InlineData("*Paper_Space0", 0x42, false)]
+    [InlineData("*Paper_Space0", 0x42, true)]
+    public void Open_R2000_DoesNotListAnEntityWithANullOwnerInTwoBlocks(string secondName, int storedOwner, bool reverseBlockOrder)
+    {
+        var builder = new FlatDrawingBuilder("AC1015", 3);
+        builder.AddSection(0, new byte[4]);
+        builder.AddSection(1, new byte[4]);
+        builder.AddObjectRecord(0x01, BlockControl.TypeCode, data => data.WriteBits(0x101, 10), 0, 0, 0x42, 0, 0x41);
+        builder.AddOwnedLineRecord(0x30, (ulong)storedOwner);
+        (ulong Handle, string Name)[] blocks = [(0x41, "*Paper_Space"), (0x42, secondName)];
+        foreach (var (handle, name) in reverseBlockOrder ? blocks.Reverse() : blocks)
+        {
+            builder.AddBlockRecord(handle, name, 0x30, 0x30);
+        }
+
+        builder.Map.Sort((a, b) => a.Handle.CompareTo(b.Handle));
+        builder.AddMap();
+        var doc = Open(builder.Build(), new DwgReaderOptions
+        {
+            ReadHeader = false, ReadMetadata = false, ReadClasses = false, VerifyChecksums = true,
+        });
+
+        bool ambiguous = storedOwner == 0;
+        Assert.Empty(doc.Blocks.Single(b => b.Handle == 0x41).OwnedEntityHandles);
+        Assert.Equal(ambiguous ? [] : [0x30ul], doc.Blocks.Single(b => b.Handle == 0x42).OwnedEntityHandles);
+        Assert.Equal(ambiguous ? null : 0x42ul, Assert.Single(doc.Entities).OwnerHandle);
+        Assert.Equal(ambiguous, doc.Diagnostics.Any(d => d.Contains("ambiguous block membership", StringComparison.Ordinal)));
+    }
+
+    [Theory]
     [InlineData(false, false)]
     [InlineData(false, true)]
     [InlineData(true, false)]
@@ -653,7 +687,7 @@ public class R13R15ContainerTests
         var disputed = doc.Entities.Single(e => e.Handle == 0x32);
         Assert.Equal(DwgSpace.Paper, disputed.Space);
         Assert.Equal(conflict ? null : 0x42ul, disputed.OwnerHandle);
-        var membershipDiagnostics = doc.Diagnostics.Where(d => d.Contains("ambiguous paper-space membership", StringComparison.Ordinal));
+        var membershipDiagnostics = doc.Diagnostics.Where(d => d.Contains("ambiguous block membership", StringComparison.Ordinal));
         if (conflict)
         {
             Assert.Contains("32", Assert.Single(membershipDiagnostics), StringComparison.Ordinal);

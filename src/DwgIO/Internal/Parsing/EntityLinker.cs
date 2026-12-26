@@ -7,7 +7,7 @@ internal static class EntityLinker
 {
     /// <summary>A reference that leads nowhere leaves its property null, or <see cref="DwgSpace.Unknown"/>.</summary>
     public static void Link(IReadOnlyList<DwgEntity> entities, SymbolTables tables, BlockTable blocks, DwgHeaderHandles? header,
-        IReadOnlySet<ulong>? ambiguousPaperOwners = null)
+        IReadOnlySet<ulong>? ambiguousOwners = null)
     {
         var linetypes = tables.Linetypes;
         var byLayer = linetypes.Find(linetypes.Control?.ByLayer) ?? FindLinetype(header?.ByLayerLinetype, "ByLayer");
@@ -41,7 +41,7 @@ internal static class EntityLinker
             entity.SpaceOwnerHandle = common.Flags.EntityMode switch
             {
                 // The mode does not name the sheet, so the sheet that lists the entity goes first.
-                1 when ambiguousPaperOwners?.Contains(entity.Handle) == true => null,
+                1 when ambiguousOwners?.Contains(entity.Handle) == true => null,
                 1 => sheetByEntity.TryGetValue(entity.Handle, out ulong sheet) ? sheet : blocks.PaperSpaceHandle,
                 2 => blocks.ModelSpaceHandle,
                 _ => null,

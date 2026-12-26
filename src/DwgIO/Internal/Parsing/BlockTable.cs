@@ -133,7 +133,7 @@ internal sealed class BlockTable
     /// </summary>
     /// <param name="entities">Decoded entities of the drawing.</param>
     /// <param name="report">Receives diagnostics for broken or conflicting sequences.</param>
-    /// <returns>Paper-space entities whose sheet cannot be inferred because more than one sequence claims them.</returns>
+    /// <returns>Entities without a stored owner that more than one sequence claims, so their block cannot be inferred.</returns>
     public IReadOnlySet<ulong>? ResolveOwnedEntities(IReadOnlyList<DwgEntity> entities, Action<string> report)
     {
         var byHandle = new Dictionary<ulong, DwgEntity>(entities.Count);
@@ -143,7 +143,7 @@ internal sealed class BlockTable
         }
 
         ILookup<ulong?, ulong>? byOwner = null; // only needed when a sequence is broken
-        Dictionary<ulong, ulong>? paperClaims = null;
+        Dictionary<ulong, ulong>? claims = null;
         HashSet<ulong>? ambiguous = null;
         foreach (var record in Records)
         {
@@ -159,17 +159,17 @@ internal sealed class BlockTable
                 handles = [.. byOwner[record.Info.Handle]];
                 report($"block {record.Info.Handle:X}: the stored entity sequence cannot be followed; the entity list may be incomplete or out of order.");
             }
-            else if (record.Info.Space == DwgSpace.Paper)
+            else
             {
-                paperClaims ??= [];
+                claims ??= [];
                 foreach (ulong handle in handles)
                 {
-                    if (byHandle[handle].CommonHandles?.Flags.EntityMode != 1)
+                    if (byHandle[handle].OwnerHandle is not null)
                     {
-                        continue; // explicit owners were checked by the walk
+                        continue; // the walk checked it against this block
                     }
 
-                    if (!paperClaims.TryAdd(handle, record.Info.Handle) && paperClaims[handle] != record.Info.Handle)
+                    if (!claims.TryAdd(handle, record.Info.Handle) && claims[handle] != record.Info.Handle)
                     {
                         (ambiguous ??= []).Add(handle);
                     }
@@ -183,12 +183,12 @@ internal sealed class BlockTable
         {
             foreach (var record in Records)
             {
-                if (record.Info.Space == DwgSpace.Paper && record.Info.OwnedEntityHandles.Any(ambiguous.Contains))
+                if (record.Info.OwnedEntityHandles.Any(ambiguous.Contains))
                 {
                     record.Info.SetOwnedEntityHandles([.. record.Info.OwnedEntityHandles.Where(h => !ambiguous.Contains(h))]);
                 }
             }
-            report($"ambiguous paper-space membership: {ambiguous.Count} entity handle(s) are claimed by multiple sheets; first: {ambiguous.First():X}.");
+            report($"ambiguous block membership: {ambiguous.Count} entity handle(s) without a stored owner are claimed by multiple blocks; first: {ambiguous.First():X}.");
         }
 
         return ambiguous;
