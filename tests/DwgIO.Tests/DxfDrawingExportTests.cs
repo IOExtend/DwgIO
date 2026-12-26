@@ -499,6 +499,53 @@ public class DxfDrawingExportTests
         };
     }
 
+    [Theory]
+    [InlineData(DwgEntityKind.Attrib)]
+    [InlineData(DwgEntityKind.AttDef)]
+    public void WriteDrawing_ChecksAttributeTextAndPlacementLikeText(DwgEntityKind kind)
+    {
+        const ulong insertHandle = 0x100;
+        const int fit = 5, right = 2;
+        bool isAttrib = kind == DwgEntityKind.Attrib;
+        string type = isAttrib ? "ATTRIB" : "ATTDEF";
+        DwgEntity[] entities =
+        [
+            Insert(insertHandle, Door, owner: Model),
+            Attribute(0x101, @"10\U+00B0"), Attribute(0x102, "10°"), Attribute(0x103, @"\U+0025%d"), Attribute(0x104, "%%d"),
+            Attribute(0x105, "Fitted", fit, new(0, 0, 0)), Attribute(0x106, "Fitted", fit, new(8, 0, 0)),
+            Attribute(0x107, "", fit, new(0, 0, 0)), Attribute(0x108, ""), Attribute(0x109, "a^b", right, new(4, 0, 0)),
+        ];
+        var (dxf, result) = Export(Drawing(entities, blocks:
+            [Block(Model, "*Model_Space", DwgSpace.Model), Block(Door, "Door", DwgSpace.BlockDefinition)], styles: [NotesStyle]));
+
+        AssertStructure(dxf);
+        Assert.Equal([(0x103UL, type, DwgDxfSkipReason.InvalidData), (0x105UL, type, DwgDxfSkipReason.InvalidData)],
+            result.Skipped.Select(s => (s.Handle!.Value, s.TypeName, s.Reason)));
+        var records = dxf.Records.Where(r => r.Type == type).ToDictionary(r => r.Handle);
+        Assert.Equal(["10°", "10°", "%%d", "Fitted", "", "", "a^ b"], records.Values.Select(r => r[1]));
+        Assert.All(records.Values, r =>
+        {
+            Assert.Equal("MARK", r[2]);
+            Assert.Equal(isAttrib ? [] : ["Enter value"], r.Values(3));
+            Assert.Equal(["AcDbEntity", "AcDbText", isAttrib ? "AcDbAttribute" : "AcDbAttributeDefinition"], r.Values(100));
+            Assert.Equal("Notes", r[7]);
+            Assert.Equal("0", r[74]);
+            Assert.False(r.Has(73));
+        });
+        Assert.Equal(("5", 8.0), (records[0x106][72], records[0x106].Number(11) - records[0x106].Number(10)));
+        Assert.Equal(("2", 4.0), (records[0x109][72], records[0x109].Number(11)));
+        Assert.False(records[0x108].Has(11));
+
+        DwgEntity Attribute(ulong handle, string text, int justification = 0, DwgPoint3D? alignment = null) => new()
+        {
+            Handle = handle, TypeCode = (ushort)(isAttrib ? 2 : 3), TypeName = type, Kind = kind, ColorIndex = 256,
+            OwnerHandle = isAttrib ? insertHandle : Door, IsModelSpace = false,
+            Geometry = [0, 0, 0, 2.5, 0, 1, 0, justification, 0], TextPlacement = new(default, alignment, 0, 0),
+            Text = text, TextStyleHandle = NotesStyle.Handle,
+            Attrib = new() { Tag = "MARK", Prompt = isAttrib ? null : "Enter value", Flags = 0 },
+        };
+    }
+
     [Fact]
     public void WriteDrawing_WritesAttDefWithPromptTagAndAngle()
     {

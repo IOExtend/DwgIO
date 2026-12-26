@@ -31,35 +31,18 @@ public static partial class DwgDxfExporter
 
             // A multiline attribute has MTEXT codes, which a single-line value would show.
             string text = attribute.HasMTextValue ? (entity.PlainText ?? "").ReplaceLineEndings(" ") : entity.Text ?? "";
-            text = EncodeString(text);
-            if (Utf8.GetByteCount(text) > TextGroupByteLimit)
+            geometry = [.. geometry];
+            geometry[5] = geometry[5] > 0 ? geometry[5] : 1.0;
+            placement = placement with { GenerationFlags = placement.GenerationFlags & 6 };
+            if (!geometry.All(double.IsFinite) || !IsValidTextLine(text, placement, geometry, entity.TextExtrusion, out string? encoded))
             {
-                throw Invalid("The text is longer than a DXF string can be.");
+                throw Invalid("The text content or placement cannot be safely represented in DXF.");
             }
 
             var parent = _dxf.Placement!;
             _dxf.Placement = parent with { Owner = insert ?? parent.Owner };
             Begin(entity, type, "AcDbText");
-            if (placement.Thickness != 0)
-            {
-                _dxf.Pair(39, placement.Thickness);
-            }
-
-            _dxf.Point(10, placement.Insert);
-            _dxf.Pair(40, geometry[3]);
-            _dxf.Pair(1, text);
-            _dxf.Angle(50, geometry[4]);
-            _dxf.Pair(41, geometry[5] > 0 ? geometry[5] : 1.0);
-            _dxf.Angle(51, geometry[6]);
-            _dxf.Pair(7, StyleOf(entity.TextStyleHandle).Name);
-            _dxf.Pair(71, placement.GenerationFlags & 6);
-            _dxf.Pair(72, (int)geometry[7]);
-            if (entity.TextAlignmentPoint is { } alignment)
-            {
-                _dxf.Point(11, alignment);
-            }
-
-            Normal(entity.TextExtrusion);
+            WriteTextLine(_dxf, placement, geometry, entity.TextExtrusion, encoded!, StyleOf(entity.TextStyleHandle).Name);
             _dxf.Pair(100, type == "ATTRIB" ? "AcDbAttribute" : "AcDbAttributeDefinition");
             if (type == "ATTDEF")
             {

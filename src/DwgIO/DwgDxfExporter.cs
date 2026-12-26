@@ -630,8 +630,16 @@ public static partial class DwgDxfExporter
     private static bool IsValidText(DwgEntity entity, double[] geometry, out string? encodedText)
     {
         encodedText = null;
-        if (entity.Text is not { Length: > 0 } text || entity.TextPlacement is not { } placement
-            || !double.IsFinite(placement.Thickness) || (placement.GenerationFlags & ~6) != 0
+        return entity.Text is { Length: > 0 } text && entity.TextPlacement is { } placement
+            && IsValidTextLine(text, placement, geometry, entity.TextExtrusion, out encodedText);
+    }
+
+    /// <summary>Checks the content and placement of a single-line text: a TEXT, or an attribute, whose text can be empty.</summary>
+    private static bool IsValidTextLine(string text, DwgTextPlacement placement, double[] geometry, DwgPoint3D? extrusion,
+        out string? encodedText)
+    {
+        encodedText = null;
+        if (!double.IsFinite(placement.Thickness) || (placement.GenerationFlags & ~6) != 0
             || geometry[3] <= 0 || geometry[5] <= 0 || Math.Abs(SignedTextSlant(geometry[6])) >= Math.PI / 2)
         {
             return false;
@@ -670,7 +678,7 @@ public static partial class DwgDxfExporter
         }
 
         var normal = (X: 0.0, Y: 0.0, Z: 1.0);
-        if (entity.TextExtrusion is { } stored)
+        if (extrusion is { } stored)
         {
             if (!IsUsableNormal(stored))
             {
@@ -704,7 +712,7 @@ public static partial class DwgDxfExporter
             return false;
         }
 
-        if (h is 3 or 5)
+        if (h is 3 or 5 && decoded.Length > 0) // an empty text has no outline to fit
         {
             if (!TryGetLongestTextSpan(placement.Insert, align, xAxis, yAxis, normal, out double span))
             {
@@ -1590,7 +1598,14 @@ public static partial class DwgDxfExporter
 
     private static void WriteTextGroups(Groups dxf, DwgEntity entity, double[] geometry, string encodedText, string style)
     {
-        var placement = entity.TextPlacement!;
+        WriteTextLine(dxf, entity.TextPlacement!, geometry, entity.TextExtrusion, encodedText, style);
+        dxf.Pair(100, "AcDbText"); dxf.Pair(73, (int)geometry[8]);
+    }
+
+    /// <summary>Writes the groups that TEXT, ATTRIB and ATTDEF have in common, after <see cref="IsValidTextLine"/>.</summary>
+    private static void WriteTextLine(Groups dxf, DwgTextPlacement placement, double[] geometry, DwgPoint3D? extrusion,
+        string encodedText, string style)
+    {
         if (placement.Thickness != 0)
         {
             dxf.Pair(39, placement.Thickness);
@@ -1606,13 +1621,11 @@ public static partial class DwgDxfExporter
             dxf.Point(11, align);
         }
 
-        if (entity.TextExtrusion is { } textNormal)
+        if (extrusion is { } textNormal)
         {
             var normal = RenormalizeDirection(textNormal.X, textNormal.Y, textNormal.Z);
             dxf.Vector(210, normal.X, normal.Y, normal.Z);
         }
-
-        dxf.Pair(100, "AcDbText"); dxf.Pair(73, (int)geometry[8]);
     }
 
     private static void WriteUnitDirection(Groups dxf, int code, double x, double y, double z)
