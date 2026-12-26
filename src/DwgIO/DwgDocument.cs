@@ -74,7 +74,7 @@ public sealed partial class DwgDocument
                     AppInfoHistoryInfo = SummarizeAppInfoHistory(history.Data, history.CoveredLength);
                 }
                 RevHistory = TryReadStoredMetadata("AcDb:RevHistory", b => RevHistoryParser.Parse(b));
-                AuxHeader = TryReadStoredMetadata("AcDb:AuxHeader", b => AuxHeaderParser.Parse(b));
+                AuxHeader = TryReadStoredMetadata("AcDb:AuxHeader", b => AuxHeaderParser.Parse(b, fileHeader.Version.Year));
                 Template = TryReadStoredMetadata("AcDb:Template", b => TemplateParser.Parse(b, fileHeader.Version.Year, fileHeader.Codepage));
             }
 

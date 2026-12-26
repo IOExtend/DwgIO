@@ -22,6 +22,41 @@ public class R13R15ContainerTests
         DwgDocument.Open(new MemoryStream(file), "synthetic.dwg", options ?? InventoryOnly);
 
     [Theory]
+    [InlineData(123, 0x12345678u)]
+    [InlineData(129, 0xFFFF5678u)] // put an incidental -1 at offset 13, not a layout marker
+    public void Open_R2000_ReadsAuxHeaderWithoutAMarker(int length, uint markerSlot)
+    {
+        var data = new byte[length];
+        BinaryPrimitives.WriteUInt16LittleEndian(data.AsSpan(3), 15);
+        BinaryPrimitives.WriteUInt32LittleEndian(data.AsSpan(7), 3);
+        BinaryPrimitives.WriteUInt32LittleEndian(data.AsSpan(11), markerSlot);
+        if (length == 129)
+        {
+            BinaryPrimitives.WriteUInt16LittleEndian(data.AsSpan(15), ushort.MaxValue);
+        }
+        BinaryPrimitives.WriteUInt32LittleEndian(data.AsSpan(63), 2460311);
+        BinaryPrimitives.WriteUInt32LittleEndian(data.AsSpan(67), 43200000);
+        BinaryPrimitives.WriteUInt32LittleEndian(data.AsSpan(79), 0xA17);
+        var builder = new FlatDrawingBuilder("AC1015", 4);
+        builder.AddSection(0, new byte[4]);
+        builder.AddSection(1, new byte[4]);
+        builder.AddMap();
+        builder.AddSection(5, data);
+
+        var doc = Open(builder.Build(), new DwgReaderOptions
+        {
+            ReadObjects = false, ReadHeader = false, ReadClasses = false, VerifyChecksums = true, Strict = true,
+        });
+
+        var aux = Assert.IsType<DwgAuxHeader>(doc.AuxHeader);
+        Assert.Equal(15, aux.DwgVersion);
+        Assert.Equal(3u, aux.Numsaves);
+        Assert.Equal((2460311u, 43200000u), aux.CreatedRaw);
+        Assert.Equal(0xA17ul, aux.Handseed);
+        Assert.Empty(doc.Diagnostics);
+    }
+
+    [Theory]
     [InlineData("AC1015", "R2000", 6)]
     [InlineData("AC1014", "R14", 5)]
     [InlineData("AC1012", "R13", 5)]

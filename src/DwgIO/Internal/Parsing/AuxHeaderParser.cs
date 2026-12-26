@@ -14,17 +14,17 @@ internal static class AuxHeaderParser
     private const int MinSize = 123;
     private const int AutoCadR2018MinSize = 129;
 
-    public static DwgAuxHeader Parse(byte[] data)
+    public static DwgAuxHeader Parse(byte[] data, int year)
     {
         if (data.Length < MinSize)
         {
             throw new DwgException($"AuxHeader is {data.Length} bytes; the fixed layout needs {MinSize}.");
         }
 
-        // The -1 word after the save counter tells the two layouts apart. Without it the offsets are unknown,
-        // and a short R2018 payload read with the ODA offsets would give shifted values.
+        // R2000 uses the fixed offsets even when a newer writer stores another value after the save counter.
+        // For other releases the -1 word tells the two layouts apart.
         bool isAutoCadR2018 = false;
-        if (ReadU32(data, 11) != uint.MaxValue)
+        if (year != 2000 && ReadU32(data, 11) != uint.MaxValue)
         {
             if (ReadU32(data, 13) != uint.MaxValue)
             {
