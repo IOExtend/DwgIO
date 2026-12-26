@@ -223,8 +223,14 @@ internal sealed class ObjectStreamWalker
             int limit = tail ? _data.Length : listed[i].Record.Offset;
             int lastStart = tail ? limit - 2 : limit; // one or two bytes at the stream end hold no record
             bool overridden = false;
-            while (pos < lastStart) // also past the limit: a damaged map match can still be replaced
+            while (pos < lastStart)
             {
+                // Once exclusion is final, the remaining listed records need no scan of their gaps.
+                if (provisional == 0 && (excluded || (room < 0 && tentative is not null)))
+                {
+                    break;
+                }
+
                 while (nextOffset < offsets.Length && offsets[nextOffset] <= pos)
                 {
                     nextOffset++;

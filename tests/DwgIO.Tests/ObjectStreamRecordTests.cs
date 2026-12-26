@@ -497,6 +497,37 @@ public class ObjectStreamRecordTests
         Assert.Equal("object stream: stopped after reaching MaxObjectCount (3)", Assert.Single(diagnostics));
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void MaxRecords_DoesNotScanTheDiscardedTailOrGaps(bool laterListed)
+    {
+        byte[] first = Record(1);
+        byte[] unlisted = Record(3);
+        byte[] last = Record(2);
+        var stream = new TestStream();
+        int firstAt = stream.Add(first);
+        for (int i = 0; i < 500_000; i++)
+        {
+            stream.Add(unlisted);
+        }
+
+        int lastAt = laterListed ? stream.Add(last) : -1;
+        var map = laterListed ? Map((1, firstAt), (2, lastAt)) : Map((1, firstAt));
+        int maxRecords = map.Entries.Count;
+        var diagnostics = new List<string>();
+        var walker = new ObjectStreamWalker(stream.ToArray(), r2010Plus: true, diagnostics.Add);
+
+        long before = GC.GetAllocatedBytesForCurrentThread();
+        var objects = walker.Run(map.Entries, maxRecords);
+        long allocated = GC.GetAllocatedBytesForCurrentThread() - before;
+
+        Assert.Equal(laterListed ? [(1UL, firstAt), (2UL, lastAt)] : [(1UL, firstAt)], Places(objects));
+        Assert.Equal($"object stream: stopped after reaching MaxObjectCount ({maxRecords})", Assert.Single(diagnostics));
+        Assert.InRange(allocated, 0, 32 * 1024);
+        Assert.Equal(first.Length - 2L + unlisted.Length - 2L + (laterListed ? last.Length - 2L : 0), walker.CrcBytesRead);
+    }
+
     [Fact]
     public void NestedListedRecords_StayWithinTheCrcLimit()
     {
