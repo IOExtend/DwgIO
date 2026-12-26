@@ -45,7 +45,7 @@ internal static partial class EntityDecoder
         }
     }
 
-    /// <summary>Reads a CMC colour in its R2004 and later layout, including the optional names.</summary>
+    /// <summary>Reads a CMC colour. R2004 and later store a value and optional names; earlier releases only the index.</summary>
     /// <remarks>
     /// Bit 0 of the colour byte announces a colour name and bit 1 a colour book name. Both are ordinary record
     /// strings, so they must be consumed or every later string of the record is read from the wrong place.
@@ -53,6 +53,14 @@ internal static partial class EntityDecoder
     internal static DwgStoredColor ReadCmc(BitReaderMsb reader, RecordStringStream strings, int year)
     {
         ushort index = (ushort)reader.ReadPackedShort();
+        if (year < 2004)
+        {
+            // Releases before R2004 store the index alone (ODA 2.11). The value gets the colour method that later
+            // releases, and DXF, state for that index: by block, by layer or an indexed colour.
+            uint method = index switch { 0 => 0xC1000000, 256 => 0xC0000000, _ => 0xC3000000 | index };
+            return new DwgStoredColor(index, method, 0);
+        }
+
         uint packedColor = reader.ReadPackedInt();
         byte colorByte = reader.ReadRawByte();
         if ((colorByte & 1) != 0)
