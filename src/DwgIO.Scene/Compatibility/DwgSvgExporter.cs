@@ -1919,7 +1919,7 @@ public static class DwgSvgExporter
             float Read(double value) => (float)((value - at) * scale);
 
             // A length or a gap drawn a pixel or more from its size, or not finite at all.
-            bool Off(double from, double to) => !(Math.Abs((double)Read(to) - Read(from) - (to - from) * scale) < 1);
+            bool Off(double from, double to) => Math.Abs((double)Read(to) - Read(from) - (to - from) * scale) is not < 1;
         }
     }
 

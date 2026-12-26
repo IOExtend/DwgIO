@@ -3078,7 +3078,7 @@ public class DwgSvgExporterTests
         ];
         // Short lines inside the same extents push the drawing past the frame scoring budget.
         var filler = Enumerable.Range(0, shortLines).Select(i =>
-            Entity((ulong)(100 + i), DwgEntityKind.Line, "LINE", [33600000 + 16 * i, -8, 0, 33600008 + 16 * i, -7, 0]));
+            Entity((ulong)(100 + i), DwgEntityKind.Line, "LINE", [33600000 + 16.0 * i, -8, 0, 33600008 + 16.0 * i, -7, 0]));
         var svg = System.Xml.Linq.XDocument.Parse(WriteToString(CreateDocument([.. drawn, .. filler])));
         var lines = svg.Descendants(XName("line")).ToArray();
         // Above the budget the frame cannot be searched for one that keeps both the short line and the ARC.
