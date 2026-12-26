@@ -39,6 +39,21 @@ public class LegacyFixtureTests
         Assert.Equal(sections.Split(' ').Order(), located.Order());
     }
 
+    // The R14 drawing has no thumbnail and other drawings may have none, so only these two must give a bitmap.
+    // The offsets and sizes are the bitmap entries of the files' own preview directories.
+    [Theory]
+    [InlineData(R13, 9033, 3124)]
+    [InlineData(R2000, 339, 24064)]
+    public void Preview_IsTheStoredBitmap(string fileName, int start, int size)
+    {
+        var preview = Assert.IsType<DwgPreview>(Open(fileName).Preview);
+
+        Assert.Equal(DwgPreviewImageKind.Bmp, preview.ImageKind);
+        // The reader puts a 14-byte BMP file header before the stored bitmap.
+        Assert.Equal("BM"u8.ToArray(), preview.ImageBytes[..2]);
+        Assert.Equal(File.ReadAllBytes(TestFiles.PublicDrawing(fileName))[start..(start + size)], preview.ImageBytes[14..]);
+    }
+
     [Theory]
     [InlineData(R13, 116, "1-3 5-15 18 1B-1E 20-25 27-7A 9B")]
     [InlineData(R14, 79, "1-4F")]
