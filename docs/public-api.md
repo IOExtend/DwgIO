@@ -286,8 +286,9 @@ The file has:
   MULTILEADER, HATCH and VIEWPORT.
 
 Numbers have all their digits and stay in drawing units. Entities, layers, linetypes, text styles, blocks and layouts
-keep their handles; vertices and `SEQEND` records get new ones. Names that are empty or used twice in a table are made
-unique, and all references follow. An entity without a known layer is written to layer `0`.
+keep their handles; vertices, `SEQEND` records and the second piece of a split ARC or ELLIPSE get new ones.
+Names that are empty or used twice in a table are made unique, and all references follow. An entity without a known
+layer is written to layer `0`.
 
 `DwgDxfDrawingResult` accounts for every entity record: `Written` (and `WrittenByType`), `Merged` for `BLOCK`, `ENDBLK`,
 `VERTEX` and `SEQEND` records that are part of a written block or entity, and `Skipped`. Each `DwgDxfSkippedEntity` has
@@ -295,7 +296,8 @@ the handle, the type name, a `DwgDxfSkipReason` and a sentence; `SkippedByType` 
 entity never stops the export. Skipped are types without a decoder, damaged or inconsistent records, curve-fit and
 spline-fit 3D polylines, references to missing blocks, references that make a block contain itself, older copies left
 by incremental saves, and deleted entities whose records the file still holds. A recovered entity is classified as
-deleted only when a complete handle map and a readable owner list both omit it.
+deleted only when a complete handle map and a fully readable owner list both omit it. An invalid owner-list
+reference produces a reader diagnostic; the readable references still determine the order of those entities.
 
 Not kept, because the reader does not decode it: dimension styles and multileader styles (dimensions and leaders refer to
 a style `Standard`, which has the current dimension variables of the drawing, the current arrowhead blocks and the

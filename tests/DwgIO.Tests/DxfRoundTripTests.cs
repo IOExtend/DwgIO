@@ -145,9 +145,10 @@ public class DxfRoundTripTests
         var source = new DwgEntity
         {
             Handle = 0x100, TypeCode = 0x23, TypeName = "ELLIPSE", Kind = DwgEntityKind.Ellipse,
-            Geometry = [0, 0, 0, 1e9, 0, 0, 0.5, start, start + Math.Tau - gap, 0, 0, 1], ColorIndex = 256,
+            Geometry = [0, 0, 0, 1e9, 0, 0, 0.5, start, start + Math.Tau - gap, 0, 0, 1], ColorIndex = 256, OwnerHandle = 0x1F,
         };
-        var document = DxfDrawingExportTests.Drawing([source]);
+        var document = DxfDrawingExportTests.Drawing([source],
+            blocks: [DxfDrawingExportTests.Block(0x1F, "*Model_Space", DwgSpace.Model, source.Handle)]);
         using var stream = new MemoryStream();
         var result = DwgDxfExporter.WriteDrawing(document, stream);
         Assert.Empty(result.Skipped);
@@ -196,6 +197,47 @@ public class DxfRoundTripTests
         }
     }
 
+    [Theory]
+    [InlineData(false, 5e-9)]
+    [InlineData(true, 5e-9)]
+    [InlineData(true, 5e-10)] // smaller than the checker's general angle tolerance in radians
+    [InlineData(null, 5e-9)] // only part of the order could be read
+    public void CircularTrim_ReadsBackInSourceOrderWithItsOpening(bool? storedOrder, double gap)
+    {
+        const ulong model = 0x1F;
+        const double start = 0.125;
+        var arc = new DwgEntity
+        {
+            Handle = 0x100, TypeCode = 0x11, TypeName = "ARC", Kind = DwgEntityKind.Arc, OwnerHandle = model,
+            Geometry = [1, 2, 3, 1e9, start, start + Math.Tau - gap], ColorIndex = 256,
+        };
+        var ellipse = new DwgEntity
+        {
+            Handle = 0x101, TypeCode = 0x23, TypeName = "ELLIPSE", Kind = DwgEntityKind.Ellipse, OwnerHandle = model,
+            Geometry = [2, 3, 4, 1e9, 0, 0, 0.5, -start, Math.Tau - start - gap, 0, 0, 1], ColorIndex = 256,
+        };
+        var line = new DwgEntity
+        {
+            Handle = 0x102, TypeCode = 0x13, TypeName = "LINE", Kind = DwgEntityKind.Line, OwnerHandle = model,
+            Geometry = [0, 0, 0, 1, 1, 0], ColorIndex = 256,
+        };
+        var block = new DwgBlockInfo
+        {
+            Handle = model, Name = "*Model_Space", Space = DwgSpace.Model, HasOwnedEntityList = storedOrder is not null,
+            OwnedEntityHandles = storedOrder switch { true => [ellipse.Handle, line.Handle, arc.Handle], false => [], null => [ellipse.Handle] },
+        };
+        var document = DxfDrawingExportTests.Drawing([arc, ellipse, line], blocks: [block]);
+        using var stream = new MemoryStream();
+        var result = DwgDxfExporter.WriteDrawing(document, stream);
+        Assert.Empty(result.Skipped);
+        Assert.Equal(3, result.Written);
+        stream.Position = 0;
+        var dxf = DxfReader.Read(stream);
+        Assert.Equal(2, dxf.Entities.Count(e => e.Type == "ARC"));
+        Assert.Equal(2, dxf.Entities.Count(e => e.Type == "ELLIPSE"));
+        new RoundTrip(document, result, dxf).Compare();
+    }
+
     private static void Compare(DwgDocument document, int? expectedEntities = null)
     {
         using var stream = new MemoryStream();
@@ -214,6 +256,7 @@ public class DxfRoundTripTests
         /// <summary>Every entity of the file, with the attributes of block references.</summary>
         private readonly List<DxfEntity> _written;
         private readonly Dictionary<ulong, DxfEntity> _byHandle;
+        private readonly Dictionary<ulong, DxfEntity> _secondPieces = [];
         private readonly HashSet<ulong> _skipped;
         private readonly Dictionary<ulong, DwgLayerInfo> _layers;
         private readonly Dictionary<ulong, DwgBlockInfo> _blocks;
@@ -225,6 +268,18 @@ public class DxfRoundTripTests
             var top = dxf.Blocks.Values.SelectMany(b => b.Entities).Concat(dxf.Entities).ToList();
             _written = [.. top, .. top.Where(e => e.Type == "INSERT").SelectMany(e => e.Children)];
             _byHandle = _written.ToDictionary(e => e.Handle!.Value);
+            var sourceHandles = document.Entities.Select(e => e.Handle).ToHashSet();
+            for (int i = 1; i < top.Count; i++)
+            {
+                // The first piece has the source handle; its continuation immediately follows with a new handle.
+                var first = top[i - 1];
+                var second = top[i];
+                if (first.Type is "ARC" or "ELLIPSE" && second.Type == first.Type && second.Owner == first.Owner
+                    && sourceHandles.Contains(first.Handle!.Value) && !sourceHandles.Contains(second.Handle!.Value))
+                {
+                    _secondPieces.Add(first.Handle.Value, second);
+                }
+            }
             // A superseded copy has the handle of the entity that replaces it, which is written.
             _skipped = [.. result.Skipped.Where(s => s.Handle is not null && s.Reason != DwgDxfSkipReason.Superseded)
                 .Select(s => s.Handle!.Value)];
@@ -266,21 +321,28 @@ public class DxfRoundTripTests
 
                 Assert.True(_byHandle.TryGetValue(entity.Handle, out var written), $"{entity.TypeName} {entity.Handle:X} is missing");
                 string type = DxfType(entity);
-                expected[type] = expected.GetValueOrDefault(type) + 1;
-                Assert.Equal(type, written!.Type);
+                var second = _secondPieces.GetValueOrDefault(entity.Handle);
+                expected[type] = expected.GetValueOrDefault(type) + (second is null ? 1 : 2);
                 try
                 {
-                    CompareCommon(entity, written);
-                    if (entity.Kind == DwgEntityKind.Ellipse)
-                        expected[type] += CompareEllipse(entity, written, decoded);
-                    else
-                        CompareGeometry(entity, written);
-                    if (Extrusion(entity) is { } extrusion)
-                        Near(Unit(Point(extrusion)), written.Has(210) ? written.Point(210) : new DxfPoint(0, 0, 1));
+                    ComparePiece(written!);
+                    if (second is not null)
+                        ComparePiece(second);
+                    if (type is "ARC" or "ELLIPSE")
+                        CompareCurveParameters(entity, written!, second);
                 }
                 catch (Exception exception) when (exception is Xunit.Sdk.XunitException or KeyNotFoundException)
                 {
                     Assert.Fail($"{entity.TypeName} {entity.Handle:X}: {exception.Message}");
+                }
+
+                void ComparePiece(DxfEntity piece)
+                {
+                    Assert.Equal(type, piece.Type);
+                    CompareCommon(entity, piece);
+                    CompareGeometry(entity, piece);
+                    if (Extrusion(entity) is { } extrusion)
+                        Near(Unit(Point(extrusion)), piece.Has(210) ? piece.Point(210) : new DxfPoint(0, 0, 1));
                 }
             }
 
@@ -292,7 +354,7 @@ public class DxfRoundTripTests
 
         private static string DxfType(DwgEntity entity) => entity.Kind switch
         {
-            DwgEntityKind.Arc when IsWholeTurns(entity.Geometry![5] - entity.Geometry[4]) => "CIRCLE",
+            DwgEntityKind.Arc when PhaseGap(entity.Geometry![4], entity.Geometry[5]) == 0 => "CIRCLE",
             DwgEntityKind.Polyline => entity.TypeName == "LWPOLYLINE" ? "LWPOLYLINE" : "POLYLINE",
             DwgEntityKind.Polyline3d or DwgEntityKind.PolyfaceMesh or DwgEntityKind.PolygonMesh => "POLYLINE",
             DwgEntityKind.Dimension => entity.TypeName == "ARC_DIMENSION" ? "ARC_DIMENSION" : "DIMENSION",
@@ -350,51 +412,42 @@ public class DxfRoundTripTests
             Assert.Equal(spaceKind == DwgSpace.Paper, written.IsPaperSpace);
         }
 
-        // Returns the number of additional records for this source entity.
-        private int CompareEllipse(DwgEntity entity, DxfEntity first, HashSet<ulong> sourceHandles)
+        private static void CompareCurveParameters(DwgEntity entity, DxfEntity first, DxfEntity? second)
         {
             double[] g = entity.Geometry!;
-            CompareShape(first);
-            double start = first.Double(41), end = first.Double(42), sourceSweep = g[8] - g[7];
-            bool outsideTurn = Math.Abs(g[7]) > Math.Tau || Math.Abs(g[8]) > Math.Tau;
-            const double parameterRoundoff = 4e-15;
-            if (Math.Abs(Math.IEEERemainder(sourceSweep, Math.Tau)) <= parameterRoundoff
-                && (sourceSweep == 0 || Math.Abs(sourceSweep) > Math.PI) || outsideTurn && sourceSweep >= Math.Tau)
+            bool ellipse = entity.Kind == DwgEntityKind.Ellipse;
+            double sourceStart = g[ellipse ? 7 : 4], sourceEnd = g[ellipse ? 8 : 5];
+            double start = Start(first), end = End(first);
+            double roundoff = ellipse ? 4e-15 : Tolerance * (Math.PI / 180);
+            if (ellipse && (PhaseGap(sourceStart, sourceEnd) == 0
+                || (Math.Abs(sourceStart) > Math.Tau || Math.Abs(sourceEnd) > Math.Tau) && sourceEnd - sourceStart > Math.Tau))
             {
+                Assert.Null(second);
                 Near(Math.Tau, end - start);
-                return 0;
+                return;
             }
 
-            Assert.InRange(Math.Abs(Math.IEEERemainder(start - g[7], Math.Tau)), 0, parameterRoundoff);
-            if (Math.Abs(Math.IEEERemainder(end - g[8], Math.Tau)) <= parameterRoundoff)
-                return 0;
-
-            // The second piece immediately follows the first and has a generated handle. Check the common
-            // ellipse, the join and the outer endpoint, then make sure the pieces trace the source only once.
-            int next = _written.IndexOf(first) + 1;
-            Assert.InRange(next, 1, _written.Count - 1);
-            var second = _written[next];
-            Assert.Equal("ELLIPSE", second.Type);
-            Assert.DoesNotContain(second.Handle!.Value, sourceHandles);
-            CompareCommon(entity, second);
-            CompareShape(second);
-            Assert.InRange(Math.Abs(Math.IEEERemainder(second.Double(41) - end, Math.Tau)), 0, parameterRoundoff);
-            Assert.InRange(Math.Abs(Math.IEEERemainder(second.Double(42) - g[8], Math.Tau)), 0, parameterRoundoff);
-            Assert.InRange(Math.Abs(Sweep(start, end) + Sweep(second.Double(41), second.Double(42))
-                - Sweep(g[7], g[8])), 0, parameterRoundoff);
-            return 1;
-
-            void CompareShape(DxfEntity piece)
+            Assert.InRange(Math.Abs(PhaseGap(sourceStart, start)), 0, roundoff);
+            double actualSweep = Sweep(start, end);
+            Assert.True(actualSweep > 0);
+            if (second is not null)
             {
-                Near(Point(g, 0), piece.Point(10));
-                Near(Point(g, 3), piece.Point(11));
-                Near(g[6], piece.Double(40));
-                Near(Unit(Point(g, 9)), piece.Point(210));
+                double nextStart = Start(second), nextEnd = End(second);
+                Assert.InRange(Math.Abs(PhaseGap(end, nextStart)), 0, roundoff);
+                double nextSweep = Sweep(nextStart, nextEnd);
+                Assert.True(nextSweep > 0);
+                actualSweep += nextSweep;
+                end = nextEnd;
             }
+            Assert.InRange(Math.Abs(PhaseGap(sourceEnd, end)), 0, roundoff);
+            Assert.InRange(Math.Abs(Sweep(sourceStart, sourceEnd) - actualSweep), 0, roundoff);
+
+            double Start(DxfEntity piece) => ellipse ? piece.Double(41) : piece.Double(50) * (Math.PI / 180);
+            double End(DxfEntity piece) => ellipse ? piece.Double(42) : piece.Double(51) * (Math.PI / 180);
 
             static double Sweep(double from, double to)
             {
-                double span = (to - from) % Math.Tau;
+                double span = PhaseGap(from, to);
                 return span < 0 ? span + Math.Tau : span;
             }
         }
@@ -411,18 +464,15 @@ public class DxfRoundTripTests
                 case DwgEntityKind.Point:
                     Near(Point(g, 0), written.Point(10));
                     break;
-                case DwgEntityKind.Circle:
+                case DwgEntityKind.Circle or DwgEntityKind.Arc:
                     Near(Point(g, 0), written.Point(10));
                     Near(g[3], written.Double(40));
                     break;
-                case DwgEntityKind.Arc:
+                case DwgEntityKind.Ellipse:
                     Near(Point(g, 0), written.Point(10));
-                    Near(g[3], written.Double(40));
-                    if (written.Type == "ARC")
-                    {
-                        NearAngle(g[4], written.Double(50));
-                        NearAngle(g[5], written.Double(51));
-                    }
+                    Near(Point(g, 3), written.Point(11));
+                    Near(g[6], written.Double(40));
+                    Near(Unit(Point(g, 9)), written.Point(210));
                     break;
                 case DwgEntityKind.Ray or DwgEntityKind.XLine:
                     Near(Point(g, 0), written.Point(10));
@@ -877,6 +927,7 @@ public class DxfRoundTripTests
 
             var entities = _document.Entities.ToLookup(e => e.Handle);
             var sectionEntities = _dxf.Entities.ToLookup(e => e.Owner);
+            var continuations = _secondPieces.Values.ToHashSet();
             foreach (var source in blocks)
             {
                 string name = records[source.Handle].Name;
@@ -900,7 +951,11 @@ public class DxfRoundTripTests
                         && e.Kind != DwgEntityKind.Attrib)
                     .ToList();
                 if (owned.Count > 0)
-                    Assert.Equal(owned, content.Select(e => e.Handle!.Value));
+                {
+                    var sourceOrder = content.Where(e => !continuations.Contains(e)).Select(e => e.Handle!.Value);
+                    // An incomplete list can establish the order of its readable entries, not the absence of others.
+                    Assert.Equal(owned, source.HasOwnedEntityList ? sourceOrder : sourceOrder.Take(owned.Count));
+                }
             }
         }
 
@@ -973,7 +1028,15 @@ public class DxfRoundTripTests
         return new(v.X / length, v.Y / length, v.Z / length);
     }
 
-    private static bool IsWholeTurns(double radians) => Math.Abs(Math.IEEERemainder(radians, Math.Tau)) <= Tolerance;
+    private static double PhaseGap(double from, double to)
+    {
+        from = Math.IEEERemainder(from, Math.Tau);
+        to = Math.IEEERemainder(to, Math.Tau);
+        double gap = to - from;
+        return gap > Math.PI ? (to - Math.PI) - (from + Math.PI)
+            : gap < -Math.PI ? (to + Math.PI) - (from - Math.PI)
+            : gap;
+    }
 
     private static void Near(double expected, double actual) =>
         Assert.True(Math.Abs(expected - actual) <= Tolerance * Math.Max(1, Math.Abs(expected)),
