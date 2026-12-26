@@ -297,6 +297,9 @@ internal sealed class FlatDrawingBuilder
         BinaryPrimitives.WriteUInt16LittleEndian(file.AsSpan(at), (ushort)(DwgCrc.Crc16(0, file.AsSpan(0, at)) ^ mask));
     }
 
+    /// <summary>A header section that frames itself with its size, CRC and sentinels.</summary>
+    public static byte[] FramedHeader(byte[] data) => Framed(HeaderSentinel, data);
+
     private static byte[] Framed(byte[] sentinel, byte[] data)
     {
         byte[] sized = [.. BitConverter.GetBytes(data.Length), .. data];

@@ -329,6 +329,66 @@ public class R13R15ContainerTests
         AssertBothObjects(file, verifyChecksums: false); // the table CRC no longer matches
     }
 
+    [Theory]
+    [InlineData(0, "AcDb:Header")]
+    [InlineData(1, "AcDb:Classes")]
+    public void ObjectMap_LocatorStretchedPastAFramedSectionWithAValidTableCrc_KeepsTheRecordsItCovers(byte number, string name)
+    {
+        byte[] file = FlatDrawingBuilder.Complete("AC1015").Build();
+        int record = LocatorRecord(file, number);
+        int offset = BinaryPrimitives.ReadInt32LittleEndian(file.AsSpan(record + 1));
+        int map = BinaryPrimitives.ReadInt32LittleEndian(file.AsSpan(LocatorRecord(file, 2) + 1));
+        BinaryPrimitives.WriteInt32LittleEndian(file.AsSpan(record + 5), map - offset);
+        FlatDrawingBuilder.StoreLocatorCrc(file);
+
+        var options = Verified;
+        options.ReadClasses = false;
+        options.Strict = false;
+        var doc = Open(file, options);
+
+        Assert.Equal([0x2Aul, 0x12ul], doc.Objects.Select(o => o.Handle));
+        Assert.Contains(doc.Sections, s => s.Name == "AcDb:AcDbObjects");
+        Assert.StartsWith($"{name}: the section locator gives {map - offset} bytes", Assert.Single(doc.Diagnostics), StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void ObjectMap_LocatorShorterThanAFramedSection_LeavesItsRecordShapedBytesOut()
+    {
+        var nested = new FlatDrawingBuilder("AC1015", 0);
+        int nestedStart = nested.Position;
+        nested.AddRecord(0x33, 0x13);
+        byte[] inner = nested.Build()[nestedStart..];
+
+        var builder = new FlatDrawingBuilder("AC1015", 3);
+        int header = builder.Position;
+        builder.AddSection(0, FlatDrawingBuilder.FramedHeader(inner));
+        builder.AddSection(1, new byte[4]);
+        int first = builder.Position;
+        builder.AddRecord(0x30, 0x13);
+        int end = builder.Position;
+        builder.Map.Add((0x33, header + 20)); // behind the sentinel and the size field
+        builder.AddMap();
+        byte[] file = builder.Build();
+        BinaryPrimitives.WriteInt32LittleEndian(file.AsSpan(LocatorRecord(file, 0) + 5), 20);
+        FlatDrawingBuilder.StoreLocatorCrc(file);
+
+        var options = Verified;
+        options.ReadClasses = false;
+        options.Strict = false;
+        var doc = Open(file, options);
+
+        Assert.Equal([0x30ul], doc.Objects.Select(o => o.Handle));
+        Assert.Equal(file[first..end], doc.ReadSection("AcDb:AcDbObjects"));
+        Assert.Contains(doc.Diagnostics, d => d.StartsWith("AcDb:Header: the section locator gives 20 bytes", StringComparison.Ordinal));
+        Assert.Contains(doc.Diagnostics, d => d.Contains("inside a known section", StringComparison.Ordinal));
+        Assert.Equal(2, doc.Diagnostics.Count);
+    }
+
+    private static int LocatorRecord(byte[] file, byte number) =>
+        Enumerable.Range(0, BinaryPrimitives.ReadInt32LittleEndian(file.AsSpan(0x15)))
+            .Select(i => FlatDrawingBuilder.LocatorTable + 9 * i)
+            .Single(at => file[at] == number);
+
     private static void AssertBothObjects(byte[] file, bool verifyChecksums)
     {
         var doc = Open(file, new DwgReaderOptions

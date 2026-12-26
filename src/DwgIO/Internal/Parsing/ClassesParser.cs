@@ -14,7 +14,7 @@ internal static class ClassesParser
     private const int HeaderTailBits = 17;
     private const int MaxPaddingBits = 7;
 
-    private static ReadOnlySpan<byte> StartSentinel =>
+    internal static ReadOnlySpan<byte> StartSentinel =>
         [0x8D, 0xA1, 0xC4, 0xB8, 0xC4, 0xA9, 0xF8, 0xC5, 0xC0, 0xDC, 0xF4, 0x5F, 0xE7, 0xCF, 0xB6, 0x8A];
 
     public static IReadOnlyList<DwgClassInfo> Parse(byte[] bytes, int year, ushort codepage) =>

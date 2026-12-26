@@ -1,4 +1,5 @@
 using System.Buffers.Binary;
+using DwgIO.Internal.Parsing;
 using DwgIO.Model;
 
 namespace DwgIO.Internal.Container;
@@ -45,7 +46,7 @@ internal sealed class R13R15Container : ISectionContainer
     private R13R15Container(
         SectionMap sectionMap,
         Dictionary<SectionEntry, int> offsets,
-        IReadOnlySet<SectionEntry> confirmedSections,
+        IReadOnlyDictionary<SectionEntry, int> confirmedEnds,
         List<string> parseDiagnostics,
         int firstDataOffset,
         long maxDecompressedBytes,
@@ -55,22 +56,23 @@ internal sealed class R13R15Container : ISectionContainer
         _offsets = offsets;
         // Snapshot the locators and preview before adding the inferred object section. Merge overlaps so
         // each map offset can be checked in logarithmic time even when the table has unknown locator IDs.
-        // Sections whose bounds are independently confirmed stay authoritative; the others allow record
-        // recovery when a damaged size stretches them over the object area.
+        // Bytes up to a confirmed end stay authoritative; the others allow record recovery when a damaged
+        // size stretches a section over the object area.
         var confirmed = new List<(int Start, int End)>();
         var unconfirmed = new List<(int Start, int End)>();
         foreach (var (section, start) in offsets.OrderBy(pair => pair.Value))
         {
             int end = start + (int)section.Size;
-            var ranges = confirmedSections.Contains(section) ? confirmed : unconfirmed;
-            if (ranges.Count > 0 && start <= ranges[^1].End)
+            if (confirmedEnds.TryGetValue(section, out int confirmedEnd))
             {
-                ranges[^1] = (ranges[^1].Start, Math.Max(ranges[^1].End, end));
+                AddRange(confirmed, start, confirmedEnd);
+                if (end <= confirmedEnd)
+                {
+                    continue;
+                }
             }
-            else
-            {
-                ranges.Add((start, end));
-            }
+
+            AddRange(unconfirmed, start, end);
         }
         _confirmedSectionRanges = [.. confirmed];
         _unconfirmedSectionRanges = [.. unconfirmed];
@@ -153,7 +155,7 @@ internal sealed class R13R15Container : ISectionContainer
 
         var sections = new List<SectionEntry>();
         var offsets = new Dictionary<SectionEntry, int>(ReferenceEqualityComparer.Instance);
-        var confirmedSections = new HashSet<SectionEntry>(ReferenceEqualityComparer.Instance);
+        var confirmedEnds = new Dictionary<SectionEntry, int>(ReferenceEqualityComparer.Instance);
         var seen = new HashSet<byte>();
         for (int i = 0; i < (int)count; i++)
         {
@@ -179,9 +181,21 @@ internal sealed class R13R15Container : ISectionContainer
             }
 
             var entry = AddSection(sections, offsets, SectionName(number), number, (int)offset, (int)size);
-            if (locatorCrcValid || IsFramedBoundsConfirmed(source, number, (int)offset, (int)size))
+            // The table CRC covers the stored numbers, not the bytes they describe, so a section that frames
+            // itself decides where it ends.
+            int locatorEnd = (int)offset + (int)size;
+            if (FindFramedEnd(source, number, (int)offset) is int framedEnd)
             {
-                confirmedSections.Add(entry);
+                confirmedEnds.Add(entry, framedEnd);
+                if (framedEnd != locatorEnd)
+                {
+                    diagnostics.Add($"{entry.Name}: the section locator gives {size} bytes, but the section's own size " +
+                        $"and end sentinel give {framedEnd - (int)offset}. The latter separate it from the object records.");
+                }
+            }
+            else if (locatorCrcValid)
+            {
+                confirmedEnds.Add(entry, locatorEnd);
             }
         }
 
@@ -193,9 +207,9 @@ internal sealed class R13R15Container : ISectionContainer
             }
         }
 
-        LocatePreview(source, head, fileLength, tableEnd, sections, offsets, diagnostics, confirmedSections);
+        LocatePreview(source, head, fileLength, tableEnd, sections, offsets, diagnostics, confirmedEnds);
 
-        var container = new R13R15Container(new SectionMap { Sections = sections }, offsets, confirmedSections,
+        var container = new R13R15Container(new SectionMap { Sections = sections }, offsets, confirmedEnds,
             diagnostics, tableEnd, maxDecompressedBytes, maxSectionBytes);
         container.LocateObjects(source, sections, verifyChecksums, maxObjectCount,
             hasObjectSize: head.AsSpan().StartsWith("AC1015"u8));
@@ -388,7 +402,7 @@ internal sealed class R13R15Container : ISectionContainer
 
     private static void LocatePreview(ByteSource source, byte[] head, long fileLength, int tableEnd,
         List<SectionEntry> sections, Dictionary<SectionEntry, int> offsets, List<string> diagnostics,
-        HashSet<SectionEntry> confirmedSections)
+        Dictionary<SectionEntry, int> confirmedEnds)
     {
         uint offset = BinaryPrimitives.ReadUInt32LittleEndian(head.AsSpan(0x0D));
         if (offset == 0)
@@ -423,35 +437,55 @@ internal sealed class R13R15Container : ISectionContainer
         long endSentinel = offset + size - SentinelSize;
         if (source.ReadBytes((int)endSentinel, SentinelSize).AsSpan().SequenceEqual(PreviewEndSentinel))
         {
-            confirmedSections.Add(entry);
+            confirmedEnds.Add(entry, (int)endSentinel + SentinelSize);
         }
     }
 
-    // Header and classes frame themselves with a size field and an end sentinel, so their bounds can be
-    // checked without the locator table.
-    private static bool IsFramedBoundsConfirmed(ByteSource source, byte number, int offset, int size)
+    // Header and classes frame themselves with a size field and an end sentinel, so their end can be found
+    // without the locator size. Null when the section is of another kind or its frame does not close.
+    private static int? FindFramedEnd(ByteSource source, byte number, int offset)
     {
-        if (number is not (0 or 1) || size < SentinelSize + 4 + CrcSize + SentinelSize)
+        if (number is not (0 or 1) || source.Length - offset < SentinelSize + 4 + CrcSize + SentinelSize)
         {
-            return false;
+            return null;
         }
 
         byte[] frame = source.ReadBytes(offset, SentinelSize + 4);
-        uint dataSize = BinaryPrimitives.ReadUInt32LittleEndian(frame.AsSpan(SentinelSize));
-        if (SentinelSize + 4L + dataSize + CrcSize + SentinelSize != size)
+        ReadOnlySpan<byte> start = number == 0 ? HeaderParser.StartSentinel : ClassesParser.StartSentinel;
+        if (!frame.AsSpan(0, SentinelSize).SequenceEqual(start))
         {
-            return false;
+            return null;
         }
 
-        ReadOnlySpan<byte> end = source.ReadBytes(offset + size - SentinelSize, SentinelSize);
+        uint dataSize = BinaryPrimitives.ReadUInt32LittleEndian(frame.AsSpan(SentinelSize));
+        long framedEnd = offset + SentinelSize + 4L + dataSize + CrcSize + SentinelSize;
+        if (framedEnd > source.Length)
+        {
+            return null;
+        }
+
+        ReadOnlySpan<byte> end = source.ReadBytes((int)framedEnd - SentinelSize, SentinelSize);
         for (int i = 0; i < SentinelSize; i++)
         {
             if (end[i] != (byte)~frame[i])
             {
-                return false;
+                return null;
             }
         }
-        return true;
+
+        return (int)framedEnd;
+    }
+
+    private static void AddRange(List<(int Start, int End)> ranges, int start, int end)
+    {
+        if (ranges.Count > 0 && start <= ranges[^1].End)
+        {
+            ranges[^1] = (ranges[^1].Start, Math.Max(ranges[^1].End, end));
+        }
+        else
+        {
+            ranges.Add((start, end));
+        }
     }
 
     /// <summary>Adds <c>AcDb:AcDbObjects</c>: the range from the first to the end of the last mapped record.</summary>
