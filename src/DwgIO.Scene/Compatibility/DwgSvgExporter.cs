@@ -194,7 +194,10 @@ public static class DwgSvgExporter
                     if (label.Projection is { } projection)
                     {
                         // Apply the plane axes at the local origin so rounding them cannot shift the anchor.
-                        writer.WriteAttributeString("transform", FormattableString.Invariant($"matrix({Num(projection.A)} {Num(projection.B)} {Num(projection.C)} {Num(projection.D)} {Num(labelX)} {Num(labelY)})"));
+                        // A narrow glyph scale must not round its horizontal axis to zero.
+                        string a = label.HasWidthScale && projection.A != 0 ? projection.A.ToString("R", CultureInfo.InvariantCulture) : Num(projection.A);
+                        string b = label.HasWidthScale && projection.B != 0 ? projection.B.ToString("R", CultureInfo.InvariantCulture) : Num(projection.B);
+                        writer.WriteAttributeString("transform", FormattableString.Invariant($"matrix({a} {b} {Num(projection.C)} {Num(projection.D)} {Num(labelX)} {Num(labelY)})"));
                     }
                     else if (Math.Abs(label.RotationRad) > 1e-6)
                     {
@@ -335,6 +338,7 @@ public static class DwgSvgExporter
     {
         public (double A, double B, double C, double D)? Projection { get; init; }
         public bool HasObliqueShear { get; init; }
+        public bool HasWidthScale { get; init; }
         public double LineSpacing { get; init; } = 1.25;
     }
 
@@ -586,6 +590,24 @@ public static class DwgSvgExporter
                             sheared = true;
                         }
 
+                        // TEXT and ATTRIB store a relative glyph width, unlike MTEXT's box width.
+                        // Scale the local baseline axis before the oblique shear and rotation.
+                        // Aligned/Fit modes instead depend on their two-point placement.
+                        bool widthScaled = false;
+                        if (entity.Kind is DwgEntityKind.Text or DwgEntityKind.Attrib && g.Length >= 6 &&
+                            (g.Length < 8 || g[7] is not (3 or 5)) &&
+                            g[5] > 0 && g[5] != 1 && double.IsFinite(g[5]) &&
+                            double.IsFinite(g[3] * scale * Math.Max(1, plain.Length) * g[5]))
+                        {
+                            var (a, b, c, d) = projection ??
+                                (Math.Cos(g[4]), -Math.Sin(g[4]), Math.Sin(g[4]), Math.Cos(g[4]));
+                            if (IsUsable(a * g[5], b * g[5]))
+                            {
+                                projection = (a * g[5], b * g[5], c, d);
+                                widthScaled = true;
+                            }
+                        }
+
                         if (!IsUsable(x * scale, y * scale))
                         {
                             Skip(options.ReportDiagnostic, entity, "non-finite text position");
@@ -604,6 +626,7 @@ public static class DwgSvgExporter
                         {
                             Projection = projection,
                             HasObliqueShear = sheared,
+                            HasWidthScale = widthScaled,
                             // DXF group 44 scales the nominal 5/3-height baseline distance.
                             // Variable-height AtLeast and non-horizontal flow still use the preview approximation.
                             LineSpacing = entity.Kind == DwgEntityKind.MText &&
@@ -2635,10 +2658,10 @@ public static class DwgSvgExporter
                     var (labelX, labelY) = label.Position.RelativeTo(frame);
                     var textBounds = TextPlacement.EstimateBounds(
                         labelX, labelY, label.Height, label.Projection is null ? label.RotationRad : 0, label.Text, label.Column, label.Row, label.LineSpacing);
-                    if (label.HasObliqueShear)
+                    if (label.HasObliqueShear || label.HasWidthScale)
                     {
-                        // Ink can extend past the alignment-resolved box, and shearing moves
-                        // that overhang sideways. Bound the run by one em per character, from
+                        // Ink can extend past the alignment-resolved box; shearing and width
+                        // scaling magnify that overhang. Bound the run by one em per character, from
                         // the same anchor side, and add the overhang on every side.
                         double inkWidth = Math.Max(textBounds.MaxX - textBounds.MinX,
                             label.Height * label.Text.Split('\n').Max(line => line.Length));
