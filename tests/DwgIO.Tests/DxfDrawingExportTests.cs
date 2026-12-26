@@ -786,6 +786,60 @@ public class DxfDrawingExportTests
     }
 
     [Theory]
+    [InlineData(0.25, true)]
+    [InlineData(0.25, false)]
+    [InlineData(1.0, true)]
+    public void WriteDrawing_ReopenedHatchEllipseJoinsItsClosingLine(double ratio, bool ccw)
+    {
+        const double start = 7 * Math.PI / 4, end = Math.PI / 3;
+        // An off-axis major vector, with the stored span crossing the zero angle.
+        var ellipse = new DwgHatchEllipseEdge(new(3, 7), new(0, 8), ratio, start, end, ccw);
+        var line = new DwgHatchLineEdge(At(end), At(start));
+        var (dxf, result) = Export(Drawing([Hatch(0x100, new DwgHatchLoop { Edges = [ellipse, line], BoundaryHandles = [0] },
+            [new(0, new(0, 0), new(0, 1), [])], 0)]));
+        Assert.Empty(result.Skipped);
+        var record = dxf.Single("HATCH");
+        Assert.Equal(ccw ? "1" : "0", record.Values(73).Single());
+
+        var reopenedStart = Reopen(50);
+        var reopenedEnd = Reopen(51);
+        Assert.Equal(record.Number(11, 1), reopenedStart.X, 10);
+        Assert.Equal(record.Number(21, 1), reopenedStart.Y, 10);
+        Assert.Equal(record.Number(10, 2), reopenedEnd.X, 10);
+        Assert.Equal(record.Number(20, 2), reopenedEnd.Y, 10);
+
+        DwgPoint2D At(double t) => new(3 - 8 * ratio * Math.Sin(ccw ? t : -t), 7 + 8 * Math.Cos(t));
+
+        DwgPoint2D Reopen(int code)
+        {
+            double polar = record.Number(code) * Math.PI / 180;
+            double axisRatio = record.Number(40);
+            double parameter = Math.Atan2(Math.Sin(polar), axisRatio * Math.Cos(polar));
+            if (!ccw) parameter = -parameter;
+            double c = Math.Cos(parameter), s = Math.Sin(parameter);
+            double mx = record.Number(11), my = record.Number(21);
+            return new(record.Number(10, 1) + mx * c - my * axisRatio * s,
+                record.Number(20, 1) + my * c + mx * axisRatio * s);
+        }
+    }
+
+    [Theory]
+    [InlineData(0, Math.Tau, true)]
+    [InlineData(0, Math.Tau, false)]
+    [InlineData(Math.PI / 4, Math.PI / 4, true)]
+    public void WriteDrawing_UsesExplicitFullTurnForHatchEllipse(double start, double end, bool ccw)
+    {
+        var ellipse = new DwgHatchEllipseEdge(new(3, 7), new(8, 0), 0.25, start, end, ccw);
+        var (dxf, result) = Export(Drawing([Hatch(0x100, new DwgHatchLoop { Edges = [ellipse], BoundaryHandles = [0] },
+            [new(0, new(0, 0), new(0, 1), [])], 0)]));
+        Assert.Empty(result.Skipped);
+        var record = dxf.Single("HATCH");
+        Assert.Equal(0, record.Number(50));
+        Assert.Equal(360, record.Number(51), 10);
+        Assert.Equal(ccw ? "1" : "0", record.Values(73).Single());
+    }
+
+    [Theory]
     [InlineData(7, 8, 7 - Math.Tau, 8 - Math.Tau)]
     [InlineData(6, 7, 6, 7 - Math.Tau)] // crosses the start of the turn
     [InlineData(1, 1 + 2 * Math.Tau, 0, Math.Tau)]
@@ -1066,7 +1120,7 @@ public class DxfDrawingExportTests
 
         public List<string> Values(int code) => [.. _groups.Where(g => g.Code == code).Select(g => g.Value)];
 
-        public double Number(int code) => double.Parse(this[code], CultureInfo.InvariantCulture);
+        public double Number(int code, int index = 0) => double.Parse(Values(code)[index], CultureInfo.InvariantCulture);
 
         public void Add(int code, string value) => _groups.Add((code, value));
     }

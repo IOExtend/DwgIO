@@ -555,14 +555,31 @@ public static partial class DwgDxfExporter
                         _dxf.Point(10, ellipse.Center);
                         _dxf.Point(11, ellipse.MajorAxisEndPoint);
                         _dxf.Pair(40, ellipse.AxisRatio);
-                        _dxf.Angle(50, ellipse.StartAngleRadians);
-                        _dxf.Angle(51, ellipse.EndAngleRadians);
+                        WriteHatchEllipseAngles(ellipse);
                         _dxf.Flag(73, ellipse.IsCounterClockwise);
                         break;
                     case DwgHatchSplineEdge spline:
                         WriteHatchSpline(spline);
                         break;
                 }
+            }
+        }
+
+        private void WriteHatchEllipseAngles(DwgHatchEllipseEdge ellipse)
+        {
+            double start = ellipse.StartAngleRadians % Math.Tau;
+            double end = ellipse.EndAngleRadians % Math.Tau;
+            // DWG equal parameters denote a full turn. Use the explicit full range in DXF.
+            bool full = (end - start) % Math.Tau == 0;
+            _dxf.Angle(50, full ? 0 : Polar(start));
+            _dxf.Angle(51, full ? Math.Tau : Polar(end));
+
+            // Both formats mirror clockwise angles. This conversion preserves that convention
+            // because the polar angle of a mirrored ellipse parameter is itself mirrored.
+            double Polar(double parameter)
+            {
+                double angle = Math.Atan2(ellipse.AxisRatio * Math.Sin(parameter), Math.Cos(parameter));
+                return angle < 0 ? angle + Math.Tau : angle;
             }
         }
 
