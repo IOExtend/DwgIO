@@ -11,7 +11,7 @@ public static partial class DwgDxfExporter
         private readonly ulong _layerTable, _linetypeTable, _styleTable, _blockTable, _dimStyleTable;
         private readonly ulong _plotStyle, _multiLeaderStyle;
 
-        private readonly NameSet _layerNames = new(), _linetypeNames = new(), _styleNames = new(), _blockNames = new();
+        private readonly NameSet _layerNames, _linetypeNames, _styleNames, _blockNames;
         private readonly List<(DwgLayerInfo Layer, string Name, ulong Handle)> _layers = [];
         private readonly List<(DwgLinetypeInfo Linetype, string Name, ulong Handle)> _linetypes = [];
         private readonly List<(DwgTextStyleInfo Style, string Name, ulong Handle)> _styles = [];
@@ -201,7 +201,7 @@ public static partial class DwgDxfExporter
 
         private void NameLayouts()
         {
-            var names = new NameSet();
+            var names = new NameSet(_escapeSupplementaryCharacters);
             _modelSpace.Layout = (names.Add("Model", "Model"), KeepHandle(LayoutOf(_modelSpace)?.Handle ?? 0));
             foreach (var space in _blocks.Where(b => b.Kind == DwgSpace.Paper))
             {

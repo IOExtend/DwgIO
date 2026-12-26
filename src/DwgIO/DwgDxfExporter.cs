@@ -6,7 +6,7 @@ using DwgIO.Model;
 
 namespace DwgIO.Dxf;
 
-/// <summary>Writes decoded drawings to ASCII DXF (UTF-8, AC1021): the whole drawing with <see cref="WriteDrawing"/>, or only
+/// <summary>Writes decoded drawings to ASCII DXF (UTF-8, AC1021): the whole drawing with <see cref="WriteDrawing(DwgDocument, Stream)"/>, or only
 /// supported model-space geometry with <see cref="Write"/>.</summary>
 public static partial class DwgDxfExporter
 {
@@ -2038,6 +2038,7 @@ public static partial class DwgDxfExporter
         public ulong? ReservedHandle { get; set; }
 
         public EntityPlacement? Placement { get; set; }
+        public bool EscapeSupplementaryCharacters { get; init; }
 
         public ulong NewHandle()
         {
@@ -2072,7 +2073,7 @@ public static partial class DwgDxfExporter
         public void Raw(string groups) => Output.Write(groups);
 
         /// <summary>Writes stored text; see <see cref="EncodeString"/>.</summary>
-        public void Text(int code, string value) => Pair(code, EncodeString(value));
+        public void Text(int code, string value) => Pair(code, EncodeString(value, EscapeSupplementaryCharacters));
 
         public void Flag(int code, bool value) => Pair(code, value ? 1 : 0);
         public void Point(int code, DwgPoint3D value) => Vector(code, value.X, value.Y, value.Z);

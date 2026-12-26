@@ -25,7 +25,7 @@ public static partial class DwgDxfExporter
 
             // A multiline attribute has MTEXT codes, which a single-line value would show.
             string text = entity.Attrib is { HasMTextValue: true } ? (entity.PlainText ?? "").ReplaceLineEndings(" ") : entity.Text ?? "";
-            text = EncodeString(text);
+            text = EncodeString(text, _escapeSupplementaryCharacters);
             if (Utf8.GetByteCount(text) > TextGroupByteLimit)
             {
                 throw Invalid("The text is longer than a DXF string can be.");
@@ -104,7 +104,7 @@ public static partial class DwgDxfExporter
         }
 
         /// <summary>MTEXT stores its codes the same way in DWG and DXF, carets included. Only real control characters change.</summary>
-        private static string EncodeMText(string text) => EncodeControls(text, encodeCaret: false);
+        private string EncodeMText(string text) => EncodeControls(text, encodeCaret: false, _escapeSupplementaryCharacters);
 
         private void WriteDimension(DwgEntity entity, DwgDimensionData dimension)
         {

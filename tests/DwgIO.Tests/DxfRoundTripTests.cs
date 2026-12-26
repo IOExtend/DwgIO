@@ -8,7 +8,7 @@ using Xunit;
 namespace DwgIO.Tests;
 
 /// <summary>
-/// Exports drawings with <see cref="DwgDxfExporter.WriteDrawing"/>, reads the files back with <see cref="DxfReader"/> and
+/// Exports drawings with <see cref="DwgDxfExporter.WriteDrawing(DwgDocument, Stream)"/>, reads the files back with <see cref="DxfReader"/> and
 /// compares them with the decoded drawing. Numbers match when they differ by at most <see cref="Tolerance"/>, relative
 /// above 1 and absolute below; angles are compared after removing whole turns.
 /// </summary>

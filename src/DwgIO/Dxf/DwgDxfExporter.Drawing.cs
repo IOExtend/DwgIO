@@ -20,14 +20,23 @@ public static partial class DwgDxfExporter
     /// <param name="document">Drawing read with its objects and entities.</param>
     /// <param name="output">Stream that receives the file.</param>
     /// <returns>What was written and what was left out.</returns>
-    public static DwgDxfDrawingResult WriteDrawing(DwgDocument document, Stream output)
+    public static DwgDxfDrawingResult WriteDrawing(DwgDocument document, Stream output) =>
+        WriteDrawing(document, output, escapeSupplementaryCharacters: false);
+
+    /// <summary>Writes the whole decoded drawing as UTF-8 DXF, with optional Unicode compatibility escapes.</summary>
+    /// <param name="document">Drawing read with its objects and entities.</param>
+    /// <param name="output">Stream that receives the file and remains open.</param>
+    /// <param name="escapeSupplementaryCharacters">Write characters outside the basic multilingual plane as pairs of
+    /// <c>\U+</c> escapes for the DXF reader in Autodesk Navisworks Manage 2027. Other readers may show literal escapes.</param>
+    /// <returns>What was written and what was left out.</returns>
+    public static DwgDxfDrawingResult WriteDrawing(DwgDocument document, Stream output, bool escapeSupplementaryCharacters)
     {
         ArgumentNullException.ThrowIfNull(document);
         ArgumentNullException.ThrowIfNull(output);
 
         // The header comes first but has to name a handle above all others, and an entity can refer to a later one that
         // turns out to be skipped. The first pass only finds these out.
-        var drawing = new DrawingWriter(document);
+        var drawing = new DrawingWriter(document, escapeSupplementaryCharacters);
         drawing.Write(TextWriter.Null);
         using var writer = new StreamWriter(output, Utf8, bufferSize: 8192, leaveOpen: true) { NewLine = "\r\n" };
         return drawing.Write(writer);
@@ -35,13 +44,12 @@ public static partial class DwgDxfExporter
 
     /// <summary>
     /// Text as a DXF string: control characters become a caret pair and a caret gets a space, because a reader would
-    /// combine it with the next character. A character outside the basic multilingual plane becomes the <c>\U+</c>
-    /// escapes of its two UTF-16 units, because the DXF reader of Autodesk Navisworks does not open a file that holds
-    /// its UTF-8 bytes. An unpaired surrogate becomes U+FFFD.
+    /// combine it with the next character. An unpaired surrogate becomes U+FFFD.
     /// </summary>
-    private static string EncodeString(string value) => EncodeControls(value, encodeCaret: true);
+    private static string EncodeString(string value, bool escapeSupplementaryCharacters) =>
+        EncodeControls(value, encodeCaret: true, escapeSupplementaryCharacters);
 
-    private static string EncodeControls(string value, bool encodeCaret)
+    private static string EncodeControls(string value, bool encodeCaret, bool escapeSupplementaryCharacters)
     {
         StringBuilder? result = null;
         var remaining = value.AsSpan();
@@ -49,7 +57,8 @@ public static partial class DwgDxfExporter
         {
             var status = Rune.DecodeFromUtf16(remaining, out var rune, out int consumed);
             string? replacement = status != OperationStatus.Done ? "\uFFFD"
-                : !rune.IsBmp ? string.Create(CultureInfo.InvariantCulture, $"\\U+{(int)remaining[0]:X4}\\U+{(int)remaining[1]:X4}")
+                : escapeSupplementaryCharacters && !rune.IsBmp
+                    ? string.Create(CultureInfo.InvariantCulture, $"\\U+{(int)remaining[0]:X4}\\U+{(int)remaining[1]:X4}")
                 : rune.Value < 0x20 ? "^" + (char)(rune.Value + 0x40)
                 : rune.Value is 0x7F or 0x85 or 0x2028 or 0x2029 ? " " // some readers end a line here
                 : encodeCaret && rune.Value == '^' ? "^ "
@@ -74,6 +83,7 @@ public static partial class DwgDxfExporter
 
         private readonly DwgDocument _document;
         private readonly DwgHeaderVariables? _header;
+        private readonly bool _escapeSupplementaryCharacters;
         private readonly HashSet<ulong> _usedHandles = [0];
 
         /// <summary>The current copy of every entity.</summary>
@@ -96,10 +106,15 @@ public static partial class DwgDxfExporter
         private Groups _dxf = null!;
         private ulong? _lastHandle;
 
-        public DrawingWriter(DwgDocument document)
+        public DrawingWriter(DwgDocument document, bool escapeSupplementaryCharacters)
         {
             _document = document;
             _header = document.HeaderVariables;
+            _escapeSupplementaryCharacters = escapeSupplementaryCharacters;
+            _layerNames = new(escapeSupplementaryCharacters);
+            _linetypeNames = new(escapeSupplementaryCharacters);
+            _styleNames = new(escapeSupplementaryCharacters);
+            _blockNames = new(escapeSupplementaryCharacters);
             FindCurrentEntities();
             ulong highest = 0xFF;
             foreach (ulong handle in document.Objects.Select(o => o.Handle).Concat(document.Entities.Select(e => e.Handle))
@@ -143,7 +158,7 @@ public static partial class DwgDxfExporter
         {
             _skipped.Clear();
             _writtenByType.Clear();
-            _dxf = new Groups(output) { NextHandle = _nextPreparedHandle };
+            _dxf = new Groups(output) { NextHandle = _nextPreparedHandle, EscapeSupplementaryCharacters = _escapeSupplementaryCharacters };
             WriteHeader();
             WriteClasses();
             _dxf.Section("TABLES");
@@ -300,14 +315,14 @@ public static partial class DwgDxfExporter
     }
 
     /// <summary>Unique names of one table. DXF names are not case-sensitive.</summary>
-    private sealed class NameSet
+    private sealed class NameSet(bool escapeSupplementaryCharacters)
     {
         private readonly HashSet<string> _used = new(StringComparer.OrdinalIgnoreCase);
 
         /// <summary>Reserves the name, or one made from it when it is empty or taken.</summary>
         public string Add(string? preferred, string fallback)
         {
-            string name = string.IsNullOrWhiteSpace(preferred) ? fallback : EncodeString(preferred.Trim());
+            string name = string.IsNullOrWhiteSpace(preferred) ? fallback : EncodeString(preferred.Trim(), escapeSupplementaryCharacters);
             string unique = name;
             for (int i = 1; !_used.Add(unique); i++)
             {

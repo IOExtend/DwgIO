@@ -96,6 +96,27 @@ public class CliConvertTests : IDisposable
     }
 
     [Fact]
+    public void Convert_NavisworksFlagChangesOnlySupplementaryCharacterEncoding()
+    {
+        string source = TestFiles.PublicDrawing("mtext-long-ac1032.dwg");
+        string normal = Path.Combine(_directory, "normal.dxf"), compatible = Path.Combine(_directory, "compatible.dxf");
+        Assert.Equal(DwgExitCodes.Ok, Program.Run(["convert", source, normal], TextWriter.Null, TextWriter.Null));
+        Assert.Equal(DwgExitCodes.Ok, Program.Run(["convert", source, compatible, "--navisworks-compatible"], TextWriter.Null, TextWriter.Null));
+
+        string[] normalLabels = Labels(normal), compatibleLabels = Labels(compatible);
+        Assert.Contains(new string('Ж', 249) + "🙂ZZZZZ", normalLabels);
+        Assert.Contains(new string('Ж', 249) + "\\U+D83D\\U+DE42ZZZZZ", compatibleLabels);
+        Assert.Equal(normalLabels, compatibleLabels.Select(s => s.Replace("\\U+D83D\\U+DE42", "🙂", StringComparison.Ordinal)));
+
+        static string[] Labels(string path)
+        {
+            using var stream = File.OpenRead(path);
+            return [.. DxfReader.Read(stream).Entities.Where(e => e.Type == "MTEXT")
+                .Select(e => string.Concat(e.Values(3)) + e.Value(1))];
+        }
+    }
+
+    [Fact]
     public void ConvertDocument_ReportsSkippedEntitiesByTypeAndReasonAndStillSucceeds()
     {
         var document = SampleDrawing(
@@ -244,6 +265,7 @@ public class CliConvertTests : IDisposable
     [InlineData("convert", "drawing.dwg")]
     [InlineData("convert", "drawing.dwg", "drawing.txt")]
     [InlineData("convert", "--bogus", "drawing.dxf")]
+    [InlineData("convert", "drawing.dwg", "drawing.dxf", "--bogus")]
     public void Convert_InvalidArgumentsReturnUsage(params string[] args)
     {
         using var output = new StringWriter();
@@ -252,6 +274,6 @@ public class CliConvertTests : IDisposable
         int exit = Program.Run(args, output, error);
 
         Assert.Equal(DwgExitCodes.Usage, exit);
-        Assert.Contains("error: use dwgio convert <file.dwg> <out.dxf>.", error.ToString(), StringComparison.Ordinal);
+        Assert.Contains("error: use dwgio convert <file.dwg> <out.dxf> [--navisworks-compatible].", error.ToString(), StringComparison.Ordinal);
     }
 }

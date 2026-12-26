@@ -74,6 +74,8 @@ dwgio convert drawing.dwg drawing.dxf
 ```
 
 `dwgio convert` calls `DwgDxfExporter.WriteDrawing`. It prints the number of written entities. Standard error lists the reader's diagnostics and the skipped entities by type and reason; neither makes the command fail. When no object of the drawing can be read, the command ends with exit code 4 and leaves an existing target file as it was.
+For Autodesk Navisworks Manage 2027 only, append `--navisworks-compatible` to escape supplementary Unicode characters.
+Other readers may show the escapes literally, so ordinary UTF-8 is the default.
 The library method `DwgDxfExporter.WriteDrawing` writes the whole decoded drawing, with tables, blocks, layouts
 and all decoded entity types; see [Full DXF export](docs/public-api.md#full-dxf-export-dwgiodxf).
 

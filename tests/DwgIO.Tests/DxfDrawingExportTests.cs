@@ -64,7 +64,7 @@ public class DxfDrawingExportTests
         Assert.Equal(y, line.Number(20));
         Assert.Equal("Стены", line[8]);
         Assert.Contains("Стены", dxf.Names("LAYER"));
-        Assert.Equal("Дверь 門 \\U+D83D\\U+DE00 ø ^  50%%d", dxf.Single("TEXT")[1]);
+        Assert.Equal("Дверь 門 😀 ø ^  50%%d", dxf.Single("TEXT")[1]);
         Assert.Equal("Окно\\P{\\C1;красное}^Jвторая ^I строка", dxf.Single("MTEXT")[1]);
     }
 
@@ -74,12 +74,33 @@ public class DxfDrawingExportTests
         // The DXF reader of Autodesk Navisworks does not open a file with four-byte UTF-8 characters.
         const string face = "\U0001F600", escaped = "\\U+D83D\\U+DE00";
         var (dxf, _) = Export(Drawing([Line(0x100, 0, 0, layer: face), MText(0x101, face + face)],
-            header: new DwgHeaderVariables { HyperlinkBase = face }));
+            header: new DwgHeaderVariables { HyperlinkBase = face }), escapeSupplementaryCharacters: true);
 
         Assert.Contains(escaped, dxf.Names("LAYER"));
         Assert.Equal(escaped, dxf.Single("LINE")[8]);
         Assert.Equal(escaped + escaped, dxf.Single("MTEXT")[1]);
         Assert.Equal(escaped, dxf.Header("$HYPERLINKBASE"));
+    }
+
+    [Theory]
+    [InlineData(0, false)]
+    [InlineData(249, false)]
+    [InlineData(0, true)]
+    [InlineData(249, true)]
+    public void WriteDrawing_KeepsSupplementaryMText(int prefixLength, bool escapeSupplementaryCharacters)
+    {
+        string prefix = new('x', prefixLength);
+        string label = prefix + "\U0001F600°";
+        var (dxf, result) = Export(Drawing([MText(0x101, label)]), escapeSupplementaryCharacters);
+
+        Assert.Empty(result.Skipped);
+        var mtext = dxf.Single("MTEXT");
+        string stored = string.Concat(mtext.Values(3)) + mtext[1];
+        const string escaped = "\\U+D83D\\U+DE00";
+        Assert.Equal(prefix + (escapeSupplementaryCharacters ? escaped : "\U0001F600") + "°", stored);
+        Assert.Equal(label, stored.Replace(escaped, "\U0001F600", StringComparison.Ordinal));
+        if (prefixLength > 0 && !escapeSupplementaryCharacters)
+            Assert.Equal(prefix + "\U0001F600", Assert.Single(mtext.Values(3)));
     }
 
     [Fact]
@@ -993,10 +1014,11 @@ public class DxfDrawingExportTests
         }
     }
 
-    private static (Dxf Dxf, DwgDxfDrawingResult Result) Export(DwgDocument document)
+    private static (Dxf Dxf, DwgDxfDrawingResult Result) Export(DwgDocument document, bool escapeSupplementaryCharacters = false)
     {
         using var stream = new MemoryStream();
-        var result = DwgDxfExporter.WriteDrawing(document, stream);
+        var result = escapeSupplementaryCharacters ? DwgDxfExporter.WriteDrawing(document, stream, true)
+            : DwgDxfExporter.WriteDrawing(document, stream);
         return (new Dxf(new UTF8Encoding(false, throwOnInvalidBytes: true).GetString(stream.ToArray())), result);
     }
 

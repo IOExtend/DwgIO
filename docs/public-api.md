@@ -271,10 +271,10 @@ foreach (var skip in result.SkippedByType)
 ```
 
 `WriteDrawing` writes ASCII DXF of version AC1021 (AutoCAD 2007) as UTF-8 without a byte order mark, and leaves the
-stream open. AC1021 is the first version whose text is Unicode, so names and text need no escapes, and the first with
-MULTILEADER. The exception is a character outside the basic multilingual plane, such as an emoji: it is written as the
-`\U+` escapes of its two UTF-16 units, because the DXF reader of Autodesk Navisworks Manage 2027 does not open a file
-that holds its UTF-8 bytes.
+stream open. By default it writes Unicode directly, including characters outside the basic multilingual plane.
+Use `WriteDrawing(document, output, escapeSupplementaryCharacters: true)` for the DXF reader in Autodesk Navisworks
+Manage 2027, which does not open files containing four-byte UTF-8 characters. This mode replaces each such character
+with two `\U+` escapes for its UTF-16 units. Other readers may display the escapes literally; use ordinary UTF-8 for them.
 
 The file has:
 

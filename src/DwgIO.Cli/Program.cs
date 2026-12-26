@@ -122,7 +122,8 @@ internal static class Program
               dwgio scene <file.dwg> <out.json> [--unit u]  Export a neutral IOScene scene document
                                                        (u: mm, cm, m (default), ft, in or auto)
               dwgio dxf <file.dwg> <out.dxf>             Export supported model-space primitives to ASCII DXF
-              dwgio convert <file.dwg> <out.dxf>         Convert the whole decoded drawing to ASCII DXF with a skip report
+              dwgio convert <file.dwg> <out.dxf> [--navisworks-compatible]
+                                                        Convert the whole decoded drawing to ASCII DXF with a skip report
               dwgio svg <file.dwg> <out.svg> [--scale s]    Draw model space to SVG (s: px per unit, default 1)
               dwgio entities <file.dwg> [--type LINE,CIRCLE] [--json]
                                                        List decoded entities, one line each or as JSON
@@ -595,10 +596,11 @@ internal static class Program
 
     private static int Convert(string[] args, TextWriter output, TextWriter error)
     {
-        if (args.Length != 3 || args[1].StartsWith('-') || args[2].StartsWith('-')
+        bool navisworksCompatible = args.Length == 4 && args[3] == "--navisworks-compatible";
+        if ((args.Length != 3 && !navisworksCompatible) || args[1].StartsWith('-') || args[2].StartsWith('-')
             || !Path.GetExtension(args[2]).Equals(".dxf", StringComparison.OrdinalIgnoreCase))
         {
-            error.WriteLine("error: use dwgio convert <file.dwg> <out.dxf>.");
+            error.WriteLine("error: use dwgio convert <file.dwg> <out.dxf> [--navisworks-compatible].");
             return DwgExitCodes.Usage;
         }
 
@@ -622,14 +624,15 @@ internal static class Program
             return DwgExitCodes.ParseError;
         }
 
-        return ConvertDocument(document, args[2], output, error);
+        return ConvertDocument(document, args[2], output, error, navisworksCompatible);
     }
 
     /// <summary>
     /// Writes an opened drawing to a DXF path and reports what the reader could not read and the entities left out.
     /// A drawing without any object record is an error and leaves the target as it was. Internal for the CLI tests.
     /// </summary>
-    internal static int ConvertDocument(DwgDocument document, string target, TextWriter output, TextWriter error)
+    internal static int ConvertDocument(DwgDocument document, string target, TextWriter output, TextWriter error,
+        bool navisworksCompatible = false)
     {
         foreach (string diagnostic in document.Diagnostics)
         {
@@ -646,7 +649,7 @@ internal static class Program
         DwgDxfDrawingResult result = null!;
         try
         {
-            AtomicOutput.Write(target, stream => result = DwgDxfExporter.WriteDrawing(document, stream));
+            AtomicOutput.Write(target, stream => result = DwgDxfExporter.WriteDrawing(document, stream, navisworksCompatible));
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
         {
