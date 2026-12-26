@@ -14,10 +14,16 @@ public sealed class DwgLayoutInfo
     /// <summary>Handle of the associated <c>BLOCK_RECORD</c> (<c>*Model_Space</c> or <c>*Paper_Space*</c>).</summary>
     public ulong? BlockHeaderHandle { get; init; }
 
-    /// <summary>Handle of the layout's last active / overall viewport (typically Viewport #1 in Paper Space).</summary>
+    /// <summary>Legacy viewport reference: the last active viewport, or the sheet viewport if no active reference resolved.</summary>
     public ulong? OverallViewportHandle { get; init; }
 
-    /// <summary>Handles of floating viewports attached to this layout.</summary>
+    /// <summary>Handle of the last active viewport, which may be either the sheet or a floating viewport.</summary>
+    public ulong? LastActiveViewportHandle => HasActiveViewport ? OverallViewportHandle : null;
+
+    /// <summary>Handle of the paper-space viewport that represents the sheet itself, when known.</summary>
+    public ulong? SheetViewportHandle { get; init; }
+
+    /// <summary>Layout viewport handles in stored order. May include the sheet viewport.</summary>
     public IReadOnlyList<ulong> ViewportHandles { get; init; } = [];
 
     /// <summary>

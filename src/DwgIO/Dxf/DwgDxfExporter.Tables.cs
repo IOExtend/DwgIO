@@ -297,9 +297,13 @@ public static partial class DwgDxfExporter
 
             var viewports = space.Entities.Where(e => e.Kind == DwgEntityKind.Viewport && e.Handle != 0).ToList();
             ulong? first = layout.OverallViewportHandle;
-            // The reader separates the first nonempty reference from the rest. With an empty fixed slot, that
-            // reference is already the first list entry; otherwise it is active even if not repeated in the list.
-            space.LastActiveViewport = layout.HasActiveViewport ? first : null;
+            space.LastActiveViewport = layout.LastActiveViewportHandle;
+            if (layout.SheetViewportHandle is ulong sheetViewport)
+            {
+                space.SheetViewport = viewports.Find(v => v.Handle == sheetViewport);
+                return;
+            }
+            // Layouts supplied without an explicit sheet handle can still use the legacy reference convention.
             if ((!layout.HasActiveViewport && first is not null) || layout.ViewportHandles.Count > 0)
             {
                 ulong? sheet = layout.HasActiveViewport ? layout.ViewportHandles[0] : first;

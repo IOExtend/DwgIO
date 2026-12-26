@@ -1258,10 +1258,11 @@ public static class DwgSceneReader
             }
 
             var vps = new List<DwgViewportData>();
+            ulong? sheetViewport = l.SheetViewportHandle ?? l.OverallViewportHandle;
             foreach (ulong vh in l.ViewportHandles)
             {
                 // A viewport's layer controls the frame, not whether its model view is active.
-                if (vh != l.OverallViewportHandle
+                if (vh != sheetViewport
                     && entityByHandle.TryGetValue(vh, out var ve)
                     && ve.Viewport is { IsActive: true } vpd)
                 {

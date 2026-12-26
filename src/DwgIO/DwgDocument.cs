@@ -1201,8 +1201,7 @@ public sealed partial class DwgDocument
 
     /// <summary>
     /// A layout before R2004 lists no viewports: they are the VIEWPORT entities of its block, the sheet one first.
-    /// Gives each layout the references a later release stores: the active viewport (without one, the sheet
-    /// viewport) apart from the list of the others.
+    /// Keeps the sheet viewport distinct from the last active viewport.
     /// </summary>
     private List<DwgLayoutInfo> ListBlockViewports(IReadOnlyList<DwgLayoutInfo> layouts)
     {
@@ -1223,6 +1222,7 @@ public sealed partial class DwgDocument
                 Name = layout.Name,
                 BlockHeaderHandle = layout.BlockHeaderHandle,
                 OverallViewportHandle = layout.HasActiveViewport ? layout.OverallViewportHandle : listed[0],
+                SheetViewportHandle = listed[0],
                 ViewportHandles = layout.HasActiveViewport ? listed : new ArraySegment<ulong>(listed, 1, listed.Length - 1),
                 HasActiveViewport = layout.HasActiveViewport,
                 IsModelSpace = layout.IsModelSpace,

@@ -557,6 +557,9 @@ Solid `HATCH` fills preserve islands according to the recorded detection style. 
 the fill to the paper viewport. `DwgHatchData.Style` and the drawing JSON `hatch.style` expose that setting.
 In the wireframe paper-space projection, `3DFACE` contributes its visible boundary edges, not its triangulation.
 Each viewport suppresses projected content on its own frozen layers; model space and other viewports are unaffected.
+`DwgLayoutInfo.SheetViewportHandle` identifies the viewport that represents the paper sheet itself.
+`LastActiveViewportHandle` identifies the last active viewport, which can be a floating viewport. Changing the active
+viewport does not change which floating viewports are projected into the sheet.
 If freezing leaves a paper-space sheet empty, the sheet remains available with bounds based on its viewports.
 `DwgViewportData.FrozenLayerHandles` exposes the host drawing’s stored references. XREF layer overrides are not resolved.
 [AutoCAD hatch island detection](https://help.autodesk.com/cloudhelp/2023/ENU/AutoCAD-Core/files/GUID-981679AC-7097-4724-A30D-33F1CAFDD81D.htm)

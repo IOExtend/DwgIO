@@ -1,6 +1,10 @@
+using System.Buffers.Binary;
 using System.Globalization;
 using System.Security.Cryptography;
+using DwgIO.Internal.Container;
+using DwgIO.Internal.Parsing;
 using DwgIO.Model;
+using DwgIO.Scene;
 using Xunit;
 
 namespace DwgIO.Tests;
@@ -184,6 +188,52 @@ public class R2000FixtureTests
         Assert.All(viewports, v => AssertByLayer(v, PaperSpace, DwgSpace.Paper));
         Assert.Equal([(230.0, 257.0), (130.0, 127.0)], viewports[1..].Select(v => (v.Viewport!.Width, v.Viewport.Height)));
         Assert.Equal([new(135, 148.5, 0), new(335, 213.5, 0)], viewports[1..].Select(v => v.Viewport!.Center));
+    }
+
+    [Theory]
+    [InlineData(0x381UL)]
+    [InlineData(0x385UL)]
+    public void FloorPlan_ActivatingAFloatingViewportDoesNotChangeSheetProjection(ulong activeViewport)
+    {
+        const ulong layoutHandle = 0xD3, sheetViewport = 0x362;
+        string path = TestFiles.PublicDrawing(FloorPlan);
+        var original = Open(FloorPlan);
+        var info = Assert.Single(original.Objects, o => o.Handle == layoutHandle);
+        var diskMap = DwgHandleMap.Parse(original.ReadSection("AcDb:Handles")); // absolute on disk before rebasing
+        int start = checked((int)diskMap.Find(layoutHandle)!.Offset);
+        int bodyStart = start + info.BitsStart - checked((int)info.StreamOffset);
+        byte[] file = File.ReadAllBytes(path);
+        var payload = new BitReaderMsb(file[bodyStart..(bodyStart + info.BitsLength)]);
+        int length = info.BitsLength * 8;
+        int handleBits = (int)ObjectRecordPreamble.ReadUpToHandle(payload, 2000, length);
+        payload.SeekBit(length - handleBits);
+        while (payload.ReadHandle().ResolveTarget(layoutHandle) != PaperSpace) { }
+        int activeBit = payload.PositionBit;
+        var oldActive = payload.ReadHandle();
+        Assert.Equal(sheetViewport, oldActive.ResolveTarget(layoutHandle));
+        Assert.Equal(2, payload.PositionBit / 8 - activeBit / 8 - 1); // two-byte target plus code/length byte
+        for (int i = 0; i < 16; i++)
+        {
+            int bit = bodyStart * 8 + activeBit + 8 + i;
+            byte mask = (byte)(0x80 >> (bit % 8));
+            file[bit / 8] = (activeViewport & (1UL << (15 - i))) != 0 ? (byte)(file[bit / 8] | mask) : (byte)(file[bit / 8] & ~mask);
+        }
+        int crc = bodyStart + info.BitsLength;
+        BinaryPrimitives.WriteUInt16LittleEndian(file.AsSpan(crc), DwgCrc.Crc16(0xC0C1, file.AsSpan(start, crc - start)));
+        using var stream = new MemoryStream(file);
+        var changed = DwgDocument.Open(stream, options: new() { Strict = true, VerifyChecksums = true });
+        var layout = Assert.Single(changed.Layouts, l => l.Handle == layoutHandle);
+        Assert.Equal(activeViewport, layout.LastActiveViewportHandle);
+        Assert.Equal(sheetViewport, layout.SheetViewportHandle);
+
+        var options = new DwgSceneOptions { ModelKey = "floor-plan", IncludePaperSpace = true, LengthUnit = "mm" };
+        var expected = DwgSceneReader.Read(original, options);
+        var actual = DwgSceneReader.Read(changed, options);
+        var expectedSheet = Assert.Single(expected.Sheets, s => !s.IsModelSpace);
+        var actualSheet = Assert.Single(actual.Sheets, s => !s.IsModelSpace);
+        Assert.Equal(9, expectedSheet.ElementIds.Count);
+        Assert.Equal(expectedSheet.ElementIds, actualSheet.ElementIds);
+        Assert.Equal(expected.Document.Geometries.SelectMany(g => g.Vertices), actual.Document.Geometries.SelectMany(g => g.Vertices));
     }
 
     [Fact]

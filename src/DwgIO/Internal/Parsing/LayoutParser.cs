@@ -169,6 +169,9 @@ internal static class LayoutParser
             Name = string.IsNullOrWhiteSpace(name) ? $"Layout_{info.Handle:X}" : name,
             BlockHeaderHandle = blockHeaderHandle,
             OverallViewportHandle = overallViewportHandle,
+            SheetViewportHandle = hasActiveViewport
+                ? (floatingViewports.Count > 0 ? floatingViewports[0] : null)
+                : overallViewportHandle,
             ViewportHandles = floatingViewports,
             HasActiveViewport = hasActiveViewport,
             IsModelSpace = isModel,
