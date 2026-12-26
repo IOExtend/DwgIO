@@ -400,6 +400,48 @@ public class R13R15ContainerTests
     }
 
     [Fact]
+    public void VerifyChecksums_BadInnerRecordDoesNotShortenTheObjectArea()
+    {
+        var nested = new FlatDrawingBuilder("AC1015", 0);
+        int nestedStart = nested.Position;
+        nested.AddRecord(0x33, 0x13);
+        byte[] inner = nested.Build()[nestedStart..];
+        inner[^1] ^= 1; // header and handle still match; the enclosing record will have a valid CRC
+
+        var builder = new FlatDrawingBuilder("AC1015", 3);
+        builder.AddSection(0, new byte[4]);
+        builder.AddSection(1, new byte[4]);
+        int first = builder.Position;
+        builder.AddLineRecord(0x30);
+        int last = builder.Position;
+        int innerOffset = 0;
+        builder.AddObjectRecord(0x32, 0x13, data =>
+        {
+            int alignedBytes = (data.BitsUsed + 7) / 8;
+            data.WriteBits(0, alignedBytes * 8 - data.BitsUsed);
+            innerOffset = last + 2 + alignedBytes; // the outer size prefix is two bytes
+            foreach (byte value in inner)
+            {
+                data.WriteRawByte(value);
+            }
+            data.WriteRawUInt32(0); // the outer record extends past the inner candidate
+        });
+        int end = builder.Position;
+        builder.Map.Add((0x33, innerOffset));
+        builder.AddMap();
+        byte[] file = builder.Build();
+
+        var options = Verified;
+        options.ReadClasses = false;
+        options.Strict = false;
+        var doc = Open(file, options);
+        Assert.Equal(file[first..end], doc.ReadSection("AcDb:AcDbObjects"));
+        Assert.Equal([0x30ul, 0x32ul], doc.Objects.Select(o => o.Handle));
+        Assert.Contains("handle 33", Assert.Single(doc.Diagnostics), StringComparison.Ordinal);
+        Assert.Contains("failed CRC verification", Assert.Single(doc.Diagnostics), StringComparison.Ordinal);
+    }
+
+    [Fact]
     public void VerifyChecksums_ReportsDamagedRecordAndSection()
     {
         var options = new DwgReaderOptions
@@ -425,6 +467,37 @@ public class R13R15ContainerTests
             Assert.Throws<DwgException>(() => intact.ReadSection(new MemoryByteSource(badSection), entry, verifyChecksums: true));
             Assert.Equal((int)entry.Size, intact.ReadSection(new MemoryByteSource(badSection), entry).Length);
         }
+    }
+
+    [Fact]
+    public void LocateObjects_BoundsTerminalChecksumReads()
+    {
+        var builder = new FlatDrawingBuilder("AC1015", 3);
+        builder.AddSection(0, new byte[4]);
+        builder.AddSection(1, new byte[4]);
+        int first = builder.Position;
+        var offsets = new List<int>();
+        for (ulong handle = 0x30; handle < 0x36; handle++)
+        {
+            offsets.Add(builder.Position);
+            builder.AddObjectRecord(handle, 0x13, data => data.WriteBits(0, 40));
+        }
+        int end = builder.Position;
+        builder.AddMap();
+        byte[] file = builder.Build();
+        foreach (int next in offsets.Skip(1).Append(end))
+        {
+            file[next - 1] ^= 1;
+        }
+
+        var source = new CountingSource(new MemoryByteSource(file));
+        const int limit = 32; // the map fits, but there is not enough CRC budget to check all six records
+        var container = R13R15Container.Parse(source, verifyChecksums: true, maxSectionBytes: limit);
+        // Full checksum reads start at a candidate and exceed the six-byte prefix probe.
+        int checksumBytes = source.Reads.Where(r => r.Offset >= first && r.Offset < end
+            && offsets.Contains((int)r.Offset) && r.Count > 6).Sum(r => r.Count + 2);
+        Assert.InRange(checksumBytes, 1, 2 * limit);
+        Assert.Equal((ulong)(end - first), container.SectionMap.FindByName("AcDb:AcDbObjects")!.Size);
     }
 
     [Fact]

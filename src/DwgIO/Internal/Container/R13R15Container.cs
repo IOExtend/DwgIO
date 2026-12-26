@@ -387,7 +387,8 @@ internal sealed class R13R15Container : ISectionContainer
         }
 
         long start = (long)inside[0].Offset;
-        long end = ObjectsEnd(source, inside, hasObjectSize);
+        long readLimit = Math.Min(_maxSectionBytes, _maxDecompressedBytes - _bytesRead);
+        long end = ObjectsEnd(source, inside, hasObjectSize, verifyChecksums, readLimit);
 
         // Keep the marker in front of the first record, so the section starts as it does in later releases.
         if (start - 4 >= _firstDataOffset && ObjectStreamWalker.HasStreamPrefix(source.ReadBytes((int)start - 4, 4)))
@@ -401,26 +402,60 @@ internal sealed class R13R15Container : ISectionContainer
 
     /// <summary>
     /// Where the object area ends. Reading back from the last mapped offset, the first one that frames a record
-    /// with the handle the map gives ends it, so a healthy file costs one record header. An offset behind that
-    /// record that frames none still counts with the size it declares, so damaged bytes are not hidden; one
-    /// inside the record says nothing about the area.
+    /// with the handle the map gives (and a valid CRC when requested) ends it. An unusable offset behind
+    /// that record still counts with the size it declares, so damaged bytes are not hidden; one inside the
+    /// record says nothing about the area.
     /// </summary>
-    private static long ObjectsEnd(ByteSource source, List<DwgHandleMapEntry> entries, bool hasObjectSize)
+    private static long ObjectsEnd(ByteSource source, List<DwgHandleMapEntry> entries, bool hasObjectSize,
+        bool verifyChecksums, long readLimit)
     {
         var unusable = new List<(long Offset, long End)>();
+        // One pass for the terminal record and one for rejected candidates, without allocating their bodies.
+        long crcBudget = 2 * Math.Min(readLimit, source.Length - (long)entries[0].Offset);
+        long uncheckedEnd = 0;
         for (int i = entries.Count - 1; i >= 0; i--)
         {
             int offset = (int)entries[i].Offset;
             var (end, handle) = ObjectStreamWalker.ReadFrame(source, offset, hasObjectSize);
             if (handle == entries[i].Handle)
             {
-                return unusable.Where(u => u.Offset >= end).Select(u => u.End).Append(end).Max();
+                long length = end - offset;
+                if (verifyChecksums && (length > readLimit || length > crcBudget))
+                {
+                    // An unchecked candidate cannot shorten the range. Preserve its extent for the walker.
+                    uncheckedEnd = Math.Max(uncheckedEnd, end);
+                }
+                else if (!verifyChecksums || HasRecordCrc(source, offset, end))
+                {
+                    return unusable.Where(u => u.Offset >= end).Select(u => u.End).Append(Math.Max(end, uncheckedEnd)).Max();
+                }
+                else
+                {
+                    crcBudget -= length;
+                }
             }
 
             unusable.Add((offset, Math.Min(end, source.Length)));
         }
 
-        return unusable[0].End; // no record to go by: take the size the last offset declares
+        return Math.Max(unusable[0].End, uncheckedEnd); // no confirmed record: retain the declared tail
+    }
+
+    private static bool HasRecordCrc(ByteSource source, int offset, long end)
+    {
+        ushort crc = SectionCrcSeed;
+        long crcOffset = end - CrcSize;
+        Span<byte> buffer = stackalloc byte[4096];
+        for (long pos = offset; pos < crcOffset;)
+        {
+            var chunk = buffer[..(int)Math.Min(buffer.Length, crcOffset - pos)];
+            source.Read(pos, chunk);
+            crc = DwgCrc.Crc16(crc, chunk);
+            pos += chunk.Length;
+        }
+
+        source.Read(crcOffset, buffer[..CrcSize]);
+        return crc == BinaryPrimitives.ReadUInt16LittleEndian(buffer);
     }
 
     private void RejectHandleMap(string reason)
