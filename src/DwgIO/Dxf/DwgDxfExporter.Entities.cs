@@ -114,8 +114,11 @@ public static partial class DwgDxfExporter
                 case DwgEntityKind.Spline:
                     WriteSplineDefinition(entity, Require(entity.Spline, "curve"));
                     break;
-                case DwgEntityKind.Text or DwgEntityKind.AttDef:
-                    WriteTextEntity(entity, insert: null);
+                case DwgEntityKind.Text:
+                    WriteTextEntity(entity);
+                    break;
+                case DwgEntityKind.AttDef:
+                    WriteAttribute(entity, insert: null);
                     break;
                 case DwgEntityKind.MText:
                     WriteMText(entity);
@@ -388,7 +391,7 @@ public static partial class DwgDxfExporter
             var attributes = new List<(DwgEntity Entity, string Text)>();
             foreach (var attribute in _attributes.GetValueOrDefault(entity.Handle, []))
             {
-                if (Capture(space, attribute, () => WriteTextEntity(attribute, handle)) is { } text)
+                if (Capture(space, attribute, () => WriteAttribute(attribute, handle)) is { } text)
                 {
                     attributes.Add((attribute, text));
                 }

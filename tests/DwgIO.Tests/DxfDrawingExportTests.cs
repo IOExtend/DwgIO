@@ -439,6 +439,45 @@ public class DxfDrawingExportTests
     }
 
     [Fact]
+    public void WriteDrawing_DecodesTextEscapesWithoutIntroducingDxfTokens()
+    {
+        var document = Drawing([Text(0x100, @"10\U+00B0", NotesStyle.Handle), Text(0x101, "10°"),
+            Text(0x102, @"\U+0025%d"), Text(0x103, "%%d")], styles: [NotesStyle]);
+        var (dxf, result) = Export(document);
+        Assert.Equal(3, result.Written);
+        var skipped = Assert.Single(result.Skipped);
+        Assert.Equal((0x102UL, DwgDxfSkipReason.InvalidData), (skipped.Handle, skipped.Reason));
+        Assert.Equal(["10°", "10°", "%%d"], dxf.Records.Where(r => r.Type == "TEXT").Select(r => r[1]));
+        Assert.Equal("Notes", dxf.Records.Single(r => r.Handle == 0x100)[7]);
+    }
+
+    [Theory]
+    [InlineData(3)]
+    [InlineData(5)]
+    public void WriteDrawing_RequiresMeasurablePlanarAndWorldSpanForFittedText(int justification)
+    {
+        var (dxf, result) = Export(Drawing([
+            Label(0x100, new(0, 0, 0)), Label(0x101, new(0, 0, 8)), Label(0x102, new(8, 0, 1e200)),
+            Label(0x103, new(8, 0, 0)),
+        ], styles: [NotesStyle]));
+        Assert.Equal(1, result.Written);
+        Assert.Equal([0x100UL, 0x101UL, 0x102UL], result.Skipped.Select(skip => skip.Handle));
+        Assert.All(result.Skipped, skip => Assert.Equal(DwgDxfSkipReason.InvalidData, skip.Reason));
+        var text = dxf.Single("TEXT");
+        Assert.Equal(0x103UL, text.Handle);
+        Assert.Equal("Notes", text[7]);
+        Assert.Equal(justification, text.Number(72));
+        Assert.Equal((8, 0, 0), (text.Number(11) - text.Number(10), text.Number(21) - text.Number(20), text.Number(31) - text.Number(30)));
+
+        DwgEntity Label(ulong handle, DwgPoint3D end) => new()
+        {
+            Handle = handle, TypeCode = 1, TypeName = "TEXT", Kind = DwgEntityKind.Text,
+            Geometry = [0, 0, 0, 2.5, 0, 1, 0, justification, 0], TextPlacement = new(default, end, 0, 0),
+            Text = "Fitted", TextStyleHandle = NotesStyle.Handle,
+        };
+    }
+
+    [Fact]
     public void WriteDrawing_WritesAttDefWithPromptTagAndAngle()
     {
         const ulong Door = 0x60, AttDefHandle = 0x101;

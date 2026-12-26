@@ -7,24 +7,30 @@ public static partial class DwgDxfExporter
 {
     private sealed partial class DrawingWriter
     {
-        /// <summary>Writes a TEXT or ATTDEF, or an ATTRIB of <paramref name="insert"/>.</summary>
-        private void WriteTextEntity(DwgEntity entity, ulong? insert)
+        private void WriteTextEntity(DwgEntity entity)
+        {
+            if (!IsValidGeometry(entity, out string? text))
+            {
+                throw Invalid("The text content or placement cannot be safely represented in DXF.");
+            }
+
+            Begin(entity, "TEXT", "AcDbText");
+            WriteTextGroups(_dxf, entity, entity.Geometry!, text!, StyleOf(entity.TextStyleHandle).Name);
+        }
+
+        /// <summary>Writes an ATTDEF or an ATTRIB of <paramref name="insert"/>.</summary>
+        private void WriteAttribute(DwgEntity entity, ulong? insert)
         {
             if (entity.Geometry is not { Length: >= 9 } geometry || entity.TextPlacement is not { } placement
-                || !(geometry[3] > 0) || (entity.Kind != DwgEntityKind.Text && entity.Attrib is null))
+                || !(geometry[3] > 0) || entity.Attrib is not { } attribute)
             {
                 throw Invalid("The text has no complete placement or no height.");
             }
 
-            string type = entity.Kind switch
-            {
-                DwgEntityKind.Attrib => "ATTRIB",
-                DwgEntityKind.AttDef => "ATTDEF",
-                _ => "TEXT",
-            };
+            string type = entity.Kind == DwgEntityKind.Attrib ? "ATTRIB" : "ATTDEF";
 
             // A multiline attribute has MTEXT codes, which a single-line value would show.
-            string text = entity.Attrib is { HasMTextValue: true } ? (entity.PlainText ?? "").ReplaceLineEndings(" ") : entity.Text ?? "";
+            string text = attribute.HasMTextValue ? (entity.PlainText ?? "").ReplaceLineEndings(" ") : entity.Text ?? "";
             text = EncodeString(text);
             if (Utf8.GetByteCount(text) > TextGroupByteLimit)
             {
@@ -54,14 +60,6 @@ public static partial class DwgDxfExporter
             }
 
             Normal(entity.TextExtrusion);
-            int vertical = (int)geometry[8];
-            if (entity.Attrib is not { } attribute || type == "TEXT")
-            {
-                _dxf.Pair(100, "AcDbText");
-                _dxf.Pair(73, vertical);
-                return;
-            }
-
             _dxf.Pair(100, type == "ATTRIB" ? "AcDbAttribute" : "AcDbAttributeDefinition");
             if (type == "ATTDEF")
             {
@@ -70,7 +68,7 @@ public static partial class DwgDxfExporter
 
             _dxf.Text(2, attribute.Tag);
             _dxf.Pair(70, attribute.Flags & 0xF);
-            _dxf.Pair(74, vertical);
+            _dxf.Pair(74, (int)geometry[8]);
         }
 
         private void WriteMText(DwgEntity entity)

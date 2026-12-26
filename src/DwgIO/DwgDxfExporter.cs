@@ -1320,29 +1320,7 @@ public static partial class DwgDxfExporter
         dxf.Pair(100, subclass);
         if (kind == DwgEntityKind.Text)
         {
-            var placement = entity.TextPlacement!;
-            if (placement.Thickness != 0)
-            {
-                dxf.Pair(39, placement.Thickness);
-            }
-
-            dxf.Vector(10, placement.Insert.X, placement.Insert.Y, placement.Insert.Z);
-            dxf.Pair(40, geometry[3]); dxf.Pair(1, encodedText!);
-            dxf.Pair(50, ToDegrees(geometry[4])); dxf.Pair(41, geometry[5]);
-            dxf.Pair(51, SignedTextSlant(geometry[6]) * (180 / Math.PI)); dxf.Pair(7, "Standard");
-            dxf.Pair(71, placement.GenerationFlags); dxf.Pair(72, (int)geometry[7]);
-            if ((geometry[7] != 0 || geometry[8] != 0) && placement.Alignment is { } align)
-            {
-                dxf.Vector(11, align.X, align.Y, align.Z);
-            }
-
-            if (entity.TextExtrusion is { } textNormal)
-            {
-                var normal = RenormalizeDirection(textNormal.X, textNormal.Y, textNormal.Z);
-                dxf.Vector(210, normal.X, normal.Y, normal.Z);
-            }
-
-            dxf.Pair(100, "AcDbText"); dxf.Pair(73, (int)geometry[8]);
+            WriteTextGroups(dxf, entity, geometry, encodedText!, "Standard");
             return;
         }
 
@@ -1596,6 +1574,33 @@ public static partial class DwgDxfExporter
 
         static double Dot((double X, double Y, double Z) a, (double X, double Y, double Z) b) =>
             a.X * b.X + a.Y * b.Y + a.Z * b.Z;
+    }
+
+    private static void WriteTextGroups(Groups dxf, DwgEntity entity, double[] geometry, string encodedText, string style)
+    {
+        var placement = entity.TextPlacement!;
+        if (placement.Thickness != 0)
+        {
+            dxf.Pair(39, placement.Thickness);
+        }
+
+        dxf.Point(10, placement.Insert);
+        dxf.Pair(40, geometry[3]); dxf.Pair(1, encodedText);
+        dxf.Pair(50, ToDegrees(geometry[4])); dxf.Pair(41, geometry[5]);
+        dxf.Pair(51, SignedTextSlant(geometry[6]) * (180 / Math.PI)); dxf.Pair(7, style);
+        dxf.Pair(71, placement.GenerationFlags); dxf.Pair(72, (int)geometry[7]);
+        if ((geometry[7] != 0 || geometry[8] != 0) && placement.Alignment is { } align)
+        {
+            dxf.Point(11, align);
+        }
+
+        if (entity.TextExtrusion is { } textNormal)
+        {
+            var normal = RenormalizeDirection(textNormal.X, textNormal.Y, textNormal.Z);
+            dxf.Vector(210, normal.X, normal.Y, normal.Z);
+        }
+
+        dxf.Pair(100, "AcDbText"); dxf.Pair(73, (int)geometry[8]);
     }
 
     private static void WriteUnitDirection(Groups dxf, int code, double x, double y, double z)

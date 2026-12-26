@@ -384,6 +384,7 @@ The file has:
 Numbers have all their digits and stay in drawing units. Entities, layers, linetypes, text styles, blocks and layouts
 keep their handles; vertices and `SEQEND` records get new ones. Names that are empty or used twice in a table are made
 unique, and all references follow. An entity without a known layer is written to layer `0`.
+`TEXT` uses its resolved text style and the same Unicode escape and placement checks as the partial export.
 
 `DwgDxfDrawingResult` accounts for every entity record: `Written` (and `WrittenByType`), `Merged` for `BLOCK`, `ENDBLK`,
 `VERTEX` and `SEQEND` records that are part of a written block or entity, and `Skipped`. Each `DwgDxfSkippedEntity` has
