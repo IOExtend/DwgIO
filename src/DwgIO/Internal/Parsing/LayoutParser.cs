@@ -68,6 +68,15 @@ internal static class LayoutParser
         byte[] record = stream[info.BitsStart..(info.BitsStart + info.BitsLength)];
         var reader = new BitReaderMsb(record);
         ulong handleStreamBits = ObjectRecordPreamble.ReadUpToHandle(reader, year, info.BitsLength * 8);
+        if (year == 2000)
+        {
+            int dataEndBit = info.BitsLength * 8 - (int)handleStreamBits;
+            if (handleStreamBits < 8 || dataEndBit <= reader.PositionBit)
+            {
+                throw new DwgException("LAYOUT has invalid object size or handle stream framing.");
+            }
+            reader.LimitTo(dataEndBit);
+        }
 
         EntityDecoder.SkipExtendedData(reader);
         _ = reader.ReadPackedInt(); // reactor count

@@ -266,6 +266,53 @@ public class R13R15ContainerTests
     }
 
     [Fact]
+    public void Open_R2000_LayoutNameMustEndBeforeTheHandleStream()
+    {
+        var doc = Open(MakeDrawing(truncated: false), Options(strict: true));
+        Assert.Equal("T", Assert.Single(doc.Layouts).Name);
+
+        byte[] truncated = MakeDrawing(truncated: true);
+        Assert.Empty(Open(truncated, Options(strict: false)).Layouts);
+        Assert.Contains("layout 30", Assert.Throws<DwgException>(() => Open(truncated, Options(strict: true))).Message,
+            StringComparison.Ordinal);
+
+        static DwgReaderOptions Options(bool strict) => new()
+        {
+            ReadHeader = false, ReadMetadata = false, ReadClasses = false, VerifyChecksums = true, Strict = strict,
+        };
+
+        static byte[] MakeDrawing(bool truncated)
+        {
+            var builder = new FlatDrawingBuilder("AC1015", 3);
+            builder.AddSection(0, new byte[4]);
+            builder.AddSection(1, new byte[4]);
+            var record = new RecordBitWriter();
+            record.WriteRecord(w =>
+            {
+                w.WritePackedShortRaw(0x52);
+                int sizeBit = w.BitsUsed;
+                w.WriteRawUInt32(0);
+                w.WriteHandle(0, 1, 0x30);
+                w.WriteTwoBits(2); // no extended data
+                w.WriteTwoBits(2); // no reactors
+                for (int i = 0; i < 27; i++) w.WriteTwoBits(2); // empty plot strings and zero settings
+                w.WriteTwoBits(1); // one-character name
+                w.WriteRawByte(1);
+                if (truncated)
+                    w.WriteBits('T' >> 1, 7); // the owner's leading zero would complete the character
+                else
+                    w.WriteRawByte((byte)'T');
+                w.PatchRawUInt32(sizeBit, (uint)w.BitsUsed);
+                w.WriteHandle(4, 1, 0x20); // owner
+            }, handleSizeBytes: 0);
+            builder.Map.Add((0x30, builder.Position));
+            builder.AddBytes(record.ToArray());
+            builder.AddMap();
+            return builder.Build();
+        }
+    }
+
+    [Fact]
     public void Open_R14Entities_ReportsIncompleteEntityDecoding()
     {
         var builder = new FlatDrawingBuilder("AC1014", 3);
