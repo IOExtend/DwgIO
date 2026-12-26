@@ -152,7 +152,32 @@ public class DxfRoundTripTests
     public void WholeEllipseStoredTurnsApart_ReadsBackWhole(double start, double end) =>
         AssertEllipseReadsBack(start, end, pieces: 1);
 
-    private static void AssertEllipseReadsBack(double start, double end, int pieces)
+    [Fact]
+    public void ShortEllipticalArcWithALargeStart_KeepsItsSweep()
+    {
+        const double start = 314159265.3589793, end = -1.3e-8;
+        Assert.Equal(start, end + 5e7 * Math.Tau); // the sum rounds the opening away
+
+        AssertEllipseReadsBack(start, end, pieces: 1, expectedSweep: end - start % Math.Tau);
+    }
+
+    [Theory]
+    [InlineData((ushort)0x1F, "SOLID")]
+    [InlineData((ushort)0x20, "TRACE")]
+    public void SolidWithAnAdjustedExtrusion_ReadsBackAtItsWorldCorners(ushort typeCode, string type)
+    {
+        var solid = new DwgEntity
+        {
+            Handle = 0x100, TypeCode = typeCode, TypeName = type, Kind = DwgEntityKind.Solid, ColorIndex = 256, OwnerHandle = 0x1F,
+            Geometry = [0, 0, 1e8, 100, 0, 1e8, 0, 100, 1e8, 100, 100, 1e8],
+            SolidExtrusion = new(0.015625, 0.015198828125, 0.9997623992722606),
+        };
+
+        Compare(DxfDrawingExportTests.Drawing([solid],
+            blocks: [DxfDrawingExportTests.Block(0x1F, "*Model_Space", DwgSpace.Model)]), expectedEntities: 1);
+    }
+
+    private static void AssertEllipseReadsBack(double start, double end, int pieces, double? expectedSweep = null)
     {
         var source = new DwgEntity
         {
@@ -168,6 +193,12 @@ public class DxfRoundTripTests
         stream.Position = 0;
         var dxf = DxfReader.Read(stream);
         Assert.Equal(pieces, dxf.Entities.Count(e => e.Type == "ELLIPSE"));
+        if (expectedSweep is { } sweep)
+        {
+            var arc = Assert.Single(dxf.Entities, e => e.Type == "ELLIPSE");
+            Assert.InRange(arc.Double(42) - arc.Double(41), sweep - 4e-15, sweep + 4e-15);
+        }
+
         new RoundTrip(document, result, dxf).Compare();
     }
 
@@ -476,8 +507,8 @@ public class DxfRoundTripTests
             double turns = Math.Round((sourceEnd - sourceStart) / Math.Tau);
             if (ellipse && (PhaseGap(sourceStart, sourceEnd) == 0
                 || (Math.Abs(sourceStart) > Math.Tau || Math.Abs(sourceEnd) > Math.Tau)
-                && (sourceEnd - sourceStart > Math.Tau || sourceEnd == sourceStart + turns * Math.Tau
-                    || sourceStart == sourceEnd - turns * Math.Tau)))
+                && (sourceEnd - sourceStart > Math.Tau || Math.Abs(PhaseGap(sourceStart, sourceEnd)) <= 1e-12
+                    && (sourceEnd == sourceStart + turns * Math.Tau || sourceStart == sourceEnd - turns * Math.Tau))))
             {
                 Assert.Null(second);
                 Assert.Equal((0, Math.Tau), (start, end));
@@ -541,7 +572,14 @@ public class DxfRoundTripTests
                     Near(Point(g, 0), written.Point(10));
                     Near(Unit(Point(g, 3)), written.Point(11));
                     break;
-                case DwgEntityKind.Solid or DwgEntityKind.Face3d:
+                case DwgEntityKind.Solid:
+                    // The writer may adjust the extrusion and express the corners in the new system.
+                    var stored = Point(entity.SolidExtrusion ?? new DwgPoint3D(0, 0, 1));
+                    var read = written.Has(210) ? written.Point(210) : new(0, 0, 1);
+                    for (int i = 0; i < 4; i++)
+                        Near(WorldPoint(Point(g, 3 * i), stored), WorldPoint(written.Point(10 + i), read));
+                    break;
+                case DwgEntityKind.Face3d:
                     for (int i = 0; i < 4; i++)
                         Near(Point(g, 3 * i), written.Point(10 + i));
                     break;

@@ -209,9 +209,12 @@ public static partial class DwgDxfExporter
                     double turns = Math.Round(sweep / Math.Tau);
                     // Reducing each end of a pair rounded whole turns apart can separate the phases of a whole
                     // ellipse. Either end can be the rounded one. A difference rounded to Tau alone is not
-                    // enough: it can still be a trim.
+                    // enough: it can still be a trim. So can equal sums when one end is so large that they
+                    // round a real gap away, which then shows between the reduced ends.
+                    double gap = Math.IEEERemainder(end % Math.Tau - start % Math.Tau, Math.Tau);
                     bool whole = double.IsFinite(sweep)
-                        && (sweep > Math.Tau || end == start + turns * Math.Tau || start == end - turns * Math.Tau);
+                        && (sweep > Math.Tau || (Math.Abs(gap) <= 1e-12
+                            && (end == start + turns * Math.Tau || start == end - turns * Math.Tau)));
                     entity = whole
                         ? WithParameters(entity, ellipse, 0, Math.Tau)
                         : WithParameters(entity, ellipse, start % Math.Tau, end % Math.Tau);
