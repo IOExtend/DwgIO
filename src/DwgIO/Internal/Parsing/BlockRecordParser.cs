@@ -44,6 +44,7 @@ internal static class BlockRecordParser
         HandleReference? endBlock = null;
         HandleReference[] inserts = [];
         HandleReference? layout = null;
+        bool hasOwnedEntityList = false;
         try
         {
             _ = handles.Read(HandleReferenceKind.HardPointer); // null in every drawing seen
@@ -65,6 +66,13 @@ internal static class BlockRecordParser
 
             inserts = handles.ReadMany(ReadInsertCount(data), HandleReferenceKind.SoftPointer);
             layout = handles.Read(HandleReferenceKind.HardPointer);
+            // A short owner count can shift ENDBLK and the references after it without causing a failed read.
+            // Only the final partial byte is padding; an unread full byte means this is not the stored sequence.
+            // Before R2004 the record stores no list, so its absence says nothing about the entities.
+            hasOwnedEntityList = year >= 2004 && !isXref && !isXrefOverlay && handles.MaxRemaining == 0
+                && !endBlock.Value.IsInvalid && !layout.Value.IsInvalid
+                && !Array.Exists(inserts, static reference => reference.IsInvalid)
+                && AreDistinctMemberReferences(owned, info.Handle, beginBlock.Value.Target, endBlock.Value.Target);
         }
         catch (DwgException)
         {
@@ -86,6 +94,7 @@ internal static class BlockRecordParser
                 BasePoint = basePoint,
                 LayoutHandle = layout is { } l && knownLayoutHandles.Contains(l.Target) ? l.Target : null,
                 OwnedEntityHandles = [.. owned.Where(r => !r.IsNull).Select(r => r.Target)],
+                HasOwnedEntityList = hasOwnedEntityList,
             },
             CommonHandles = record.CommonHandles,
             IsXrefDependent = isXrefDependent,
@@ -98,6 +107,26 @@ internal static class BlockRecordParser
             Layout = layout,
             IsComplete = layout is not null,
         };
+    }
+
+    private static bool AreDistinctMemberReferences(HandleReference[] owned, ulong block, ulong begin, ulong end)
+    {
+        if (owned.Length == 0)
+        {
+            return true;
+        }
+
+        var seen = new HashSet<ulong>();
+        foreach (var reference in owned)
+        {
+            if (reference.IsNull || reference.IsInvalid || reference.Target == block || reference.Target == begin
+                || reference.Target == end || !seen.Add(reference.Target))
+            {
+                return false;
+            }
+        }
+
+        return true;
     }
 
     /// <summary>The count is stored in unary: one non-zero byte per INSERT, then a zero byte.</summary>

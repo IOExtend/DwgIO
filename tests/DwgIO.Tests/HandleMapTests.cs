@@ -35,6 +35,9 @@ public class HandleMapTests
         return (map, diagnostics);
     }
 
+    /// <summary>One block of the map, without the empty block that ends it; without pairs, that empty block.</summary>
+    internal static byte[] CheckedBlock(params (ulong HandleDelta, long OffsetDelta)[] pairs) => BuildSection(pairs)[..^4];
+
     private static List<byte> EncodeVarUInt(ulong value)
     {
         var bytes = new List<byte>();

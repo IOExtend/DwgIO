@@ -46,6 +46,18 @@ public class BlockReferenceLinkingTests
         Assert.Equal([other], neighbour.Attributes);
     }
 
+    [Fact]
+    public void Insert_OfAnIncrementallySavedDrawing_ListsTheCurrentCopyOfAnAttribute()
+    {
+        var replaced = Attribute(0x61, "MARK", "D-1");
+        var current = Attribute(0x61, "MARK", "D-2");
+        var insert = Insert(0x10, [0x61], seqEnd: 0x62);
+
+        Assert.Empty(Link(insert, replaced, SeqEnd(0x62), current));
+
+        Assert.Equal([current], insert.Attributes);
+    }
+
     [Theory]
     [InlineData(0x99UL, "entity 10: block record 99 not found")]
     [InlineData(null, "entity 10: no block record reference")]

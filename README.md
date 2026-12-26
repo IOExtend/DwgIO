@@ -67,7 +67,19 @@ Export decoded model-space LINE, POINT, CIRCLE, ARC, LWPOLYLINE, plain 2D/3D POL
 dwgio dxf drawing.dwg drawing.dxf
 ```
 
-This is a partial export, not a full DWG-to-DXF conversion. Source coordinates and circular
+Convert the whole decoded drawing to ASCII DXF (AutoCAD 2007, UTF-8), including tables, blocks, layouts and every decoded entity type:
+
+```sh
+dwgio convert drawing.dwg drawing.dxf
+```
+
+`dwgio convert` calls `DwgDxfExporter.WriteDrawing`. It prints the number of written entities. Standard error lists the reader's diagnostics and the skipped entities by type and reason; neither makes the command fail. When no object of the drawing can be read, the command ends with exit code 4 and leaves an existing target file as it was.
+For Autodesk Navisworks Manage 2027 only, append `--navisworks-compatible` to escape supplementary Unicode characters.
+Other readers may show the escapes literally, so ordinary UTF-8 is the default.
+The library method `DwgDxfExporter.WriteDrawing` writes the whole decoded drawing, with tables, blocks, layouts
+and all decoded entity types; see [Full DXF export](docs/public-api.md#full-dxf-export-dwgiodxf).
+
+`dwgio dxf` is a partial export, not a full DWG-to-DXF conversion. Source coordinates and circular
 entity planes are kept, along with supported insertion units, layer names, colours, visibility
 and explicit decoded layer lineweights (for example 0.50 mm). Layers with the default or an
 inherited lineweight use the DXF default. Decoded per-entity lineweights preserve explicit values
@@ -251,7 +263,7 @@ For R13-R2000 drawings, commands that open the drawing also write its diagnostic
 | 1 | The command line is wrong. |
 | 2 | The input file does not exist. |
 | 3 | The DWG version is not recognised. |
-| 4 | The file could not be parsed, or an unexpected error occurred. |
+| 4 | The file could not be parsed, no object of it could be read (`convert`), or an unexpected error occurred. |
 | 5 | The drawing has no thumbnail preview (`preview`). |
 
 ## Library
@@ -346,9 +358,9 @@ The documentation site with the API reference is at <https://ioextend.github.io/
   In R2000, when the stored entity sequences of more than one block or sheet claim the same entity without a stored owner, no block lists it and it has no owner (an entity marked as paper space stays in paper space); a diagnostic reports the ambiguity.
 - In AutoCAD 2007 (AC1021) drawings, bytes damaged within the limits of the Reed–Solomon code (8 per 255 in the header and maps, 2 per 255 in section data) are repaired when the stored CRC confirms the result, and each repair is listed in `DwgDocument.Diagnostics`. Larger damage to the header or maps is an error; in a section it is reported and that section is skipped. The backup copies of the header and maps are not used. `ReadRawSection`, `ReadStoredHeaderVariables`, `ReadClassTable` and the commands `extract`, `inspect --header-only` and `classes` repair without reporting it. Encrypted sections are not supported. A file with more than 1024 sections or more than one unnamed section is rejected, as is one whose sections together declare more than 16 MiB that no stored page covers, or more than 16 MiB plus 64 times the file length in total. `ContainerHeader` is null for these drawings.
 - `dwgio inspect drawing.dwg --header-only` and `DwgDocument.ReadStoredHeaderVariables` read the stored header without opening drawing objects. The current layer is shown by handle only and stored extents are not recomputed.
-- Entity support is partial. LINE, CIRCLE, ARC, POINT, LWPOLYLINE, 2D/3D POLYLINE, ELLIPSE, SPLINE, SOLID/TRACE, 3DFACE, RAY/XLINE, TEXT/MTEXT, ATTRIB/ATTDEF, INSERT/MINSERT, HATCH, DIMENSION (including ARC_DIMENSION), LEADER and MULTILEADER have decoders, but not every variant or export is supported. Jogged radius dimensions (LARGE_RADIAL_DIMENSION) are listed as `Unknown` without dimension data. MULTILEADER is available in the API and in JSON only: the scene, SVG and DXF exports leave it out, and the values of its MLEADERSTYLE are not decoded. RAY/XLINE are clipped to rectangular paper-space viewports in the HTML export, and to the finite drawing view in SVG; they remain undrawn in the unbounded scene model. TEXT and single-line attribute anchors use their stored object coordinate system; SVG projects the text plane, while scene annotations use a position and planar rotation rather than full 3D glyph geometry. Model-space SVG projects MTEXT using its stored plane; edge-on MTEXT is omitted. HTML paper-space viewports project tilted MTEXT baselines using the stored 3D direction. SVG previews fill unshifted two-colour LINEAR gradients with stored RGB endpoints; other SVG gradients and all scene-based gradient hatches still show outlines. Hatch pattern lines are decoded but not drawn. Unsupported or undecodable bodies are not guaranteed to have geometry; inspect `DwgDocument.Diagnostics`.
+- Entity support is partial. LINE, CIRCLE, ARC, POINT, LWPOLYLINE, 2D/3D POLYLINE, ELLIPSE, SPLINE, SOLID/TRACE, 3DFACE, RAY/XLINE, TEXT/MTEXT, ATTRIB/ATTDEF, INSERT/MINSERT, HATCH, DIMENSION (including ARC_DIMENSION), LEADER and MULTILEADER have decoders, but not every variant or export is supported. Jogged radius dimensions (LARGE_RADIAL_DIMENSION) are listed as `Unknown` without dimension data. MULTILEADER is available in the API, in JSON and in `DwgDxfExporter.WriteDrawing`: the scene, SVG and `dwgio dxf` exports leave it out, and the values of its MLEADERSTYLE are not decoded. RAY/XLINE are clipped to rectangular paper-space viewports in the HTML export, and to the finite drawing view in SVG; they remain undrawn in the unbounded scene model. TEXT and single-line attribute anchors use their stored object coordinate system; SVG projects the text plane, while scene annotations use a position and planar rotation rather than full 3D glyph geometry. Model-space SVG projects MTEXT using its stored plane; edge-on MTEXT is omitted. HTML paper-space viewports project tilted MTEXT baselines using the stored 3D direction. SVG previews fill unshifted two-colour LINEAR gradients with stored RGB endpoints; other SVG gradients and all scene-based gradient hatches still show outlines. Hatch pattern lines are decoded but not drawn. Unsupported or undecodable bodies are not guaranteed to have geometry; inspect `DwgDocument.Diagnostics`.
 - Sheet labels follow their projected 3D baselines, and a label whose baseline points along the view is omitted. Labels otherwise retain their screen-facing size; glyphs are not skewed.
-- Polyface and polygon meshes (the other two kinds of POLYLINE) have decoders too, but are not drawn or exported to DXF. Curve-fit and spline-fit polylines keep their stored vertices and are not rebuilt, and LWPOLYLINE vertex identifiers are not exposed.
+- Polyface and polygon meshes (the other two kinds of POLYLINE) have decoders too, but are not drawn, and `dwgio dxf` does not export them. Curve-fit and spline-fit polylines keep their stored vertices and are not rebuilt, and LWPOLYLINE vertex identifiers are not exposed.
 - There is no support for writing or modifying DWG files.
 
 ## Build from source and tests

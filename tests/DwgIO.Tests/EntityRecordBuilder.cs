@@ -28,6 +28,7 @@ internal sealed class EntityRecordBuilder
     private readonly ulong _handle;
     private readonly ulong _ownerHandle;
     private readonly byte? _ownerHandleLength;
+    private readonly byte _entityMode;
     private readonly int _handleStreamSizeByte;
     private readonly int _objectSizeBit;
     private readonly int _bodyStartBit;
@@ -35,7 +36,7 @@ internal sealed class EntityRecordBuilder
     private readonly List<(byte Code, ulong Value)> _handles = [];
 
     public EntityRecordBuilder(int year, ushort typeCode, ulong handle = EntityHandle, ulong ownerHandle = OwnerHandle,
-        byte? ownerHandleLength = null)
+        byte? ownerHandleLength = null, byte entityMode = 0)
     {
         if (year is not (2004 or 2007 or 2010 or 2013 or 2018))
         {
@@ -47,6 +48,7 @@ internal sealed class EntityRecordBuilder
         _handle = handle;
         _ownerHandle = ownerHandle;
         _ownerHandleLength = ownerHandleLength;
+        _entityMode = entityMode;
         if (year >= 2010)
         {
             _handleStreamSizeByte = Body.BytesUsed;
@@ -107,7 +109,11 @@ internal sealed class EntityRecordBuilder
 
         int dataEndBit = Body.BitsUsed;
         int ownerHandleBit = Body.BitsUsed;
-        WriteHandle(4, _ownerHandle);
+        if (_entityMode == 0)
+        {
+            WriteHandle(4, _ownerHandle);
+        }
+
         if (_ownerHandleLength is byte ownerHandleLength)
         {
             Body.PatchBits(ownerHandleBit + 4, ownerHandleLength, 4);
@@ -147,7 +153,7 @@ internal sealed class EntityRecordBuilder
     {
         Body.WriteTwoBits(2); // no extended data
         Body.WriteBit(false); // no graphics
-        Body.WriteTwoBits(0); // entity mode: an owner reference is stored
+        Body.WriteTwoBits(_entityMode); // 0: an owner reference is stored, 1: paper space, 2: model space
         Body.WriteTwoBits(1); // one reactor
         Body.WriteRawByte(1);
         Body.WriteBit(false); // an extension dictionary reference is stored

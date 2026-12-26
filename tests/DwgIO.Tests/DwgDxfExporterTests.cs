@@ -3106,7 +3106,7 @@ public class DwgDxfExporterTests
         Assert.Empty(Entities(Encoding.UTF8.GetString(stream.ToArray())));
     }
 
-    private static (double X, double Y, double Z) OcsToWorld(
+    internal static (double X, double Y, double Z) OcsToWorld(
         double nx, double ny, double nz, double x, double y, double z)
     {
         double length = Math.Sqrt(nx * nx + ny * ny + nz * nz);

@@ -45,6 +45,8 @@ internal static class LayoutParser
 
         ulong? blockHeaderHandle = null;
         ulong? overallViewportHandle = null;
+        bool hasActiveViewport = false;
+        bool isAfterBlock = false; // where the viewport that was active last is stored
         var floatingViewports = new List<ulong>();
 
         if (ObjectRecordPreamble.HasHandleStreamPosition(year) && handleStreamBits > 0 && handleStreamBits <= (ulong)info.BitsLength * 8)
@@ -63,6 +65,12 @@ internal static class LayoutParser
                     break;
                 }
 
+                if (isAfterBlock)
+                {
+                    hasActiveViewport = target != 0 && viewportHandles.Contains(target);
+                    isAfterBlock = false;
+                }
+
                 if (target == 0)
                 {
                     continue;
@@ -71,6 +79,7 @@ internal static class LayoutParser
                 if (blockHeaderHandle is null && blockNamesByHandle.ContainsKey(target))
                 {
                     blockHeaderHandle = target;
+                    isAfterBlock = true;
                 }
                 else if (viewportHandles.Contains(target))
                 {
@@ -97,6 +106,7 @@ internal static class LayoutParser
             BlockHeaderHandle = blockHeaderHandle,
             OverallViewportHandle = overallViewportHandle,
             ViewportHandles = floatingViewports,
+            HasActiveViewport = hasActiveViewport,
             IsModelSpace = isModel,
         };
     }

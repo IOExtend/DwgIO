@@ -22,6 +22,7 @@ dwgio drawing.dwg drawing.json                 # metadata, section catalog and e
 dwgio extract drawing.dwg AcDb:Header out.bin  # decompressed bytes of one named section
 dwgio preview drawing.dwg thumbnail            # embedded thumbnail; .png, .wmf or .bmp is added
 dwgio scene drawing.dwg drawing.scene.json     # neutral IOScene scene document (--unit mm|cm|m|ft|in)
+dwgio convert drawing.dwg drawing.dxf          # whole drawing to ASCII DXF with a skip report
 ```
 
 Sections are named as stored in the drawing, for example `AcDb:Header`, `AcDb:Classes` or `AcDb:SummaryInfo`. Errors go to standard error.

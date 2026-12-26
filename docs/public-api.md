@@ -358,6 +358,81 @@ out. Each entry of `blocks` has `handle`, `name`, `space`, `isAnonymous`, `isXre
 model or paper space block, `layoutHandle`. In `objects`, `byType` keeps hexadecimal keys and `byTypeName` gives the same counts by readable name.
 When history bytes are available, `appInfoHistory` reports `size`. It also reports `entryCount` for a recognized list and `recordedVersion` if that list contains a version entry. The summary omits embedded property data; `IncludeSectionContents` is a separate, explicit option that can include the raw section bytes.
 
+## Full DXF export (`DwgIO.Dxf`)
+
+```csharp
+var document = DwgDocument.Open("drawing.dwg");
+using var output = File.Create("drawing.dxf");
+DwgDxfDrawingResult result = DwgDxfExporter.WriteDrawing(document, output);
+foreach (var skip in result.SkippedByType)
+    Console.WriteLine($"{skip.Count} x {skip.TypeName}: {skip.Reason}");
+```
+
+`WriteDrawing` writes ASCII DXF of version AC1021 (AutoCAD 2007) as UTF-8 without a byte order mark, and leaves the
+stream open. By default it writes Unicode directly, including characters outside the basic multilingual plane.
+Use `WriteDrawing(document, output, escapeSupplementaryCharacters: true)` for the DXF reader in Autodesk Navisworks
+Manage 2027, which does not open files containing four-byte UTF-8 characters. This mode replaces each such character
+with two `\U+` escapes for its UTF-16 units. Other readers may display the escapes literally; use ordinary UTF-8 for them.
+
+The file has:
+
+- the header variables that AutoCAD 2007 knows and the reader decodes,
+- the tables `VPORT`, `LTYPE`, `LAYER`, `STYLE`, `VIEW`, `UCS`, `APPID`, `DIMSTYLE` and `BLOCK_RECORD`,
+- the block definitions and external references, and a layout for model space and each sheet,
+- LINE, POINT, CIRCLE, ARC, ELLIPSE, LWPOLYLINE, 2D and 3D POLYLINE, polyface and polygon meshes, SPLINE, RAY, XLINE,
+  3DFACE, SOLID, TRACE, TEXT, MTEXT, ATTDEF, INSERT and MINSERT with ATTRIB, DIMENSION, ARC_DIMENSION, LEADER,
+  MULTILEADER, HATCH and VIEWPORT.
+
+Numbers have all their digits and stay in drawing units. Entities, layers, linetypes, text styles, blocks and layouts
+keep their handles; vertices, `SEQEND` records and the second piece of a split ARC or ELLIPSE get new ones.
+When an ELLIPSE parameter lies outside the first turn, a start and end stored a whole number of turns apart
+are written as one whole ellipse with parameters from 0 to 2π, before reducing the endpoint phases.
+Names that are empty or used twice in a table are made unique, and all references follow. An entity without a known
+layer is written to layer `0`.
+`TEXT`, `ATTRIB` and `ATTDEF` use their resolved text style and the same Unicode escape and placement checks as `TEXT` in
+the partial export; an attribute can have an empty value. The sheet viewport has the number 1 also when another viewport
+was active last. A hatch stays associative when all its boundary entities are written as one entity each in the same
+block. A hatch arc or ellipse that is nearly a whole turn becomes two edges when readback can preserve the opening. A
+hatch is skipped as invalid when readers would collapse a short curved edge or move its endpoints too far from their joins,
+when a boundary curve has no size, or when a boundary path fills nothing: what it does not trace twice lies on one straight
+line. A HATCH boundary or an INSERT or MINSERT insertion point that would not be finite in world coordinates is invalid
+too. Control-point splines, including hatch edges, need a nonempty
+knot domain. HATCH, INSERT and MINSERT with an ambiguous object-coordinate basis are skipped rather than rotated.
+MULTILEADER keeps resolved per-line custom arrowheads, separately from its overall arrowhead.
+MTEXT converts Unicode escapes for non-ASCII characters to UTF-8 without changing formatting or literal backslashes.
+Escapes for ASCII or control characters that cannot be substituted safely are reported as unsupported.
+
+`DwgDxfDrawingResult` accounts for every entity record: `Written` (and `WrittenByType`), `Merged` for `BLOCK`, `ENDBLK`,
+`VERTEX` and `SEQEND` records represented by a written block or entity sequence, and `Skipped`. Each `DwgDxfSkippedEntity` has
+the handle, the type name, a `DwgDxfSkipReason` and a sentence; `SkippedByType` counts them by type and reason. A skipped
+entity never stops the export. Skipped are types without a decoder, damaged or inconsistent records, curve-fit and
+spline-fit 3D polylines, references to missing blocks, references that make a block contain itself, older copies left
+by incremental saves, and deleted entities whose records the file still holds. For multiple decoded copies of an
+entity, the handle map identifies the current copy when its offset matches; otherwise the last copy is used.
+A recovered entity is classified as deleted only when a complete handle map and a verified owner list both omit it.
+Each slot must name a distinct member of that block or a distinct ATTRIB of that INSERT. A mapped record whose body
+could not be decoded can still count, unless its known type, space or explicit owner contradicts the list. An
+explicitly empty list is valid.
+The block's references must reach the end of its handle stream, and an INSERT's stored SEQEND must belong to that INSERT.
+Inconsistent references do not prevent recovery; readable references still determine order.
+A 2D POLYLINE with a damaged vertex sequence is still written, with the vertices the reader recovered;
+`DwgDocument.Diagnostics` reports it.
+
+Not kept, because the reader does not decode it: dimension styles and multileader styles (dimensions and leaders refer to
+a style `Standard`, which has the current dimension variables of the drawing, the current arrowhead blocks and the
+dimension text fill colour), multiline styles (so `$CMLSTYLE` is left out), plot settings and plot style objects (so
+`$CEPSNTYPE` is left out when it names a plot style by object), transparency, MTEXT backgrounds and columns, colour
+book names, groups and extended data. A multiline attribute value is written on one line, preserving literal percent runs.
+Also not kept, although the reader decodes them: the dimension linetypes `$DIMLTYPE`, `$DIMLTEX1` and `$DIMLTEX2` (in the
+header and in the style `Standard`), and `$DIMJOGANG` in that style.
+
+A spline that has only fit points is written as fit points and tangents. AC1021 has no place for the knot
+parameterization that AutoCAD 2013 and later store. The DXF reader of Navisworks assumes chord length, so it
+draws a spline with uniform or square-root parameterization with a different shape.
+
+The output was compared with DXF files that AutoCAD saved from the same drawings and was opened in Autodesk Navisworks
+Manage 2027. It was not opened in AutoCAD itself.
+
 ## Partial DXF export (`DwgIO.Dxf`)
 
 `DwgDxfExporter.Write(document, stream)` writes UTF-8 ASCII DXF (AC1021) for

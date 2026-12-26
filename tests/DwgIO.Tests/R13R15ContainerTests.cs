@@ -1223,6 +1223,7 @@ public class R13R15ContainerTests
         var doc = Open(builder.Build(), new DwgReaderOptions { ReadHeader = false, ReadMetadata = false, ReadClasses = false });
 
         Assert.Equal(members, Assert.Single(doc.Blocks).OwnedEntityHandles);
+        Assert.False(doc.Blocks[0].HasOwnedEntityList); // R2000 stores no list, so absence from it proves nothing
         Assert.Equal(broken, doc.Diagnostics.Any(d => d.StartsWith("block 41: the stored entity sequence", StringComparison.Ordinal)));
         using var json = JsonDocument.Parse(doc.ToJson());
         Assert.Equal(members.Length, json.RootElement.GetProperty("blocks")[0].GetProperty("entityCount").GetInt32());

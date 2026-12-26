@@ -5,7 +5,7 @@ namespace DwgIO.Internal.Parsing;
 
 /// <summary>
 /// One record per handle, in stream order. An incremental save leaves the superseded copies of a record in the
-/// stream; the handle map points at the current one, which is also the last.
+/// stream; prefer the copy the handle map points at, otherwise the last in stream order.
 /// </summary>
 internal sealed class CurrentRecords
 {
@@ -32,4 +32,21 @@ internal sealed class CurrentRecords
     public IReadOnlyList<DwgObjectInfo> Values { get; }
 
     public bool TryGetValue(ulong handle, [NotNullWhen(true)] out DwgObjectInfo? info) => _byHandle.TryGetValue(handle, out info);
+
+    internal static Dictionary<ulong, DwgEntity> SelectEntities(IEnumerable<DwgEntity> entities, DwgHandleMap? handleMap)
+    {
+        var selected = new Dictionary<ulong, DwgEntity>();
+        HashSet<(ulong Handle, ulong Offset)>? mapped = null;
+        foreach (var entity in entities)
+        {
+            if (entity.Handle != 0 && !selected.TryAdd(entity.Handle, entity) && !IsMapped(selected[entity.Handle]))
+            {
+                selected[entity.Handle] = entity;
+            }
+        }
+        return selected;
+
+        bool IsMapped(DwgEntity entity) => handleMap is not null && entity.StreamOffset is long offset
+            && (mapped ??= handleMap.Entries.Select(e => (e.Handle, e.Offset)).ToHashSet()).Contains((entity.Handle, (ulong)offset));
+    }
 }

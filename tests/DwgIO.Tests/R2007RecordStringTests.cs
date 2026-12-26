@@ -106,6 +106,25 @@ public class R2007RecordStringTests
         Assert.Equal("Лист 1", layout.Name);
         Assert.Equal(BlockHandle, layout.BlockHeaderHandle);
         Assert.Equal(ViewportHandle, layout.OverallViewportHandle);
+        Assert.True(layout.HasActiveViewport);
+    }
+
+    [Theory]
+    [InlineData(0UL)]
+    [InlineData(0xCCUL)] // a reference that does not resolve to a viewport
+    public void LayoutWithoutActiveViewportIsRecognized(ulong active)
+    {
+        const ulong BlockHandle = 0x1F, Sheet = 0x2A, Floating = 0x2B;
+        byte[] payload = TableRecord(LayoutParser.LayoutTypeCode, ["", "", "", "", "Sheet"],
+            w => w.WriteBits(0x155, 9), [(4, 0x1A), (5, 0), (4, BlockHandle), (4, active), (5, 0), (4, Sheet), (4, Floating)]);
+
+        var layout = LayoutParser.Parse(
+            RecordHandleTests.Info(payload, LayoutParser.LayoutTypeCode), payload, Year, codepage: 30,
+            new Dictionary<ulong, string> { [BlockHandle] = "*Paper_Space" }, new HashSet<ulong> { Sheet, Floating });
+
+        Assert.False(layout.HasActiveViewport);
+        Assert.Equal(Sheet, layout.OverallViewportHandle);
+        Assert.Equal([Floating], layout.ViewportHandles);
     }
 
     [Theory]

@@ -14,6 +14,10 @@ public class MultilineAttributeTests
     private const ushort Attrib = 0x02;
     private const ushort AttDef = 0x03;
 
+    internal static DwgEntity DecodeAttDef(string value, bool multiline) => multiline
+        ? Decode(AttDef, new MTextOptions(), "", value, "TAG", "Prompt")
+        : Decode(AttDef, null, value, null, "TAG", "Prompt");
+
     [Theory]
     [InlineData(Attrib)]
     [InlineData(AttDef)]
@@ -31,6 +35,7 @@ public class MultilineAttributeTests
         Assert.Equal([12.5, 25.0, 0.0, 2.5, 0.0, 1.0, 0.0, 0.0, 3.0], entity.Geometry!);
         // The embedded object's handles come after the attribute's own.
         Assert.Equal(0x3CUL, entity.LayerHandle);
+        Assert.Equal(0x11UL, entity.TextStyleHandle);
     }
 
     [Theory]

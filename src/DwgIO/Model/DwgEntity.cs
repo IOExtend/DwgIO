@@ -279,6 +279,13 @@ public sealed class DwgEntity
     internal Internal.Parsing.EntityHandles? CommonHandles { get; init; }
 
     internal ulong[]? OwnedAttributeHandles { get; init; }
+    /// <summary>Whether every stored attribute reference and the trailing SEQEND reference were read as non-null handles.</summary>
+    internal bool HasCompleteAttributeList { get; init; }
+    /// <summary>The source record's offset, when the entity was decoded from the object stream.</summary>
+    internal long? StreamOffset { get; init; }
+
+    /// <summary>The STYLE record of a <c>TEXT</c>, <c>MTEXT</c>, <c>ATTRIB</c> or <c>ATTDEF</c>; null when it was not read.</summary>
+    internal ulong? TextStyleHandle { get; init; }
 
     /// <summary>Referenced <c>SEQEND</c> that closes the attributes of an <c>INSERT</c> or <c>MINSERT</c>.</summary>
     internal ulong? SeqEndHandle { get; init; }
@@ -290,6 +297,9 @@ public sealed class DwgEntity
     /// <summary>Exact referenced VERTEX_2D sequence and SEQEND, with complete stored widths.
     /// Null when geometry is only assembled from record order or widths are unknown.</summary>
     internal ulong[]? Polyline2dChildHandles { get; init; }
+
+    /// <summary>Source vertices, faces and any validated terminator used to assemble a mesh or a fallback polyline.</summary>
+    internal ulong[]? AssembledChildHandles { get; set; }
 
     /// <summary>Referenced <c>BLOCK_RECORD</c> handle when the entity is an <c>INSERT</c>, <c>MINSERT</c> or dimension.</summary>
     public ulong? BlockHeaderHandle { get; init; }

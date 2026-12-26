@@ -49,6 +49,7 @@ public class AnnotationTextTests
         var entity = Decode(typeCode, record, 2018, dwgCodepage: 30);
 
         AssertDecoded(entity, typeCode, value);
+        Assert.Equal(0x11UL, entity.TextStyleHandle);
     }
 
     [Theory]
@@ -365,6 +366,7 @@ public class AnnotationTextTests
 
         int beforeHandles = data.BitsUsed;
         data.WriteHandle(5, 1, 0x3C); // Layer
+        data.WriteHandle(5, 1, 0x11); // Text style
         int handleBits = data.BitsUsed - beforeHandles + ((8 - data.BitsUsed % 8) % 8);
         return [(byte)handleBits, .. data.ToArray()];
 
