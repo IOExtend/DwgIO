@@ -245,6 +245,7 @@ internal static partial class EntityDecoder
         return new DwgEntity
         {
             Handle = info.Handle,
+            StreamOffset = info.StreamOffset,
             TypeCode = info.TypeCode,
             TypeName = info.TypeName,
             Kind = body?.kind ?? DwgEntityKind.Unknown,

@@ -280,6 +280,8 @@ public sealed class DwgEntity
     internal ulong[]? OwnedAttributeHandles { get; init; }
     /// <summary>Whether every stored attribute reference and the trailing SEQEND reference were read as non-null handles.</summary>
     internal bool HasCompleteAttributeList { get; init; }
+    /// <summary>The source record's offset, when the entity was decoded from the object stream.</summary>
+    internal long? StreamOffset { get; init; }
 
     /// <summary>The STYLE record of a <c>TEXT</c>, <c>MTEXT</c>, <c>ATTRIB</c> or <c>ATTDEF</c>; null when it was not read.</summary>
     internal ulong? TextStyleHandle { get; init; }

@@ -261,6 +261,7 @@ public class DxfRoundTripTests
         private readonly Dictionary<ulong, DwgLayerInfo> _layers;
         private readonly Dictionary<ulong, DwgBlockInfo> _blocks;
         private readonly Lazy<Dictionary<ulong, DxfRecord>> _blockRecords;
+        private readonly Dictionary<ulong, DwgEntity> _sourceEntities;
 
         public RoundTrip(DwgDocument document, DwgDxfDrawingResult result, DxfDrawing dxf)
         {
@@ -286,6 +287,10 @@ public class DxfRoundTripTests
             _layers = document.Layers.DistinctBy(l => l.Handle).ToDictionary(l => l.Handle);
             _blocks = document.Blocks.DistinctBy(b => b.Handle).ToDictionary(b => b.Handle);
             _blockRecords = new(() => ByHandle("BLOCK_RECORD"));
+            var offsets = document.HandleMap?.Entries.ToLookup(e => e.Handle, e => e.Offset);
+            _sourceEntities = document.Entities.GroupBy(e => e.Handle).ToDictionary(copies => copies.Key, copies =>
+                copies.FirstOrDefault(e => e.StreamOffset is long offset && offsets?[e.Handle].Contains((ulong)offset) == true)
+                    ?? copies.Last());
         }
 
         public void Compare()
@@ -307,8 +312,7 @@ public class DxfRoundTripTests
                 .Select(o => o.Handle).Distinct().Count(h => !decoded.Contains(h));
             Assert.Equal(_document.Entities.Count + undecoded, _result.Written + _result.Merged + _result.Skipped.Count);
             var expected = new Dictionary<string, int>();
-            // Of the copies of a record that an incremental save leaves, the last one is current.
-            var current = _document.Entities.ToLookup(e => e.Handle).Select(copies => copies.Last()).ToList();
+            var current = _sourceEntities.Values;
             Assert.Equal(_document.Entities.Count - current.Count,
                 _result.Skipped.Count(s => s.Reason == DwgDxfSkipReason.Superseded));
             var mapped = _document.HandleMap?.Entries.Select(e => e.Handle).ToHashSet() ?? [];
@@ -925,7 +929,6 @@ public class DxfRoundTripTests
             Assert.Equal(records.Values.Select(r => r.Name).Order(StringComparer.Ordinal),
                 _dxf.Blocks.Keys.Order(StringComparer.Ordinal));
 
-            var entities = _document.Entities.ToLookup(e => e.Handle);
             var sectionEntities = _dxf.Entities.ToLookup(e => e.Owner);
             var continuations = _secondPieces.Values.ToHashSet();
             foreach (var source in blocks)
@@ -947,7 +950,7 @@ public class DxfRoundTripTests
                 // The entities of model space and the active sheet are in the ENTITIES section, the rest in the block.
                 var content = block.Entities.Count > 0 ? block.Entities : [.. sectionEntities[source.Handle]];
                 var owned = source.OwnedEntityHandles
-                    .Where(h => !_skipped.Contains(h) && entities[h].LastOrDefault() is { } e && !IsPartOfAnother(e)
+                    .Where(h => !_skipped.Contains(h) && _sourceEntities.TryGetValue(h, out var e) && !IsPartOfAnother(e)
                         && e.Kind != DwgEntityKind.Attrib)
                     .ToList();
                 if (owned.Count > 0)

@@ -88,7 +88,7 @@ public static partial class DwgDxfExporter
 
         /// <summary>The current copy of every entity.</summary>
         private readonly List<DwgEntity> _entities = [];
-        private readonly Dictionary<ulong, DwgEntity> _entitiesByHandle = [];
+        private readonly Dictionary<ulong, DwgEntity> _entitiesByHandle;
         private readonly HashSet<DwgEntity> _superseded = new(ReferenceEqualityComparer.Instance);
 
         // Deleted entities whose records the stream still holds, and the handles of the current records.
@@ -115,6 +115,7 @@ public static partial class DwgDxfExporter
             _linetypeNames = new(escapeSupplementaryCharacters);
             _styleNames = new(escapeSupplementaryCharacters);
             _blockNames = new(escapeSupplementaryCharacters);
+            _entitiesByHandle = CurrentRecords.SelectEntities(document.Entities, document.HandleMap);
             FindCurrentEntities();
             ulong highest = 0xFF;
             foreach (ulong handle in document.Objects.Select(o => o.Handle).Concat(document.Entities.Select(e => e.Handle))
@@ -185,16 +186,14 @@ public static partial class DwgDxfExporter
 
         private void FindCurrentEntities()
         {
-            // Of the copies an incremental save leaves, the last one is current.
             if (_document.HandleMap is { IsComplete: true, Count: > 0 } map)
             {
                 _mapped = [.. map.Entries.Select(e => e.Handle)];
                 _hasCompleteMap = _mapped.Count == map.Count;
             }
-            for (int i = _document.Entities.Count - 1; i >= 0; i--)
+            foreach (var entity in _document.Entities)
             {
-                var entity = _document.Entities[i];
-                if (entity.Handle == 0 || _entitiesByHandle.TryAdd(entity.Handle, entity))
+                if (entity.Handle == 0 || ReferenceEquals(_entitiesByHandle[entity.Handle], entity))
                 {
                     _entities.Add(entity);
                 }
@@ -204,7 +203,6 @@ public static partial class DwgDxfExporter
                 }
             }
 
-            _entities.Reverse();
             foreach (var entity in _entities)
             {
                 foreach (ulong child in (entity.Polyline2dChildHandles ?? []).Concat(entity.Polyline3dChildHandles ?? [])
@@ -260,7 +258,7 @@ public static partial class DwgDxfExporter
             {
                 if (_superseded.Contains(entity))
                 {
-                    _skipped[entity] = (DwgDxfSkipReason.Superseded, "The drawing has a newer copy of this entity.");
+                    _skipped[entity] = (DwgDxfSkipReason.Superseded, "The drawing has another current copy of this entity.");
                 }
                 else if (_erased.Contains(entity))
                 {

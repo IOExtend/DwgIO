@@ -932,6 +932,29 @@ public class DxfDrawingExportTests
         Assert.Equal(!retained, result.Skipped.Any(s => s.Handle == 0x71 && s.Reason == DwgDxfSkipReason.Erased));
     }
 
+    [Theory]
+    [InlineData(true, "first")]
+    [InlineData(false, "later")]
+    [InlineData(null, "later")] // no usable mapped offset
+    public void MappedAttributeCopy_IsLinkedAndWritten(bool? mapFirst, string expected)
+    {
+        var stream = new RecordBitWriter();
+        AppendInsert(stream, 3);
+        int first = stream.BytesUsed;
+        AppendAttribute(stream, "first");
+        int later = stream.BytesUsed;
+        AppendAttribute(stream, "later");
+        new EntityRecordBuilder(2018, 0x06, handle: 0x72, ownerHandle: 0x70).Build().AppendTo(stream);
+        var drawing = OpenAttributeDrawing(stream,
+            HandleMapTests.CheckedBlock((0x70, 0), (1, mapFirst switch { true => first, false => later, null => 0 })));
+        Assert.Equal(2, drawing.Entities.Count(e => e.Handle == 0x71));
+
+        var insert = Assert.Single(drawing.Entities, e => e.Kind == DwgEntityKind.Insert);
+        var (reopened, result) = ReopenInsert(drawing);
+        Assert.Equal((expected, expected), (Assert.Single(insert.Attributes).Text, Assert.Single(reopened.Children).Value(1)));
+        Assert.Contains(result.Skipped, s => s.Handle == 0x71 && s.Reason == DwgDxfSkipReason.Superseded);
+    }
+
     private static (DxfEntity Insert, DwgDxfDrawingResult Result) ReopenInsert(DwgDocument drawing)
     {
         using var stream = new MemoryStream();
