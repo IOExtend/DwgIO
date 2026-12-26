@@ -137,6 +137,21 @@ internal static class Program
     private static string Truncate(string text, int maxLength) =>
         text.Length <= maxLength ? text : text[..maxLength] + "…";
 
+    private static DwgDocument OpenDocument(string path, TextWriter error, DwgReaderOptions? options = null)
+    {
+        var document = DwgDocument.Open(path, options);
+        if (document.Version.Family == DwgContainerFamily.R13R15)
+        {
+            // These releases decode entities incompletely; report what the document recorded on standard error.
+            foreach (string diagnostic in document.Diagnostics)
+            {
+                error.WriteLine($"warning: {diagnostic}");
+            }
+        }
+
+        return document;
+    }
+
     private static readonly JsonSerializerOptions ClassJson = new() { PropertyNamingPolicy = JsonNamingPolicy.CamelCase };
 
     private static int Classes(string[] args, TextWriter output)
@@ -165,7 +180,7 @@ internal static class Program
             return DwgExitCodes.Usage;
         }
 
-        var doc = DwgDocument.Open(args[1]);
+        var doc = OpenDocument(args[1], error);
         return InspectDocument(doc, output);
     }
 
@@ -191,7 +206,7 @@ internal static class Program
     internal static int InspectDocument(DwgDocument doc, TextWriter output)
     {
         output.WriteLine($"{doc.Path}  ({Count(doc.FileSize)} bytes)");
-        output.WriteLine($"Version: {doc.Version}  codepage={doc.FileHeader.CodepageName}  pages={doc.PageCount}  headerCrc={(doc.ContainerHeader?.HeaderCrcValid == true ? "ok" : doc.ContainerHeader is null ? "n/a" : "MISMATCH")}");
+        output.WriteLine($"Version: {doc.Version}  codepage={doc.FileHeader.CodepageName}  pages={doc.PageCount?.ToString(CultureInfo.InvariantCulture) ?? "n/a"}  headerCrc={(doc.ContainerHeader?.HeaderCrcValid == true ? "ok" : doc.ContainerHeader is null ? "n/a" : "MISMATCH")}");
         if (doc.SummaryInfo is { } summary)
         {
             var title = string.IsNullOrWhiteSpace(summary.Title) ? "(no title)" : summary.Title;
@@ -416,7 +431,7 @@ internal static class Program
             return DwgExitCodes.Usage;
         }
 
-        var doc = DwgDocument.Open(source);
+        var doc = OpenDocument(source, error);
         return ExportDocument(doc, target, output, error, unit, mode, theme, stdout);
     }
 
@@ -548,7 +563,7 @@ internal static class Program
             return DwgExitCodes.Usage;
         }
 
-        var doc = DwgDocument.Open(positional[0]);
+        var doc = OpenDocument(positional[0], error);
         DwgSvgExporter.WriteFile(doc, positional[1], new DwgSvgOptions
         {
             Scale = scale,
@@ -572,7 +587,7 @@ internal static class Program
             return DwgExitCodes.Usage;
         }
 
-        var document = DwgDocument.Open(args[1]);
+        var document = OpenDocument(args[1], error);
         DwgDxfExportResult result = null!;
         AtomicOutput.Write(args[2], stream => result = DwgDxfExporter.Write(document, stream));
         output.WriteLine($"DXF (model-space primitives): wrote {Count(result.Written)} entities -> {args[2]}");
@@ -714,7 +729,10 @@ internal static class Program
             return DwgExitCodes.Usage;
         }
 
-        var result = DwgSceneReader.Read(positional[0], SceneOptionsFor(unit));
+        var options = SceneOptionsFor(unit);
+        options.ModelKey = Path.GetFileName(positional[0]);
+        var result = DwgSceneReader.Read(
+            OpenDocument(positional[0], error, new DwgReaderOptions { ReleaseSectionBuffers = true }), options);
         AtomicOutput.Write(positional[1], stream => SceneJson.Write(result.Document, stream));
         output.WriteLine(
             $"{result.Document.Title}: {Count(result.ElementCount)} elements ({Count(result.ElementsWithGeometry)} with geometry)  ->  {positional[1]}");
@@ -750,7 +768,7 @@ internal static class Program
             return DwgExitCodes.Usage;
         }
 
-        var doc = DwgDocument.Open(args[1]);
+        var doc = OpenDocument(args[1], error);
         return PreviewDocument(doc, args[2], output, error);
     }
 
@@ -882,7 +900,7 @@ internal static class Program
             return DwgExitCodes.Usage;
         }
 
-        var doc = DwgDocument.Open(file);
+        var doc = OpenDocument(file, error);
         return EntitiesDocument(doc, json, filter, output, stdout);
     }
 

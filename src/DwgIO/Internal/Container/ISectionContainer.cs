@@ -9,8 +9,8 @@ internal interface ISectionContainer
     /// <summary>Named sections and their page lists.</summary>
     SectionMap SectionMap { get; }
 
-    /// <summary>Number of rows in the page map, gaps included.</summary>
-    int PageCount { get; }
+    /// <summary>Number of rows in the page map, gaps included; null when the release has no page map.</summary>
+    int? PageCount { get; }
 
     /// <summary>
     /// Assembles the decompressed bytes of one section. When <paramref name="verifyChecksums"/> is set, a

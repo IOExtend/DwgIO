@@ -52,7 +52,7 @@ internal sealed class R2004Container : ISectionContainer
     public required SectionMap SectionMap { get; init; }
 
     /// <inheritdoc/>
-    public int PageCount => PageMap.Count;
+    public int? PageCount => PageMap.Count;
 
     /// <summary>Parses the header, page map and section map of an R2004-family file.</summary>
     public static R2004Container Parse(

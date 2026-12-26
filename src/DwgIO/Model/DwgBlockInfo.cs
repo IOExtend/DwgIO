@@ -44,8 +44,17 @@ public sealed class DwgBlockInfo
     /// <summary>Optional handle of the owning <c>LAYOUT</c> object when this block backs a space/layout.</summary>
     public ulong? LayoutHandle { get; init; }
 
+    private IReadOnlyList<ulong> _ownedEntityHandles = [];
+
     /// <summary>Handles of entities directly owned by this block record, in drawing order.</summary>
-    public IReadOnlyList<ulong> OwnedEntityHandles { get; init; } = [];
+    public IReadOnlyList<ulong> OwnedEntityHandles
+    {
+        get => _ownedEntityHandles;
+        init => _ownedEntityHandles = value;
+    }
+
+    /// <summary>Replaces the entity list with its resolved order.</summary>
+    internal void SetOwnedEntityHandles(IReadOnlyList<ulong> handles) => _ownedEntityHandles = handles;
 
     /// <summary>The record's entire owner list was read without invalid references, including an explicitly empty list.</summary>
     internal bool HasOwnedEntityList { get; init; }

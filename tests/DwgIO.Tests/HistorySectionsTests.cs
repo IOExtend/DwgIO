@@ -163,7 +163,7 @@ public class HistorySectionsTests
         // HANDSEED at 79.
         BinaryPrimitives.WriteUInt64LittleEndian(data.AsSpan(79), 0x2B);
 
-        var aux = AuxHeaderParser.Parse(data);
+        var aux = AuxHeaderParser.Parse(data, year: 2013);
 
         Assert.Equal([0xFF, 0x77, 0x01], aux.Intro);
         Assert.Equal(27, aux.DwgVersion);
@@ -191,17 +191,26 @@ public class HistorySectionsTests
         BinaryPrimitives.WriteUInt32LittleEndian(data.AsSpan(13), 0xFFFFFFFF); // minus_1 (Acad variant)
         BinaryPrimitives.WriteUInt16LittleEndian(data.AsSpan(17), 7);       // numsaves_1
 
-        var aux = AuxHeaderParser.Parse(data);
+        var aux = AuxHeaderParser.Parse(data, year: 2018);
 
         Assert.Equal(9u, aux.Numsaves);
         Assert.Equal(32, aux.DwgVersion);
         Assert.Equal(42, aux.MaintVersion);
     }
 
-    [Fact]
-    public void AuxHeader_Truncated_Throws()
+    [Theory]
+    [InlineData(2000)]
+    [InlineData(2018)]
+    public void AuxHeader_Truncated_Throws(int year)
     {
-        Assert.Throws<DwgException>(() => AuxHeaderParser.Parse(new byte[50]));
+        Assert.Throws<DwgException>(() => AuxHeaderParser.Parse(new byte[50], year));
+    }
+
+    [Fact]
+    public void AuxHeader_LaterReleaseWithoutAMarker_Throws()
+    {
+        var exception = Assert.Throws<DwgException>(() => AuxHeaderParser.Parse(new byte[123], year: 2018));
+        Assert.Contains("no -1 marker", exception.Message, StringComparison.Ordinal);
     }
 
     private static void WriteAnsiString16(List<byte> data, string text, int codepage = 29)

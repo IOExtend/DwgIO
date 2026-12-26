@@ -69,7 +69,7 @@ internal sealed class R2007Container : ISectionContainer
     public SectionMap SectionMap { get; }
 
     /// <inheritdoc/>
-    public int PageCount => PageMap.Count;
+    public int? PageCount => PageMap.Count;
 
     private readonly record struct SectionPage(
         PageMapEntry Storage, ulong Offset, ulong Size, ulong CompressedSize, ulong Checksum, ulong Crc);

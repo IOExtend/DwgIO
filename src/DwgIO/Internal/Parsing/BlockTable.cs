@@ -18,6 +18,15 @@ internal sealed class BlockRecord
     /// <summary>The <c>BLOCK</c> entity.</summary>
     public HandleReference? BeginBlock { get; init; }
 
+    /// <summary>The first entity of the block, stored before R2004; null when the release lists every owner.</summary>
+    public HandleReference? FirstEntity { get; init; }
+
+    /// <summary>The last entity of the block, stored before R2004; null when the release lists every owner.</summary>
+    public HandleReference? LastEntity { get; init; }
+
+    /// <summary>Whether the record names first and last entities instead of listing every owned one.</summary>
+    public bool NamesOwnedEntities => FirstEntity is { IsNull: false } || LastEntity is { IsNull: false };
+
     /// <summary>The entities between <c>BLOCK</c> and <c>ENDBLK</c>, in drawing order.</summary>
     public IReadOnlyList<HandleReference> OwnedEntities { get; init; } = [];
 
@@ -117,6 +126,156 @@ internal sealed class BlockTable
     public ulong? PaperSpaceHandle { get; }
 
     public BlockRecord? Find(ulong handle) => _byHandle.GetValueOrDefault(handle);
+
+    /// <summary>
+    /// Fills in the owned entities of blocks whose release names only their first and last entities, by following
+    /// the stored links between the decoded entities.
+    /// </summary>
+    /// <param name="entities">Decoded entities of the drawing.</param>
+    /// <param name="report">Receives diagnostics for broken or conflicting sequences.</param>
+    /// <returns>Entities without a stored owner that more than one sequence claims, so their block cannot be inferred.</returns>
+    public IReadOnlySet<ulong>? ResolveOwnedEntities(IReadOnlyList<DwgEntity> entities, Action<string> report)
+    {
+        var byHandle = new Dictionary<ulong, DwgEntity>(entities.Count);
+        foreach (var entity in entities)
+        {
+            byHandle[entity.Handle] = entity;
+        }
+
+        List<BlockRecord>? broken = null;
+        Dictionary<ulong, ulong>? claims = null;
+        HashSet<ulong>? ambiguous = null;
+        foreach (var record in Records)
+        {
+            if (record.Info.OwnedEntityHandles.Count > 0 || !record.NamesOwnedEntities)
+            {
+                continue;
+            }
+
+            if (!TryResolveOwnedEntities(record, byHandle, out var handles))
+            {
+                (broken ??= []).Add(record);
+                report($"block {record.Info.Handle:X}: the stored entity sequence cannot be followed; the entity list may be incomplete or out of order.");
+                continue;
+            }
+
+            claims ??= [];
+            foreach (ulong handle in handles)
+            {
+                if (byHandle[handle].OwnerHandle is not null)
+                {
+                    continue; // the walk checked it against this block
+                }
+
+                if (!claims.TryAdd(handle, record.Info.Handle) && claims[handle] != record.Info.Handle)
+                {
+                    (ambiguous ??= []).Add(handle);
+                }
+            }
+
+            record.Info.SetOwnedEntityHandles(handles);
+        }
+
+        if (broken is not null)
+        {
+            // Match the owners EntityLinker will assign. Wait for every intact sequence before falling back
+            // to the active paper sheet, and do not claim an entity that two intact sequences disputed.
+            var byOwner = entities.Where(e => e.Kind is not (DwgEntityKind.Block or DwgEntityKind.EndBlk))
+                .ToLookup(e => e.OwnerHandle ?? (e.CommonHandles?.Flags.EntityMode switch
+                {
+                    1 when claims?.ContainsKey(e.Handle) != true => PaperSpaceHandle,
+                    2 => ModelSpaceHandle,
+                    _ => null,
+                }), e => e.Handle);
+            foreach (var record in broken)
+            {
+                record.Info.SetOwnedEntityHandles([.. byOwner[record.Info.Handle]]);
+            }
+        }
+
+        if (ambiguous is not null)
+        {
+            foreach (var record in Records)
+            {
+                if (record.Info.OwnedEntityHandles.Any(ambiguous.Contains))
+                {
+                    record.Info.SetOwnedEntityHandles([.. record.Info.OwnedEntityHandles.Where(h => !ambiguous.Contains(h))]);
+                }
+            }
+            report($"ambiguous block membership: {ambiguous.Count} entity handle(s) without a stored owner are claimed by multiple blocks; first: {ambiguous.First():X}.");
+        }
+
+        return ambiguous;
+    }
+
+    private static bool TryResolveOwnedEntities(BlockRecord record, Dictionary<ulong, DwgEntity> byHandle, out IReadOnlyList<ulong> handles)
+    {
+        handles = [];
+        if (record.FirstEntity is not { IsNull: false } first || record.LastEntity is not { IsNull: false } last)
+        {
+            return false;
+        }
+
+        var resolved = new List<ulong>();
+        var seen = new HashSet<ulong>();
+        ulong current = first.Target;
+        while (seen.Add(current))
+        {
+            resolved.Add(current);
+            if (!byHandle.TryGetValue(current, out var entity))
+            {
+                return false;
+            }
+
+            // Only mode 0 stores an owner. Modes 1 and 2 state the space instead, without naming the paper sheet, and
+            // the owner is assigned after this walk. Mode 3 is reserved: it states neither, so it proves no membership.
+            bool belongs = entity.CommonHandles?.Flags.EntityMode switch
+            {
+                0 => entity.OwnerHandle is ulong owner
+                    ? owner == record.Info.Handle
+                    : entity.CommonHandles is { IsOwnerKnown: true },
+                1 => record.Info.Space == DwgSpace.Paper,
+                2 => record.Info.Space == DwgSpace.Model,
+                _ => false,
+            };
+            if (!belongs)
+            {
+                return false;
+            }
+
+            if (current == last.Target)
+            {
+                handles = resolved;
+                return true;
+            }
+
+            if (entity.CommonHandles is not { } common)
+            {
+                return false;
+            }
+
+            if (common.NextEntity is { } next)
+            {
+                if (next.IsNull)
+                {
+                    return false;
+                }
+
+                current = next.Target;
+                continue;
+            }
+
+            // Earlier releases omit the links only when the next entity has the handle right after this one.
+            if (common.Flags.Links != EntityLinkPlacement.None || current == ulong.MaxValue)
+            {
+                return false;
+            }
+
+            current++;
+        }
+
+        return false;
+    }
 
     /// <summary><see cref="DwgSpace.Unknown"/> when there is no such record.</summary>
     public DwgSpace SpaceOf(ulong handle)
