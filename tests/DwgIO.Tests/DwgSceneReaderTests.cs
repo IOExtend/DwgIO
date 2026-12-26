@@ -257,6 +257,32 @@ public class DwgSceneReaderTests
     }
 
     [Theory]
+    [InlineData(false, "m")]
+    [InlineData(false, "mm")]
+    [InlineData(true, "m")]
+    [InlineData(true, "mm")]
+    public void Read_PolyfaceSharpFoldWithoutConsistentCoordinateProjection(bool reverse, string unit)
+    {
+        var mesh = new DwgEntity
+        {
+            Handle = 0x52, TypeCode = 0x1D, TypeName = "POLYLINE_PFACE", Kind = DwgEntityKind.PolyfaceMesh,
+            PolyfaceMesh = new()
+            {
+                Vertices = [new(0, 0, 0), new(0, 0, 1), new(0, 1, 0), new(1, 0, 0)],
+                Faces = reverse ? [new(1, 4, 3, 2)] : [new(1, 2, 3, 4)],
+            },
+        };
+        var scene = DwgSceneReader.Read(CreateDocument(mesh), new DwgSceneOptions { ModelKey = "sharp", LengthUnit = unit }).Document;
+        var geometry = Assert.Single(scene.Geometries);
+        Assert.Equal([0, 1, 2, 0, 2, 3], geometry.Indices);
+        double scale = unit == "mm" ? .001 : 1;
+        var first = Vector3d.Cross(geometry.Vertices[1] - geometry.Vertices[0], geometry.Vertices[2] - geometry.Vertices[0]);
+        var second = Vector3d.Cross(geometry.Vertices[2] - geometry.Vertices[0], geometry.Vertices[3] - geometry.Vertices[0]);
+        Assert.Equal(reverse ? Vector3d.UnitZ * (scale * scale) : Vector3d.UnitX * (-scale * scale), first);
+        Assert.Equal(reverse ? Vector3d.UnitX * (scale * scale) : Vector3d.UnitZ * (-scale * scale), second);
+    }
+
+    [Theory]
     [InlineData(1, 1, 2, 3)]
     [InlineData(1, 2, 2, 3)]
     [InlineData(1, 2, 3, 3)]

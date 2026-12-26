@@ -215,7 +215,33 @@ public class BlocksAndSheetsTests
         Assert.Equal(corners.Select(c => new Vector3d(c.X, c.Y + 16, c.Z)), geometry.Vertices);
     }
 
-    private static SceneDocument PlacePolyface(DwgPoint3D[] corners, DwgPolyfaceFace face, double y)
+    [Theory]
+    [InlineData(1, 1, 2, 0, false)]
+    [InlineData(2, 3, 4, 0.5235987755982988, false)]
+    [InlineData(-2, 3, 4, 0.5235987755982988, true)]
+    [InlineData(2, 3, 4, 0.5235987755982988, true)]
+    public void PolyfaceInsert_PreservesWindingUnderScaledRotations(double sx, double sy, double sz, double rotation, bool tilted)
+    {
+        DwgPoint3D Point(double x, double y) => new(x, y, tilted ? x : 0);
+        DwgPoint3D[] corners = [Point(.03, .07), Point(1.23, .07), Point(1.23, .89), Point(.03, .89)];
+        var scene = PlacePolyface(corners, new(1, 2, 3, 4), 16, sx, sy, sz, rotation);
+        var geometry = Assert.Single(scene.Geometries);
+        Assert.Equal([0, 1, 2, 0, 2, 3], geometry.Indices);
+        var (sin, cos) = Math.SinCos(rotation);
+        for (int i = 0; i < corners.Length; i++)
+        {
+            var p = corners[i];
+            var expected = new Vector3d(sx * p.X * cos - sy * p.Y * sin,
+                16 + sx * p.X * sin + sy * p.Y * cos, sz * p.Z);
+            Assert.True((expected - geometry.Vertices[i]).Length < 1e-12);
+        }
+        var normal = Vector3d.Cross(geometry.Vertices[1] - geometry.Vertices[0],
+            geometry.Vertices[2] - geometry.Vertices[0]);
+        Assert.Equal(Math.Sign(sx), Math.Sign(normal.Z));
+    }
+
+    private static SceneDocument PlacePolyface(DwgPoint3D[] corners, DwgPolyfaceFace face, double y,
+        double sx = 1, double sy = 1, double sz = 1, double rotation = 0)
     {
         const ulong model = 0x1F, block = 0x50;
         var mesh = new DwgEntity
@@ -228,7 +254,7 @@ public class BlocksAndSheetsTests
         {
             Handle = 0x101, TypeCode = 0x07, TypeName = "INSERT", Kind = DwgEntityKind.Insert,
             OwnerHandle = model, BlockHeaderHandle = block,
-            Geometry = [0, y, 0, 1, 1, 1, 0, 0, 0, 1, 1, 1, 0, 0],
+            Geometry = [0, y, 0, sx, sy, sz, rotation, 0, 0, 1, 1, 1, 0, 0],
         };
         var doc = new DwgDocument("mesh.dwg", TestHeader, [mesh, insert], blocks:
         [
