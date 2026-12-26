@@ -21,8 +21,8 @@ public sealed class DwgLayoutInfo
     public IReadOnlyList<ulong> ViewportHandles { get; init; } = [];
 
     /// <summary>
-    /// False when the reference to the last active viewport is empty, so that <see cref="OverallViewportHandle"/> is the
-    /// first of the listed viewports.
+    /// False when the last active viewport reference is empty or unresolved, so that <see cref="OverallViewportHandle"/>
+    /// comes from the layout's viewport list instead.
     /// </summary>
     internal bool HasActiveViewport { get; init; } = true;
 

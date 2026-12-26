@@ -45,7 +45,7 @@ internal static class LayoutParser
 
         ulong? blockHeaderHandle = null;
         ulong? overallViewportHandle = null;
-        bool hasActiveViewport = true;
+        bool hasActiveViewport = false;
         bool isAfterBlock = false; // where the viewport that was active last is stored
         var floatingViewports = new List<ulong>();
 
@@ -65,14 +65,17 @@ internal static class LayoutParser
                     break;
                 }
 
+                if (isAfterBlock)
+                {
+                    hasActiveViewport = target != 0 && viewportHandles.Contains(target);
+                    isAfterBlock = false;
+                }
+
                 if (target == 0)
                 {
-                    hasActiveViewport &= !isAfterBlock;
-                    isAfterBlock = false;
                     continue;
                 }
 
-                isAfterBlock = false;
                 if (blockHeaderHandle is null && blockNamesByHandle.ContainsKey(target))
                 {
                     blockHeaderHandle = target;
