@@ -536,6 +536,23 @@ public class R13R15ContainerTests
         Assert.Contains("CRC", Assert.Throws<DwgException>(() => Open(file, options)).Message, StringComparison.Ordinal);
     }
 
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void Open_R2000_DoesNotKeepTheObjectMapBytes(bool readObjects)
+    {
+        byte[] file = FlatDrawingBuilder.Complete("AC1015").Build();
+        var container = R13R15Container.Parse(file);
+        var handles = container.SectionMap.FindByName("AcDb:Handles")!;
+        Assert.True(container.TryGetHandleMapSection(handles, out _));
+
+        var doc = new DwgDocument("synthetic.dwg", container, DwgFileHeader.Parse(file),
+            new DwgReaderOptions { ReadHeader = false, ReadMetadata = false, ReadEntities = false, ReadObjects = readObjects }, file);
+
+        Assert.Equal(readObjects ? 2 : 0, doc.Objects.Count);
+        Assert.False(container.TryGetHandleMapSection(handles, out _));
+    }
+
     [Fact]
     public void Open_R2000_ReportsABlockWhoseOnlyEntityIsMissing()
     {

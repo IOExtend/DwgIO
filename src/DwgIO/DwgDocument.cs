@@ -139,6 +139,8 @@ public sealed partial class DwgDocument
             }
         }
 
+        (container as R13R15Container)?.ReleaseHandleMapSection(); // kept only for the object inventory above
+
         if (options.Strict && _diagnostics.Count > 0)
         {
             throw new DwgException($"DWG read produced {_diagnostics.Count} diagnostic(s); first: {_diagnostics[0]}");

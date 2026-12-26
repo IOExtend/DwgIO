@@ -220,6 +220,10 @@ internal sealed class R13R15Container : ISectionContainer
         return false;
     }
 
+    /// <summary>Drops the bytes <see cref="TryGetHandleMapSection"/> hands out. They are a raw section buffer, so
+    /// the document releases them once it has read the object map, or has not asked for it.</summary>
+    public void ReleaseHandleMapSection() => _handleMapBytes = null;
+
     /// <summary>Parses the object map and converts its file offsets to positions in <c>AcDb:AcDbObjects</c>.
     /// Entries that cannot point at a record of this file are dropped and reported.</summary>
     public DwgHandleMap ReadHandleMap(byte[] section, long fileLength, Action<string>? diagnostic, int maxEntries)
