@@ -343,6 +343,27 @@ public class R13R15ContainerTests
     }
 
     [Fact]
+    public void ObjectMap_UnusableInnerOffset_DoesNotHideAChecksumValidRecord()
+    {
+        var builder = new FlatDrawingBuilder("AC1015", 3);
+        builder.AddSection(0, new byte[4]);
+        builder.AddSection(1, new byte[4]);
+        long first = builder.Position;
+        builder.AddLineRecord(0x30);
+        builder.AddLineRecord(0x32);
+        builder.Map.Add((0x31, first + 2)); // inside the first record, names no usable record
+        builder.AddMap();
+
+        var doc = Open(builder.Build(), new DwgReaderOptions
+        {
+            ReadHeader = false, ReadMetadata = false, ReadClasses = false, ReadEntities = false, VerifyChecksums = true,
+        });
+
+        Assert.Equal([0x30ul, 0x32ul], doc.Objects.Select(o => o.Handle));
+        Assert.Contains("1 of 3 entries", Assert.Single(doc.Diagnostics), StringComparison.Ordinal);
+    }
+
+    [Fact]
     public void VerifyChecksums_ReportsDamagedRecordAndSection()
     {
         var options = new DwgReaderOptions

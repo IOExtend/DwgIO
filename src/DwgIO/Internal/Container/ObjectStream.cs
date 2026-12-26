@@ -170,6 +170,10 @@ internal sealed class ObjectStreamWalker
         var objects = walker._objects;
         int rejected = 0;
         string? firstFailure = null;
+
+        // Check every mapped offset on its own first, so an entry that names no usable record
+        // cannot become the boundary that makes a sound neighbouring record look like it overlaps it.
+        var groups = new List<(int Start, int End, ulong Offset, Record Record, bool Usable, string? Failure)>();
         for (int i = 0; i < entries.Count;)
         {
             ulong offset = entries[i].Offset;
@@ -179,13 +183,41 @@ internal sealed class ObjectStreamWalker
                 next++;
             }
 
-            // Bounding each record by the next one also keeps the work linear for a map with overlapping records.
-            long limit = next < entries.Count ? Math.Min((long)entries[next].Offset, data.Length) : data.Length;
-            string? failure = walker.ReadMappedRecord(offset, limit, verifyChecksums);
-            for (; i < next; i++)
+            string? failure = walker.ReadMappedRecord(offset, data.Length, verifyChecksums, out var record);
+            bool usable = false;
+            for (int k = i; failure is null && k < next; k++)
+            {
+                usable |= entries[k].Handle == record.Handle.Value;
+            }
+
+            groups.Add((i, next, offset, record, usable, failure));
+            i = next;
+        }
+
+        // Bounding each record by the next usable one also keeps the work linear for a map with overlapping records.
+        var limits = new long[groups.Count];
+        long nextLimit = data.Length;
+        for (int g = groups.Count - 1; g >= 0; g--)
+        {
+            limits[g] = nextLimit;
+            if (groups[g].Usable)
+            {
+                nextLimit = (long)groups[g].Offset;
+            }
+        }
+
+        for (int g = 0; g < groups.Count; g++)
+        {
+            var (start, end, offset, record, usable, failure) = groups[g];
+            if (offset < (ulong)data.Length && RecordEnd(data, (int)offset) > limits[g])
+            {
+                failure = limits[g] < data.Length ? "the record overlaps the next one" : "the record runs past the end of the object data";
+            }
+
+            for (int i = start; i < end; i++)
             {
                 string? problem = failure
-                    ?? (objects[^1].Handle == entries[i].Handle ? null : $"the record holds handle {objects[^1].Handle:X}");
+                    ?? (record.Handle.Value == entries[i].Handle ? null : $"the record holds handle {record.Handle.Value:X}");
                 if (problem is not null)
                 {
                     rejected++;
@@ -193,9 +225,9 @@ internal sealed class ObjectStreamWalker
                 }
             }
 
-            if (failure is null && !HasEntry(entries, next, offset, objects[^1].Handle))
+            if (failure is null && usable)
             {
-                objects.RemoveAt(objects.Count - 1);
+                walker.Add(record, crcValid: true); // a wrong CRC is only looked for, and then rejected above, when asked to verify
             }
         }
 
@@ -207,23 +239,10 @@ internal sealed class ObjectStreamWalker
         return objects;
     }
 
-    /// <summary>Whether one of the entries before <paramref name="end"/> with this offset names the handle.</summary>
-    private static bool HasEntry(List<DwgHandleMapEntry> entries, int end, ulong offset, ulong handle)
+    /// <summary>Frames and checks the record at <paramref name="offset"/> or returns why it cannot be used.</summary>
+    private string? ReadMappedRecord(ulong offset, long limit, bool verifyChecksums, out Record record)
     {
-        for (int i = end - 1; i >= 0 && entries[i].Offset == offset; i--)
-        {
-            if (entries[i].Handle == handle)
-            {
-                return true;
-            }
-        }
-
-        return false;
-    }
-
-    /// <summary>Appends the record at <paramref name="offset"/> or returns why it cannot be used.</summary>
-    private string? ReadMappedRecord(ulong offset, long limit, bool verifyChecksums)
-    {
+        record = default;
         if (offset >= (ulong)_data.Length)
         {
             return "the offset is outside the object data";
@@ -242,12 +261,11 @@ internal sealed class ObjectStreamWalker
             return "the record failed CRC verification";
         }
 
-        if (!TryFrame(pos, out var record, out string? failure))
+        if (!TryFrame(pos, out record, out string? failure))
         {
             return failure ?? "the record is empty";
         }
 
-        Add(record, crcValid: true); // a wrong CRC is only looked for, and then rejected above, when asked to verify
         return null;
     }
 
