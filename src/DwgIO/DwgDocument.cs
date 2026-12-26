@@ -964,6 +964,10 @@ public sealed partial class DwgDocument
                 {
                     AddDiagnostic($"block {info.Handle:X} @{info.StreamOffset}: not all handle references could be read.");
                 }
+                else if (!record.Info.IsXref && !record.Info.IsXrefOverlay && !record.Info.HasOwnedEntityList)
+                {
+                    AddDiagnostic($"block {info.Handle:X} @{info.StreamOffset}: the owner list contains an invalid handle reference.");
+                }
             }
             catch (Exception ex) when (IsParseFailure(ex))
             {

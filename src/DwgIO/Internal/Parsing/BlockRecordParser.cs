@@ -47,7 +47,7 @@ internal static class BlockRecordParser
             _ = handles.Read(HandleReferenceKind.HardPointer); // null in every drawing seen
             beginBlock = handles.Read(HandleReferenceKind.HardOwner);
             owned = handles.ReadMany(ownedCount, HandleReferenceKind.HardOwner);
-            hasOwnedEntityList = !isXref && !isXrefOverlay;
+            hasOwnedEntityList = !isXref && !isXrefOverlay && !Array.Exists(owned, static reference => reference.IsInvalid);
             endBlock = handles.Read(HandleReferenceKind.HardOwner);
 
             if (!isXref)

@@ -1,3 +1,4 @@
+using DwgIO.Dxf;
 using DwgIO.Internal.Parsing;
 using DwgIO.Model;
 using Xunit;
@@ -82,6 +83,74 @@ public class BlockTableTests
         Assert.Equal(new HandleReference(3, 0x46, HandleReferenceKind.HardOwner), record.EndBlock);
         Assert.Equal([0x47UL, 0x48UL], record.Inserts.Select(r => r.Target));
         Assert.Equal(new HandleReference(5, Layout, HandleReferenceKind.HardPointer), record.Layout);
+    }
+
+    [Theory]
+    [InlineData(3, 2, 2)] // both references are readable
+    [InlineData(7, 2, 2)] // invalid reference does not prove the unmapped line is erased
+    [InlineData(3, 0, 1)] // an explicitly empty list still proves absence
+    public void ModelOwnerList_OnlyProvesAbsenceWhenReadable(byte secondCode, byte ownedCount, int written)
+    {
+        const ulong mapped = 0x44, recovered = 0x45;
+        (byte, ulong)[] owned = ownedCount == 0 ? [] : [(3, mapped), (secondCode, recovered)];
+        byte[] payload = BuildBlock(2018, [(5, 0), (3, 0), .. owned, (3, 0), (5, 0)],
+            ownedCount: ownedCount, insertCount: 0, name: "*Model_Space");
+        var stream = PolylineVertexOrderTests.NewObjectStream();
+        int blockOffset = stream.BytesUsed;
+        stream.WriteRecord(w =>
+        {
+            foreach (byte value in payload)
+                w.WriteRawByte(value);
+        }, handleSizeBytes: 2);
+        int lineOffset = stream.BytesUsed;
+        WriteLine(mapped, 1);
+        WriteLine(recovered, 2);
+        byte[] handles = [.. HandleMapTests.CheckedBlock((Block, blockOffset), (mapped - Block, lineOffset - blockOffset)),
+            .. HandleMapTests.CheckedBlock()];
+        var document = PolylineVertexOrderTests.OpenSyntheticObjectStream(stream, handles: handles);
+        Assert.True(document.HandleMap!.IsComplete);
+        Assert.Equal([Block, mapped], document.HandleMap.Entries.Select(e => e.Handle));
+        Assert.Equal([mapped, recovered], document.Entities.Where(e => e.Kind == DwgEntityKind.Line).Select(e => e.Handle));
+
+        using var output = new MemoryStream();
+        var result = DwgDxfExporter.WriteDrawing(document, output);
+        Assert.Equal(written, result.Written);
+        output.Position = 0;
+        var lines = DxfReader.Read(output).Entities.Where(e => e.Type == "LINE").ToArray();
+        Assert.Equal(written, lines.Length);
+        Assert.Equal((mapped, 1d), (lines[0].Handle, lines[0].Point(10).X));
+        if (written == 2)
+        {
+            Assert.Equal((recovered, 2d), (lines[1].Handle, lines[1].Point(10).X));
+            Assert.Empty(result.Skipped);
+        }
+        else
+        {
+            var skipped = Assert.Single(result.Skipped);
+            Assert.Equal((recovered, DwgDxfSkipReason.Erased), (skipped.Handle, skipped.Reason));
+        }
+
+        var block = Assert.Single(document.Blocks);
+        Assert.Equal(secondCode != 7, block.HasOwnedEntityList);
+        Assert.Equal(secondCode == 7 ? [mapped] : owned.Select(r => r.Item2), block.OwnedEntityHandles);
+        if (secondCode == 7)
+            Assert.Contains(document.Diagnostics, d => d.Contains("owner list", StringComparison.Ordinal));
+        else
+            Assert.Empty(document.Diagnostics);
+
+        void WriteLine(ulong handle, double x)
+        {
+            var line = new EntityRecordBuilder(2018, 0x13, handle, Block);
+            line.Body.WriteBit(true); // Z coordinates are zero
+            line.Body.WriteRawDouble(x);
+            line.Body.WriteTwoBits(0); // end X equals start X
+            line.Body.WriteRawDouble(0);
+            line.Body.WriteTwoBits(3);
+            line.Body.WriteRawDouble(1); // end Y
+            line.Body.WriteBit(true); // zero thickness
+            line.Body.WriteBit(true); // default extrusion
+            line.Build().AppendTo(stream);
+        }
     }
 
     [Theory]

@@ -47,6 +47,6 @@ public sealed class DwgBlockInfo
     /// <summary>Handles of entities directly owned by this block record, in drawing order.</summary>
     public IReadOnlyList<ulong> OwnedEntityHandles { get; init; } = [];
 
-    /// <summary>The record's owner list was read, including an explicitly empty list.</summary>
+    /// <summary>The record's entire owner list was read without invalid references, including an explicitly empty list.</summary>
     internal bool HasOwnedEntityList { get; init; }
 }
