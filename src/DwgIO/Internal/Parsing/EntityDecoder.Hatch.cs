@@ -251,9 +251,11 @@ internal static partial class EntityDecoder
         public void Read(BitReaderMsb reader, bool isSolidFill, bool hasPixelSize, int bodyEndBit)
         {
             int style = (int)reader.ReadPackedShort();
-            int patternType = (int)reader.ReadPackedShort();
             EnsureWithinBody(reader, bodyEndBit, "HATCH style");
-            (Style, PatternType) = (style, patternType);
+            Style = style;
+            int patternType = (int)reader.ReadPackedShort();
+            EnsureWithinBody(reader, bodyEndBit, "HATCH pattern type");
+            PatternType = patternType;
 
             if (!isSolidFill)
             {
