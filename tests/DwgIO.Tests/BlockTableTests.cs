@@ -87,13 +87,14 @@ public class BlockTableTests
 
     [Theory]
     [InlineData(3, 2, 2)] // both references are readable
+    [InlineData(3, 1, 2)] // only the stored count changes; the next handle is a LINE, not ENDBLK
     [InlineData(7, 2, 2)] // invalid reference does not prove the unmapped line is erased
     [InlineData(3, 0, 1)] // an explicitly empty list still proves absence
     public void ModelOwnerList_OnlyProvesAbsenceWhenReadable(byte secondCode, byte ownedCount, int written)
     {
-        const ulong mapped = 0x44, recovered = 0x45;
+        const ulong mapped = 0x44, recovered = 0x45, end = 0x46;
         (byte, ulong)[] owned = ownedCount == 0 ? [] : [(3, mapped), (secondCode, recovered)];
-        byte[] payload = BuildBlock(2018, [(5, 0), (3, 0), .. owned, (3, 0), (5, 0)],
+        byte[] payload = BuildBlock(2018, [(5, 0), (3, 0), .. owned, (3, end), (5, 0)],
             ownedCount: ownedCount, insertCount: 0, name: "*Model_Space");
         var stream = PolylineVertexOrderTests.NewObjectStream();
         int blockOffset = stream.BytesUsed;
@@ -105,6 +106,7 @@ public class BlockTableTests
         int lineOffset = stream.BytesUsed;
         WriteLine(mapped, 1);
         WriteLine(recovered, 2);
+        new EntityRecordBuilder(2018, 0x05, end, Block).Build().AppendTo(stream);
         byte[] handles = [.. HandleMapTests.CheckedBlock((Block, blockOffset), (mapped - Block, lineOffset - blockOffset)),
             .. HandleMapTests.CheckedBlock()];
         var document = PolylineVertexOrderTests.OpenSyntheticObjectStream(stream, handles: handles);
@@ -115,6 +117,7 @@ public class BlockTableTests
         using var output = new MemoryStream();
         var result = DwgDxfExporter.WriteDrawing(document, output);
         Assert.Equal(written, result.Written);
+        Assert.Equal(1, result.Merged);
         output.Position = 0;
         var lines = DxfReader.Read(output).Entities.Where(e => e.Type == "LINE").ToArray();
         Assert.Equal(written, lines.Length);
@@ -131,9 +134,9 @@ public class BlockTableTests
         }
 
         var block = Assert.Single(document.Blocks);
-        Assert.Equal(secondCode != 7, block.HasOwnedEntityList);
-        Assert.Equal(secondCode == 7 ? [mapped] : owned.Select(r => r.Item2), block.OwnedEntityHandles);
-        if (secondCode == 7)
+        Assert.Equal(secondCode != 7 && ownedCount != 1, block.HasOwnedEntityList);
+        Assert.Equal(secondCode == 7 || ownedCount == 1 ? [mapped] : owned.Select(r => r.Item2), block.OwnedEntityHandles);
+        if (secondCode == 7 || ownedCount == 1)
             Assert.Contains(document.Diagnostics, d => d.Contains("owner list", StringComparison.Ordinal));
         else
             Assert.Empty(document.Diagnostics);
@@ -217,7 +220,7 @@ public class BlockTableTests
             Assert.Equal("*U", record.Info.Name);
             Assert.Equal(count > 1, record.BeginBlock is not null);
             Assert.Equal(count > 3 ? 2 : 0, record.OwnedEntities.Count);
-            Assert.Equal(count > 3, record.Info.HasOwnedEntityList);
+            Assert.False(record.Info.HasOwnedEntityList); // the readable prefix is not evidence of absence
             Assert.Equal(count > 4, record.EndBlock is not null);
             Assert.Equal(count > 6 ? 2 : 0, record.Inserts.Count);
             Assert.Null(record.Layout);

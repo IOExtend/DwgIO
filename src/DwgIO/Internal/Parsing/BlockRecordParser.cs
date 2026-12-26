@@ -47,7 +47,6 @@ internal static class BlockRecordParser
             _ = handles.Read(HandleReferenceKind.HardPointer); // null in every drawing seen
             beginBlock = handles.Read(HandleReferenceKind.HardOwner);
             owned = handles.ReadMany(ownedCount, HandleReferenceKind.HardOwner);
-            hasOwnedEntityList = !isXref && !isXrefOverlay && !Array.Exists(owned, static reference => reference.IsInvalid);
             endBlock = handles.Read(HandleReferenceKind.HardOwner);
 
             if (!isXref)
@@ -57,6 +56,12 @@ internal static class BlockRecordParser
 
             inserts = handles.ReadMany(ReadInsertCount(data), HandleReferenceKind.SoftPointer);
             layout = handles.Read(HandleReferenceKind.HardPointer);
+            // A short owner count can shift ENDBLK and the references after it without causing a failed read.
+            // Only the final partial byte is padding; an unread full byte means this is not the stored sequence.
+            hasOwnedEntityList = !isXref && !isXrefOverlay && handles.MaxRemaining == 0
+                && !endBlock.Value.IsInvalid && !layout.Value.IsInvalid
+                && !Array.Exists(inserts, static reference => reference.IsInvalid)
+                && !Array.Exists(owned, static reference => reference.IsInvalid);
         }
         catch (DwgException)
         {

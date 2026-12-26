@@ -319,7 +319,7 @@ public class DxfRoundTripTests
             mapped: [model, line.Handle, arc.Handle]), expectedEntities: 2);
     }
 
-    private static void Compare(DwgDocument document, int? expectedEntities = null)
+    internal static void Compare(DwgDocument document, int? expectedEntities = null)
     {
         using var stream = new MemoryStream();
         var result = DwgDxfExporter.WriteDrawing(document, stream);
@@ -343,6 +343,7 @@ public class DxfRoundTripTests
         private readonly Dictionary<ulong, DwgBlockInfo> _blocks;
         private readonly Lazy<Dictionary<ulong, DxfRecord>> _blockRecords;
         private readonly Dictionary<ulong, DwgEntity> _sourceEntities;
+        private readonly ILookup<ulong, ulong> _attributesByOwner;
 
         public RoundTrip(DwgDocument document, DwgDxfDrawingResult result, DxfDrawing dxf)
         {
@@ -372,6 +373,8 @@ public class DxfRoundTripTests
             _sourceEntities = document.Entities.GroupBy(e => e.Handle).ToDictionary(copies => copies.Key, copies =>
                 copies.FirstOrDefault(e => e.StreamOffset is long offset && offsets?[e.Handle].Contains((ulong)offset) == true)
                     ?? copies.Last());
+            _attributesByOwner = _sourceEntities.Values.Where(e => e.Kind == DwgEntityKind.Attrib && e.OwnerHandle.HasValue)
+                .ToLookup(e => e.OwnerHandle!.Value, e => e.Handle);
         }
 
         public void Compare()
@@ -716,8 +719,11 @@ public class DxfRoundTripTests
             Assert.Equal((insert.ColumnCount, insert.RowCount), ((int)written.Int(70, 1), (int)written.Int(71, 1)));
             Near(insert.ColumnSpacing, written.Double(44, 0));
             Near(insert.RowSpacing, written.Double(45, 0));
-            Assert.Equal(entity.Attributes.Select(a => a.Handle).Where(h => !_skipped.Contains(h)),
-                written.Children.Select(a => a.Handle!.Value));
+            var ordered = entity.Attributes.Select(a => a.Handle).Where(h => !_skipped.Contains(h)).ToArray();
+            var actual = written.Children.Select(a => a.Handle!.Value).ToArray();
+            Assert.Equal(ordered, actual.Take(ordered.Length));
+            Assert.Equal(_attributesByOwner[entity.Handle].Where(h => !_skipped.Contains(h)).Except(ordered).Order(),
+                actual.Skip(ordered.Length).Order());
             Assert.All(written.Children, a => Assert.Equal(written.Handle, a.Owner));
         }
 

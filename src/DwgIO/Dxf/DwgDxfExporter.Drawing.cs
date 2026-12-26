@@ -236,6 +236,8 @@ public static partial class DwgDxfExporter
                 {
                     bool omittedByOwner = insert.OwnedAttributeHandles is { } handles
                         ? insert.HasCompleteAttributeList && !handles.Contains(entity.Handle)
+                            && insert.SeqEndHandle is ulong seqEnd && SequenceChild(insert, seqEnd) is { Kind: DwgEntityKind.SeqEnd } terminator
+                            && terminator.OwnerHandle == insert.Handle
                         : insert.Insert is { HasAttributes: false };
                     if (omittedByOwner && _mapped.Contains(insert.Handle) && IsUnmapped(entity))
                     {

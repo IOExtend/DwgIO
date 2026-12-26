@@ -1277,15 +1277,17 @@ public class DxfDrawingExportTests
     }
 
     [Theory]
-    [InlineData((byte)3, true)]
-    [InlineData((byte)7, true)] // unassigned reference code, not evidence of erasure
-    [InlineData((byte)0, false)] // explicitly empty list
-    public void WriteDrawing_RequiresAReadableAttributeListToInferErasure(byte referenceCode, bool retained)
+    [InlineData((byte)3, 1, 0x70, true)]
+    [InlineData((byte)7, 1, 0x70, true)] // unassigned reference code, not evidence of erasure
+    [InlineData((byte)3, 0, 0x70, true)] // only the count changes; the claimed SEQEND is an ATTRIB
+    [InlineData((byte)0, 0, 0x75, true)] // this SEQEND belongs to another owner
+    [InlineData((byte)0, 0, 0x70, false)] // explicitly empty list with a valid SEQEND
+    public void WriteDrawing_RequiresAReadableAttributeListToInferErasure(byte referenceCode, byte count, ulong seqEndOwner, bool retained)
     {
         var stream = new RecordBitWriter();
-        AppendInsert(stream, referenceCode);
+        AppendInsert(stream, referenceCode, count);
         AppendAttribute(stream, "value");
-        new EntityRecordBuilder(2018, 0x06, handle: 0x72, ownerHandle: 0x70).Build().AppendTo(stream);
+        new EntityRecordBuilder(2018, 0x06, handle: 0x72, ownerHandle: seqEndOwner).Build().AppendTo(stream);
         var drawing = OpenAttributeDrawing(stream, HandleMapTests.CheckedBlock((0x70, 0)));
         var (insert, result) = ReopenInsert(drawing);
 
@@ -1343,7 +1345,7 @@ public class DxfDrawingExportTests
             objects: decoded.Objects.ToArray(), handleMap: decoded.HandleMap);
     }
 
-    private static void AppendInsert(RecordBitWriter stream, byte referenceCode)
+    private static void AppendInsert(RecordBitWriter stream, byte referenceCode, byte count = 1)
     {
         var record = new EntityRecordBuilder(2018, 0x07, handle: 0x70, ownerHandle: Model);
         var body = record.Body;
@@ -1352,19 +1354,19 @@ public class DxfDrawingExportTests
         for (int i = 0; i < 3; i++) body.WriteTwoBits(2); // rotation, normal X and Y
         body.WriteTwoBits(1); // normal Z
         body.WriteBit(true); // attributes follow
-        body.WriteTwoBits(referenceCode == 0 ? 2u : 1u);
+        body.WriteTwoBits(1);
+        body.WriteRawByte(count);
         record.AddHandle(5, Door);
         if (referenceCode != 0)
         {
-            body.WriteRawByte(1);
             record.AddHandle(referenceCode, 0x71);
         }
         record.AddHandle(3, 0x72).Build().AppendTo(stream);
     }
 
-    private static void AppendAttribute(RecordBitWriter stream, string value)
+    private static void AppendAttribute(RecordBitWriter stream, string value, ulong handle = 0x71)
     {
-        var record = new EntityRecordBuilder(2018, 0x02, handle: 0x71, ownerHandle: 0x70);
+        var record = new EntityRecordBuilder(2018, 0x02, handle: handle, ownerHandle: 0x70);
         var body = record.Body;
         body.WriteRawByte(0xFF); // omit all optional text placement fields
         body.WriteRawDouble(0);
@@ -1378,6 +1380,24 @@ public class DxfDrawingExportTests
         body.WriteRawByte(0); // flags
         body.WriteBit(false); // unlocked position
         record.AddString(value).AddString("TAG").AddHandle(5, 0).Build().AppendTo(stream);
+    }
+
+    [Theory]
+    [InlineData((byte)7)] // unreadable forward reference, but both ATTRIB records name the INSERT
+    [InlineData((byte)3)] // the readable reference sets the prefix, even when the other ATTRIB is found first
+    public void RecoveredAttribute_ReadsBackWithItsInsert(byte referenceCode)
+    {
+        var stream = new RecordBitWriter();
+        AppendInsert(stream, referenceCode);
+        int recoveredOffset = stream.BytesUsed;
+        AppendAttribute(stream, "recovered", handle: 0x73);
+        AppendAttribute(stream, "value");
+        new EntityRecordBuilder(2018, 0x06, handle: 0x72, ownerHandle: 0x70).Build().AppendTo(stream);
+        var drawing = OpenAttributeDrawing(stream, referenceCode == 7 ? HandleMapTests.CheckedBlock((0x70, 0))
+            : HandleMapTests.CheckedBlock((0x70, 0), (3, recoveredOffset)));
+        var insert = Assert.Single(drawing.Entities, e => e.Kind == DwgEntityKind.Insert);
+        Assert.Equal(referenceCode == 7 ? [] : [0x71UL], insert.Attributes.Select(a => a.Handle));
+        DxfRoundTripTests.Compare(drawing, expectedEntities: 3);
     }
 
     [Fact]

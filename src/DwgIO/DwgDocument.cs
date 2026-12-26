@@ -1049,7 +1049,7 @@ public sealed partial class DwgDocument
                 }
                 else if (!record.Info.IsXref && !record.Info.IsXrefOverlay && !record.Info.HasOwnedEntityList)
                 {
-                    AddDiagnostic($"block {info.Handle:X} @{info.StreamOffset}: the owner list contains an invalid handle reference.");
+                    AddDiagnostic($"block {info.Handle:X} @{info.StreamOffset}: the owner list or its trailing references are inconsistent.");
                 }
             }
             catch (Exception ex) when (IsParseFailure(ex))

@@ -404,7 +404,8 @@ by incremental saves, and deleted entities whose records the file still holds. F
 entity, the handle map identifies the current copy when its offset matches; otherwise the last copy is used.
 A recovered entity is classified as deleted only when a complete handle map and a fully readable owner list
 both omit it. This also applies to an INSERT's attribute list: an invalid reference does not prove that another
-attribute was deleted. Invalid references produce reader diagnostics; the readable references still determine order.
+attribute was deleted. The block's references must reach the end of its handle stream, and an INSERT's stored SEQEND
+must belong to that INSERT. Inconsistent references do not prevent recovery; readable references still determine order.
 
 Not kept, because the reader does not decode it: dimension styles and multileader styles (dimensions and leaders refer to
 a style `Standard`, which has the current dimension variables of the drawing, the current arrowhead blocks and the
