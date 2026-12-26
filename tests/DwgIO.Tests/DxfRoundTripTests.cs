@@ -635,7 +635,7 @@ public class DxfRoundTripTests
                     Assert.Equal((long)g[6], written.Int(71));
                     Near(Unit(entity.MTextXAxis is { } axis ? Point(axis) : new DxfPoint(Math.Cos(g[4]), Math.Sin(g[4]), 0)),
                         written.Point(11));
-                    Assert.Equal(Decode(entity.Text ?? ""), Decode(string.Concat(written.Values(3)) + written.Value(1)));
+                    Assert.Equal(DecodeMText(entity.Text ?? ""), DecodeMText(string.Concat(written.Values(3)) + written.Value(1)));
                     break;
                 case DwgEntityKind.Insert:
                     CompareInsert(entity, written);
@@ -699,13 +699,12 @@ public class DxfRoundTripTests
             Near(g[5] > 0 ? g[5] : 1, written.Double(41));
             Assert.Equal((long)g[7], written.Int(72));
             Assert.Equal((long)g[8], written.Int(entity.Kind == DwgEntityKind.Text ? 73 : 74));
-            // An attribute with several lines has MTEXT codes; its single-line value is the plain text.
-            string text = Decode(written.Value(1));
-            string stored = Unescape(entity.Text ?? "");
-            if (entity.Attrib is null || text == stored)
-                Assert.Equal(stored, text);
-            else
-                Assert.Equal(Unescape((entity.PlainText ?? "").ReplaceLineEndings(" ")), text);
+            // An attribute with several lines has MTEXT codes; its single-line value is the plain text, where a run of
+            // percent signs is written as %%% for each. Other text keeps its codes, but the writer decodes \U+ escapes.
+            string expected = entity.Attrib is { HasMTextValue: true }
+                ? Regex.Replace((entity.PlainText ?? "").ReplaceLineEndings(" "), "%{2,}", run => run.Value.Replace("%", "%%%", StringComparison.Ordinal))
+                : Regex.Replace(entity.Text ?? "", @"\\[Uu]\+([0-9A-Fa-f]{4})", CodeUnit);
+            Assert.Equal(expected, Decode(written.Value(1)));
             if (entity.Kind != DwgEntityKind.Text)
                 Assert.Equal(entity.Attrib!.Tag, Decode(written.Value(2)));
         }
@@ -780,7 +779,7 @@ public class DxfRoundTripTests
             if (leader.Text is { } text)
             {
                 Near(Point(text.Location), written.Point(12));
-                Assert.Equal(Decode(text.Label), Decode(written.Value(304)));
+                Assert.Equal(DecodeMText(text.Label), DecodeMText(written.Value(304)));
             }
 
             if (leader.Block is { } block)
@@ -1227,8 +1226,14 @@ public class DxfRoundTripTests
     }
 
     // A character outside the basic multilingual plane is written as the escapes of its two UTF-16 units.
-    private static string Unescape(string value) => Regex.Replace(value, @"\\U\+(D[89A-F][0-9A-F]{2})",
-        unit => ((char)ushort.Parse(unit.Groups[1].ValueSpan, NumberStyles.HexNumber, CultureInfo.InvariantCulture)).ToString());
+    private static string Unescape(string value) => Regex.Replace(value, @"\\U\+(D[89A-F][0-9A-F]{2})", CodeUnit);
+
+    // The writer decodes the \U+ escapes of MTEXT; after an escaped backslash the same characters are plain text.
+    private static string DecodeMText(string value) => Decode(Regex.Replace(value, @"\\\\|\\[Uu]\+([0-9A-Fa-f]{4})",
+        match => match.Groups[1].Success ? CodeUnit(match) : match.Value));
+
+    private static string CodeUnit(Match escape) =>
+        ((char)ushort.Parse(escape.Groups[1].ValueSpan, NumberStyles.HexNumber, CultureInfo.InvariantCulture)).ToString();
 
     private static DxfPoint Point(double[] geometry, int at) => new(geometry[at], geometry[at + 1], geometry[at + 2]);
 

@@ -393,7 +393,12 @@ layer is written to layer `0`.
 the partial export; an attribute can have an empty value. The sheet viewport has the number 1 also when another viewport
 was active last. A hatch stays associative when all its boundary entities are written as one entity each in the same
 block. A hatch arc or ellipse that is nearly a whole turn becomes two edges when readback can preserve the opening. A
-hatch is skipped as invalid when readers would collapse a short curved edge or move its endpoints too far from their joins.
+hatch is skipped as invalid when readers would collapse a short curved edge or move its endpoints too far from their joins,
+or when a straight boundary path cannot enclose an area. Control-point splines, including hatch edges, need a nonempty
+knot domain. HATCH, INSERT and MINSERT with an ambiguous object-coordinate basis are skipped rather than rotated.
+MULTILEADER keeps resolved per-line custom arrowheads decoded from pre-2010 drawings, separately from its overall arrowhead.
+MTEXT converts Unicode escapes for non-ASCII characters to UTF-8 without changing formatting or literal backslashes.
+Escapes for ASCII or control characters that cannot be substituted safely are reported as unsupported.
 
 `DwgDxfDrawingResult` accounts for every entity record: `Written` (and `WrittenByType`), `Merged` for `BLOCK`, `ENDBLK`,
 `VERTEX` and `SEQEND` records represented by a written block or entity sequence, and `Skipped`. Each `DwgDxfSkippedEntity` has
@@ -415,7 +420,7 @@ Not kept, because the reader does not decode it: dimension styles and multileade
 a style `Standard`, which has the current dimension variables of the drawing, the current arrowhead blocks and the
 dimension text fill colour), multiline styles (so `$CMLSTYLE` is left out), plot settings and plot style objects (so
 `$CEPSNTYPE` is left out when it names a plot style by object), transparency, MTEXT backgrounds and columns, colour
-book names, groups and extended data. A multiline attribute value is written on one line.
+book names, groups and extended data. A multiline attribute value is written on one line, preserving literal percent runs.
 Also not kept, although the reader decodes them: the dimension linetypes `$DIMLTYPE`, `$DIMLTEX1` and `$DIMLTEX2` (in the
 header and in the style `Standard`), and `$DIMJOGANG` in that style.
 

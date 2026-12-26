@@ -43,7 +43,7 @@ public static partial class DwgDxfExporter
             string type = entity.Kind == DwgEntityKind.Attrib ? "ATTRIB" : "ATTDEF";
 
             // PlainText already interpreted the multiline formatting, including escaped literal backslashes.
-            string text = attribute.HasMTextValue ? EscapePercentCodes((entity.PlainText ?? "").ReplaceLineEndings(" ")) : entity.Text ?? "";
+            string text = attribute.HasMTextValue ? EscapePercentRuns((entity.PlainText ?? "").ReplaceLineEndings(" ")) : entity.Text ?? "";
             geometry = [.. geometry];
             geometry[5] = geometry[5] > 0 ? geometry[5] : 1.0;
             placement = placement with { GenerationFlags = placement.GenerationFlags & 6 };
@@ -69,10 +69,10 @@ public static partial class DwgDxfExporter
             _dxf.Pair(74, (int)geometry[8]);
         }
 
-        // %%% stands for one percent sign, so a literal %%d stays text instead of becoming a degree sign.
-        private static string EscapePercentCodes(string text) =>
-            System.Text.RegularExpressions.Regex.Replace(text, "%%(?:[cdkopuCDKOPU%]|[0-9]{3})",
-                code => code.Value.Replace("%", "%%%", StringComparison.Ordinal));
+        // Readers can consume %% even without a recognized suffix. Write each sign in a run as %%%.
+        private static string EscapePercentRuns(string text) =>
+            System.Text.RegularExpressions.Regex.Replace(text, "%{2,}",
+                run => run.Value.Replace("%", "%%%", StringComparison.Ordinal));
 
         private void WriteMText(DwgEntity entity)
         {
@@ -104,8 +104,54 @@ public static partial class DwgDxfExporter
             }
         }
 
-        /// <summary>MTEXT stores its codes the same way in DWG and DXF, carets included. Only real control characters change.</summary>
-        private string EncodeMText(string text) => EncodeControls(text, encodeCaret: false, _escapeSupplementaryCharacters);
+        /// <summary>Writes genuine DWG Unicode escapes as UTF-8 without interpreting the MTEXT formatting.
+        /// The codes, carets included, are the same in DWG and DXF; only real control characters change.</summary>
+        private string EncodeMText(string text)
+        {
+            StringBuilder? decoded = null;
+            int copied = 0;
+            for (int i = 0; i + 1 < text.Length; i++)
+            {
+                if (text[i] != '\\')
+                {
+                    continue;
+                }
+
+                if (text[i + 1] == '\\')
+                {
+                    i++;
+                    continue;
+                }
+
+                if (!TryReadUnicodeEscape(text, i, out char first, out int last))
+                {
+                    continue;
+                }
+
+                decoded ??= new StringBuilder(text.Length);
+                decoded.Append(text.AsSpan(copied, i - copied));
+                if (char.IsHighSurrogate(first) && TryReadUnicodeEscape(text, last + 1, out char second, out int pairEnd)
+                    && char.IsLowSurrogate(second))
+                {
+                    decoded.Append(first).Append(second);
+                    last = pairEnd;
+                }
+                else if (first >= '\u00A0' && !char.IsSurrogate(first))
+                {
+                    decoded.Append(first);
+                }
+                else
+                {
+                    // ASCII escapes can introduce commands, format arguments or percent tokens after substitution.
+                    throw new DxfSkipException(DwgDxfSkipReason.UnsupportedVariant, "The MTEXT Unicode escape cannot safely be written as literal text.");
+                }
+
+                i = last;
+                copied = last + 1;
+            }
+
+            return EncodeControls(decoded?.Append(text.AsSpan(copied)).ToString() ?? text, encodeCaret: false, _escapeSupplementaryCharacters);
+        }
 
         private void WriteDimension(DwgEntity entity, DwgDimensionData dimension)
         {
@@ -311,6 +357,18 @@ public static partial class DwgDxfExporter
             _dxf.Pair(43, leader.BlockRotationRadians);
             _dxf.Pair(176, leader.BlockConnectionType);
             _dxf.Flag(293, leader.IsAnnotative);
+            if (leader.Arrowheads is { } arrows)
+            {
+                for (int index = 0; index < arrows.Count; index++)
+                {
+                    if (!arrows[index].IsDefault && Find(arrows[index].ArrowheadHandle) is { Kind: DwgSpace.BlockDefinition } custom)
+                    {
+                        _dxf.Pair(94, index);
+                        _dxf.Handle(345, custom.Record);
+                    }
+                }
+            }
+
             foreach (var label in leader.BlockLabels)
             {
                 if (WrittenHandle(label.AttributeDefinitionHandle) is ulong definition)
@@ -503,12 +561,8 @@ public static partial class DwgDxfExporter
             bool isAssociative = _associative.Contains(entity);
             Begin(entity, "HATCH", "AcDbHatch");
             _dxf.Vector(10, 0, 0, hatch.Elevation);
-            if (!IsUsableNormal(hatch.Extrusion))
-            {
-                throw Invalid("The extrusion direction is not usable.");
-            }
-
-            WriteUnitDirection(_dxf, 210, hatch.Extrusion.X, hatch.Extrusion.Y, hatch.Extrusion.Z);
+            var normal = PlacementNormal(hatch.Extrusion);
+            _dxf.Vector(210, normal.X, normal.Y, normal.Z);
             _dxf.Text(2, isSolid || hatch.PatternName.Length == 0 ? "SOLID" : hatch.PatternName);
             _dxf.Flag(70, isSolid);
             _dxf.Flag(71, isAssociative);
@@ -553,6 +607,29 @@ public static partial class DwgDxfExporter
         {
             if (loop.Vertices is { } vertices)
             {
+                bool hasCurvedSegment = false;
+                for (int i = 0; i < vertices.Count; i++)
+                {
+                    int next = i + 1 == vertices.Count ? 0 : i + 1;
+                    if ((next != 0 || loop.IsClosed) && vertices[i].Bulge != 0
+                        && (vertices[i].X != vertices[next].X || vertices[i].Y != vertices[next].Y))
+                    {
+                        hasCurvedSegment = true;
+                        break;
+                    }
+                }
+
+                // Two opposite bulges on the same chord retrace an arc, rather than bounding a lens.
+                if (vertices.Count == 2 && loop.IsClosed && vertices[0].Bulge == -vertices[1].Bulge)
+                {
+                    hasCurvedSegment = false;
+                }
+
+                if (!hasCurvedSegment && !HasNoncollinearPoints(vertices.Select(v => new DwgPoint2D(v.X, v.Y))))
+                {
+                    throw Invalid("A polyline boundary path cannot enclose an area.");
+                }
+
                 _dxf.Pair(92, (int)(loop.Flags | 2));
                 bool hasBulge = vertices.Any(v => v.Bulge != 0);
                 _dxf.Flag(72, hasBulge);
@@ -571,6 +648,12 @@ public static partial class DwgDxfExporter
             }
 
             var edges = loop.Edges ?? throw Invalid("A boundary path has no stored edges.");
+            if (edges.All(e => e is DwgHatchLineEdge)
+                && !HasNoncollinearPoints(edges.Cast<DwgHatchLineEdge>().SelectMany(e => new[] { e.Start, e.End })))
+            {
+                throw Invalid("A straight boundary path cannot enclose an area.");
+            }
+
             // An arc or ellipse that is nearly a whole turn takes two edges, so the angles come before the count.
             var sweeps = edges.Select(e => e switch
             {
@@ -612,6 +695,50 @@ public static partial class DwgDxfExporter
                         WriteHatchSpline(spline);
                         break;
                 }
+            }
+        }
+
+        private static bool HasNoncollinearPoints(IEnumerable<DwgPoint2D> points)
+        {
+            using var iterator = points.GetEnumerator();
+            if (!iterator.MoveNext())
+            {
+                return false;
+            }
+
+            var first = iterator.Current;
+            do
+            {
+                if (!iterator.MoveNext())
+                {
+                    return false;
+                }
+            }
+            while (iterator.Current == first);
+
+            var (dx, dy) = Direction(iterator.Current, first);
+            while (iterator.MoveNext())
+            {
+                var (x, y) = Direction(iterator.Current, first);
+                if (dx * y != dy * x)
+                {
+                    return true;
+                }
+            }
+
+            return false;
+
+            static (double X, double Y) Direction(DwgPoint2D a, DwgPoint2D b)
+            {
+                double x = a.X - b.X, y = a.Y - b.Y;
+                if (double.IsInfinity(x) || double.IsInfinity(y))
+                {
+                    (x, y) = (a.X / 2 - b.X / 2, a.Y / 2 - b.Y / 2);
+                }
+
+                // Power-of-two scaling avoids overflow in the cross product without rotating the direction.
+                int shift = Math.ILogB(Math.Max(Math.Abs(x), Math.Abs(y)));
+                return shift == int.MinValue ? (0, 0) : (Math.ScaleB(x, -shift), Math.ScaleB(y, -shift));
             }
         }
 
@@ -724,6 +851,7 @@ public static partial class DwgDxfExporter
         {
             var (knots, controls) = (spline.Knots, spline.ControlPoints);
             if (spline.Degree < 1 || controls.Count <= spline.Degree || knots.Count != controls.Count + spline.Degree + 1
+                || !(knots[spline.Degree] < knots[controls.Count])
                 || (spline.Weights is { } weights && weights.Count != controls.Count)
                 || knots.Zip(knots.Skip(1)).Any(pair => !(pair.First <= pair.Second)))
             {

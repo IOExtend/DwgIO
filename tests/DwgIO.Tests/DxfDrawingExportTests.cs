@@ -515,12 +515,44 @@ public class DxfDrawingExportTests
         Assert.Equal("Notes", dxf.Single("MTEXT")[7]);
     }
 
+    [Theory]
+    [InlineData(@"\U+00B0", "°")]
+    [InlineData(@"\U+D83D\U+DE42", "🙂")]
+    public void WriteDrawing_DecodesMTextUnicodeWithoutChangingFormattingOrLiteralBackslashes(string escape, string character)
+    {
+        var escaped = MText(0x100, @"{\L10" + escape + @"\l}\P10\\U+00B0");
+        var literal = MText(0x101, @"{\L10" + character + @"\l}\P10\\U+00B0");
+        Assert.Equal("10" + character + Environment.NewLine + @"10\U+00B0", escaped.PlainText!.ReplaceLineEndings());
+
+        var drawing = Drawing([escaped, literal]);
+        var (dxf, result) = Export(drawing);
+        DxfRoundTripTests.Compare(drawing);
+
+        Assert.Empty(result.Skipped);
+        Assert.Equal([literal.Text, literal.Text], dxf.Records.Where(r => r.Type == "MTEXT").Select(r => r[1]));
+    }
+
+    [Theory]
+    [InlineData(@"10\U+005CP", @"10\P")]
+    [InlineData(@"10\U+0025%d", "10%%d")]
+    public void WriteDrawing_DoesNotCreateMTextFormattingFromUnicodeEscapes(string text, string plainText)
+    {
+        var label = MText(0x100, text);
+        Assert.Equal(plainText, label.PlainText);
+
+        var (dxf, result) = Export(Drawing([label]));
+
+        Assert.DoesNotContain(dxf.Records, r => r.Type == "MTEXT");
+        Assert.Equal(DwgDxfSkipReason.UnsupportedVariant, Assert.Single(result.Skipped).Reason);
+    }
+
     [Fact]
     public void WriteDrawing_DecodesTextEscapesWithoutIntroducingDxfTokens()
     {
         var document = Drawing([Text(0x100, @"10\U+00B0", NotesStyle.Handle), Text(0x101, "10°"),
             Text(0x102, @"\U+0025%d"), Text(0x103, "%%d")], styles: [NotesStyle]);
         var (dxf, result) = Export(document);
+        DxfRoundTripTests.Compare(document);
         Assert.Equal(3, result.Written);
         var skipped = Assert.Single(result.Skipped);
         Assert.Equal((0x102UL, DwgDxfSkipReason.InvalidData), (skipped.Handle, skipped.Reason));
@@ -607,13 +639,19 @@ public class DxfDrawingExportTests
     [InlineData(true, @"10°\PLabel", "10° Label")]
     [InlineData(true, "10%{%}dRoom", "10%%%%%%dRoom")] // %%% is one percent sign
     [InlineData(true, "100%{%}%", "100%%%%%%%%%")]
+    [InlineData(true, @"10\U+0025\U+0025", "10%%%%%%")]
+    [InlineData(true, @"10\U+0025\U+0025q", "10%%%%%%q")]
+    [InlineData(true, "10%%d", "10°")]
+    [InlineData(true, "10%", "10%")]
     [InlineData(false, @"10\U+00B0 Label", "10° Label")]
     public void WriteDrawing_DoesNotDecodeFlattenedAttributeTextAgain(bool multiline, string value, string expected)
     {
         var entity = MultilineAttributeTests.DecodeAttDef(value, multiline);
         Assert.Equal(expected.Replace("%%%", "%", StringComparison.Ordinal), entity.PlainText!.ReplaceLineEndings(" "));
-        var (dxf, result) = Export(Drawing([entity], blocks:
-            [Block(entity.OwnerHandle!.Value, "Label", DwgSpace.BlockDefinition, entity.Handle)]));
+        var drawing = Drawing([entity], blocks:
+            [Block(entity.OwnerHandle!.Value, "Label", DwgSpace.BlockDefinition, entity.Handle)]);
+        var (dxf, result) = Export(drawing);
+        DxfRoundTripTests.Compare(drawing);
 
         Assert.Empty(result.Skipped);
         Assert.Equal(expected, dxf.Single("ATTDEF")[1]);
@@ -710,7 +748,7 @@ public class DxfDrawingExportTests
     [Fact]
     public void WriteDrawing_WritesMultiLeaderContextAndLeaderLines()
     {
-        const ulong TextStyle = 0x16, DashHandle = 0x15, ArrowHandle = 0x61;
+        const ulong TextStyle = 0x16, DashHandle = 0x15, ArrowHandle = 0x61, LineArrow = 0x62;
         var leader = new DwgEntity
         {
             Handle = 0x130, TypeCode = 0x77, TypeName = "MULTILEADER", Kind = DwgEntityKind.MultiLeader, ColorIndex = 256,
@@ -722,7 +760,7 @@ public class DxfDrawingExportTests
                     {
                         IsContentValid = true, ConnectionPoint = new(1, 1, 0), Direction = new(1, 0, 0), LeaderIndex = 0,
                         LandingDistance = 3,
-                        Lines = [new DwgMultiLeaderLine { Points = [new(0, 0, 0), new(1, 1, 0)], LineIndex = 0 }],
+                        Lines = [new DwgMultiLeaderLine { Points = [new(0, 0, 0), new(1, 1, 0)], LineIndex = 1 }],
                     },
                 ],
                 ContextScale = 2, ContentBasePoint = new(1, 2, 0), TextHeight = 3.5, ContextArrowheadSize = 2.5,
@@ -739,6 +777,7 @@ public class DxfDrawingExportTests
                 OverrideFlags = 0x400, LeaderType = 1, LineColor = new(7, 0xC3000007, 0), LinetypeHandle = DashHandle,
                 LineWeight = 25, HasLanding = true, HasDogleg = true, LandingDistance = 4.5,
                 ArrowheadHandle = ArrowHandle, ArrowheadSize = 2.5, ContentType = 2, TextStyleHandle = TextStyle,
+                Arrowheads = [new() { IsDefault = true }, new() { ArrowheadHandle = LineArrow }, new() { ArrowheadHandle = 0x99 }],
                 LeftAttachment = 1, RightAttachment = 2, TextAngleType = 1, TextAlignmentType = 0,
                 TextColor = new(7, 0xC3000007, 0), HasTextFrame = true, BlockScale = new(1, 1, 1),
                 BlockConnectionType = 1, IsAnnotative = true, TextAttachmentPoint = 1, Scale = 1.5,
@@ -746,7 +785,8 @@ public class DxfDrawingExportTests
         };
         var (dxf, result) = Export(Drawing(
             [leader],
-            blocks: [Block(Model, "*Model_Space", DwgSpace.Model, 0x130), Block(ArrowHandle, "Arrow", DwgSpace.BlockDefinition)],
+            blocks: [Block(Model, "*Model_Space", DwgSpace.Model, 0x130), Block(ArrowHandle, "Arrow", DwgSpace.BlockDefinition),
+                Block(LineArrow, "CustomArrow", DwgSpace.BlockDefinition)],
             linetypes: [new DwgLinetypeInfo { Handle = DashHandle, Name = "Dash" }],
             styles: [new DwgTextStyleInfo { Handle = TextStyle, Name = "Standard", FontFile = "txt", WidthFactor = 1 }]));
 
@@ -764,6 +804,8 @@ public class DxfDrawingExportTests
         Assert.Equal(2, record.Values(340).Count);
         Assert.Equal("16", record.Values(340)[0]);
         Assert.Equal("61", record[342]);
+        Assert.Equal(["1"], record.Values(94));
+        Assert.Equal(["62"], record.Values(345));
         Assert.Equal("16", record[343]);
         Assert.Equal("15", record[341]);
         Assert.Equal("1024", record.Values(90).Last());
@@ -1080,10 +1122,11 @@ public class DxfDrawingExportTests
     }
 
     [Theory]
-    [InlineData(8, 4, true)]
-    [InlineData(4, 4, false)] // too few knots
-    [InlineData(0, 0, false)] // fit points only
-    public void WriteDrawing_ChecksTheDefinitionOfAHatchSplineEdge(int knots, int controls, bool isWritten)
+    [InlineData(8, 4, 1, true)]
+    [InlineData(8, 4, 0, false)] // empty parameter domain
+    [InlineData(4, 4, 1, false)] // too few knots
+    [InlineData(0, 0, 1, false)] // fit points only
+    public void WriteDrawing_ChecksTheDefinitionOfAHatchSplineEdge(int knots, int controls, double end, bool isWritten)
     {
         DwgPoint2D[] points = [new(0, 0), new(1, 2), new(3, 2), new(4, 0)];
         var loop = new DwgHatchLoop
@@ -1092,7 +1135,7 @@ public class DxfDrawingExportTests
             Edges =
             [
                 new DwgHatchLineEdge(new(4, 0), new(0, 0)),
-                new DwgHatchSplineEdge(3, false, false, new double[] { 0, 0, 0, 0, 1, 1, 1, 1 }[..knots], points[..controls], null,
+                new DwgHatchSplineEdge(3, false, false, new double[] { 0, 0, 0, 0, end, end, end, end }[..knots], points[..controls], null,
                     controls == 0 ? points : [], null, null),
             ],
             BoundaryHandles = [0x100],
@@ -1101,6 +1144,100 @@ public class DxfDrawingExportTests
 
         Assert.Equal(isWritten ? 1 : 0, dxf.Records.Count(r => r.Type == "HATCH"));
         Assert.Equal(isWritten ? [] : [DwgDxfSkipReason.InvalidData], result.Skipped.Select(s => s.Reason));
+    }
+
+    [Theory]
+    [InlineData(0, false)]
+    [InlineData(1, true)]
+    public void WriteDrawing_RequiresANonemptyControlPointSplineDomain(double end, bool isWritten)
+    {
+        var spline = new DwgEntity
+        {
+            Handle = 0x150, TypeCode = 0x24, TypeName = "SPLINE", Kind = DwgEntityKind.Spline, ColorIndex = 256,
+            Spline = new() { Degree = 2, Knots = [0, 0, 0, end, end, end], ControlPoints = [new(0, 0, 0), new(1, 2, 0), new(2, 0, 0)] },
+        };
+        var (dxf, result) = Export(Drawing([spline]));
+
+        Assert.Equal(isWritten ? 1 : 0, result.Written);
+        Assert.Equal(isWritten ? [] : [DwgDxfSkipReason.InvalidData], result.Skipped.Select(s => s.Reason));
+        if (isWritten)
+        {
+            Assert.Equal(["0", "0", "0", "1", "1", "1"], dxf.Single("SPLINE").Values(40));
+        }
+    }
+
+    [Theory]
+    [InlineData("point", false)]
+    [InlineData("empty", false)]
+    [InlineData("collinear", false)]
+    [InlineData("retraced", false)]
+    [InlineData("rectangle", true)]
+    [InlineData("bulges", true)]
+    [InlineData("circle", true)]
+    public void WriteDrawing_RequiresAHatchBoundaryThatCanEncloseArea(string shape, bool isWritten)
+    {
+        DwgHatchLoop loop = shape switch
+        {
+            "point" => new() { IsClosed = true, Vertices = [new(0, 0, 1)] },
+            "empty" => new() { Edges = [] },
+            "collinear" => new() { IsClosed = true, Vertices = [new(0, 0, 0), new(2, 0, 0), new(4, 0, 0)] },
+            "retraced" => new() { IsClosed = true, Vertices = [new(0, 0, 1), new(4, 0, -1)] },
+            "rectangle" => new() { IsClosed = true, Vertices = [new(0, 0, 0), new(4, 0, 0), new(4, 2, 0), new(0, 2, 0)] },
+            "bulges" => new() { IsClosed = true, Vertices = [new(0, 0, 1), new(4, 0, 1)] },
+            _ => new() { Edges = [new DwgHatchArcEdge(new(2, 0), 2, 0, Math.Tau, IsCounterClockwise: true)] },
+        };
+        var hatch = new DwgEntity
+        {
+            Handle = 0x100, TypeCode = 0x4E, TypeName = "HATCH", Kind = DwgEntityKind.Hatch, ColorIndex = 256,
+            Hatch = new() { PatternName = "SOLID", IsSolidFill = true, Loops = [loop] },
+        };
+        var (dxf, result) = Export(Drawing([hatch]));
+
+        Assert.Equal(isWritten ? 1 : 0, result.Written);
+        Assert.Equal(isWritten ? [] : [DwgDxfSkipReason.InvalidData], result.Skipped.Select(s => s.Reason));
+        if (isWritten)
+        {
+            Assert.Equal(shape switch { "rectangle" => 4, "bulges" => 2, _ => 1 }, dxf.Single("HATCH").Number(93));
+        }
+    }
+
+    [Theory]
+    [InlineData(0.9755340804131857, true)]
+    [InlineData(0.9855340804131857, false)]
+    [InlineData(0.9955340804131857, true)]
+    public void WriteDrawing_RejectsAnUnstableHatchAndInsertBasis(double x, bool isWritten)
+    {
+        var normal = new DwgPoint3D(x, 0.5744000300254899, 63.06386536263273);
+        var hatch = new DwgEntity
+        {
+            Handle = 0x100, TypeCode = 0x4E, TypeName = "HATCH", Kind = DwgEntityKind.Hatch, ColorIndex = 256,
+            Hatch = new()
+            {
+                PatternName = "SOLID", IsSolidFill = true, Extrusion = normal, Elevation = 3,
+                Loops = [new() { IsClosed = true, Vertices = [new(0, 0, 0), new(4, 0, 0), new(4, 2, 0), new(0, 2, 0)] }],
+            },
+        };
+        var insert = new DwgEntity
+        {
+            Handle = 0x101, TypeCode = 7, TypeName = "INSERT", Kind = DwgEntityKind.Insert, ColorIndex = 256, BlockHeaderHandle = Door,
+            Insert = new() { InsertionPoint = new(1, 2, 3), Scale = new(1, 1, 1), Rotation = 0, Extrusion = normal, HasAttributes = false },
+        };
+        var (dxf, result) = Export(Drawing([hatch, insert, Line(0x102, 0, 0, owner: Door)], blocks:
+            [Block(Model, "*Model_Space", DwgSpace.Model), Block(Door, "Door", DwgSpace.BlockDefinition, 0x102)]));
+
+        Assert.Equal(isWritten ? 3 : 1, result.Written);
+        Assert.Equal(isWritten ? [] : [0x100UL, 0x101UL], result.Skipped.Select(s => s.Handle!.Value));
+        Assert.All(result.Skipped, s => Assert.Equal(DwgDxfSkipReason.InvalidData, s.Reason));
+        if (isWritten)
+        {
+            var stored = dxf.Single("HATCH");
+            var placement = dxf.Single("INSERT");
+            Assert.Equal((stored.Number(210), stored.Number(220), stored.Number(230)),
+                (placement.Number(210), placement.Number(220), placement.Number(230)));
+            Assert.Equal(x < 0.98, Math.Abs(stored.Number(210)) < 1.0 / 64);
+            Assert.Contains("4", stored.Values(10));
+            Assert.Equal((1, 2, 3), (placement.Number(10), placement.Number(20), placement.Number(30)));
+        }
     }
 
     [Theory]

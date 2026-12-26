@@ -196,6 +196,29 @@ public static partial class DwgDxfExporter
             }
         }
 
+        private static (double X, double Y, double Z) PlacementNormal(DwgPoint3D stored)
+        {
+            if (!IsUsableNormal(stored))
+            {
+                throw Invalid("The extrusion direction is not usable.");
+            }
+
+            var unit = UnitDirection(stored.X, stored.Y, stored.Z);
+            // These writers keep the entire OCS definition (not just its anchor). Do not tilt
+            // it or let a reader choose a different local X axis for that unchanged definition.
+            if (Math.Abs(MaxComponent(unit.X, unit.Y, 0) - OcsAxisCutoff) <= OcsAxisNudge)
+            {
+                bool worldY = UsesWorldYAxis(unit.X, unit.Y);
+                if (!HasConsistentOcsAxis(unit.X, unit.Y, unit.Z, worldY)
+                    || !NormalizesToOcsAxisInEveryOrder(stored.X, stored.Y, stored.Z, worldY))
+                {
+                    throw Invalid("The extrusion does not give a stable object-coordinate basis.");
+                }
+            }
+
+            return unit;
+        }
+
         /// <summary>The entities that the partial export writes too, with its checks.</summary>
         private void WriteShared(DwgEntity source)
         {
@@ -361,6 +384,7 @@ public static partial class DwgDxfExporter
             bool isControlled = controls.Count > 0;
             if (spline.Degree < 1 || Math.Max(knots.Count, fits.Count) > short.MaxValue
                 || (isControlled ? controls.Count <= spline.Degree || knots.Count != controls.Count + spline.Degree + 1 : fits.Count < 2)
+                || (isControlled && !(knots[spline.Degree] < knots[controls.Count]))
                 || (spline.Weights is { } weights && weights.Count != controls.Count)
                 || knots.Zip(knots.Skip(1)).Any(pair => !(pair.First <= pair.Second)))
             {
@@ -431,6 +455,7 @@ public static partial class DwgDxfExporter
                 throw Invalid("The reference would make a block contain itself.");
             }
 
+            var normal = PlacementNormal(insert.Extrusion);
             ulong handle = _entityHandles[entity];
             string layer = LayerNameOf(entity);
             var attributes = new List<(DwgEntity Entity, string Text)>();
@@ -464,7 +489,10 @@ public static partial class DwgDxfExporter
                 _dxf.Pair(45, insert.RowSpacing);
             }
 
-            Normal(insert.Extrusion);
+            if (insert.Extrusion != new DwgPoint3D(0, 0, 1))
+            {
+                _dxf.Vector(210, normal.X, normal.Y, normal.Z);
+            }
             if (attributes.Count == 0)
             {
                 return;
