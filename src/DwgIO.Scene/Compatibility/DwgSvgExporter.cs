@@ -1697,8 +1697,9 @@ public static class DwgSvgExporter
 
         // For a drawing of finite lines and arcs, a half-pixel phase shift can keep
         // the recovered chord without rounding the distant end of a line differently.
-        // Try it only when the old origin changes a line's extent by a pixel or more.
-        if (shapes.All(s => s is SvgLine or SvgArc) && !KeepsLineLengths(original))
+        // Try it when the old origin loses geometry or changes a line by a pixel or more.
+        if (shapes.All(s => s is SvgLine or SvgArc) &&
+            (!RecoversArcs(original) || !KeepsLines(original) || !KeepsLineLengths(original)))
         {
             double halfPixel = .5 / original.Scale;
             foreach (var candidate in new[]
@@ -1713,7 +1714,7 @@ public static class DwgSvgExporter
                     return candidate;
             }
         }
-        return original;
+        return RecoversArcs(original) && KeepsLines(original) ? original : frame;
 
         bool KeepsLineLengths(SvgPosition candidate) => shapes.OfType<SvgLine>().All(line =>
         {
@@ -1949,6 +1950,7 @@ public static class DwgSvgExporter
         var runs = shapes.OfType<SvgLine>().Select(l => (X1: l.Start.X, Y1: l.Start.Y, X2: l.End.X, Y2: l.End.Y)).ToList();
         // Construction anchors need not be on screen. Compare the runs that will actually be
         // drawn, so rebasing does not trade a good finite line for a closed construction-line gap.
+        int finiteCount = runs.Count;
         if (shapes.Any(s => s is SvgConstructionLine))
         {
             var (minX, minY, w, h) = ViewBox(shapes, default);
@@ -1961,13 +1963,13 @@ public static class DwgSvgExporter
             }
         }
         // A renderer rounds X and Y separately, so each free axis gets its own origin.
-        if (x is 0) x = AxisOrigin(runs.Select(l => (l.X1, l.X2)).ToArray(), losing.Start.X, scale);
-        if (y is 0) y = AxisOrigin(runs.Select(l => (l.Y1, l.Y2)).ToArray(), losing.Start.Y, scale);
+        if (x is 0) x = AxisOrigin(runs.Select(l => (l.X1, l.X2)).ToArray(), losing.Start.X, scale, finiteCount);
+        if (y is 0) y = AxisOrigin(runs.Select(l => (l.Y1, l.Y2)).ToArray(), losing.Start.Y, scale, finiteCount);
         return new(x, y, scale);
     }
 
     // The origin of one axis: the losing line's start, the drawing origin, or the middle of the lines.
-    private static double AxisOrigin((double From, double To)[] lines, double lineStart, double scale)
+    private static double AxisOrigin((double From, double To)[] lines, double lineStart, double scale, int finiteCount)
     {
         var ends = new double[2 * lines.Length];
         for (int i = 0; i < lines.Length; i++)
@@ -1975,32 +1977,61 @@ public static class DwgSvgExporter
         Array.Sort(ends);
 
         var best = Measure(lineStart);
-        if (best.WithinPixel) return lineStart;
         double origin = lineStart;
-        var unmoved = Measure(0);
-        if (Wins(unmoved))
-            (origin, best) = (0, unmoved);
-
-        // An origin at one end can stretch the runs at the other; the middle halves the largest coordinate.
         double middle = (float)((ends[0] / 2 + ends[^1] / 2) * scale) / scale;
-        if (double.IsFinite(middle))
+        if (!best.WithinPixel)
         {
-            var measured = Measure(middle);
-            if (Wins(measured)) (origin, best) = (middle, measured);
+            var unmoved = Measure(0);
+            if (Wins(unmoved)) (origin, best) = (0, unmoved);
+            // Halve the largest coordinate when neither end is accurate enough.
+            if (double.IsFinite(middle))
+            {
+                var measured = Measure(middle);
+                if (Wins(measured)) (origin, best) = (middle, measured);
+            }
         }
 
-        // A subpixel gap may need the origin near one end, where a half-pixel
-        // shift aligns the distant endpoints. Keep it only if all runs and gaps
-        // still meet the existing accuracy test.
-        if (unmoved.Closed > 0 && !best.WithinPixel && best.Collapsed == 0 && best.Closed == 0)
+        // Protect every already visible construction gap in the legacy frame.
+        // Score small construction gaps separately from unrelated finite endpoints.
+        if (lines.Length - finiteCount < 2) return origin;
+        var constructionEnds = lines.Skip(finiteCount)
+            .SelectMany(l => new[] { l.From, l.To }).Distinct().Order().ToArray();
+        double reference = origin;
+        int remaining = ConstructionLosses(reference);
+        if (remaining == 0) return origin;
+        var referenceScore = best;
+        double halfPixel = .5 / scale;
+        foreach (var candidate in new[] { lineStart, 0, middle,
+            lineStart + halfPixel, lineStart - halfPixel, middle + halfPixel, middle - halfPixel,
+            reference + halfPixel, reference - halfPixel })
         {
-            double halfPixel = .5 / scale;
-            double shifted = origin + halfPixel;
-            if (double.IsFinite(shifted) && Measure(shifted).WithinPixel) return shifted;
-            shifted = origin - halfPixel;
-            if (double.IsFinite(shifted) && Measure(shifted).WithinPixel) return shifted;
+            if (!double.IsFinite(candidate)) continue;
+            int lost = ConstructionLosses(candidate);
+            if (lost < 0 || lost > remaining) continue;
+            var score = Measure(candidate);
+            if (score.Collapsed > referenceScore.Collapsed || score.Closed > referenceScore.Closed
+                || lines.Any(l => Math.Abs(l.To - l.From) * scale >= 1e-6
+                    && ReadAt(l.From, reference) != ReadAt(l.To, reference)
+                    && ReadAt(l.From, candidate) == ReadAt(l.To, candidate))) continue;
+            if (lost < remaining || (score.WithinPixel && !best.WithinPixel))
+                (origin, best, remaining) = (candidate, score, lost);
         }
         return origin;
+
+        int ConstructionLosses(double at)
+        {
+            int lost = 0;
+            for (int i = 1; i < constructionEnds.Length; i++)
+            {
+                double a = constructionEnds[i - 1], b = constructionEnds[i];
+                if (Math.Abs(b - a) * scale < 1e-6 || ReadAt(a, at) != ReadAt(b, at)) continue;
+                if (ReadAt(a, reference) != ReadAt(b, reference)) return -1;
+                lost++;
+            }
+            return lost;
+        }
+
+        float ReadAt(double value, double at) => (float)((value - at) * scale);
 
         // Move only to save lines or gaps, or to lose nothing at all; other trades stay where they are.
         bool Wins((int Collapsed, int Closed, bool WithinPixel) candidate) =>
@@ -2019,7 +2050,7 @@ public static class DwgSvgExporter
                 stretched |= Off(from, to);
             }
 
-            // Distinguish a collapsed representable gap from a subpixel error in its size.
+            // Neighbouring coordinates: a pixel apart must stay apart.
             double first = ends[0];
             float shown = Read(first);
             for (int i = 1; i < ends.Length; i++)
@@ -2030,7 +2061,7 @@ public static class DwgSvgExporter
                 {
                     (first, shown) = (ends[i], read);
                 }
-                else if (Math.Abs((ends[i] - first) * scale) >= 1e-6)
+                else if (Math.Abs((ends[i] - first) * scale) >= 1)
                 {
                     closed++;
                     first = ends[i];
