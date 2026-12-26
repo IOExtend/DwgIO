@@ -77,6 +77,17 @@ internal static class MeshAssembler
     private static bool TryAssemblePolygon(DwgEntity mesh, short[] fields, ulong[] handles,
         IReadOnlyDictionary<ulong, EntityDecoder.MeshRecord> records)
     {
+        int meshFlags = (ushort)fields[0];
+        int curveType = (ushort)fields[1];
+        int m = (ushort)fields[2];
+        int n = (ushort)fields[3];
+        // A smoothed grid stores control points as well as surface vertices, so only an unsmoothed grid
+        // must hold exactly one vertex per grid position.
+        if (curveType == 0 && (meshFlags & 4) == 0 && handles.Length != (long)m * n)
+        {
+            return false;
+        }
+
         var vertices = new DwgPoint3D[handles.Length];
         var flags = new byte[handles.Length];
         for (int i = 0; i < handles.Length; i++)

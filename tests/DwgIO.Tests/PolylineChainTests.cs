@@ -122,6 +122,40 @@ public class PolylineChainTests
     }
 
     [Theory]
+    [InlineData(3, false)]
+    [InlineData(4, true)]
+    public void AnUnsmoothedPolygonMeshNeedsOneVertexPerGridPosition(int vertexCount, bool valid)
+    {
+        ulong[] references = [.. Enumerable.Range(0, vertexCount).Select(i => 0x51UL + (ulong)i), SeqEnd];
+        var records = new List<EntityRecord>
+        {
+            Header(2018, PolygonMesh, (uint)vertexCount, references, flags: 1, curveType: 0, m: 2, n: 2, mDensity: 2, nDensity: 2),
+        };
+        for (int i = 0; i < vertexCount; i++)
+        {
+            records.Add(Vertex(2018, 0x0C, references[i], Parent, i));
+        }
+
+        records.Add(End(2018, Parent));
+
+        if (valid)
+        {
+            var doc = Open(2018, records, strict: true);
+            var mesh = Assert.Single(doc.Entities, e => e.Handle == Parent).PolygonMesh!;
+            Assert.Equal((2, 2), (mesh.MVertexCount, mesh.NVertexCount));
+            Assert.Equal(4, mesh.Vertices.Count);
+        }
+        else
+        {
+            var doc = Open(2018, records);
+            Assert.Contains("incomplete or inconsistent polygon mesh vertices", Assert.Single(doc.Diagnostics), StringComparison.Ordinal);
+            var entity = Assert.Single(doc.Entities, e => e.Handle == Parent);
+            Assert.Null(entity.PolygonMesh);
+            Assert.Throws<DwgException>(() => Open(2018, records, strict: true));
+        }
+    }
+
+    [Theory]
     [MemberData(nameof(YearsAndChains))]
     public void VerticesAreListedAsVertices(int year, ushort type)
     {
@@ -532,7 +566,8 @@ public class PolylineChainTests
         return records;
     }
 
-    private static EntityRecord Header(int year, ushort type, uint ownedCount, IEnumerable<ulong> references)
+    private static EntityRecord Header(int year, ushort type, uint ownedCount, IEnumerable<ulong> references,
+        int flags = 37, int curveType = 6, int m = 2, int n = 3, int mDensity = 8, int nDensity = 9)
     {
         var builder = new EntityRecordBuilder(year, type);
         var w = builder.Body;
@@ -554,7 +589,7 @@ public class PolylineChainTests
                 WriteShorts(w, 40000, 7);
                 break;
             default:
-                WriteShorts(w, 37, 6, 2, 3, 8, 9);
+                WriteShorts(w, flags, curveType, m, n, mDensity, nDensity);
                 break;
         }
 
