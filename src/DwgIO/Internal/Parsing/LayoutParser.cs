@@ -18,7 +18,8 @@ internal static class LayoutParser
         IReadOnlyDictionary<ulong, string> blockNamesByHandle,
         IReadOnlySet<ulong> viewportHandles)
     {
-        var reader = new BitReaderMsb(stream[info.BitsStart..(info.BitsStart + info.BitsLength)]);
+        byte[] record = stream[info.BitsStart..(info.BitsStart + info.BitsLength)];
+        var reader = new BitReaderMsb(record);
         ulong handleStreamBits = ObjectRecordPreamble.ReadUpToHandle(reader, year, info.BitsLength * 8);
 
         EntityDecoder.SkipExtendedData(reader);
@@ -48,13 +49,14 @@ internal static class LayoutParser
 
         if (ObjectRecordPreamble.HasHandleStreamPosition(year) && handleStreamBits > 0 && handleStreamBits <= (ulong)info.BitsLength * 8)
         {
-            reader.SeekBit(info.BitsLength * 8 - (int)handleStreamBits);
-            while (reader.RemainingBits >= 8)
+            var handles = new BitReaderMsb(record);
+            handles.SeekBit(info.BitsLength * 8 - (int)handleStreamBits);
+            while (handles.RemainingBits >= 8)
             {
                 ulong target;
                 try
                 {
-                    target = reader.ReadHandle().ResolveTarget(info.Handle);
+                    target = handles.ReadHandle().ResolveTarget(info.Handle);
                 }
                 catch (DwgException)
                 {

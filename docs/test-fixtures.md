@@ -4,8 +4,8 @@ Most tests build their input in the test itself (cipher, decompression, checksum
 handle map, object stream and metadata parsing) and run everywhere. The fixture tests need real drawings and by
 default use the committed [public drawings](https://github.com/IOExtend/DwgIO/blob/main/test-files/public/README.md),
 so they run without any setup, in CI on Windows, Linux and macOS. They cover R2004, R2010, R2013 and R2018 with both
-purpose-written drawings and drawings saved by AutoCAD LT (CC0). An AutoCAD-saved R2007 drawing is committed too, for
-the class table and stored header that can be read from that release. Private fixtures still belong in the ignored test
+purpose-written drawings and drawings saved by AutoCAD LT (CC0), and R2007 with drawings saved by AutoCAD, most of
+them in `test-files/public/ac1021`. Private fixtures still belong in the ignored test
 folder or outside the repository.
 
 ## Committed fixtures
@@ -15,7 +15,7 @@ The build copies the committed drawings to a dedicated subfolder of the test out
 it is never a skip.
 
 The checks in `DwgFixtureTests`, and the similar ones for annotation text and stream input, run once per supported
-release (AC1018, AC1024, AC1027, AC1032). The `autocad-basics-ac10xx.dwg` drawing of that release must be present and
+release (AC1018, AC1021, AC1024, AC1027, AC1032). The `autocad-basics-ac10xx.dwg` drawing of that release must be present and
 have what the check looks at, such as a preview or a summary section.
 
 ## Private drawings
@@ -26,8 +26,7 @@ The same per-release checks also take drawings from these folders, in addition t
 - a folder `test_files` in the repository root (or in any parent of the test binary folder).
 
 Every `*.dwg` file directly in such a folder or in one level of subfolders is used, whatever its name, under the
-release its header names. Drawings of an unsupported version (AC1021) or without full entity
-support (AC1012 to AC1015) are ignored. A private drawing
+release its header names. Drawings without full entity support (AC1012 to AC1015) are ignored. A private drawing
 may lack an optional section; one that cannot be read, or a file that is not a drawing, fails the test and is named.
 Private drawings can only add failures: they do not stand in for a committed one.
 

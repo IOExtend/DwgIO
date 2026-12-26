@@ -21,7 +21,8 @@ public sealed class DwgReaderOptions
 
     /// <summary>
     /// Verify data-page checksums while reading sections and throw
-    /// <see cref="DwgException"/> on a mismatch (default: false).
+    /// <see cref="DwgException"/> on a mismatch (default: false). For AC1021 (R2007), opening the drawing also
+    /// throws on a CRC mismatch in the file header, page map or section map; otherwise it is a diagnostic.
     /// </summary>
     public bool VerifyChecksums { get; set; }
 

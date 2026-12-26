@@ -14,7 +14,11 @@ API between minor releases.
   styles and block records are read too; for R13 and R14 a diagnostic reports that the table records are not read.
   Entity data of these releases is not decoded reliably yet, and opening one with
   entity decoding reports a diagnostic in `DwgDocument.Diagnostics` (#30).
-
+- Open AutoCAD 2007 (AC1021) drawings like the other supported releases: section catalog, metadata, header
+  variables, tables, blocks and entities, and every CLI command and export. Bytes damaged within the limits
+  of the Reed–Solomon code are repaired and reported in `DwgDocument.Diagnostics`. Files with more than 1024
+  sections, with more than 16 MiB of declared section data that no stored page covers, or whose sections
+  together declare more than 16 MiB plus 64 times the file length are rejected (#29).
 - `DwgHeaderVariables.Variables` maps every header variable of R2004 and later drawings by name, and the
   JSON export writes it as `headerVariables.variables`. The reader now also decodes the camera, loft,
   geographic location, frame, interference and shadow variables that R2007 and later store after the
@@ -39,6 +43,11 @@ API between minor releases.
   be closed right after `Open`. Streams that cannot seek and `OpenAsync` still buffer the input (#37).
 
 ### Fixed
+
+- The handle map now ends at its empty end block. Bytes that an earlier, longer map left behind it no longer
+  cause false `handle map:` diagnostics (which made `Strict` opening fail), add rows that are not in the map or
+  make `DwgHandleMap.Find` throw on a duplicate handle. Block checksums are now verified, and a map without
+  an end block is reported.
 
 - **Behavior change:** `DwgBlockInfo.IsLoaded` was inverted for external references, because the drawing stores
   whether a reference is unloaded. It is now true for a reference that is not marked unloaded and false for an

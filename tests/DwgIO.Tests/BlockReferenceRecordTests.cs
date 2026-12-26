@@ -169,7 +169,7 @@ public class BlockReferenceRecordTests
     {
         int inserts = 0, attributed = 0;
         var releases = new HashSet<int>();
-        foreach (string path in TestFiles.OpenablePublicDrawings())
+        foreach (string path in TestFiles.PublicDrawings())
         {
             var doc = DwgDocument.Open(path);
             var records = doc.Objects.Where(o => o.TypeCode is >= 0x04 and <= 0x08).ToArray();

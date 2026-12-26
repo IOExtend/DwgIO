@@ -26,7 +26,8 @@ public sealed partial class DwgDocument
         DrawingInput input,
         DwgFileHeader fileHeader,
         ISectionContainer? container,
-        DwgReaderOptions options)
+        DwgReaderOptions options,
+        IReadOnlyList<string>? containerDiagnostics = null)
     {
         Path = path;
         SourcePath = sourcePath;
@@ -40,6 +41,7 @@ public sealed partial class DwgDocument
             ? []
             : [.. container.SectionMap.Sections.Select(ToSectionInfo)];
         Diagnostics = _diagnostics;
+        _diagnostics.AddRange(containerDiagnostics ?? []);
         if (container is R13R15Container flat)
         {
             foreach (string message in flat.ParseDiagnostics)
@@ -184,10 +186,10 @@ public sealed partial class DwgDocument
     /// <summary>The decrypted file header (R2004-family files only).</summary>
     public DwgContainerHeader? ContainerHeader => (_container as R2004Container)?.Header;
 
-    /// <summary>Number of pages in the global page map (R2004-family files only).</summary>
+    /// <summary>Number of pages in the global page map (R2004 and later files).</summary>
     public int? PageCount => _container?.PageCount;
 
-    /// <summary>Drawing metadata from <c>AcDb:SummaryInfo</c>, when the section exists (R2004-family files).</summary>
+    /// <summary>Drawing metadata from <c>AcDb:SummaryInfo</c>, when the section exists (R2004 and later files).</summary>
     public DwgSummaryInfo? SummaryInfo { get; }
 
     /// <summary>Producer information from <c>AcDb:AppInfo</c>, when present.</summary>
@@ -297,7 +299,7 @@ public sealed partial class DwgDocument
     /// <summary>Creates a document over a container built in the tests; reads follow <paramref name="options"/>.</summary>
     internal DwgDocument(
         string path,
-        R2004Container container,
+        ISectionContainer container,
         DwgFileHeader fileHeader,
         DwgReaderOptions options,
         byte[]? fileBytes = null)
@@ -311,8 +313,7 @@ public sealed partial class DwgDocument
     /// place and unchanged until the last section read.
     /// </summary>
     /// <exception cref="FileNotFoundException">The file does not exist.</exception>
-    /// <exception cref="DwgUnsupportedVersionException">The file's container is not implemented yet
-    /// (R2007).</exception>
+    /// <exception cref="DwgUnsupportedVersionException">The file's version is not recognised.</exception>
     /// <exception cref="DwgException">The file is corrupt, truncated, exceeds <see cref="DwgReaderOptions.MaxFileBytes"/>,
     /// or triggers <see cref="DwgReaderOptions.Strict"/>.</exception>
     public static DwgDocument Open(string path, DwgReaderOptions? options = null)
@@ -332,23 +333,17 @@ public sealed partial class DwgDocument
 
     /// <summary>
     /// Reads the decompressed bytes of a named section directly from a DWG.
-    /// For AC1021 (R2007), only unencrypted sections are supported. Bytes damaged within the limits of the
-    /// Reed–Solomon code are repaired, and a repair is accepted only when the stored CRC confirms it.
-    /// The section content is not parsed for that version.
+    /// Only unencrypted sections of AC1021 (R2007) are supported. Their bytes damaged within the limits of the
+    /// Reed–Solomon code are repaired, and a repair is accepted only when the stored CRC confirms it. Open the
+    /// drawing and use <see cref="ReadSection(string)"/> to see the repairs in <see cref="Diagnostics"/>.
     /// </summary>
     public static byte[] ReadRawSection(string path, string name)
     {
         ArgumentException.ThrowIfNullOrEmpty(name);
-        var options = DwgReaderOptions.Default;
+        var options = SectionsOnly();
         using var input = OpenFile(path, options);
         try
         {
-            if (DwgFileHeader.Parse(ReadPrefix(input.Source)).Version.Family == DwgContainerFamily.R2007)
-            {
-                var container = R2007Container.Parse(input.Source, options.MaxSectionBytes, options.MaxDecompressedBytes);
-                return container.ReadSection(input.Source, name);
-            }
-
             return Parse(path, System.IO.Path.GetFullPath(path), input, options)
                 .ReadSection(name, input.Source, reportDiagnostic: null);
         }
@@ -360,37 +355,19 @@ public sealed partial class DwgDocument
 
     /// <summary>
     /// Reads the stored <c>AcDb:Header</c> variables without decoding objects or opening the drawing.
-    /// AutoCAD 2007 uses the same raw-section restrictions as <see cref="ReadRawSection"/>.
     /// Values from other sections, such as <c>MEASUREMENT</c> from <c>AcDb:Template</c>, are not read.
     /// </summary>
     /// <exception cref="DwgException">The header section is missing, unreadable or incomplete.</exception>
     public static DwgHeaderVariables ReadStoredHeaderVariables(string path)
     {
-        const string name = "AcDb:Header";
-        var options = new DwgReaderOptions
-        {
-            ReadHeader = false, ReadClasses = false, ReadObjects = false,
-            ReadMetadata = false, ReadSummaryInfo = false,
-        };
+        var options = SectionsOnly();
         using var input = OpenFile(path, options);
         try
         {
-            var header = DwgFileHeader.Parse(ReadPrefix(input.Source));
-            byte[] bytes;
+            var document = Parse(path, System.IO.Path.GetFullPath(path), input, options);
+            var header = document.FileHeader;
             var pages = new List<SectionPageLayout>();
-            if (header.Version.Family == DwgContainerFamily.R2007)
-            {
-                bytes = R2007Container.Parse(input.Source, options.MaxSectionBytes, options.MaxDecompressedBytes)
-                    .ReadSection(input.Source, name, pages);
-            }
-            else
-            {
-                var document = Parse(path, System.IO.Path.GetFullPath(path), input, options);
-                var container = document._container!;
-                var entry = container.SectionMap.FindByName(name)
-                    ?? throw new DwgException($"Section '{name}' not found.");
-                bytes = container.ReadSection(input.Source, entry, options.VerifyChecksums, document.AddDiagnostic, pages);
-            }
+            byte[] bytes = document.ReadSection("AcDb:Header", input.Source, document.AddDiagnostic, pages);
 
             // Do not parse the zero-filled remainder if the section's stored pages are short.
             int stored = CoveredPrefixLength(pages);
@@ -407,39 +384,32 @@ public sealed partial class DwgDocument
     }
 
     /// <summary>
-    /// Reads the drawing's class table without decoding its objects. For AutoCAD 2007 (AC1021),
-    /// the class section must be readable by <see cref="ReadRawSection(string, string)"/>.
-    /// This does not enable normal opening or entity export for that version.
+    /// Reads the drawing's class table without decoding its objects.
     /// </summary>
     /// <exception cref="DwgException">The class section is missing, unreadable or invalid.</exception>
     public static IReadOnlyList<DwgClassInfo> ReadClassTable(string path)
     {
-        var options = new DwgReaderOptions
-        {
-            ReadObjects = false, ReadHeader = false, ReadClasses = false,
-            ReadMetadata = false, ReadSummaryInfo = false,
-        };
+        var options = SectionsOnly();
         using var input = OpenFile(path, options);
         try
         {
-            const string name = "AcDb:Classes";
-            var header = DwgFileHeader.Parse(ReadPrefix(input.Source));
-            if (header.Version.Family == DwgContainerFamily.R2007)
-            {
-                var pages = new List<SectionPageLayout>();
-                byte[] bytes = R2007Container.Parse(input.Source, options.MaxSectionBytes, options.MaxDecompressedBytes)
-                    .ReadSection(input.Source, name, pages);
-                return ClassesParser.Parse(bytes, header.Version.Year, header.Codepage, CoveredPrefixLength(pages), header.MaintenanceVersion);
-            }
-
-            return Parse(path, System.IO.Path.GetFullPath(path), input, options)
-                .ReadClassTableSection(input.Source);
+            return Parse(path, System.IO.Path.GetFullPath(path), input, options).ReadClassTableSection(input.Source);
         }
         catch (Exception ex) when (ex is not DwgException && IsParseFailure(ex))
         {
             throw Corrupt(ex);
         }
     }
+
+    /// <summary>Options that parse the container and leave every section unread.</summary>
+    private static DwgReaderOptions SectionsOnly() => new()
+    {
+        ReadHeader = false,
+        ReadClasses = false,
+        ReadObjects = false,
+        ReadMetadata = false,
+        ReadSummaryInfo = false,
+    };
 
     private static DrawingInput OpenFile(string path, DwgReaderOptions options)
     {
@@ -497,7 +467,7 @@ public sealed partial class DwgDocument
     /// <see cref="DwgReaderOptions.ReadSectionMap"/> off, only the shared file header is kept.</para>
     /// </remarks>
     /// <exception cref="ArgumentException">The stream cannot be read.</exception>
-    /// <exception cref="DwgUnsupportedVersionException">The file's container is not implemented yet (R2007).</exception>
+    /// <exception cref="DwgUnsupportedVersionException">The file's version is not recognised.</exception>
     /// <exception cref="DwgException">The file is corrupt, truncated, or exceeds <see cref="DwgReaderOptions.MaxFileBytes"/>.</exception>
     public static DwgDocument Open(Stream stream, string? documentName = null, DwgReaderOptions? options = null)
     {
@@ -752,22 +722,27 @@ public sealed partial class DwgDocument
         options.Progress?.Report(new DwgReadProgress("header"));
         var fileHeader = DwgFileHeader.Parse(ReadPrefix(input.Source));
 
-        if (fileHeader.Version.Family == DwgContainerFamily.R2007)
-        {
-            throw new DwgUnsupportedVersionException(
-                $"{path}: {fileHeader.Version.Release} ({fileHeader.Version.Magic}) is not supported yet: the R2007 container is planned.");
-        }
-
         ISectionContainer? container = null;
+        var containerDiagnostics = new List<string>();
         if (input.ReadSectionMap)
         {
-            container = fileHeader.Version.Family == DwgContainerFamily.R13R15
-                ? R13R15Container.Parse(input.Source, options.VerifyChecksums, options.MaxDecompressedBytes,
-                    options.MaxSectionBytes, options.MaxObjectCount)
-                : R2004Container.Parse(input.Source, options.MaxDecompressedBytes, options.MaxSectionBytes);
+            container = fileHeader.Version.Family switch
+            {
+                DwgContainerFamily.R13R15 => R13R15Container.Parse(input.Source, options.VerifyChecksums,
+                    options.MaxDecompressedBytes, options.MaxSectionBytes, options.MaxObjectCount),
+                DwgContainerFamily.R2007 => R2007Container.Parse(input.Source, options.MaxSectionBytes,
+                    options.MaxDecompressedBytes, options.VerifyChecksums, Report),
+                _ => R2004Container.Parse(input.Source, options.MaxDecompressedBytes, options.MaxSectionBytes),
+            };
         }
 
-        return new DwgDocument(path, sourcePath, input, fileHeader, container, options);
+        return new DwgDocument(path, sourcePath, input, fileHeader, container, options, containerDiagnostics);
+
+        void Report(string message)
+        {
+            containerDiagnostics.Add(message);
+            DiagnosticSink.WriteLine(message);
+        }
     }
 
     /// <summary>
@@ -1815,10 +1790,10 @@ public sealed partial class DwgDocument
     private byte[] ReadSectionCore(SectionEntry entry, List<SectionPageLayout>? pageLayout = null) =>
         _container!.ReadSection(_source!, entry, _verifyChecksums, AddDiagnostic, pageLayout);
 
-    private static DwgSectionInfo ToSectionInfo(SectionEntry entry) => new()
+    internal static DwgSectionInfo ToSectionInfo(SectionEntry entry) => new()
     {
         Name = entry.Name,
-        Size = (long)entry.Size,
+        Size = (long)Math.Min(entry.Size, long.MaxValue),
         PageCount = (int)entry.PageCount,
         MaxPageSize = entry.MaxPageSize,
         Compression = (int)entry.Compression,

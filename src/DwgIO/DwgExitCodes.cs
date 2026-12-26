@@ -12,7 +12,7 @@ public static class DwgExitCodes
     /// <summary>The input DWG file does not exist.</summary>
     public const int FileNotFound = 2;
 
-    /// <summary>The DWG version is not supported yet or not recognised.</summary>
+    /// <summary>The DWG version is not recognised.</summary>
     public const int UnsupportedVersion = 3;
 
     /// <summary>The file could not be parsed, or an unexpected error occurred.</summary>

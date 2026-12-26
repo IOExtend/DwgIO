@@ -7,7 +7,7 @@ public enum DwgContainerFamily
     R13R15,
     /// <summary>R2004, R2010, R2013, R2018: XOR'd header, page map, section map, DWG LZ77.</summary>
     R2004Family,
-    /// <summary>R2007 only: Reed–Solomon coded pages and a separate LZ variant. Not implemented yet.</summary>
+    /// <summary>R2007 only: Reed–Solomon coded pages and a separate LZ variant.</summary>
     R2007,
 }
 

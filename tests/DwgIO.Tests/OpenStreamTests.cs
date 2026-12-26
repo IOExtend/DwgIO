@@ -44,7 +44,7 @@ public class OpenStreamTests
     public void Open_Stream_UnsupportedVersion_SameFailureAsPath()
     {
         var bytes = new byte[0x80];
-        "AC1021"u8.CopyTo(bytes);
+        "AC1009"u8.CopyTo(bytes); // R11, which is not read
         string path = Path.Combine(Path.GetTempPath(), $"dwgio-{Guid.NewGuid():N}.dwg");
         File.WriteAllBytes(path, bytes);
         try
@@ -86,14 +86,9 @@ public class OpenStreamTests
     [Fact]
     public void Open_Stream_DefaultName_IsStream()
     {
-        // A header that parses far enough to name the document: the unsupported-version path reports the name.
-        var bytes = new byte[0x80];
-        "AC1021"u8.CopyTo(bytes);
-        using var stream = new MemoryStream(bytes);
+        using var stream = File.OpenRead(TestFiles.PublicDrawing("primitives-ac1032.dwg"));
 
-        var ex = Assert.Throws<DwgUnsupportedVersionException>(() => DwgDocument.Open(stream));
-
-        Assert.Contains("stream", ex.Message, StringComparison.Ordinal);
+        Assert.Equal("stream", DwgDocument.Open(stream).Path);
     }
 
     [Theory]

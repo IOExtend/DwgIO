@@ -21,6 +21,10 @@
     <None Include="../../test-files/public/*.dwg"
           Link="PublicFixtures/%(Filename)%(Extension)"
           CopyToOutputDirectory="PreserveNewest" />
+    <!-- More R2007 drawings saved by AutoCAD; Ac1021FixtureTests holds their expected values. -->
+    <None Include="../../test-files/public/ac1021/*.dwg"
+          Link="PublicFixtures/ac1021/%(Filename)%(Extension)"
+          CopyToOutputDirectory="PreserveNewest" />
   </ItemGroup>
 
   <!-- The fixture tests read every drawing in this folder, so a copy whose source is gone must not stay. -->

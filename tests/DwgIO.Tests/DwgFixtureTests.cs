@@ -16,10 +16,10 @@ public class DwgFixtureTests
     private const string R2004Primitives = "primitives-ac1018.dwg";
     private const string R2004SymbolTables = "symbol-tables-ac1018.dwg";
 
-    private static readonly string[] SupportedReleases = ["AC1018", "AC1024", "AC1027", "AC1032"];
+    private static readonly string[] SupportedReleases = ["AC1018", "AC1021", "AC1024", "AC1027", "AC1032"];
 
     // A drawing with one of these headers is checked under its own release, or not at all.
-    private static readonly string[] KnownVersions = [.. SupportedReleases, "AC1012", "AC1014", "AC1015", "AC1021"];
+    private static readonly string[] KnownVersions = [.. SupportedReleases, "AC1012", "AC1014", "AC1015"];
 
     public static IEnumerable<object[]> Releases => SupportedReleases.Select(release => new object[] { release });
 
@@ -27,7 +27,7 @@ public class DwgFixtureTests
     /// failing file (name only, never the full path). The check returns false when a file legitimately lacks what it
     /// needs (an optional section), but the committed AutoCAD-saved drawing of the release must have it: a missing
     /// fixture or a check with nothing to check fails instead of being skipped. Drawings of a version the checks do not
-    /// cover are left out, so one AC1021 file in the folder does not fail every test; a file with any other header runs
+    /// cover are left out, so one R2000 file in the folder does not fail every test; a file with any other header runs
     /// under every release, so one that is not a drawing is reported.</summary>
     internal static void CheckAll(string release, Func<string, bool> check, string requirement,
         IEnumerable<string>? files = null)
@@ -175,8 +175,15 @@ public class DwgFixtureTests
         Assert.True(doc.FileSize > 0);
         Assert.NotEqual(DwgContainerFamily.R13R15, doc.Version.Family);
         Assert.NotEmpty(doc.Sections);
-        Assert.NotNull(doc.ContainerHeader);
-        Assert.Equal("AcFssFcAJMB", doc.ContainerHeader!.FileId);
+        if (doc.Version.Family == DwgContainerFamily.R2007)
+        {
+            Assert.Null(doc.ContainerHeader); // its header has another layout
+        }
+        else
+        {
+            Assert.Equal("AcFssFcAJMB", doc.ContainerHeader?.FileId);
+        }
+
         Assert.True(doc.PageCount > 0);
     });
 
@@ -198,7 +205,8 @@ public class DwgFixtureTests
     {
         var doc = DwgDocument.Open(path, new DwgReaderOptions { VerifyChecksums = true });
 
-        Assert.True(doc.ContainerHeader!.HeaderCrcValid, "header CRC mismatch");
+        // The R2007 container throws on a header CRC mismatch when checksums are verified.
+        Assert.True(doc.Version.Family == DwgContainerFamily.R2007 || doc.ContainerHeader!.HeaderCrcValid, "header CRC mismatch");
         doc.ReadSection("AcDb:Header");
         doc.ReadSection("AcDb:Classes");
     });
