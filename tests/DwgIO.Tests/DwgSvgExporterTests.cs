@@ -732,20 +732,21 @@ public class DwgSvgExporterTests
     }
 
     [Theory]
-    [InlineData(0, 2)]
-    [InlineData(33554432, 1)]
-    [InlineData(33554432, 2)]
-    public void Write_WidthScaleDoesNotCollapseShortLine(double start, double factor)
+    [InlineData(0, 2, "DOOR", 16776700.5, 0)]
+    [InlineData(33554432, 1, "DOOR", 16776700.5, 0)]
+    [InlineData(33554432, 1, "\u2E3B", 16776448.5, Math.PI / 12)]
+    [InlineData(33554432, 2, "DOOR", 16776700.5, 0)]
+    public void Write_WidthScaleDoesNotCollapseShortLine(double start, double factor, string glyphs, double span, double oblique)
     {
-        double far = start + 16776700.5;
+        double far = start + span;
         var label = new DwgEntity
         {
             Handle = 3,
             TypeCode = 1,
             TypeName = "TEXT",
             Kind = DwgEntityKind.Text,
-            Geometry = [far, 0, 0, 101, 0, factor, 0, 0, 0],
-            Text = "DOOR",
+            Geometry = [far, 0, 0, 101, 0, factor, oblique, 0, 0],
+            Text = glyphs,
         };
         var svg = System.Xml.Linq.XDocument.Parse(WriteToString(CreateDocument(
             Entity(1, DwgEntityKind.Line, "LINE", [start, 0, 0, start + 1, 0, 0]),
