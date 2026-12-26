@@ -624,6 +624,7 @@ public class DxfDrawingExportTests
                 Block(Model, "*Model_Space", DwgSpace.Model),
                 Block(Paper, "*Paper_Space", DwgSpace.Paper, ViewportHandle),
             ],
+            layouts: [new() { Handle = 0x24, Name = "Sheet", BlockHeaderHandle = Paper, OverallViewportHandle = ViewportHandle }],
             layers: [new DwgLayerInfo { Handle = FrozenLayer, Name = "Frozen" }]));
 
         AssertStructure(dxf);
@@ -642,6 +643,34 @@ public class DxfDrawingExportTests
         Assert.Equal(20, record.Number(45));
         Assert.Equal(90, record.Number(51));
         Assert.Equal("12", record[331]);
+    }
+
+    [Theory]
+    [InlineData(true, true)]
+    [InlineData(true, false)]
+    [InlineData(false, true)]
+    [InlineData(false, false)]
+    public void WriteDrawing_ReservesViewportOneForTheLayoutOverallViewport(bool hasOverall, bool active)
+    {
+        const ulong overall = 0x40, floating = 0x41, secondFloating = 0x42, otherPaper = 0x43;
+        ulong sheet = active ? Paper : otherPaper;
+        ulong[] order = hasOverall ? [floating, overall, secondFloating] : [floating, secondFloating];
+        var (dxf, result) = Export(Drawing(order.Select(handle => new DwgEntity
+        {
+            Handle = handle, TypeCode = 0x22, TypeName = "VIEWPORT", Kind = DwgEntityKind.Viewport,
+            OwnerHandle = sheet, IsModelSpace = false,
+            Viewport = new() { Center = new(5, 6, 0), Width = 10, Height = 8, ViewHeight = 20 },
+        }).ToArray(), blocks:
+        [
+            Block(Paper, "*Paper_Space", DwgSpace.Paper, active ? order : []),
+            Block(otherPaper, "*Paper_Space0", DwgSpace.Paper, active ? [] : order),
+        ], layouts: [new() { Handle = 0x44, Name = "Sheet", BlockHeaderHandle = sheet, OverallViewportHandle = overall,
+            ViewportHandles = [floating, secondFloating] }]));
+
+        Assert.Empty(result.Skipped);
+        var viewports = dxf.In(active ? "ENTITIES" : "BLOCKS").Where(r => r.Type == "VIEWPORT");
+        Assert.Equal(hasOverall ? [(overall, "1"), (floating, "2"), (secondFloating, "3")]
+            : new[] { (floating, "2"), (secondFloating, "3") }, viewports.Select(v => (v.Handle, v[69])));
     }
 
     [Fact]
