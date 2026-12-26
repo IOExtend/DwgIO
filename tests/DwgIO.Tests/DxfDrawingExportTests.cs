@@ -1504,22 +1504,46 @@ public class DxfDrawingExportTests
         Assert.Equal(isErased ? 1 : 2, result.Written);
     }
 
-    [Fact]
-    public void WriteDrawing_InfersAttributeErasureNextToAListedAttributeThatWasNotDecoded()
+    [Theory]
+    [InlineData(false, false)]
+    [InlineData(false, true)]
+    [InlineData(true, false)]
+    [InlineData(true, true)]
+    public void WriteDrawing_RejectsForeignAttributeOwnerEvenWhenBodyIsTruncated(bool foreign, bool truncated)
     {
         var stream = new RecordBitWriter();
         AppendInsert(stream, 3, 1, 0x77);
         AppendAttribute(stream, "deleted");
         int offset = stream.BytesUsed;
-        new EntityRecordBuilder(2018, 0x02, handle: 0x77, ownerHandle: 0x70).Build().AppendTo(stream); // no body
+        ulong owner = foreign ? 0x75UL : 0x70UL;
+        if (truncated)
+            new EntityRecordBuilder(2018, 0x02, handle: 0x77, ownerHandle: owner).Build().AppendTo(stream);
+        else
+            AppendAttribute(stream, "listed", handle: 0x77, owner: owner);
         new EntityRecordBuilder(2018, 0x06, handle: 0x72, ownerHandle: 0x70).Build().AppendTo(stream);
-        var drawing = OpenAttributeDrawing(stream, HandleMapTests.CheckedBlock((0x70, 0), (7, offset)));
-        Assert.DoesNotContain(drawing.Entities, e => e.Handle == 0x77);
+        AppendBlock(Door, "Door");
+        AppendBlock(Model, "*Model_Space");
+        var drawing = PolylineVertexOrderTests.OpenSyntheticObjectStream(stream, handles:
+            [.. HandleMapTests.CheckedBlock((0x70, 0), (7, offset)), .. HandleMapTests.CheckedBlock()]);
+        Assert.True(drawing.HandleMap!.IsComplete);
+        Assert.Contains(drawing.Objects, o => o.Handle == 0x77);
+        Assert.Equal(!truncated, drawing.Entities.Any(e => e.Handle == 0x77));
 
         var (insert, result) = ReopenInsert(drawing);
 
-        Assert.Empty(insert.Children);
-        Assert.Contains(result.Skipped, s => s.Handle == 0x71 && s.Reason == DwgDxfSkipReason.Erased);
+        (ulong?, string)[] expected = foreign ? [(0x71, "deleted")] : truncated ? [] : [(0x77, "listed")];
+        Assert.Equal(expected, insert.Children.Select(e => (e.Handle, e.Value(1))));
+        Assert.Equal(!foreign, result.Skipped.Any(s => s.Handle == 0x71 && s.Reason == DwgDxfSkipReason.Erased));
+
+        void AppendBlock(ulong handle, string name)
+        {
+            byte[] payload = BlockTableTests.BuildBlock(2018, [(5, 0), (3, 0), (3, 0), (5, 0)],
+                ownedCount: 0, insertCount: 0, name: name, handle: handle);
+            stream.WriteRecord(w =>
+            {
+                foreach (byte value in payload) w.WriteRawByte(value);
+            }, handleSizeBytes: 2);
+        }
     }
 
     [Theory]

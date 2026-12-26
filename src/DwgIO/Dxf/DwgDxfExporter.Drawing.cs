@@ -284,7 +284,7 @@ public static partial class DwgDxfExporter
             foreach (ulong handle in handles)
             {
                 if (!listed.Add(handle)
-                    || !(IsUndecodedMember(handle, isAttribute: true)
+                    || !(IsUndecodedMember(handle, insert.Handle, isAttribute: true)
                         || (SequenceChild(insert, handle) is { Kind: DwgEntityKind.Attrib } attribute && attribute.OwnerHandle == insert.Handle)))
                 {
                     return null;
@@ -298,10 +298,11 @@ public static partial class DwgDxfExporter
 
         /// <summary>
         /// Whether a listed handle is a current record that could not be decoded. It is still a member of the list, unless
-        /// the inventory knows that its type cannot be one.
+        /// its known type or explicit owner contradicts the list.
         /// </summary>
-        private bool IsUndecodedMember(ulong handle, bool isAttribute) =>
+        private bool IsUndecodedMember(ulong handle, ulong ownerHandle, bool isAttribute) =>
             _mapped.Contains(handle) && !_entitiesByHandle.ContainsKey(handle)
+            && (_document.UndecodedEntityOwner(handle) is not ulong owner || owner == ownerHandle)
             && (!Records.TryGetValue(handle, out var record)
                 || (isAttribute ? record.TypeCode == 0x02
                     // ATTRIB, BLOCK, ENDBLK, SEQEND and the vertices are not listed by a block.

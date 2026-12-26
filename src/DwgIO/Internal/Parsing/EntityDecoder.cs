@@ -109,12 +109,7 @@ internal static partial class EntityDecoder
 
         byte[] record = stream[info.BitsStart..(info.BitsStart + info.BitsLength)];
         var reader = new BitReaderMsb(record);
-        ulong handleStreamBits = ObjectRecordPreamble.ReadUpToHandle(reader, year, info.BitsLength * 8);
-        CommonEntityData common = ReadCommonEntityData(reader, year, info.Handle);
-        if (common.ObjectSizeBits is uint objectSizeBits)
-        {
-            handleStreamBits = ObjectRecordPreamble.HandleStreamBits(objectSizeBits, info.BitsLength * 8);
-        }
+        var (common, handleStreamBits) = ReadEntityPreamble(reader, info, year);
 
         int objectDataEndBit = info.BitsLength * 8;
         bool handleStreamUnreadable = false;
@@ -300,6 +295,34 @@ internal static partial class EntityDecoder
             LayerColorIndex = layer?.ColorIndex,
             LayerTrueColorRgb = layer?.TrueColorRgb,
         };
+    }
+
+    private static (CommonEntityData Common, ulong HandleStreamBits) ReadEntityPreamble(BitReaderMsb reader, DwgObjectInfo info, int year)
+    {
+        int recordBits = info.BitsLength * 8;
+        ulong handleStreamBits = ObjectRecordPreamble.ReadUpToHandle(reader, year, recordBits);
+        var common = ReadCommonEntityData(reader, year, info.Handle);
+        if (common.ObjectSizeBits is uint objectSizeBits)
+        {
+            handleStreamBits = ObjectRecordPreamble.HandleStreamBits(objectSizeBits, recordBits);
+        }
+
+        return (common, handleStreamBits);
+    }
+
+    /// <summary>Reads only the explicit owner from the common fields, without decoding the entity body.</summary>
+    internal static ulong? ReadExplicitOwner(DwgObjectInfo info, byte[] stream, int year)
+    {
+        byte[] record = stream[info.BitsStart..(info.BitsStart + info.BitsLength)];
+        var reader = new BitReaderMsb(record);
+        var (common, handleStreamBits) = ReadEntityPreamble(reader, info, year);
+        if (common.EntityMode != 0)
+        {
+            return null;
+        }
+
+        var handles = HandleStreamReader.Open(record, info.Handle, handleStreamBits, reader.PositionBit);
+        return handles.IsAvailable ? handles.Read(HandleReferenceKind.SoftPointer).TargetOrNull : null;
     }
 
     private static (DwgEntityKind kind, double[]? geometry, string? text) WithNoText((DwgEntityKind kind, double[] geometry) item) =>

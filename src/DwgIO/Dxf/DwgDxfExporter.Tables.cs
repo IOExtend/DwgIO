@@ -269,7 +269,7 @@ public static partial class DwgDxfExporter
                 if (space.Info is { HasOwnedEntityList: true } info && _mapped.Contains(info.Handle)
                     && (order.Count == 0 || space.Entities.Count(e => order.ContainsKey(e.Handle)
                         && (e.OwnerHandle is null || e.OwnerHandle == info.Handle))
-                        + order.Keys.Count(h => IsUndecodedMember(h, isAttribute: false)) == order.Count))
+                        + order.Keys.Count(h => IsUndecodedMember(h, info.Handle, isAttribute: false)) == order.Count))
                 {
                     _erased.UnionWith(space.Entities.Where(e => (e.OwnerHandle is null || e.OwnerHandle == info.Handle)
                         && !order.ContainsKey(e.Handle) && IsUnmapped(e)));

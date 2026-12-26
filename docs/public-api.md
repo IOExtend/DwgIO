@@ -403,8 +403,9 @@ spline-fit 3D polylines, references to missing blocks, references that make a bl
 by incremental saves, and deleted entities whose records the file still holds. For multiple decoded copies of an
 entity, the handle map identifies the current copy when its offset matches; otherwise the last copy is used.
 A recovered entity is classified as deleted only when a complete handle map and a verified owner list both omit it.
-Each slot must name a distinct member of that block or a distinct ATTRIB of that INSERT, which can be one that was not
-decoded; an explicitly empty list is valid.
+Each slot must name a distinct member of that block or a distinct ATTRIB of that INSERT. A mapped record whose body
+could not be decoded can still count, unless its known type or explicit owner contradicts the list. An explicitly
+empty list is valid.
 The block's references must reach the end of its handle stream, and an INSERT's stored SEQEND must belong to that INSERT.
 Inconsistent references do not prevent recovery; readable references still determine order.
 A 2D POLYLINE with a damaged vertex sequence is still written, with the vertices the reader recovered;

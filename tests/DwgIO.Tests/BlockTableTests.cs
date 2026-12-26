@@ -86,6 +86,60 @@ public class BlockTableTests
     }
 
     [Theory]
+    [InlineData(false, false)]
+    [InlineData(false, true)]
+    [InlineData(true, false)]
+    [InlineData(true, true)]
+    public void ModelOwnerList_RejectsForeignOwnerEvenWhenLineBodyIsTruncated(bool foreign, bool truncated)
+    {
+        var stream = PolylineVertexOrderTests.NewObjectStream();
+        int blockOffset = stream.BytesUsed;
+        byte[] payload = BuildBlock(2018, [(5, 0), (3, 0), (3, 0x44), (3, 0x45), (3, 0x46), (5, 0)],
+            insertCount: 0, name: "*Model_Space");
+        stream.WriteRecord(w =>
+        {
+            foreach (byte value in payload) w.WriteRawByte(value);
+        }, handleSizeBytes: 2);
+        int first = AppendLine(0x44, Block, 1, false);
+        int second = AppendLine(0x45, foreign ? 0x41UL : Block, 2, truncated);
+        new EntityRecordBuilder(2018, 0x05, 0x46, Block).Build().AppendTo(stream);
+        AppendLine(0x47, Block, 3, false);
+        var document = PolylineVertexOrderTests.OpenSyntheticObjectStream(stream, handles:
+            [.. HandleMapTests.CheckedBlock((Block, blockOffset), (4, first - blockOffset), (1, second - first)),
+                .. HandleMapTests.CheckedBlock()]);
+        Assert.True(document.HandleMap!.IsComplete);
+        Assert.Contains(document.Objects, o => o.Handle == 0x45);
+        Assert.Equal(!truncated, document.Entities.Any(e => e.Handle == 0x45));
+        Assert.Contains(document.Entities, e => e.Handle == 0x47);
+
+        using var output = new MemoryStream();
+        var result = DwgDxfExporter.WriteDrawing(document, output);
+        output.Position = 0;
+        var lines = DxfReader.Read(output).Entities.Where(e => e.Type == "LINE").ToArray();
+        Assert.Contains(lines, e => e.Handle == 0x44 && e.Point(10).X == 1);
+        Assert.Equal(foreign, lines.Any(e => e.Handle == 0x47 && e.Point(10).X == 3));
+        Assert.Equal(!foreign, result.Skipped.Any(e => e.Handle == 0x47 && e.Reason == DwgDxfSkipReason.Erased));
+
+        int AppendLine(ulong handle, ulong owner, double x, bool noBody)
+        {
+            int offset = stream.BytesUsed;
+            var line = new EntityRecordBuilder(2018, 0x13, handle, owner);
+            if (!noBody)
+            {
+                line.Body.WriteBit(true); // zero Z
+                line.Body.WriteRawDouble(x);
+                line.Body.WriteTwoBits(0); // end X equals start X
+                line.Body.WriteRawDouble(0);
+                line.Body.WriteTwoBits(0); // end Y equals start Y
+                line.Body.WriteBit(true); // default thickness
+                line.Body.WriteBit(true); // default extrusion
+            }
+            line.Build().AppendTo(stream);
+            return offset;
+        }
+    }
+
+    [Theory]
     [InlineData(3, 0x45, 2, true, 2)] // intact list
     [InlineData(3, 0x45, 1, false, 2)] // only the stored count changes; the next handle is a LINE, not ENDBLK
     [InlineData(7, 0x45, 2, false, 2)] // invalid reference
