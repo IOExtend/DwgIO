@@ -14,7 +14,8 @@ internal static class LayoutParser
     public static bool IsLayout(DwgObjectInfo info) => info.TypeCode == LayoutTypeCode || info.ClassName == "LAYOUT";
 
     /// <summary>
-    /// Reads the layout name of an R2000 record, which follows the inline plot settings (ODA 20.4.84).
+    /// Reads the layout name of an R2000 or R2004 record, which follows the inline plot settings (ODA 20.4.84).
+    /// R2004 refers to the plot view by handle instead of name and adds the shade plot settings.
     /// </summary>
     private static string ReadInlineName(BitReaderMsb reader, RecordStringStream strings, int year)
     {
@@ -49,11 +50,20 @@ internal static class LayoutParser
         Doubles(2); // plot origin
         Shorts(3); // paper units, rotation and plot type
         Doubles(4); // plot window
-        Strings(1); // plot view name
+        if (year == 2000)
+        {
+            Strings(1); // plot view name
+        }
+
         Doubles(2); // custom scale
         Strings(1); // style sheet
         Shorts(1); // scale type
         Doubles(3); // scale factor and paper image origin
+        if (year == 2004)
+        {
+            Shorts(3); // shade plot mode, resolution level and DPI
+        }
+
         return strings.Read(reader, "LAYOUT", year);
     }
 
@@ -68,7 +78,7 @@ internal static class LayoutParser
         byte[] record = stream[info.BitsStart..(info.BitsStart + info.BitsLength)];
         var reader = new BitReaderMsb(record);
         ulong handleStreamBits = ObjectRecordPreamble.ReadUpToHandle(reader, year, info.BitsLength * 8);
-        if (year == 2000)
+        if (year is 2000 or 2004)
         {
             int dataEndBit = info.BitsLength * 8 - (int)handleStreamBits;
             if (handleStreamBits < 8 || dataEndBit <= reader.PositionBit)
@@ -90,7 +100,7 @@ internal static class LayoutParser
             _ = reader.ReadBit(); // has AcDs binary data
         }
 
-        // PlotSettings contributes up to 4 strings (pageSetupName, plotConfigName, paperSize, plotViewName) before LayoutName.
+        // From R2007 the string stream holds 4 plot settings strings (page setup, printer, paper size, style sheet) before the name.
         var strings = RecordStringStream.Open(info, stream, year, codepage, handleStreamBits, reader.PositionBit, "LAYOUT");
         string name = string.Empty;
         if (year >= 2007)
@@ -102,7 +112,7 @@ internal static class LayoutParser
 
             name = strings.Read(reader, "LAYOUT", year);
         }
-        else if (year < 2004)
+        else
         {
             name = ReadInlineName(reader, strings, year);
         }
