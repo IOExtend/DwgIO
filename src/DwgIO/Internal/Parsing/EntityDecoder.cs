@@ -359,11 +359,11 @@ internal static partial class EntityDecoder
             }
             else if (leader is not null)
             {
-                ReadLeaderHandles(handles, leader);
+                ReadLeaderHandles(handles, leader, report);
             }
             else if (multiLeader is not null)
             {
-                ReadMultiLeaderHandles(handles, multiLeader, year);
+                ReadMultiLeaderHandles(handles, multiLeader, year, report);
             }
             else if (hatch is not null)
             {

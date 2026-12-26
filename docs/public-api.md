@@ -313,6 +313,7 @@ as `TypeCode` and `IsModelSpace`, are not listed.
 `Leader` (`DwgLeaderData`) holds the path of a LEADER, its plane and offsets, and the handles of its annotation and
 dimension style. The text box size is stored only in AutoCAD 2004 drawings and is null for later ones. When the
 fields after the path cannot be read, they are null, the path is kept and `DwgDocument.Diagnostics` has a message.
+An invalid object reference of a `Leader` or `MultiLeader` is null and is reported there too.
 
 `MultiLeader` (`DwgMultiLeaderData`) holds a MULTILEADER:
 

@@ -110,6 +110,52 @@ public class LeaderEntityTests
 
     [Theory]
     [MemberData(nameof(Years))]
+    public void AnInvalidLeaderReferenceIsReported(int year)
+    {
+        var record = LeaderRecord(year, annotationCode: 7); // an unassigned reference code
+        var messages = new List<string>();
+        var entity = record.Decode(report: messages.Add);
+
+        Assert.Contains("invalid object reference", Assert.Single(messages));
+        Assert.Equal([1.0, 1, 2, 3, 4, 5, 6], entity.Geometry!);
+        Assert.Null(entity.Leader!.AnnotationHandle);
+        Assert.Equal(0x1A2UL, entity.Leader.StyleHandle);
+        Assert.Throws<DwgException>(() => Open(record, strict: true));
+        Assert.Empty(Open(LeaderRecord(year, annotationHandle: 0), strict: true).Diagnostics); // a stored null
+    }
+
+    [Theory]
+    [MemberData(nameof(Years))]
+    public void AnInvalidMultiLeaderReferenceIsReportedWhicheverItIs(int year)
+    {
+        foreach (string content in (string[])["text", "block"])
+        {
+            var intact = new Variant { Content = content, Labels = ["A"] };
+            _ = MultiLeaderRecord(year, intact);
+            for (int i = 0; i < intact.HandleCount; i++)
+            {
+                var messages = new List<string>();
+                var record = MultiLeaderRecord(year, new() { Content = content, Labels = ["A"], InvalidHandle = i });
+                var leader = record.Decode(MultiLeader, messages.Add).MultiLeader!;
+
+                Assert.Contains("invalid object reference", Assert.Single(messages));
+                Assert.Single(References(leader), handle => handle is null);
+            }
+        }
+
+        IEnumerable<ulong?> References(DwgMultiLeaderData leader)
+        {
+            var references = leader.Roots.SelectMany(root => root.Lines)
+                .SelectMany(line => year >= 2010 ? [line.LinetypeHandle, line.ArrowheadHandle] : Array.Empty<ulong?>())
+                .Append(leader.Text is { } text ? text.StyleHandle : leader.Block!.BlockHandle)
+                .Concat([leader.StyleHandle, leader.LinetypeHandle, leader.ArrowheadHandle, leader.TextStyleHandle, leader.BlockHandle])
+                .Concat((leader.Arrowheads ?? []).Select(arrowhead => arrowhead.ArrowheadHandle));
+            return references.Concat(leader.BlockLabels.Select(label => label.AttributeDefinitionHandle));
+        }
+    }
+
+    [Theory]
+    [MemberData(nameof(Years))]
     public void ALeaderWithIncompleteCommonReferencesIsReported(int year)
     {
         var record = LeaderRecord(year, ownerHandleLength: 15);
@@ -551,7 +597,7 @@ public class LeaderEntityTests
 
     private static EntityRecord LeaderRecord(
         int year, uint pointCount = 2, string? damage = null, ulong annotationHandle = 0x1A1, ulong? styleHandle = 0x1A2,
-        byte? ownerHandleLength = null)
+        byte? ownerHandleLength = null, byte annotationCode = 5)
     {
         var builder = new EntityRecordBuilder(year, Leader, ownerHandleLength: ownerHandleLength);
         var w = builder.Body;
@@ -579,7 +625,7 @@ public class LeaderEntityTests
             w.WriteBit(true);
         }
 
-        builder.AddHandle(5, annotationHandle);
+        builder.AddHandle(annotationCode, annotationHandle);
         if (styleHandle is { } style)
         {
             builder.AddHandle(5, style);
@@ -602,6 +648,12 @@ public class LeaderEntityTests
         public string? Damage { get; init; }
 
         public bool OmitLastHandle { get; init; }
+
+        /// <summary>Stores the reference at this position with an unassigned code.</summary>
+        public int? InvalidHandle { get; init; }
+
+        /// <summary>The number of references of the built record.</summary>
+        public int HandleCount { get; set; }
     }
 
     private static EntityRecord MultiLeaderRecord(int year, Variant variant)
@@ -763,9 +815,11 @@ public class LeaderEntityTests
             w.WriteBit(true);
         }
 
+        variant.HandleCount = handles.Count;
+        int position = 0;
         foreach (ulong handle in variant.OmitLastHandle ? handles.SkipLast(1) : handles)
         {
-            builder.AddHandle(5, handle);
+            builder.AddHandle((byte)(position++ == variant.InvalidHandle ? 7 : 5), handle);
         }
 
         return builder.Build();

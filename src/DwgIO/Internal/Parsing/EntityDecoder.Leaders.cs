@@ -87,10 +87,31 @@ internal static partial class EntityDecoder
     }
 
     /// <summary>Reads the annotation and the dimension style of a LEADER.</summary>
-    private static void ReadLeaderHandles(HandleStreamReader handles, DwgLeaderData leader)
+    private static void ReadLeaderHandles(HandleStreamReader handles, DwgLeaderData leader, Action<string>? report)
     {
-        leader.AnnotationHandle = handles.Read(HandleReferenceKind.HardPointer).TargetOrNull;
-        leader.StyleHandle = handles.Read(HandleReferenceKind.HardPointer).TargetOrNull;
+        var target = LeaderTargets(handles, report);
+        leader.AnnotationHandle = target(HandleReferenceKind.HardPointer);
+        leader.StyleHandle = target(HandleReferenceKind.HardPointer);
+    }
+
+    /// <summary>
+    /// Returns a function that reads the next reference of a leader. An invalid reference has no target, so it is
+    /// reported, once per leader, to keep it apart from a stored null.
+    /// </summary>
+    private static Func<HandleReferenceKind, ulong?> LeaderTargets(HandleStreamReader handles, Action<string>? report)
+    {
+        bool reported = false;
+        return kind =>
+        {
+            var reference = handles.Read(kind);
+            if (reference.IsInvalid && !reported)
+            {
+                reported = true;
+                report?.Invoke("The leader has an invalid object reference, which was left out.");
+            }
+
+            return reference.TargetOrNull;
+        };
     }
 
     /// <summary>
@@ -361,39 +382,41 @@ internal static partial class EntityDecoder
     }
 
     /// <summary>Reads the references of a MULTILEADER, which follow the order of their fields in the body.</summary>
-    private static void ReadMultiLeaderHandles(HandleStreamReader handles, DwgMultiLeaderData leader, int year)
+    private static void ReadMultiLeaderHandles(
+        HandleStreamReader handles, DwgMultiLeaderData leader, int year, Action<string>? report)
     {
+        var target = LeaderTargets(handles, report);
         if (year >= 2010)
         {
             foreach (var line in leader.Roots.SelectMany(root => root.Lines))
             {
-                line.LinetypeHandle = handles.Read(HandleReferenceKind.HardPointer).TargetOrNull;
-                line.ArrowheadHandle = handles.Read(HandleReferenceKind.HardPointer).TargetOrNull;
+                line.LinetypeHandle = target(HandleReferenceKind.HardPointer);
+                line.ArrowheadHandle = target(HandleReferenceKind.HardPointer);
             }
         }
 
         if (leader.Text is { } text)
         {
-            text.StyleHandle = handles.Read(HandleReferenceKind.HardPointer).TargetOrNull;
+            text.StyleHandle = target(HandleReferenceKind.HardPointer);
         }
         else if (leader.Block is { } block)
         {
-            block.BlockHandle = handles.Read(HandleReferenceKind.SoftPointer).TargetOrNull;
+            block.BlockHandle = target(HandleReferenceKind.SoftPointer);
         }
 
-        leader.StyleHandle = handles.Read(HandleReferenceKind.HardPointer).TargetOrNull;
-        leader.LinetypeHandle = handles.Read(HandleReferenceKind.HardPointer).TargetOrNull;
-        leader.ArrowheadHandle = handles.Read(HandleReferenceKind.HardPointer).TargetOrNull;
-        leader.TextStyleHandle = handles.Read(HandleReferenceKind.HardPointer).TargetOrNull;
-        leader.BlockHandle = handles.Read(HandleReferenceKind.HardPointer).TargetOrNull;
+        leader.StyleHandle = target(HandleReferenceKind.HardPointer);
+        leader.LinetypeHandle = target(HandleReferenceKind.HardPointer);
+        leader.ArrowheadHandle = target(HandleReferenceKind.HardPointer);
+        leader.TextStyleHandle = target(HandleReferenceKind.HardPointer);
+        leader.BlockHandle = target(HandleReferenceKind.HardPointer);
         foreach (var arrowhead in leader.Arrowheads ?? [])
         {
-            arrowhead.ArrowheadHandle = handles.Read(HandleReferenceKind.HardPointer).TargetOrNull;
+            arrowhead.ArrowheadHandle = target(HandleReferenceKind.HardPointer);
         }
 
         foreach (var label in leader.BlockLabels)
         {
-            label.AttributeDefinitionHandle = handles.Read(HandleReferenceKind.SoftPointer).TargetOrNull;
+            label.AttributeDefinitionHandle = target(HandleReferenceKind.SoftPointer);
         }
     }
 }
