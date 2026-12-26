@@ -2705,12 +2705,14 @@ public static class DwgSvgExporter
         if (label.HasObliqueShear || label.HasWidthScale)
         {
             // Ink can extend past the alignment-resolved box; shearing and width
-            // scaling magnify that overhang. Estimate at least one em per character,
-            // with the nominal advances of the two- and three-em dashes. Actual
-            // advances still depend on the renderer's selected font.
+            // scaling magnify that overhang. Keep the original unit-width estimate
+            // for sheared labels and for selecting the unscaled drawing frame.
+            // For width-scaled ink, account for the nominal multi-em dash advances.
+            // Actual advances still depend on the renderer's selected font.
             double inkWidth = Math.Max(textBounds.MaxX - textBounds.MinX,
-                label.Height * label.Text.Split('\n').Max(line =>
-                    line.Sum(c => c switch { '\u2E3A' => 2.0, '\u2E3B' => 3.0, _ => 1.0 })));
+                label.Height * label.Text.Split('\n').Max(line => label.HasWidthScale
+                    ? line.Sum(c => c switch { '\u2E3A' => 2.0, '\u2E3B' => 3.0, _ => 1.0 })
+                    : line.Length));
             double overhang = label.Height * TextInkOverhang;
             textBounds.MinX = -inkWidth * label.Column / 2 - overhang;
             textBounds.MaxX = inkWidth * (1 - label.Column / 2.0) + overhang;
