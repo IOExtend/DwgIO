@@ -163,7 +163,8 @@ internal sealed class R13R15Container : ISectionContainer
 
         var container = new R13R15Container(new SectionMap { Sections = sections }, offsets, diagnostics,
             tableEnd, maxDecompressedBytes, maxSectionBytes);
-        container.LocateObjects(source, sections, verifyChecksums, maxObjectCount);
+        container.LocateObjects(source, sections, verifyChecksums, maxObjectCount,
+            hasObjectSize: head.AsSpan().StartsWith("AC1015"u8));
         return container;
     }
 
@@ -345,7 +346,8 @@ internal sealed class R13R15Container : ISectionContainer
     }
 
     /// <summary>Adds <c>AcDb:AcDbObjects</c>: the range from the first to the end of the last mapped record.</summary>
-    private void LocateObjects(ByteSource source, List<SectionEntry> sections, bool verifyChecksums, int maxObjectCount)
+    private void LocateObjects(ByteSource source, List<SectionEntry> sections, bool verifyChecksums, int maxObjectCount,
+        bool hasObjectSize)
     {
         if (SectionMap.FindByName(HandlesName) is not { } handles)
         {
@@ -378,27 +380,14 @@ internal sealed class R13R15Container : ISectionContainer
         _handleMapSection = handles;
         _handleMapBytes = mapBytes;
         long fileLength = source.Length;
-        long start = long.MaxValue;
-        long last = -1;
-        foreach (var entry in map.Entries)
-        {
-            if (!IsInsideData(entry.Offset, fileLength))
-            {
-                continue;
-            }
-
-            start = Math.Min(start, (long)entry.Offset);
-            last = Math.Max(last, (long)entry.Offset);
-        }
-
-        if (last < 0)
+        var inside = map.Entries.Where(e => IsInsideData(e.Offset, fileLength)).OrderBy(e => e.Offset).ToList();
+        if (inside.Count == 0)
         {
             return;
         }
 
-        // Only the last record needs its size: the walk rejects an earlier one that runs past the next. A record
-        // that does not fit is reported by the walk too; it must not hide the bytes that are there.
-        long end = Math.Min(ObjectStreamWalker.RecordEnd(source, (int)last), fileLength);
+        long start = (long)inside[0].Offset;
+        long end = ObjectsEnd(source, inside, hasObjectSize);
 
         // Keep the marker in front of the first record, so the section starts as it does in later releases.
         if (start - 4 >= _firstDataOffset && ObjectStreamWalker.HasStreamPrefix(source.ReadBytes((int)start - 4, 4)))
@@ -408,6 +397,30 @@ internal sealed class R13R15Container : ISectionContainer
 
         _objectsOffset = (int)start;
         AddSection(sections, _offsets, ObjectsName, NoLocatorId, (int)start, (int)(end - start));
+    }
+
+    /// <summary>
+    /// Where the object area ends. Reading back from the last mapped offset, the first one that frames a record
+    /// with the handle the map gives ends it, so a healthy file costs one record header. An offset behind that
+    /// record that frames none still counts with the size it declares, so damaged bytes are not hidden; one
+    /// inside the record says nothing about the area.
+    /// </summary>
+    private static long ObjectsEnd(ByteSource source, List<DwgHandleMapEntry> entries, bool hasObjectSize)
+    {
+        var unusable = new List<(long Offset, long End)>();
+        for (int i = entries.Count - 1; i >= 0; i--)
+        {
+            int offset = (int)entries[i].Offset;
+            var (end, handle) = ObjectStreamWalker.ReadFrame(source, offset, hasObjectSize);
+            if (handle == entries[i].Handle)
+            {
+                return unusable.Where(u => u.Offset >= end).Select(u => u.End).Append(end).Max();
+            }
+
+            unusable.Add((offset, Math.Min(end, source.Length)));
+        }
+
+        return unusable[0].End; // no record to go by: take the size the last offset declares
     }
 
     private void RejectHandleMap(string reason)

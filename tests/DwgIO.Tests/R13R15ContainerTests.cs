@@ -363,6 +363,42 @@ public class R13R15ContainerTests
         Assert.Contains("1 of 3 entries", Assert.Single(doc.Diagnostics), StringComparison.Ordinal);
     }
 
+    [Theory]
+    [InlineData("AC1015", true)]
+    [InlineData("AC1015", false)]
+    [InlineData("AC1014", true)]
+    [InlineData("AC1012", true)]
+    public void ObjectMap_UnusableFinalOffset_DoesNotShortenTheObjectArea(string magic, bool readObjects)
+    {
+        var builder = new FlatDrawingBuilder(magic, 3);
+        builder.AddSection(0, new byte[4]);
+        builder.AddSection(1, new byte[4]);
+        long first = builder.Position;
+        builder.AddRecord(0x30, 0x13);
+        long last = builder.Position;
+        builder.AddObjectRecord(0x32, 0x13, data => data.WriteRawUInt32(0));
+        long area = builder.Position - first;
+        builder.Map.Add((0x33, last + 11)); // a zero size word inside the final record
+        builder.AddMap();
+
+        var doc = Open(builder.Build(), new DwgReaderOptions
+        {
+            ReadHeader = false, ReadMetadata = false, ReadClasses = false, ReadEntities = false, ReadObjects = readObjects,
+            VerifyChecksums = true,
+        });
+
+        Assert.Equal(area, doc.Sections.Single(s => s.Name == "AcDb:AcDbObjects").Size);
+        Assert.Equal(readObjects ? [0x30ul, 0x32ul] : [], doc.Objects.Select(o => o.Handle));
+        if (readObjects)
+        {
+            Assert.Contains("1 of 3 entries", Assert.Single(doc.Diagnostics), StringComparison.Ordinal);
+        }
+        else
+        {
+            Assert.Empty(doc.Diagnostics);
+        }
+    }
+
     [Fact]
     public void VerifyChecksums_ReportsDamagedRecordAndSection()
     {

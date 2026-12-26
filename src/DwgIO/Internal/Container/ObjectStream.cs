@@ -261,12 +261,35 @@ internal sealed class ObjectStreamWalker
         return (long)pos + prefixLength + size + 2;
     }
 
-    /// <summary>Offset after the CRC of the pre-R2010 record at <paramref name="pos"/>, reading only its size
-    /// prefix from <paramref name="data"/>; it can lie past the end of the source.</summary>
-    internal static long RecordEnd(ByteSource data, int pos)
+    /// <summary>
+    /// Reads the size prefix, type and handle of the pre-R2010 record at <paramref name="pos"/>, not its body.
+    /// Returns the offset after its CRC, as the size declares it (it can lie past the end of
+    /// <paramref name="data"/>), and its handle, or null when the bytes there frame no record.
+    /// </summary>
+    internal static (long End, ulong? Handle) ReadFrame(ByteSource data, int pos, bool hasObjectSize)
     {
         var (size, prefixLength) = ReadSizePrefix(data, pos);
-        return (long)pos + prefixLength + size + 2;
+        long end = (long)pos + prefixLength + size + 2;
+        if (size == 0 || end > data.Length)
+        {
+            return (end, null);
+        }
+
+        try
+        {
+            var reader = new BitReaderMsb(data.ReadBytes(pos + prefixLength, (int)Math.Min(size, MaxHeaderBytes)));
+            reader.ReadObjectType(r2010Plus: false);
+            if (hasObjectSize)
+            {
+                reader.ReadRawUInt32();
+            }
+
+            return (end, reader.ReadHandle().Value);
+        }
+        catch (DwgException)
+        {
+            return (end, null);
+        }
     }
 
     /// <summary>Whether <paramref name="data"/> starts with the 4-byte 0x0DCA marker of the object stream.</summary>
