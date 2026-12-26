@@ -1049,6 +1049,45 @@ public class DxfDrawingExportTests
     }
 
     [Theory]
+    [InlineData(0.9755340804131857, true)]
+    [InlineData(0.9855340804131857, false)]
+    [InlineData(0.9955340804131857, true)]
+    public void WriteDrawing_RejectsAnUnstableHatchAndInsertBasis(double x, bool isWritten)
+    {
+        var normal = new DwgPoint3D(x, 0.5744000300254899, 63.06386536263273);
+        var hatch = new DwgEntity
+        {
+            Handle = 0x100, TypeCode = 0x4E, TypeName = "HATCH", Kind = DwgEntityKind.Hatch, ColorIndex = 256,
+            Hatch = new()
+            {
+                PatternName = "SOLID", IsSolidFill = true, Extrusion = normal, Elevation = 3,
+                Loops = [new() { IsClosed = true, Vertices = [new(0, 0, 0), new(4, 0, 0), new(4, 2, 0), new(0, 2, 0)] }],
+            },
+        };
+        var insert = new DwgEntity
+        {
+            Handle = 0x101, TypeCode = 7, TypeName = "INSERT", Kind = DwgEntityKind.Insert, ColorIndex = 256, BlockHeaderHandle = Door,
+            Insert = new() { InsertionPoint = new(1, 2, 3), Scale = new(1, 1, 1), Rotation = 0, Extrusion = normal, HasAttributes = false },
+        };
+        var (dxf, result) = Export(Drawing([hatch, insert, Line(0x102, 0, 0, owner: Door)], blocks:
+            [Block(Model, "*Model_Space", DwgSpace.Model), Block(Door, "Door", DwgSpace.BlockDefinition, 0x102)]));
+
+        Assert.Equal(isWritten ? 3 : 1, result.Written);
+        Assert.Equal(isWritten ? [] : [0x100UL, 0x101UL], result.Skipped.Select(s => s.Handle!.Value));
+        Assert.All(result.Skipped, s => Assert.Equal(DwgDxfSkipReason.InvalidData, s.Reason));
+        if (isWritten)
+        {
+            var stored = dxf.Single("HATCH");
+            var placement = dxf.Single("INSERT");
+            Assert.Equal((stored.Number(210), stored.Number(220), stored.Number(230)),
+                (placement.Number(210), placement.Number(220), placement.Number(230)));
+            Assert.Equal(x < 0.98, Math.Abs(stored.Number(210)) < 1.0 / 64);
+            Assert.Contains("4", stored.Values(10));
+            Assert.Equal((1, 2, 3), (placement.Number(10), placement.Number(20), placement.Number(30)));
+        }
+    }
+
+    [Theory]
     [InlineData("same block", true)]
     [InlineData("sheet", true)]
     [InlineData("other block", false)]

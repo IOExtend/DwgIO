@@ -488,12 +488,8 @@ public static partial class DwgDxfExporter
             bool isAssociative = _associative.Contains(entity);
             Begin(entity, "HATCH", "AcDbHatch");
             _dxf.Vector(10, 0, 0, hatch.Elevation);
-            if (!IsUsableNormal(hatch.Extrusion))
-            {
-                throw Invalid("The extrusion direction is not usable.");
-            }
-
-            WriteUnitDirection(_dxf, 210, hatch.Extrusion.X, hatch.Extrusion.Y, hatch.Extrusion.Z);
+            var normal = PlacementNormal(hatch.Extrusion);
+            _dxf.Vector(210, normal.X, normal.Y, normal.Z);
             _dxf.Text(2, isSolid || hatch.PatternName.Length == 0 ? "SOLID" : hatch.PatternName);
             _dxf.Flag(70, isSolid);
             _dxf.Flag(71, isAssociative);
