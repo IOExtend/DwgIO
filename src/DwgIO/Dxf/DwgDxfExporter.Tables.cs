@@ -265,8 +265,10 @@ public static partial class DwgDxfExporter
                     order.TryAdd(handle, order.Count);
                 }
 
-                // Absence from an unavailable list is not evidence of erasure. A readable, empty list is.
-                if (space.Info is { HasOwnedEntityList: true } info && _mapped.Contains(info.Handle))
+                // Trust absence only if the readable slots all name members of this block.
+                if (space.Info is { HasOwnedEntityList: true } info && _mapped.Contains(info.Handle)
+                    && (order.Count == 0 || space.Entities.Count(e => order.ContainsKey(e.Handle)
+                        && (e.OwnerHandle is null || e.OwnerHandle == info.Handle)) == order.Count))
                 {
                     _erased.UnionWith(space.Entities.Where(e => (e.OwnerHandle is null || e.OwnerHandle == info.Handle)
                         && !order.ContainsKey(e.Handle) && IsUnmapped(e)));

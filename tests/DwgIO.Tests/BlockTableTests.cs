@@ -86,14 +86,19 @@ public class BlockTableTests
     }
 
     [Theory]
-    [InlineData(3, 2, 2)] // both references are readable
-    [InlineData(3, 1, 2)] // only the stored count changes; the next handle is a LINE, not ENDBLK
-    [InlineData(7, 2, 2)] // invalid reference does not prove the unmapped line is erased
-    [InlineData(3, 0, 1)] // an explicitly empty list still proves absence
-    public void ModelOwnerList_OnlyProvesAbsenceWhenReadable(byte secondCode, byte ownedCount, int written)
+    [InlineData(3, 0x45, 2, true, 2)] // intact list
+    [InlineData(3, 0x45, 1, false, 2)] // only the stored count changes; the next handle is a LINE, not ENDBLK
+    [InlineData(7, 0x45, 2, false, 2)] // invalid reference
+    [InlineData(3, 0, 2, false, 2)] // null slot within the list
+    [InlineData(3, 0x46, 2, false, 2)] // points to the closing ENDBLK
+    [InlineData(3, 0x44, 2, false, 2)] // repeated line
+    [InlineData(3, 0x49, 2, true, 2)] // readable handle, but no corresponding member
+    [InlineData(3, 0, 0, true, 1)] // an explicitly empty list still proves absence
+    public void ModelOwnerList_OnlyProvesAbsenceWhenConsistent(byte secondCode, ulong secondTarget, byte ownedCount,
+        bool complete, int written)
     {
         const ulong mapped = 0x44, recovered = 0x45, end = 0x46;
-        (byte, ulong)[] owned = ownedCount == 0 ? [] : [(3, mapped), (secondCode, recovered)];
+        (byte, ulong)[] owned = ownedCount == 0 ? [] : [(3, mapped), (secondCode, secondTarget)];
         byte[] payload = BuildBlock(2018, [(5, 0), (3, 0), .. owned, (3, end), (5, 0)],
             ownedCount: ownedCount, insertCount: 0, name: "*Model_Space");
         var stream = PolylineVertexOrderTests.NewObjectStream();
@@ -103,16 +108,16 @@ public class BlockTableTests
             foreach (byte value in payload)
                 w.WriteRawByte(value);
         }, handleSizeBytes: 2);
+        WriteLine(recovered, 2);
         int lineOffset = stream.BytesUsed;
         WriteLine(mapped, 1);
-        WriteLine(recovered, 2);
         new EntityRecordBuilder(2018, 0x05, end, Block).Build().AppendTo(stream);
         byte[] handles = [.. HandleMapTests.CheckedBlock((Block, blockOffset), (mapped - Block, lineOffset - blockOffset)),
             .. HandleMapTests.CheckedBlock()];
         var document = PolylineVertexOrderTests.OpenSyntheticObjectStream(stream, handles: handles);
         Assert.True(document.HandleMap!.IsComplete);
         Assert.Equal([Block, mapped], document.HandleMap.Entries.Select(e => e.Handle));
-        Assert.Equal([mapped, recovered], document.Entities.Where(e => e.Kind == DwgEntityKind.Line).Select(e => e.Handle));
+        Assert.Equal([recovered, mapped], document.Entities.Where(e => e.Kind == DwgEntityKind.Line).Select(e => e.Handle));
 
         using var output = new MemoryStream();
         var result = DwgDxfExporter.WriteDrawing(document, output);
@@ -134,9 +139,9 @@ public class BlockTableTests
         }
 
         var block = Assert.Single(document.Blocks);
-        Assert.Equal(secondCode != 7 && ownedCount != 1, block.HasOwnedEntityList);
-        Assert.Equal(secondCode == 7 || ownedCount == 1 ? [mapped] : owned.Select(r => r.Item2), block.OwnedEntityHandles);
-        if (secondCode == 7 || ownedCount == 1)
+        Assert.Equal(complete, block.HasOwnedEntityList);
+        Assert.Equal(owned.Take(ownedCount).Where(r => r.Item1 != 7 && r.Item2 != 0).Select(r => r.Item2), block.OwnedEntityHandles);
+        if (!complete)
             Assert.Contains(document.Diagnostics, d => d.Contains("owner list", StringComparison.Ordinal));
         else
             Assert.Empty(document.Diagnostics);

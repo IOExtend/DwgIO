@@ -61,7 +61,7 @@ internal static class BlockRecordParser
             hasOwnedEntityList = !isXref && !isXrefOverlay && handles.MaxRemaining == 0
                 && !endBlock.Value.IsInvalid && !layout.Value.IsInvalid
                 && !Array.Exists(inserts, static reference => reference.IsInvalid)
-                && !Array.Exists(owned, static reference => reference.IsInvalid);
+                && AreDistinctMemberReferences(owned, info.Handle, beginBlock.Value.Target, endBlock.Value.Target);
         }
         catch (DwgException)
         {
@@ -94,6 +94,26 @@ internal static class BlockRecordParser
             Layout = layout,
             IsComplete = layout is not null,
         };
+    }
+
+    private static bool AreDistinctMemberReferences(HandleReference[] owned, ulong block, ulong begin, ulong end)
+    {
+        if (owned.Length == 0)
+        {
+            return true;
+        }
+
+        var seen = new HashSet<ulong>();
+        foreach (var reference in owned)
+        {
+            if (reference.IsNull || reference.IsInvalid || reference.Target == block || reference.Target == begin
+                || reference.Target == end || !seen.Add(reference.Target))
+            {
+                return false;
+            }
+        }
+
+        return true;
     }
 
     /// <summary>The count is stored in unary: one non-zero byte per INSERT, then a zero byte.</summary>
