@@ -50,8 +50,8 @@ public sealed record DwgObjectInfo
     /// <summary>Absolute object handle as read from the record (the value of <see cref="StreamHandle"/>).</summary>
     public required ulong Handle { get; init; }
 
-    /// <summary>The record's own handle field, with its code and byte counter. It can differ
-    /// from the handle map's entry for this offset; the walker does not cross-check them.</summary>
+    /// <summary>The record's own handle field, with its code and byte counter. If the handle map lists
+    /// another handle for this offset, the record counts as one that the map does not list.</summary>
     public required DwgHandle StreamHandle { get; init; }
 
     /// <summary>Absolute stream offset where the bit-level payload begins (right after the size prefix).</summary>
