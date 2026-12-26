@@ -229,6 +229,55 @@ public class DwgSceneReaderTests
     }
 
     [Theory]
+    [InlineData(false, "m")]
+    [InlineData(false, "mm")]
+    [InlineData(true, "m")]
+    [InlineData(true, "mm")]
+    public void Read_PolyfaceFoldUsesAnotherProjectionWhenDominantCrosses(bool reverse, string unit)
+    {
+        var mesh = new DwgEntity
+        {
+            Handle = 0x52, TypeCode = 0x1D, TypeName = "POLYLINE_PFACE", Kind = DwgEntityKind.PolyfaceMesh,
+            PolyfaceMesh = new()
+            {
+                Vertices = [new(0, 0, 0), new(6, 0, -1), new(0, 2, -1), new(3, 2, 0)],
+                Faces = reverse ? [new(4, 3, 2, 1)] : [new(1, 2, 3, 4)],
+            },
+        };
+        var result = DwgSceneReader.Read(CreateDocument(mesh), new DwgSceneOptions { ModelKey = "fold", LengthUnit = unit });
+        var geometry = Assert.Single(result.Document.Geometries);
+        Assert.Equal(6, geometry.Indices.Count);
+        for (int i = 0; i < geometry.Indices.Count; i += 3)
+        {
+            var a = geometry.Vertices[geometry.Indices[i]];
+            var b = geometry.Vertices[geometry.Indices[i + 1]];
+            var c = geometry.Vertices[geometry.Indices[i + 2]];
+            Assert.Equal(reverse ? -1 : 1, Math.Sign(Vector3d.Cross(b - a, c - a).X));
+        }
+    }
+
+    [Theory]
+    [InlineData(1, 1, 2, 3)]
+    [InlineData(1, 2, 2, 3)]
+    [InlineData(1, 2, 3, 3)]
+    [InlineData(1, 2, 3, -1)]
+    [InlineData(1, 2, -1, 3)]
+    public void Read_PolyfaceRejectsRepeatedQuadIndicesConsistently(int a, int b, int c, int d)
+    {
+        var mesh = new DwgEntity
+        {
+            Handle = 0x52, TypeCode = 0x1D, TypeName = "POLYLINE_PFACE", Kind = DwgEntityKind.PolyfaceMesh,
+            PolyfaceMesh = new()
+            {
+                Vertices = [new(0, 0, 0), new(1, 0, 0), new(0, 1, 0)],
+                Faces = [new((short)a, (short)b, (short)c, (short)d)],
+            },
+        };
+        var result = DwgSceneReader.Read(CreateDocument(mesh), new DwgSceneOptions { ModelKey = "repeat", LengthUnit = "m" });
+        Assert.Empty(result.Document.Geometries);
+    }
+
+    [Theory]
     [InlineData(false, 1, 2, 3)]
     [InlineData(false, 2, 3, 1)]
     [InlineData(false, 3, 1, 2)]

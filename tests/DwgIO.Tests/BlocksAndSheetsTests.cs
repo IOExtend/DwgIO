@@ -202,6 +202,19 @@ public class BlocksAndSheetsTests
         }
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void PolyfaceInsert_PreservesTranslatedFractionalGrid(bool tilted)
+    {
+        DwgPoint3D Point(double x, double y) => new(x, y, tilted ? x : 0);
+        DwgPoint3D[] corners = [Point(.03, .07), Point(1.23, .07), Point(1.23, .89), Point(.03, .89)];
+        var scene = PlacePolyface(corners, new(1, 2, 3, 4), 16);
+        var geometry = Assert.Single(scene.Geometries);
+        Assert.Equal([0, 1, 2, 0, 2, 3], geometry.Indices);
+        Assert.Equal(corners.Select(c => new Vector3d(c.X, c.Y + 16, c.Z)), geometry.Vertices);
+    }
+
     private static SceneDocument PlacePolyface(DwgPoint3D[] corners, DwgPolyfaceFace face, double y)
     {
         const ulong model = 0x1F, block = 0x50;
