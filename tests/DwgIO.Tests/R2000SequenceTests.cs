@@ -121,6 +121,27 @@ public class R2000SequenceTests
         Assert.StartsWith("entity 40:", Assert.Single(doc.Diagnostics), StringComparison.Ordinal);
     }
 
+    [Fact]
+    public void StoredPolyfaceSequenceFollowsItsVerticesFacesAndTerminator()
+    {
+        var file = Drawing();
+        AddPolyfaceHeader(file, 0x50, 0x51, 0x54, 0x5F);
+        AddPolyfaceVertex(file, 0x51, 0x50, 1, 2, 3);
+        AddPolyfaceVertex(file, 0x52, 0x50, 4, 5, 6);
+        AddPolyfaceVertex(file, 0x53, 0x50, 7, 8, 9);
+        AddPolyfaceFace(file, 0x54, 0x50, 1, -2, 3, 0);
+        AddEntity(file, 0x06, 0x5F, 0x50);
+
+        var doc = Open(Build(file), strict: true);
+
+        Assert.Empty(doc.Diagnostics);
+        var mesh = Assert.IsType<DwgPolyfaceMeshData>(Entity(doc, 0x50).PolyfaceMesh);
+        Assert.Equal(3, mesh.DeclaredVertexCount);
+        Assert.Equal(1, mesh.DeclaredFaceCount);
+        Assert.Equal([new(1.0, 2.0, 3.0), new(4.0, 5.0, 6.0), new(7.0, 8.0, 9.0)], mesh.Vertices);
+        Assert.Equal([new DwgPolyfaceFace(1, -2, 3, 0)], mesh.Faces);
+    }
+
     private static FlatDrawingBuilder Drawing()
     {
         var file = new FlatDrawingBuilder("AC1015", 3);
@@ -170,6 +191,37 @@ public class R2000SequenceTests
         w.WriteRawByte(32);
         Point(w, x, zeroZ: false);
     });
+
+    private static void AddPolyfaceHeader(FlatDrawingBuilder file, ulong handle, ulong first, ulong last, ulong end) =>
+        AddEntity(file, 0x1D, handle, 0, body: w =>
+        {
+            w.WritePackedShortRaw(3); // vertex count
+            w.WritePackedShortRaw(1); // face count
+        }, references: [(4, first), (4, last), (3, end)]);
+
+    private static void AddPolyfaceVertex(FlatDrawingBuilder file, ulong handle, ulong owner, double x, double y, double z) =>
+        AddEntity(file, 0x0D, handle, owner, body: w =>
+        {
+            w.WriteRawByte(64); // DXF 70 vertex flags
+            PackedDouble(w, x);
+            PackedDouble(w, y);
+            PackedDouble(w, z);
+        });
+
+    private static void AddPolyfaceFace(FlatDrawingBuilder file, ulong handle, ulong owner, short v1, short v2, short v3, short v4) =>
+        AddEntity(file, 0x0E, handle, owner, body: w =>
+        {
+            w.WritePackedShortRaw(unchecked((ushort)v1));
+            w.WritePackedShortRaw(unchecked((ushort)v2));
+            w.WritePackedShortRaw(unchecked((ushort)v3));
+            w.WritePackedShortRaw(unchecked((ushort)v4));
+        });
+
+    private static void PackedDouble(RecordBitWriter w, double value)
+    {
+        w.WriteTwoBits(0);
+        w.WriteRawDouble(value);
+    }
 
     private static void Add2dVertex(FlatDrawingBuilder file, ulong handle, ulong owner, double x) =>
         AddEntity(file, 0x0A, handle, owner, body: w =>
