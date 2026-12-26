@@ -595,7 +595,11 @@ points in one list; use `VertexFlags` to tell them apart. Both properties are nu
 the SEQEND is missing or belongs to another entity, or when a vertex or face without a stored owner is listed by more
 than one polyline. `Geometry` stays null. Native JSON has the same data, unrounded, in
 `polyfaceMesh` and `polygonMesh`. The polygon mesh layout follows the format specification and was checked with
-drawings from one independent writer only. Meshes are not drawn or exported to DXF.
+drawings from one independent writer only. The scene adapter draws complete polyface meshes using referenced
+vertices, triangulates quads and respects negative outgoing edge indices in paper viewports. A missing vertex
+or a face that cannot be triangulated without a degenerate or reversed triangle leaves the mesh without scene
+geometry. Polygon meshes and standalone SVG are not drawn. Full DXF export supports both mesh types; the
+partial DXF command does not.
 The vertex records are listed with the kind `Vertex` and without geometry of their own.
 
 For LWPOLYLINE and legacy POLYLINE_2D, `DwgEntity.PolylineExtrusion` exposes the stored extrusion
