@@ -298,11 +298,18 @@ public static partial class DwgDxfExporter
 
         /// <summary>
         /// Whether a listed handle is a current record that could not be decoded. It is still a member of the list, unless
-        /// its known type or explicit owner contradicts the list.
+        /// its known type, space or explicit owner contradicts the list. A space selects the same block as for a decoded entity.
         /// </summary>
         private bool IsUndecodedMember(ulong handle, ulong ownerHandle, bool isAttribute) =>
             _mapped.Contains(handle) && !_entitiesByHandle.ContainsKey(handle)
-            && (_document.UndecodedEntityOwner(handle) is not ulong owner || owner == ownerHandle)
+            && _document.UndecodedEntityOwner(handle) switch
+            {
+                null or (0, null) => true, // not known
+                (0, ulong owner) => owner == ownerHandle,
+                (1, _) => !isAttribute && ownerHandle == _activePaperSpace.Info?.Handle,
+                (2, _) => !isAttribute && ownerHandle == _modelSpace.Info?.Handle,
+                _ => false,
+            }
             && (!Records.TryGetValue(handle, out var record)
                 || (isAttribute ? record.TypeCode == 0x02
                     // ATTRIB, BLOCK, ENDBLK, SEQEND and the vertices are not listed by a block.

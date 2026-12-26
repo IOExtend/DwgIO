@@ -18,7 +18,7 @@ public sealed partial class DwgDocument
     private ByteSource? _source; // null for a file that is opened again for each later read, and after release
     private ReopenableFile? _file;
     private byte[]? _objectStreamBytes; // only while the constructor decodes the records
-    private Dictionary<ulong, ulong>? _undecodedEntityOwners;
+    private Dictionary<ulong, (uint EntityMode, ulong? Owner)>? _undecodedEntityOwners;
     private bool _buffersReleased;
 
     private DwgDocument(
@@ -230,9 +230,12 @@ public sealed partial class DwgDocument
     /// <summary>The records behind <see cref="Blocks"/> with all their references, and which of them are model and paper space.</summary>
     internal BlockTable BlockTable { get; } = BlockTable.Empty;
 
-    /// <summary>The explicit owner of a current entity record whose body could not be decoded, when known.</summary>
-    internal ulong? UndecodedEntityOwner(ulong handle) =>
-        _undecodedEntityOwners?.TryGetValue(handle, out ulong owner) == true ? owner : null;
+    /// <summary>
+    /// The entity mode of a current entity record whose body could not be decoded, and its explicit owner in mode 0.
+    /// Null when the common fields could not be read either.
+    /// </summary>
+    internal (uint EntityMode, ulong? Owner)? UndecodedEntityOwner(ulong handle) =>
+        _undecodedEntityOwners?.TryGetValue(handle, out var owner) == true ? owner : null;
 
     /// <summary>
     /// Layouts decoded from <c>LAYOUT</c> objects in <c>AcDb:AcDbObjects</c>, without the copies that an incremental
@@ -1245,10 +1248,7 @@ public sealed partial class DwgDocument
                 AddEntityDiagnostic(info, ex.Message);
                 try
                 {
-                    if (EntityDecoder.ReadExplicitOwner(info, _objectStreamBytes, year) is ulong owner)
-                    {
-                        (_undecodedEntityOwners ??= []).Add(info.Handle, owner);
-                    }
+                    (_undecodedEntityOwners ??= [])[info.Handle] = EntityDecoder.ReadOwner(info, _objectStreamBytes, year);
                 }
                 catch (Exception ownerError) when (IsParseFailure(ownerError))
                 {

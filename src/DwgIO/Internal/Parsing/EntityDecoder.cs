@@ -310,19 +310,19 @@ internal static partial class EntityDecoder
         return (common, handleStreamBits);
     }
 
-    /// <summary>Reads only the explicit owner from the common fields, without decoding the entity body.</summary>
-    internal static ulong? ReadExplicitOwner(DwgObjectInfo info, byte[] stream, int year)
+    /// <summary>Reads only the entity mode and the explicit owner of mode 0, without decoding the entity body.</summary>
+    internal static (uint EntityMode, ulong? Owner) ReadOwner(DwgObjectInfo info, byte[] stream, int year)
     {
         byte[] record = stream[info.BitsStart..(info.BitsStart + info.BitsLength)];
         var reader = new BitReaderMsb(record);
         var (common, handleStreamBits) = ReadEntityPreamble(reader, info, year);
         if (common.EntityMode != 0)
         {
-            return null;
+            return (common.EntityMode, null);
         }
 
         var handles = HandleStreamReader.Open(record, info.Handle, handleStreamBits, reader.PositionBit);
-        return handles.IsAvailable ? handles.Read(HandleReferenceKind.SoftPointer).TargetOrNull : null;
+        return (0, handles.IsAvailable ? handles.Read(HandleReferenceKind.SoftPointer).TargetOrNull : null);
     }
 
     private static (DwgEntityKind kind, double[]? geometry, string? text) WithNoText((DwgEntityKind kind, double[] geometry) item) =>

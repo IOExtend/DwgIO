@@ -1342,6 +1342,26 @@ public class DxfDrawingExportTests
         DxfRoundTripTests.Compare(drawing, expectedEntities: 1);
     }
 
+    [Theory]
+    [InlineData(0.0001, 3)] // the DXF angles are too close, so the curve is split
+    [InlineData(0.01, 2)]
+    public void WriteDrawing_SplitsAFlatHatchEllipseWhoseDxfAnglesAreClose(double ratio, int edges)
+    {
+        const double radius = 1e6, start = 0.001, end = 0.0009;
+        var drawing = Drawing([Hatch(0x100, new DwgHatchLoop
+        {
+            Edges = [new DwgHatchEllipseEdge(default, new(radius, 0), ratio, start, end, IsCounterClockwise: true),
+                new DwgHatchLineEdge(At(end), At(start))],
+            BoundaryHandles = [0],
+        }, [new(0, new(0, 0), new(0, 1), [])], 0)]);
+        var (dxf, result) = Export(drawing);
+        Assert.Empty(result.Skipped);
+        Assert.Equal(edges, dxf.Single("HATCH").Number(93));
+        DxfRoundTripTests.Compare(drawing, expectedEntities: 1);
+
+        DwgPoint2D At(double t) => new(radius * Math.Cos(t), radius * ratio * Math.Sin(t));
+    }
+
     [Fact]
     public void WriteDrawing_KeepsAdjacentHatchArcsAsDistinctEdges()
     {

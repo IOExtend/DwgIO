@@ -86,11 +86,15 @@ public class BlockTableTests
     }
 
     [Theory]
-    [InlineData(false, false)]
-    [InlineData(false, true)]
-    [InlineData(true, false)]
-    [InlineData(true, true)]
-    public void ModelOwnerList_RejectsForeignOwnerEvenWhenLineBodyIsTruncated(bool foreign, bool truncated)
+    [InlineData((byte)0, false, false)]
+    [InlineData((byte)0, false, true)]
+    [InlineData((byte)0, true, false)]
+    [InlineData((byte)0, true, true)]
+    [InlineData((byte)1, true, false)] // stored in paper space
+    [InlineData((byte)1, true, true)]
+    [InlineData((byte)2, false, false)] // stored in model space
+    [InlineData((byte)2, false, true)]
+    public void ModelOwnerList_RejectsForeignOwnerEvenWhenLineBodyIsTruncated(byte entityMode, bool foreign, bool truncated)
     {
         var stream = PolylineVertexOrderTests.NewObjectStream();
         int blockOffset = stream.BytesUsed;
@@ -101,7 +105,7 @@ public class BlockTableTests
             foreach (byte value in payload) w.WriteRawByte(value);
         }, handleSizeBytes: 2);
         int first = AppendLine(0x44, Block, 1, false);
-        int second = AppendLine(0x45, foreign ? 0x41UL : Block, 2, truncated);
+        int second = AppendLine(0x45, foreign ? 0x41UL : Block, 2, truncated, entityMode);
         new EntityRecordBuilder(2018, 0x05, 0x46, Block).Build().AppendTo(stream);
         AppendLine(0x47, Block, 3, false);
         var document = PolylineVertexOrderTests.OpenSyntheticObjectStream(stream, handles:
@@ -120,10 +124,10 @@ public class BlockTableTests
         Assert.Equal(foreign, lines.Any(e => e.Handle == 0x47 && e.Point(10).X == 3));
         Assert.Equal(!foreign, result.Skipped.Any(e => e.Handle == 0x47 && e.Reason == DwgDxfSkipReason.Erased));
 
-        int AppendLine(ulong handle, ulong owner, double x, bool noBody)
+        int AppendLine(ulong handle, ulong owner, double x, bool noBody, byte mode = 0)
         {
             int offset = stream.BytesUsed;
-            var line = new EntityRecordBuilder(2018, 0x13, handle, owner);
+            var line = new EntityRecordBuilder(2018, 0x13, handle, owner, entityMode: mode);
             if (!noBody)
             {
                 line.Body.WriteBit(true); // zero Z

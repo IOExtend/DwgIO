@@ -875,8 +875,9 @@ public class DxfRoundTripTests
                 NearAngle(start, ParameterDegrees(from, ratio));
                 double midpoint = middle + Math.PI;
                 // A shared angle alone is also an ordinary join. The next edge in this loop must be
-                // the other half of the same curve, including the midpoint and the original outer end.
-                if (gap is < 0 and > -1e-5 && next < pieces.Count
+                // the other half of the same curve, including the midpoint and the original outer end. The gap does not
+                // limit it: on a flat ellipse the DXF angles can be close where the parameters are not.
+                if (gap < 0 && next < pieces.Count
                     && AngleMatches(midpoint, ParameterDegrees(to, ratio)))
                 {
                     var continuation = pieces[next];
