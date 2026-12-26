@@ -240,7 +240,7 @@ internal sealed class FlatDrawingBuilder
         }
 
         byte[] payload = body.ToArray();
-        byte[] record = [(byte)payload.Length, 0, .. payload];
+        byte[] record = [(byte)payload.Length, (byte)(payload.Length >> 8), .. payload]; // below 32 KiB
         AddBytes(record);
         AddBytes(BitConverter.GetBytes(DwgCrc.Crc16(0xC0C1, record)));
     }

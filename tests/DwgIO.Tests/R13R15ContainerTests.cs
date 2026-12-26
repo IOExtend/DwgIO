@@ -771,6 +771,66 @@ public class R13R15ContainerTests
     }
 
     [Fact]
+    public void LocateObjects_ReadsARecordNamedByRepeatedRowsOnce()
+    {
+        var builder = new FlatDrawingBuilder("AC1015", 3);
+        builder.AddSection(0, new byte[4]);
+        builder.AddSection(1, new byte[4]);
+        int preview = builder.Position;
+        builder.AddPreview([0]);
+        int first = builder.Position;
+        builder.AddObjectRecord(0x30, 0x13, data =>
+        {
+            for (int i = 0; i < 30_000; i++)
+            {
+                data.WriteRawByte(0);
+            }
+        });
+        int end = builder.Position;
+        for (int i = 1; i < 64; i++)
+        {
+            builder.Map.Add(builder.Map[0]);
+        }
+        builder.AddMap();
+        byte[] file = builder.Build();
+        BinaryPrimitives.WriteInt32LittleEndian(file.AsSpan(preview + 16), file.Length - preview - 36); // covers the record
+
+        var source = new CountingSource(new MemoryByteSource(file));
+        var container = R13R15Container.Parse(source, verifyChecksums: true, maxSectionBytes: 64 * 1024);
+
+        Assert.InRange(source.Reads.Sum(r => (long)r.Count), end - first, 2L * file.Length);
+        Assert.Equal((ulong)(end - first), container.SectionMap.FindByName("AcDb:AcDbObjects")!.Size);
+        Assert.Empty(container.ParseDiagnostics);
+    }
+
+    [Fact]
+    public void LocateObjects_ChargesRecordRecoveryToTheChecksumBudget()
+    {
+        var builder = new FlatDrawingBuilder("AC1015", 3);
+        builder.AddSection(0, new byte[4]);
+        builder.AddSection(1, new byte[4]);
+        int preview = builder.Position;
+        builder.AddPreview([0]);
+        var offsets = new List<int>();
+        for (ulong handle = 0x30; handle < 0x36; handle++)
+        {
+            offsets.Add(builder.Position);
+            builder.AddObjectRecord(handle, 0x13, data => data.WriteBits(0, 40));
+        }
+        builder.AddMap();
+        byte[] file = builder.Build();
+        BinaryPrimitives.WriteInt32LittleEndian(file.AsSpan(preview + 16), file.Length - preview - 36); // covers the records
+
+        var source = new CountingSource(new MemoryByteSource(file));
+        const int limit = 32; // the map fits, but the six records take more than twice this
+        var container = R13R15Container.Parse(source, verifyChecksums: true, maxSectionBytes: limit);
+
+        int checksumBytes = source.Reads.Where(r => offsets.Contains((int)r.Offset) && r.Count > 6).Sum(r => r.Count + 2);
+        Assert.InRange(checksumBytes, 1, 2 * limit);
+        Assert.Contains(container.ParseDiagnostics, d => d.Contains("checksum-verified", StringComparison.Ordinal));
+    }
+
+    [Fact]
     public void ReadSection_HonoursTheSizeLimits()
     {
         byte[] file = FlatDrawingBuilder.Complete("AC1015").Build();

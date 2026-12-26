@@ -527,6 +527,9 @@ internal sealed class R13R15Container : ISectionContainer
         _parsedHandleMap = map;
         long fileLength = source.Length;
         long readLimit = Math.Min(_maxSectionBytes, _maxDecompressedBytes - _bytesRead);
+        var checksums = verifyChecksums
+            ? new RecordChecksums(source, readLimit, 2 * Math.Min(readLimit, fileLength - _firstDataOffset))
+            : null;
         var inside = new List<DwgHandleMapEntry>();
         DwgHandleMapEntry? firstInSection = null;
         int inSectionCount = 0;
@@ -536,7 +539,7 @@ internal sealed class R13R15Container : ISectionContainer
             // stretched over sound records by a damaged size, so a validated record with the mapped handle counts.
             if (IsInsideConfirmedSection(entry.Offset)
                 || (IsInsideUnconfirmedSection(entry.Offset)
-                    && !IsMappedRecord(source, entry, hasObjectSize, verifyChecksums, readLimit)))
+                    && !IsMappedRecord(source, entry, hasObjectSize, checksums)))
             {
                 _inSectionEntries.Add(entry);
                 firstInSection ??= entry;
@@ -552,14 +555,20 @@ internal sealed class R13R15Container : ISectionContainer
             _parseDiagnostics.Add($"handle map: {inSectionCount} of {map.Count} entries point inside a known section and are dropped; " +
                 $"first: handle {firstInSection.Handle:X} at offset {firstInSection.Offset}");
         }
+
+        inside.Sort((a, b) => a.Offset.CompareTo(b.Offset));
+        long end = inside.Count == 0 ? 0 : ObjectsEnd(source, inside, hasObjectSize, checksums);
+        if (checksums?.FirstUnchecked is { } skipped)
+        {
+            _parseDiagnostics.Add($"handle map: not every record can be checksum-verified within the read limit of {readLimit} bytes; " +
+                $"first unverified: handle {skipped.Handle:X} at offset {skipped.Offset}");
+        }
         if (inside.Count == 0)
         {
             return;
         }
 
-        inside.Sort((a, b) => a.Offset.CompareTo(b.Offset));
         long start = (long)inside[0].Offset;
-        long end = ObjectsEnd(source, inside, hasObjectSize, verifyChecksums, readLimit);
 
         // Keep the marker in front of the first record, so the section starts as it does in later releases.
         if (start - 4 >= _firstDataOffset && ObjectStreamWalker.HasStreamPrefix(source.ReadBytes((int)start - 4, 4)))
@@ -572,22 +581,10 @@ internal sealed class R13R15Container : ISectionContainer
     }
 
     private static bool IsMappedRecord(ByteSource source, DwgHandleMapEntry entry, bool hasObjectSize,
-        bool verifyChecksums, long readLimit)
+        RecordChecksums? checksums)
     {
-        int offset = (int)entry.Offset;
-        var (end, handle) = ObjectStreamWalker.ReadFrame(source, offset, hasObjectSize);
-        if (handle != entry.Handle)
-        {
-            return false;
-        }
-
-        if (!verifyChecksums)
-        {
-            return true;
-        }
-
-        long length = end - offset;
-        return length <= readLimit && HasRecordCrc(source, offset, end);
+        var (end, handle) = ObjectStreamWalker.ReadFrame(source, (int)entry.Offset, hasObjectSize);
+        return handle == entry.Handle && (checksums is null || checksums.Check(entry, end) == true);
     }
 
     /// <summary>
@@ -597,11 +594,9 @@ internal sealed class R13R15Container : ISectionContainer
     /// record says nothing about the area.
     /// </summary>
     private static long ObjectsEnd(ByteSource source, List<DwgHandleMapEntry> entries, bool hasObjectSize,
-        bool verifyChecksums, long readLimit)
+        RecordChecksums? checksums)
     {
         var unusable = new List<(long Offset, long End)>();
-        // One pass for the terminal record and one for rejected candidates, without allocating their bodies.
-        long crcBudget = 2 * Math.Min(readLimit, source.Length - (long)entries[0].Offset);
         long uncheckedEnd = 0;
         for (int i = entries.Count - 1; i >= 0; i--)
         {
@@ -609,19 +604,15 @@ internal sealed class R13R15Container : ISectionContainer
             var (end, handle) = ObjectStreamWalker.ReadFrame(source, offset, hasObjectSize);
             if (handle == entries[i].Handle)
             {
-                long length = end - offset;
-                if (verifyChecksums && (length > readLimit || length > crcBudget))
-                {
-                    // An unchecked candidate cannot shorten the range. Preserve its extent for the walker.
-                    uncheckedEnd = Math.Max(uncheckedEnd, end);
-                }
-                else if (!verifyChecksums || HasRecordCrc(source, offset, end))
+                bool? valid = checksums is null ? true : checksums.Check(entries[i], end);
+                if (valid == true)
                 {
                     return unusable.Where(u => u.Offset >= end).Select(u => u.End).Append(Math.Max(end, uncheckedEnd)).Max();
                 }
-                else
+                if (valid is null)
                 {
-                    crcBudget -= length;
+                    // An unchecked candidate cannot shorten the range. Preserve its extent for the walker.
+                    uncheckedEnd = Math.Max(uncheckedEnd, end);
                 }
             }
 
@@ -735,5 +726,41 @@ internal sealed class R13R15Container : ISectionContainer
         sections.Add(entry);
         offsets.Add(entry, offset);
         return entry;
+    }
+
+    /// <summary>
+    /// The record checksums of one catalog discovery. Record recovery and the search for the end of the object
+    /// area draw on one read budget, and a record named by several map rows is read once.
+    /// </summary>
+    private sealed class RecordChecksums(ByteSource source, long readLimit, long budget)
+    {
+        private readonly Dictionary<int, bool> _results = [];
+        private long _budget = budget;
+
+        /// <summary>The first row whose record the limits left unchecked.</summary>
+        public DwgHandleMapEntry? FirstUnchecked { get; private set; }
+
+        /// <summary>Whether the CRC of the record framed at the row's offset matches, or null when the limits
+        /// do not allow reading it.</summary>
+        public bool? Check(DwgHandleMapEntry entry, long end)
+        {
+            int offset = (int)entry.Offset;
+            if (_results.TryGetValue(offset, out bool valid))
+            {
+                return valid;
+            }
+
+            long length = end - offset;
+            if (length > readLimit || length > _budget)
+            {
+                FirstUnchecked ??= entry;
+                return null;
+            }
+
+            _budget -= length;
+            valid = HasRecordCrc(source, offset, end);
+            _results.Add(offset, valid);
+            return valid;
+        }
     }
 }

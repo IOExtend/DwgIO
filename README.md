@@ -286,7 +286,8 @@ foreach (var entity in doc.Entities)
 seekable stream open, and the file in place and unchanged, until the last call. The caller always owns the stream.
 A stream that cannot seek, such as a network response, is buffered in memory, and so is the input of `OpenAsync`. For
 metadata only, set `ReadObjects = false` to skip object inventory. R13 to R2000 catalog discovery still probes
-mapped record headers, and with `VerifyChecksums` it reads candidate records within a bounded checksum budget.
+mapped record headers, and with `VerifyChecksums` it reads candidate records within a bounded checksum budget and
+reports a record that the budget does not let it check.
 
 `DwgDocument.Open` throws `FileNotFoundException` for a missing file, `DwgUnsupportedVersionException` for a version that is not recognised, and `DwgException` for a damaged or truncated file. The library writes nothing to the console: parts of a drawing that could not be decoded are listed in `DwgDocument.Diagnostics`. `DwgReaderOptions` selects what is read and turns on checksum verification (`VerifyChecksums`).
 
