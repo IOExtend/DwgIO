@@ -103,6 +103,7 @@ public sealed class DwgHandleMap
                     break;
                 }
 
+                damaged |= handleDelta == 0 || handleDelta > ulong.MaxValue - lastHandle; // a repeated handle or a wrap
                 lastHandle += handleDelta;
                 lastOffset += offsetDelta;
                 if (lastOffset < 0)

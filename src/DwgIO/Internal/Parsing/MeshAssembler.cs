@@ -36,9 +36,15 @@ internal static class MeshAssembler
             return false;
         }
 
-        return mesh.TypeCode == PolyfaceMesh
+        bool assembled = mesh.TypeCode == PolyfaceMesh
             ? TryAssemblePolyface(mesh, fields, handles, records)
             : TryAssemblePolygon(mesh, fields, handles, records);
+        if (assembled)
+        {
+            mesh.AssembledChildHandles = [.. handles, references.Terminator];
+        }
+
+        return assembled;
     }
 
     /// <summary>The handles that more than one of the lists names.</summary>

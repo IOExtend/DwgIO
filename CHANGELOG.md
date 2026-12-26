@@ -24,6 +24,13 @@ API between minor releases.
   of the Reed–Solomon code are repaired and reported in `DwgDocument.Diagnostics`. Files with more than 1024
   sections, with more than 16 MiB of declared section data that no stored page covers, or whose sections
   together declare more than 16 MiB plus 64 times the file length are rejected (#29).
+- `DwgDxfExporter.WriteDrawing` writes the whole decoded drawing as ASCII DXF (AutoCAD 2007, UTF-8): header variables,
+  tables, blocks, layouts and the entities of model space, paper space and block definitions, including block
+  references with attributes, dimensions, leaders, hatches, meshes and viewports. `DwgDxfDrawingResult` lists every
+  entity left out with its type, handle and reason. `DwgDxfExporter.Write` and `dwgio dxf` are unchanged (#31).
+- `dwgio convert <file.dwg> <out.dxf>` writes the whole decoded drawing as ASCII DXF and reports the reader's
+  diagnostics and the skipped entities by type and reason; these alone do not fail the command. A drawing whose
+  objects cannot be read ends with exit code 4 and does not replace the target (#31).
 - `DwgHeaderVariables.Variables` maps every header variable of R2004 and later drawings by name, and the
   JSON export writes it as `headerVariables.variables`. The reader now also decodes the camera, loft,
   geographic location, frame, interference and shadow variables that R2007 and later store after the
