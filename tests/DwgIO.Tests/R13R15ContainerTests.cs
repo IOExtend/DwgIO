@@ -830,27 +830,48 @@ public class R13R15ContainerTests
     }
 
     [Theory]
-    [InlineData(false, false)]
-    [InlineData(false, true)]
-    [InlineData(true, false)]
-    [InlineData(true, true)]
-    public void ObjectMap_StrayEntryInsideASoundRecord_DoesNotRemoveIt(bool strayCrcValid, bool verifyChecksums)
+    [InlineData(false, false, false)]
+    [InlineData(false, true, false)]
+    [InlineData(true, false, false)]
+    [InlineData(true, true, false)]
+    [InlineData(false, false, true)]
+    [InlineData(false, true, true)]
+    [InlineData(true, false, true)]
+    [InlineData(true, true, true)]
+    public void ObjectMap_StrayEntryInsideASoundRecord_DoesNotRemoveIt(bool strayCrcValid, bool verifyChecksums,
+        bool strayIsLast)
     {
         var builder = new FlatDrawingBuilder("AC1015", 3);
         builder.AddSection(0, new byte[4]);
         builder.AddSection(1, new byte[4]);
-        int innerOffset = AddRecordAroundRecord33(builder, strayCrcValid);
-        builder.AddRecord(0x34, 0x13); // the stray offset is not the last one, so it does not end the object area
+        int first = builder.Position;
+        var (innerOffset, _) = AddRecordAroundRecord33(builder, strayCrcValid);
+        if (!strayIsLast)
+        {
+            builder.AddRecord(0x34, 0x13);
+        }
+        int end = builder.Position;
         builder.Map.Add((0x33, innerOffset));
         builder.AddMap();
+        byte[] file = builder.Build();
 
-        var doc = Open(builder.Build(), new DwgReaderOptions
+        var doc = Open(file, new DwgReaderOptions
         {
             ReadHeader = false, ReadMetadata = false, ReadClasses = false, ReadEntities = false, VerifyChecksums = verifyChecksums,
         });
 
+        Assert.Equal(file[first..end], doc.ReadSection("AcDb:AcDbObjects"));
         // With a valid CRC the inner record is listed and sound too, so both stay.
-        Assert.Equal(strayCrcValid ? [0x32ul, 0x33ul, 0x34ul] : [0x32ul, 0x34ul], doc.Objects.Select(o => o.Handle));
+        var expected = new List<ulong> { 0x32 };
+        if (strayCrcValid)
+        {
+            expected.Add(0x33);
+        }
+        if (!strayIsLast)
+        {
+            expected.Add(0x34);
+        }
+        Assert.Equal(expected, doc.Objects.Select(o => o.Handle));
         if (strayCrcValid)
         {
             Assert.Empty(doc.Diagnostics);
@@ -858,11 +879,49 @@ public class R13R15ContainerTests
         else
         {
             string diagnostic = Assert.Single(doc.Diagnostics);
-            Assert.StartsWith("object map: 1 of 3 entries have no usable record; first: handle 33 at ", diagnostic, StringComparison.Ordinal);
+            Assert.StartsWith($"object map: 1 of {(strayIsLast ? 2 : 3)} entries have no usable record; first: handle 33 at ",
+                diagnostic, StringComparison.Ordinal);
             Assert.EndsWith(
                 verifyChecksums ? "the record failed CRC verification" : "the record has a wrong CRC and conflicts with another record",
                 diagnostic, StringComparison.Ordinal);
         }
+    }
+
+    [Theory]
+    [InlineData(false, false, true)]
+    [InlineData(true, false, true)]
+    [InlineData(false, true, false)]
+    [InlineData(true, true, false)]
+    [InlineData(false, false, false)]
+    [InlineData(true, false, false)]
+    public void LocateObjects_OnlyExtendsForASoundRecordWithinTheBounds(bool verifyChecksums, bool crossesSection,
+        bool wrongCrc)
+    {
+        var builder = new FlatDrawingBuilder("AC1015", crossesSection ? 4 : 3);
+        builder.AddSection(0, new byte[4]);
+        builder.AddSection(1, new byte[4]);
+        builder.AddBytes(0xCA, 0x0D, 0, 0);
+        int start = builder.Position - 4;
+        var (innerStart, innerEnd) = AddRecordAroundRecord33(builder, innerCrcValid: true);
+        int end = builder.Position;
+        if (crossesSection)
+        {
+            builder.AddLocator(4, (uint)innerEnd, (uint)(end - innerEnd));
+        }
+        builder.Map.Add((0x33, innerStart));
+        builder.AddMap();
+        byte[] file = builder.Build();
+        if (wrongCrc)
+        {
+            file[end - 1] ^= 1;
+        }
+
+        // The marker makes the entire area exceed the limit even though the outer record alone fits.
+        int limit = wrongCrc || crossesSection ? end - start : end - start - 1;
+        var container = R13R15Container.Parse(file, verifyChecksums, maxSectionBytes: limit);
+        var section = container.SectionMap.FindByName("AcDb:AcDbObjects")!;
+        Assert.Equal(file[start..innerEnd], container.ReadSection(new MemoryByteSource(file), section));
+        Assert.Empty(container.ParseDiagnostics);
     }
 
     [Fact]
@@ -873,7 +932,7 @@ public class R13R15ContainerTests
         builder.AddSection(1, new byte[4]);
         int first = builder.Position;
         builder.AddLineRecord(0x30);
-        int innerOffset = AddRecordAroundRecord33(builder, innerCrcValid: false);
+        var (innerOffset, _) = AddRecordAroundRecord33(builder, innerCrcValid: false);
         int end = builder.Position;
         builder.Map.Add((0x33, innerOffset));
         builder.AddMap();
@@ -1625,10 +1684,9 @@ public class R13R15ContainerTests
     }
 
     /// <summary>
-    /// Appends record 32, sound, whose data holds what frames as record 33, and returns the offset of the latter.
-    /// The outer record goes on after it.
+    /// Appends sound record 32 around record 33 and returns the inner record's bounds. The outer record goes on after it.
     /// </summary>
-    private static int AddRecordAroundRecord33(FlatDrawingBuilder builder, bool innerCrcValid)
+    private static (int Start, int End) AddRecordAroundRecord33(FlatDrawingBuilder builder, bool innerCrcValid)
     {
         var nested = new FlatDrawingBuilder("AC1015", 0);
         int nestedStart = nested.Position;
@@ -1653,7 +1711,7 @@ public class R13R15ContainerTests
 
             data.WriteRawUInt32(0);
         });
-        return innerOffset;
+        return (innerOffset, innerOffset + inner.Length);
     }
 
     /// <summary>The map of a builder without locators, with offsets from <paramref name="start"/>.</summary>

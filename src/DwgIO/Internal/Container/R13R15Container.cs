@@ -491,7 +491,7 @@ internal sealed class R13R15Container : ISectionContainer
         }
     }
 
-    /// <summary>Adds <c>AcDb:AcDbObjects</c>: the range from the first to the end of the last mapped record.</summary>
+    /// <summary>Adds <c>AcDb:AcDbObjects</c>: the range spanned by the mapped records.</summary>
     private void LocateObjects(ByteSource source, List<SectionEntry> sections, bool verifyChecksums, int maxObjectCount,
         bool hasObjectSize)
     {
@@ -530,9 +530,8 @@ internal sealed class R13R15Container : ISectionContainer
         _parsedHandleMap = map;
         long fileLength = source.Length;
         long readLimit = Math.Min(_maxSectionBytes, _maxDecompressedBytes - _bytesRead);
-        var checksums = verifyChecksums
-            ? new RecordChecksums(source, readLimit, 2 * Math.Min(readLimit, fileLength - _firstDataOffset))
-            : null;
+        var checksums = new RecordChecksums(source, readLimit, 2 * Math.Min(readLimit, fileLength - _firstDataOffset));
+        var requiredChecksums = verifyChecksums ? checksums : null;
         var inside = new List<DwgHandleMapEntry>();
         DwgHandleMapEntry? firstInSection = null;
         int inSectionCount = 0;
@@ -542,7 +541,7 @@ internal sealed class R13R15Container : ISectionContainer
             // stretched over sound records by a damaged size, so a validated record with the mapped handle counts.
             if (IsInsideConfirmedSection(entry.Offset)
                 || (IsInsideUnconfirmedSection(entry.Offset)
-                    && !IsMappedRecord(source, entry, hasObjectSize, checksums)))
+                    && !IsMappedRecord(source, entry, hasObjectSize, requiredChecksums)))
             {
                 _inSectionEntries.Add(entry);
                 firstInSection ??= entry;
@@ -559,18 +558,13 @@ internal sealed class R13R15Container : ISectionContainer
                 $"first: handle {firstInSection.Handle:X} at offset {firstInSection.Offset}");
         }
 
-        inside.Sort((a, b) => a.Offset.CompareTo(b.Offset));
-        long end = inside.Count == 0 ? 0 : ObjectsEnd(source, inside, hasObjectSize, checksums);
-        if (checksums?.FirstUnchecked is { } skipped)
-        {
-            _parseDiagnostics.Add($"handle map: not every record can be checksum-verified within the read limit of {readLimit} bytes; " +
-                $"first unverified: handle {skipped.Handle:X} at offset {skipped.Offset}");
-        }
         if (inside.Count == 0)
         {
+            ReportUncheckedRecord();
             return;
         }
 
+        inside.Sort((a, b) => a.Offset.CompareTo(b.Offset));
         long start = (long)inside[0].Offset;
 
         // Keep the marker in front of the first record, so the section starts as it does in later releases.
@@ -580,8 +574,20 @@ internal sealed class R13R15Container : ISectionContainer
             start -= ObjectRecordsStartOffset;
         }
 
+        long end = InitialObjectsEnd(source, inside, hasObjectSize, requiredChecksums, out int lastUsable);
+        end = ExtendObjectsEnd(source, inside, lastUsable, start, end, readLimit, hasObjectSize, checksums);
+        ReportUncheckedRecord();
         _objectsOffset = (int)start;
         AddSection(sections, _offsets, ObjectsName, NoLocatorId, (int)start, (int)(end - start));
+
+        void ReportUncheckedRecord()
+        {
+            if (checksums.FirstUnchecked is { } skipped)
+            {
+                _parseDiagnostics.Add($"handle map: not every record can be checksum-verified within the read limit of {readLimit} bytes; " +
+                    $"first unverified: handle {skipped.Handle:X} at offset {skipped.Offset}");
+            }
+        }
     }
 
     private static bool IsMappedRecord(ByteSource source, DwgHandleMapEntry entry, bool hasObjectSize,
@@ -592,13 +598,13 @@ internal sealed class R13R15Container : ISectionContainer
     }
 
     /// <summary>
-    /// Where the object area ends. Reading back from the last mapped offset, the first one that frames a record
+    /// The provisional end. Reading back from the last mapped offset, the first one that frames a record
     /// with the handle the map gives (and a valid CRC when requested) ends it. An unusable offset behind
     /// that record still counts with the size it declares, so damaged bytes are not hidden; one inside the
     /// record says nothing about the area.
     /// </summary>
-    private static long ObjectsEnd(ByteSource source, List<DwgHandleMapEntry> entries, bool hasObjectSize,
-        RecordChecksums? checksums)
+    private static long InitialObjectsEnd(ByteSource source, List<DwgHandleMapEntry> entries, bool hasObjectSize,
+        RecordChecksums? checksums, out int lastUsable)
     {
         var unusable = new List<(long Offset, long End)>();
         long uncheckedEnd = 0;
@@ -611,6 +617,7 @@ internal sealed class R13R15Container : ISectionContainer
                 bool? valid = checksums is null ? true : checksums.Check(entries[i], end);
                 if (valid == true)
                 {
+                    lastUsable = i;
                     return unusable.Where(u => u.Offset >= end).Select(u => u.End).Append(Math.Max(end, uncheckedEnd)).Max();
                 }
                 if (valid is null)
@@ -623,7 +630,41 @@ internal sealed class R13R15Container : ISectionContainer
             unusable.Add((offset, Math.Min(end, source.Length)));
         }
 
+        lastUsable = 0;
         return Math.Max(unusable[0].End, uncheckedEnd); // no confirmed record: retain the declared tail
+    }
+
+    private long ExtendObjectsEnd(ByteSource source, List<DwgHandleMapEntry> entries, int lastUsable,
+        long start, long end, long readLimit, bool hasObjectSize, RecordChecksums checksums)
+    {
+        // An earlier record can contain or overlap the last usable one. Only a matching record with a valid
+        // CRC can move the end, even when VerifyChecksums is off. Bounds confirmed independently of the map
+        // still apply, as do the limits for reading the resulting section (including its marker).
+        long maxEnd = start + Math.Min(readLimit, source.Length - start);
+        long minOffset = start;
+        foreach (var range in _confirmedSectionRanges)
+        {
+            if (range.Start >= end)
+            {
+                maxEnd = Math.Min(maxEnd, range.Start);
+                break;
+            }
+            minOffset = Math.Max(minOffset, range.End);
+        }
+
+        // Probe only the size prefix for records that cannot reach beyond the current end. The payload
+        // reads needed to confirm extensions share the existing catalog checksum budget.
+        for (int i = lastUsable - 1; i >= 0 && end < maxEnd && entries[i].Offset >= (ulong)minOffset; i--)
+        {
+            var entry = entries[i];
+            var (candidateEnd, handle) = ObjectStreamWalker.ReadFrame(source, (int)entry.Offset, hasObjectSize,
+                minEndExclusive: end, maxEndInclusive: maxEnd);
+            if (handle == entry.Handle && checksums.Check(entry, candidateEnd) == true)
+            {
+                end = candidateEnd;
+            }
+        }
+        return end;
     }
 
     private static bool HasRecordCrc(ByteSource source, int offset, long end)
