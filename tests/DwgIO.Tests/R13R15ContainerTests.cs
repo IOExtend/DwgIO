@@ -625,7 +625,7 @@ public class R13R15ContainerTests
         builder.AddObjectRecord(0x01, BlockControl.TypeCode, data => data.WriteBits(0x101, 10), 0, 0, 0x42, 0, 0x41);
         builder.AddOwnedLineRecord(0x30, (ulong)storedOwner);
         (ulong Handle, string Name)[] blocks = [(0x41, "*Paper_Space"), (0x42, secondName)];
-        foreach (var (handle, name) in reverseBlockOrder ? blocks.Reverse() : blocks)
+        foreach (var (handle, name) in reverseBlockOrder ? Enumerable.Reverse(blocks) : blocks)
         {
             builder.AddBlockRecord(handle, name, 0x30, 0x30);
         }
