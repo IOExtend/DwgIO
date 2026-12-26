@@ -62,6 +62,8 @@ API between minor releases.
 
 ### Changed
 
+- Avoid allocating a separate string for every unchanged character after an escape in full DXF export (#31).
+
 - `DwgEntity.OwnerHandle` is no longer null for entities directly in model or paper space; it gives the handle of
   the block record of that space.
 - The vertices of a POLYLINE have the new kind `Vertex` instead of `Unknown`; the meshes have `PolyfaceMesh` and

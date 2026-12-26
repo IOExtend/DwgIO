@@ -55,6 +55,7 @@ public static partial class DwgDxfExporter
     {
         StringBuilder? result = null;
         var remaining = value.AsSpan();
+        int copied = 0;
         while (!remaining.IsEmpty)
         {
             var status = Rune.DecodeFromUtf16(remaining, out var rune, out int consumed);
@@ -67,14 +68,16 @@ public static partial class DwgDxfExporter
                 : null;
             if (replacement is not null)
             {
-                result ??= new StringBuilder(value.Length + 8).Append(value, 0, value.Length - remaining.Length);
+                int offset = value.Length - remaining.Length;
+                result ??= new StringBuilder(value.Length + 8);
+                result.Append(value.AsSpan(copied, offset - copied)).Append(replacement);
+                copied = offset + consumed;
             }
 
-            result?.Append(replacement ?? remaining[..consumed].ToString());
             remaining = remaining[consumed..];
         }
 
-        return result?.ToString() ?? value;
+        return result?.Append(value.AsSpan(copied)).ToString() ?? value;
     }
 
     /// <summary>Writes one drawing. <see cref="Write"/> can run several times and gives the same file each time.</summary>
