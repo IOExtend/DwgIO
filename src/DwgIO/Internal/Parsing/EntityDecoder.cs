@@ -464,10 +464,13 @@ internal static partial class EntityDecoder
     /// <summary>Reads the first and last owned record and the SEQEND, as releases before R2004 store them.</summary>
     private static void ReadStoredSequence(HandleStreamReader handles, ref StoredSequence? storedSequence, ref ulong? seqEndHandle)
     {
-        ulong? first = handles.Read(HandleReferenceKind.SoftPointer).TargetOrNull;
-        ulong? last = handles.Read(HandleReferenceKind.SoftPointer).TargetOrNull;
+        var first = handles.Read(HandleReferenceKind.SoftPointer);
+        var last = handles.Read(HandleReferenceKind.SoftPointer);
         seqEndHandle = handles.Read().TargetOrNull;
-        storedSequence = new(first, last);
+        if (!first.IsInvalid && !last.IsInvalid)
+        {
+            storedSequence = new(first.TargetOrNull, last.TargetOrNull);
+        }
     }
 
     private static void ReadViewportHandles(HandleStreamReader handles, DwgViewportData viewport, uint frozenLayerCount)
