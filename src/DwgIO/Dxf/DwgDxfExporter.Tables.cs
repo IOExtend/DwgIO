@@ -298,6 +298,10 @@ public static partial class DwgDxfExporter
             var viewports = space.Entities.Where(e => e.Kind == DwgEntityKind.Viewport && e.Handle != 0).ToList();
             ulong? first = layout.OverallViewportHandle;
             space.LastActiveViewport = layout.LastActiveViewportHandle;
+            if (layout.IsSheetViewportUnknown)
+            {
+                return; // the conventions below could number a floating viewport as the sheet
+            }
             if (layout.SheetViewportHandle is ulong sheetViewport)
             {
                 space.SheetViewport = viewports.Find(v => v.Handle == sheetViewport);

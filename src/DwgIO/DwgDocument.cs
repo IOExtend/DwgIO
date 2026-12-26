@@ -1201,30 +1201,39 @@ public sealed partial class DwgDocument
 
     /// <summary>
     /// A layout before R2004 lists no viewports: they are the VIEWPORT entities of its block, the sheet one first.
-    /// Keeps the sheet viewport distinct from the last active viewport.
+    /// Keeps the sheet viewport distinct from the last active viewport. The sheet one stays unknown when the stored
+    /// entity links broke before any viewport: the first decoded one may then be a floating viewport.
     /// </summary>
     private List<DwgLayoutInfo> ListBlockViewports(IReadOnlyList<DwgLayoutInfo> layouts)
     {
         var viewports = Entities.Where(e => e.Kind == DwgEntityKind.Viewport).Select(e => e.Handle).ToHashSet();
-        var byBlock = new Dictionary<ulong, ulong[]>(); // several layouts of a damaged file may name one block
+        // Several layouts of a damaged file may name one block.
+        var byBlock = new Dictionary<ulong, (ulong? Sheet, ulong[] All, ulong[] Floating)>();
         return [.. layouts.Select(layout =>
         {
-            ulong[] listed = [];
-            if (layout.BlockHeaderHandle is ulong block && !byBlock.TryGetValue(block, out listed!))
+            if (layout.BlockHeaderHandle is not ulong block || BlockTable.Find(block) is not { } record)
             {
-                listed = BlockTable.Find(block) is { } record ? [.. record.Info.OwnedEntityHandles.Where(viewports.Contains)] : [];
+                return layout;
+            }
+
+            if (!byBlock.TryGetValue(block, out var listed))
+            {
+                ulong[] all = [.. record.Info.OwnedEntityHandles.Where(viewports.Contains)];
+                ulong? sheet = record.FirstViewport is ulong first && all.Contains(first) ? first : null;
+                listed = (sheet, all, [.. all.Where(h => h != sheet)]);
                 byBlock.Add(block, listed);
             }
 
-            return listed.Length == 0 ? layout : new DwgLayoutInfo
+            return listed.All.Length == 0 ? layout : new DwgLayoutInfo
             {
                 Handle = layout.Handle,
                 Name = layout.Name,
                 BlockHeaderHandle = layout.BlockHeaderHandle,
-                OverallViewportHandle = layout.HasActiveViewport ? layout.OverallViewportHandle : listed[0],
-                SheetViewportHandle = listed[0],
-                ViewportHandles = layout.HasActiveViewport ? listed : new ArraySegment<ulong>(listed, 1, listed.Length - 1),
+                OverallViewportHandle = layout.HasActiveViewport ? layout.OverallViewportHandle : listed.Sheet,
+                SheetViewportHandle = listed.Sheet,
+                ViewportHandles = layout.HasActiveViewport ? listed.All : listed.Floating,
                 HasActiveViewport = layout.HasActiveViewport,
+                IsSheetViewportUnknown = listed.Sheet is null,
                 IsModelSpace = layout.IsModelSpace,
             };
         })];

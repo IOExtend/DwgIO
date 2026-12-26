@@ -231,6 +231,7 @@ public class BlocksAndSheetsTests
                 Name = "A102 - Plans",
                 BlockHeaderHandle = paperHandle,
                 OverallViewportHandle = 0x102,
+                SheetViewportHandle = 0x102,
                 ViewportHandles = includeThawedViewport ? [0x102, 0x103, 0x106] : [0x102, 0x103],
                 IsModelSpace = false,
             },

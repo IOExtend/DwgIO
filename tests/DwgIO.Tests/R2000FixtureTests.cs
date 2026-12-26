@@ -1,6 +1,7 @@
 using System.Buffers.Binary;
 using System.Globalization;
 using System.Security.Cryptography;
+using DwgIO.Dxf;
 using DwgIO.Internal.Container;
 using DwgIO.Internal.Parsing;
 using DwgIO.Model;
@@ -196,36 +197,104 @@ public class R2000FixtureTests
     public void FloorPlan_ActivatingAFloatingViewportDoesNotChangeSheetProjection(ulong activeViewport)
     {
         const ulong layoutHandle = 0xD3, sheetViewport = 0x362;
-        string path = TestFiles.PublicDrawing(FloorPlan);
         var original = Open(FloorPlan);
-        var info = Assert.Single(original.Objects, o => o.Handle == layoutHandle);
-        var diskMap = DwgHandleMap.Parse(original.ReadSection("AcDb:Handles")); // absolute on disk before rebasing
-        int start = checked((int)diskMap.Find(layoutHandle)!.Offset);
-        int bodyStart = start + info.BitsStart - checked((int)info.StreamOffset);
-        byte[] file = File.ReadAllBytes(path);
-        var payload = new BitReaderMsb(file[bodyStart..(bodyStart + info.BitsLength)]);
-        int length = info.BitsLength * 8;
-        int handleBits = (int)ObjectRecordPreamble.ReadUpToHandle(payload, 2000, length);
-        payload.SeekBit(length - handleBits);
-        while (payload.ReadHandle().ResolveTarget(layoutHandle) != PaperSpace) { }
-        int activeBit = payload.PositionBit;
-        var oldActive = payload.ReadHandle();
-        Assert.Equal(sheetViewport, oldActive.ResolveTarget(layoutHandle));
-        Assert.Equal(2, payload.PositionBit / 8 - activeBit / 8 - 1); // two-byte target plus code/length byte
-        for (int i = 0; i < 16; i++)
-        {
-            int bit = bodyStart * 8 + activeBit + 8 + i;
-            byte mask = (byte)(0x80 >> (bit % 8));
-            file[bit / 8] = (activeViewport & (1UL << (15 - i))) != 0 ? (byte)(file[bit / 8] | mask) : (byte)(file[bit / 8] & ~mask);
-        }
-        int crc = bodyStart + info.BitsLength;
-        BinaryPrimitives.WriteUInt16LittleEndian(file.AsSpan(crc), DwgCrc.Crc16(0xC0C1, file.AsSpan(start, crc - start)));
+        byte[] file = File.ReadAllBytes(TestFiles.PublicDrawing(FloorPlan));
+        SetActiveViewport(file, original, activeViewport);
         using var stream = new MemoryStream(file);
         var changed = DwgDocument.Open(stream, options: new() { Strict = true, VerifyChecksums = true });
         var layout = Assert.Single(changed.Layouts, l => l.Handle == layoutHandle);
         Assert.Equal(activeViewport, layout.LastActiveViewportHandle);
         Assert.Equal(sheetViewport, layout.SheetViewportHandle);
 
+        AssertSameSheet(original, changed);
+    }
+
+    [Theory]
+    [InlineData(0x362UL)] // the sheet viewport itself was active last
+    [InlineData(0x381UL)] // a floating viewport was
+    [InlineData(0UL)] // none was
+    public void FloorPlan_AnUndecodedSheetViewportDoesNotPromoteAFloatingOne(ulong activeViewport)
+    {
+        const ulong layoutHandle = 0xD3, sheetViewport = 0x362;
+        var original = Open(FloorPlan);
+        byte[] file = File.ReadAllBytes(TestFiles.PublicDrawing(FloorPlan));
+        SetActiveViewport(file, original, activeViewport);
+        Damage(file, original, sheetViewport);
+        using var stream = new MemoryStream(file);
+        var changed = DwgDocument.Open(stream, options: new() { VerifyChecksums = true });
+
+        Assert.Contains(changed.Objects, o => o.Handle == sheetViewport && o.TypeName == "VIEWPORT");
+        Assert.DoesNotContain(changed.Entities, e => e.Handle == sheetViewport);
+        var layout = Assert.Single(changed.Layouts, l => l.Handle == layoutHandle);
+        Assert.Null(layout.SheetViewportHandle);
+        Assert.Equal(activeViewport == 0 ? null : activeViewport, layout.OverallViewportHandle);
+        Assert.Equal([0x381UL, 0x385UL], layout.ViewportHandles);
+
+        AssertSameSheet(original, changed);
+        Assert.DoesNotContain("1", ViewportIds(changed));
+    }
+
+    [Theory]
+    [InlineData(0x381UL)]
+    [InlineData(0x385UL)]
+    public void FloorPlan_AnUndecodedFloatingViewportLeavesTheSheetViewportKnown(ulong damaged)
+    {
+        const ulong layoutHandle = 0xD3, sheetViewport = 0x362;
+        var original = Open(FloorPlan);
+        byte[] file = File.ReadAllBytes(TestFiles.PublicDrawing(FloorPlan));
+        Damage(file, original, damaged);
+        using var stream = new MemoryStream(file);
+        var changed = DwgDocument.Open(stream, options: new() { VerifyChecksums = true });
+
+        Assert.DoesNotContain(changed.Entities, e => e.Handle == damaged);
+        Assert.Equal(sheetViewport, Assert.Single(changed.Layouts, l => l.Handle == layoutHandle).SheetViewportHandle);
+        Assert.Equal(["1", "2"], ViewportIds(changed));
+    }
+
+    /// <summary>Stores another last active viewport in the floor plan's sheet layout; zero stores none.</summary>
+    private static void SetActiveViewport(byte[] file, DwgDocument original, ulong activeViewport)
+    {
+        const ulong layoutHandle = 0xD3, sheetViewport = 0x362;
+        PatchRecord(file, original, layoutHandle, (info, bodyStart) =>
+        {
+            var payload = new BitReaderMsb(file[bodyStart..(bodyStart + info.BitsLength)]);
+            int length = info.BitsLength * 8;
+            int handleBits = (int)ObjectRecordPreamble.ReadUpToHandle(payload, 2000, length);
+            payload.SeekBit(length - handleBits);
+            while (payload.ReadHandle().ResolveTarget(layoutHandle) != PaperSpace) { }
+            int activeBit = payload.PositionBit;
+            var oldActive = payload.ReadHandle();
+            Assert.Equal(sheetViewport, oldActive.ResolveTarget(layoutHandle));
+            Assert.Equal(2, payload.PositionBit / 8 - activeBit / 8 - 1); // two-byte target plus code/length byte
+            for (int i = 0; i < 16; i++)
+            {
+                int bit = bodyStart * 8 + activeBit + 8 + i;
+                byte mask = (byte)(0x80 >> (bit % 8));
+                file[bit / 8] = (activeViewport & (1UL << (15 - i))) != 0 ? (byte)(file[bit / 8] | mask) : (byte)(file[bit / 8] & ~mask);
+            }
+        });
+    }
+
+    /// <summary>Makes a record of the floor plan undecodable past its type and handle, with a valid CRC.</summary>
+    private static void Damage(byte[] file, DwgDocument original, ulong handle) =>
+        PatchRecord(file, original, handle, (info, bodyStart) =>
+            file.AsSpan(bodyStart + 10, info.BitsLength - 10).Fill(0xFF));
+
+    /// <summary>Changes the body of one record of the floor plan and renews the record's CRC.</summary>
+    private static void PatchRecord(byte[] file, DwgDocument original, ulong handle, Action<DwgObjectInfo, int> change)
+    {
+        var info = Assert.Single(original.Objects, o => o.Handle == handle);
+        var diskMap = DwgHandleMap.Parse(original.ReadSection("AcDb:Handles")); // absolute on disk before rebasing
+        int start = checked((int)diskMap.Find(handle)!.Offset);
+        int bodyStart = start + info.BitsStart - checked((int)info.StreamOffset);
+        change(info, bodyStart);
+        int crc = bodyStart + info.BitsLength;
+        BinaryPrimitives.WriteUInt16LittleEndian(file.AsSpan(crc), DwgCrc.Crc16(0xC0C1, file.AsSpan(start, crc - start)));
+    }
+
+    /// <summary>Asserts that the paper sheet of the scene shows the same projected geometry in both documents.</summary>
+    private static void AssertSameSheet(DwgDocument original, DwgDocument changed)
+    {
         var options = new DwgSceneOptions { ModelKey = "floor-plan", IncludePaperSpace = true, LengthUnit = "mm" };
         var expected = DwgSceneReader.Read(original, options);
         var actual = DwgSceneReader.Read(changed, options);
@@ -234,6 +303,15 @@ public class R2000FixtureTests
         Assert.Equal(9, expectedSheet.ElementIds.Count);
         Assert.Equal(expectedSheet.ElementIds, actualSheet.ElementIds);
         Assert.Equal(expected.Document.Geometries.SelectMany(g => g.Vertices), actual.Document.Geometries.SelectMany(g => g.Vertices));
+    }
+
+    /// <summary>The DXF viewport numbers (group 69) of the active paper sheet, where 1 names the sheet viewport.</summary>
+    private static string[] ViewportIds(DwgDocument document)
+    {
+        using var stream = new MemoryStream();
+        DwgDxfExporter.WriteDrawing(document, stream);
+        stream.Position = 0;
+        return [.. DxfReader.Read(stream).Entities.Where(e => e.Type == "VIEWPORT").Select(e => e.Value(69))];
     }
 
     [Fact]

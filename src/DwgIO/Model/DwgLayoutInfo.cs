@@ -23,6 +23,12 @@ public sealed class DwgLayoutInfo
     /// <summary>Handle of the paper-space viewport that represents the sheet itself, when known.</summary>
     public ulong? SheetViewportHandle { get; init; }
 
+    /// <summary>
+    /// True when the block holds viewports but which one is the sheet cannot be told, so that neither their order
+    /// nor their views may be used to choose one.
+    /// </summary>
+    internal bool IsSheetViewportUnknown { get; init; }
+
     /// <summary>Layout viewport handles in stored order. May include the sheet viewport.</summary>
     public IReadOnlyList<ulong> ViewportHandles { get; init; } = [];
 
