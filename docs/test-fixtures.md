@@ -30,8 +30,8 @@ release its header names. Drawings without full entity support (AC1012 to AC1015
 may lack an optional section; one that cannot be read, or a file that is not a drawing, fails the test and is named.
 Private drawings can only add failures: they do not stand in for a committed one.
 
-The AC1018 primitives, symbol table and block-reference fixtures contain a malformed `AcDb:AppInfo` string from the
-pinned writer. The producer smoke test checks the expected diagnostic for those fixtures.
+The AC1018 primitives, symbol table, block-reference, curve, leader, dimension, hatch and polyline fixtures contain a
+malformed `AcDb:AppInfo` string from the pinned writer. The producer smoke test checks the expected diagnostic for those fixtures.
 
 The two R2007 tests can additionally read LibreDWG's `example_2007.dwg`, which is not committed: set
 `DWGIO_AC1021_CLASS_FIXTURE` or `DWGIO_AC1021_HEADER_FIXTURE` to its path. Without them the tests still run on the

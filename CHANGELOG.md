@@ -14,6 +14,9 @@ API between minor releases.
   styles and block records are read too; for R13 and R14 a diagnostic reports that the table records are not read.
   Entity data of these releases is not decoded reliably yet, and opening one with
   entity decoding reports a diagnostic in `DwgDocument.Diagnostics` (#30).
+- Decode polyface meshes and polygon meshes (`POLYLINE_PFACE`, `POLYLINE_MESH`) with their vertices and faces.
+  `DwgEntity.PolyfaceMesh` and `DwgEntity.PolygonMesh` hold the data; the JSON export writes it to `polyfaceMesh`
+  and `polygonMesh`. Scenes and the other exports do not draw these meshes yet.
 - Open AutoCAD 2007 (AC1021) drawings like the other supported releases: section catalog, metadata, header
   variables, tables, blocks and entities, and every CLI command and export. Bytes damaged within the limits
   of the Reed–Solomon code are repaired and reported in `DwgDocument.Diagnostics`. Files with more than 1024
@@ -32,11 +35,35 @@ API between minor releases.
   including ByLayer and ByBlock assignments.
 - `DwgBlockInfo.Space` and `DwgEntity.Space` tell model space, paper space and block definitions apart.
 - The JSON export lists the block records in `blocks`.
+- `DwgEntity.Leader` and the JSON member `leader` give the points, plane, offsets, annotation and dimension style of
+  a LEADER.
+- MULTILEADER entities are decoded: `DwgEntity.MultiLeader` and the JSON member `multiLeader` give the leader lines,
+  the text or block content with its attribute values, and the style values. `Text` holds the text content. They are
+  not drawn in the exports yet.
+- `DwgEntity.Spline` and the JSON member `spline` give the stored definition of a SPLINE: degree, flags, knots,
+  control points, weights, fit points, tolerances and end tangents (#28).
+- `DwgDimensionData` gives every stored field of ordinate, linear, aligned, angular, radius and diameter dimensions:
+   the points and angles of each variant, the text and block placement, the arrow flips and the dimension style handle.
+   The `dimension` object of the JSON export contains them too.
+- `DwgHatchLoop` gives the stored boundary of a HATCH: lines, arcs, elliptical arcs, splines or polyline vertices with
+  bulges, and the handles of the boundary entities. `DwgHatchData` adds the pattern type, pattern lines, double flag,
+  pixel size and seed points. The `hatch` object of the JSON export contains them too, together with the pattern angle
+  and scale (#28).
+- Arc length dimensions (`ARC_DIMENSION`) are decoded, and scenes draw them from their block.
 
 ### Changed
 
 - `DwgEntity.OwnerHandle` is no longer null for entities directly in model or paper space; it gives the handle of
   the block record of that space.
+- The vertices of a POLYLINE have the new kind `Vertex` instead of `Unknown`; the meshes have `PolyfaceMesh` and
+  `PolygonMesh`.
+- Report a 2D POLYLINE whose stored vertex list is incomplete or inconsistent, and an LWPOLYLINE whose number of
+  bulges or widths differs from its number of vertices. The geometry is still returned as before, but opening
+  such a drawing with `DwgReaderOptions.Strict` now fails.
+- An LWPOLYLINE whose vertices or bulges do not fit in its record is reported and left out; previously it could get
+  wrong coordinates.
+- `DwgHatchData.Loops`, and `hatch.loopCount` in JSON, include degenerate boundary paths, which were left out before.
+  Exports still do not draw them.
 - `DwgDocument.Open` reads the pages of a file or a seekable stream on demand instead of loading the whole
   input into memory. `ReadSection` now goes back to that file or stream: keep the stream open, and the file
   in place and unchanged, until the last call; otherwise it throws `DwgException`. Before, the stream could
@@ -59,6 +86,15 @@ API between minor releases.
 - **Behavior change:** `DwgBlockInfo.IsLoaded` was inverted for external references, because the drawing stores
   whether a reference is unloaded. It is now true for a reference that is not marked unloaded and false for an
   unloaded one, so code that negated the old value must stop doing so. Other blocks still report false.
+- Decode SPLINEs defined by fit points. They were left out of `DwgDocument.Entities` with a diagnostic, or in
+  older drawings listed with an empty curve. Scenes and SVG show them as straight segments through the fit
+  points, and DXF export reports them as unsupported (#28).
+- Leave out an ELLIPSE or SPLINE whose data runs past its record or has implausible counts, or a SPLINE of an
+  unknown form, with a diagnostic, instead of decoding unrelated bytes or an empty curve.
+- Draw clockwise elliptical edges of hatch boundaries on the correct side; the boundary jumped to the mirrored arc.
+- Leave out a HATCH with an unknown boundary edge type or an implausible count, with a diagnostic, instead of decoding
+  unrelated bytes. Damaged fields after the boundary, and boundary references that cannot be read, are now reported; the
+  boundary is kept, but opening such a drawing with `DwgReaderOptions.Strict` fails.
 
 - Report a diagnostic for a damaged `AcDb:RevHistory`, `AcDb:AuxHeader`, `AcDb:Template` or
   `AcDb:AppInfoHistory` section that was read without one: stored pages shorter than the declared size, a

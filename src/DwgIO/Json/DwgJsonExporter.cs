@@ -435,6 +435,7 @@ public static partial class DwgJsonExporter
         }
 
         WritePolyline(writer, entity, options);
+        WriteMesh(writer, entity, options);
 
         if (entity.LinePointExtrusion is { } linePointNormal
             && double.IsFinite(linePointNormal.X) && double.IsFinite(linePointNormal.Y) && double.IsFinite(linePointNormal.Z))
@@ -575,6 +576,7 @@ public static partial class DwgJsonExporter
             writer.WriteEndObject();
         }
 
+        WriteSpline(writer, entity, options);
         if (entity.Kind == DwgEntityKind.Insert)
         {
             WriteBlockReference(writer, entity);
@@ -582,6 +584,8 @@ public static partial class DwgJsonExporter
 
         WriteDimension(writer, entity, options);
         WriteHatch(writer, entity, options);
+        WriteLeader(writer, entity, options);
+        WriteMultiLeader(writer, entity, options);
 
         writer.WriteEndObject();
         FlushWhenReady(writer);

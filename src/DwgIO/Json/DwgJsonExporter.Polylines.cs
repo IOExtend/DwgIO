@@ -5,6 +5,54 @@ namespace DwgIO.Json;
 
 public static partial class DwgJsonExporter
 {
+    private static void WriteMesh(Utf8JsonWriter writer, DwgEntity entity, DwgJsonExportOptions options)
+    {
+        if (entity.PolyfaceMesh is { } polyface)
+        {
+            writer.WriteStartObject("polyfaceMesh");
+            writer.WriteNumber("declaredVertexCount", polyface.DeclaredVertexCount);
+            writer.WriteNumber("declaredFaceCount", polyface.DeclaredFaceCount);
+            int nonFinite = WritePointArrays(writer, "vertices", polyface.Vertices);
+            writer.WriteStartArray("faces");
+            foreach (var face in polyface.Faces)
+            {
+                writer.WriteStartArray();
+                writer.WriteNumberValue(face.Vertex1);
+                writer.WriteNumberValue(face.Vertex2);
+                writer.WriteNumberValue(face.Vertex3);
+                writer.WriteNumberValue(face.Vertex4);
+                writer.WriteEndArray();
+                FlushWhenReady(writer);
+            }
+
+            writer.WriteEndArray();
+            writer.WriteEndObject();
+            ReportNonFiniteValues(options, entity, "polyfaceMesh", nonFinite);
+        }
+
+        if (entity.PolygonMesh is { } polygon)
+        {
+            writer.WriteStartObject("polygonMesh");
+            writer.WriteNumber("flags", polygon.Flags);
+            writer.WriteNumber("curveType", polygon.CurveType);
+            writer.WriteNumber("mVertexCount", polygon.MVertexCount);
+            writer.WriteNumber("nVertexCount", polygon.NVertexCount);
+            writer.WriteNumber("mDensity", polygon.MDensity);
+            writer.WriteNumber("nDensity", polygon.NDensity);
+            int nonFinite = WritePointArrays(writer, "vertices", polygon.Vertices);
+            writer.WriteStartArray("vertexFlags");
+            foreach (byte flags in polygon.VertexFlags)
+            {
+                writer.WriteNumberValue(flags);
+                FlushWhenReady(writer);
+            }
+
+            writer.WriteEndArray();
+            writer.WriteEndObject();
+            ReportNonFiniteValues(options, entity, "polygonMesh", nonFinite);
+        }
+    }
+
     private static void WritePolyline(Utf8JsonWriter writer, DwgEntity entity, DwgJsonExportOptions options)
     {
         if (entity.Kind == DwgEntityKind.Polyline)

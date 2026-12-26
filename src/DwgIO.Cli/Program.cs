@@ -304,7 +304,7 @@ internal static class Program
                 output.WriteLine($"  {group.Key}: {Count(group.Count())}");
             }
 
-            foreach (var entity in doc.Entities.Where(e => e.Kind != DwgEntityKind.Unknown).Take(5))
+            foreach (var entity in doc.Entities.Where(e => e.Kind is not (DwgEntityKind.Unknown or DwgEntityKind.Vertex)).Take(5))
             {
                 output.WriteLine($"  {entity}");
             }
