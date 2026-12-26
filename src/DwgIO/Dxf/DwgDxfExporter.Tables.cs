@@ -21,6 +21,7 @@ public static partial class DwgDxfExporter
 
         private readonly List<Space> _blocks = [];
         private readonly Dictionary<ulong, Space> _blocksByHandle = [];
+        private readonly HashSet<DwgEntity> _delimiters = new(ReferenceEqualityComparer.Instance); // BLOCK and ENDBLK records in use
         private readonly List<DwgEntity> _orphans = [];
         private readonly HashSet<DwgEntity> _recursive = new(ReferenceEqualityComparer.Instance);
         private Space _modelSpace = null!, _activePaperSpace = null!;
@@ -183,7 +184,7 @@ public static partial class DwgDxfExporter
             {
                 ulong source = block?.Handle ?? 0;
                 var space = new Space(_blockNames.Add(name, "BLOCK"), KeepHandle(source),
-                    KeepHandle(begins.GetValueOrDefault(source)?.Handle ?? 0), KeepHandle(ends.GetValueOrDefault(source)?.Handle ?? 0))
+                    KeepHandle(Delimiter(begins)), KeepHandle(Delimiter(ends)))
                 {
                     Info = block,
                     Kind = kind,
@@ -195,6 +196,17 @@ public static partial class DwgDxfExporter
                 }
 
                 return space;
+
+                ulong Delimiter(Dictionary<ulong, DwgEntity> records)
+                {
+                    if (block is null || !records.TryGetValue(source, out var record))
+                    {
+                        return 0;
+                    }
+
+                    _delimiters.Add(record);
+                    return record.Handle;
+                }
             }
         }
 

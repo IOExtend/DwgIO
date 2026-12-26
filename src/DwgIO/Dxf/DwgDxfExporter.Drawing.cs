@@ -267,7 +267,7 @@ public static partial class DwgDxfExporter
 
         private bool IsMerged(DwgEntity entity) =>
             entity.Kind is DwgEntityKind.Block or DwgEntityKind.EndBlk
-                ? entity.OwnerHandle is ulong block && _blocksByHandle.ContainsKey(block)
+                ? _delimiters.Contains(entity)
                 : _mergedChildren.Contains(entity.Handle);
     }
 

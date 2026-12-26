@@ -193,6 +193,22 @@ public class DxfDrawingExportTests
     }
 
     [Fact]
+    public void WriteDrawing_ReportsBlockDelimitersThatTheFileDoesNotUse()
+    {
+        var (dxf, result) = Export(Drawing(
+            [
+                Entity(0x100, 4, "BLOCK", DwgEntityKind.Block, owner: Door), Entity(0x101, 5, "ENDBLK", DwgEntityKind.EndBlk, owner: Door),
+                Entity(0x102, 4, "BLOCK", DwgEntityKind.Block, owner: Door), Entity(0x103, 5, "ENDBLK", DwgEntityKind.EndBlk, owner: Door),
+            ], blocks: [Block(Model, "*Model_Space", DwgSpace.Model), Block(Door, "Door", DwgSpace.BlockDefinition)]));
+
+        AssertStructure(dxf);
+        Assert.Equal([0x100UL, 0x101UL], dxf.In("BLOCKS").Where(r => r[330] == "60").Select(r => r.Handle));
+        Assert.Equal(2, result.Merged);
+        Assert.Equal([(0x102UL, DwgDxfSkipReason.MissingReference), (0x103UL, DwgDxfSkipReason.MissingReference)],
+            result.Skipped.Select(s => (s.Handle!.Value, s.Reason)));
+    }
+
+    [Fact]
     public void WriteDrawing_SkipsReferenceThatMakesABlockContainItself()
     {
         const ulong window = 0x61;
