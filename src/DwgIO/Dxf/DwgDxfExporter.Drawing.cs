@@ -49,7 +49,8 @@ public static partial class DwgDxfExporter
     private static string EncodeString(string value, bool escapeSupplementaryCharacters) =>
         EncodeControls(value, encodeCaret: true, escapeSupplementaryCharacters);
 
-    private static string EncodeControls(string value, bool encodeCaret, bool escapeSupplementaryCharacters)
+    private static string EncodeControls(string value, bool encodeCaret, bool escapeSupplementaryCharacters,
+        bool controlsAlreadyEncoded = false)
     {
         StringBuilder? result = null;
         var remaining = value.AsSpan();
@@ -59,8 +60,8 @@ public static partial class DwgDxfExporter
             string? replacement = status != OperationStatus.Done ? "\uFFFD"
                 : escapeSupplementaryCharacters && !rune.IsBmp
                     ? string.Create(CultureInfo.InvariantCulture, $"\\U+{(int)remaining[0]:X4}\\U+{(int)remaining[1]:X4}")
-                : rune.Value < 0x20 ? "^" + (char)(rune.Value + 0x40)
-                : rune.Value is 0x7F or 0x85 or 0x2028 or 0x2029 ? " " // some readers end a line here
+                : !controlsAlreadyEncoded && rune.Value < 0x20 ? "^" + (char)(rune.Value + 0x40)
+                : !controlsAlreadyEncoded && rune.Value is 0x7F or 0x85 or 0x2028 or 0x2029 ? " " // some readers end a line here
                 : encodeCaret && rune.Value == '^' ? "^ "
                 : null;
             if (replacement is not null)

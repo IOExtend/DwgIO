@@ -1264,6 +1264,17 @@ public class DxfDrawingExportTests
         Assert.Equal("Standard", dimension[3]);
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void WriteDrawing_PreservesUnicodeSeparatorsInSingleLineText(bool escapeSupplementaryCharacters)
+    {
+        const string label = "LEFT\u2028MIDDLE\u2029RIGHT 10°";
+        var (dxf, result) = Export(Drawing([Text(0x100, label)]), escapeSupplementaryCharacters);
+        Assert.Empty(result.Skipped);
+        Assert.Equal(label, dxf.Single("TEXT")[1]);
+    }
+
     [Fact]
     public void WriteDrawing_LeavesOutDeletedEntitiesThatTheFileStillHolds()
     {

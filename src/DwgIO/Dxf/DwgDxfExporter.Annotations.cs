@@ -22,7 +22,10 @@ public static partial class DwgDxfExporter
         /// <summary>Applies the option for supplementary characters to a text whose caret pairs are in place.</summary>
         private string EscapeLine(string encoded)
         {
-            encoded = EncodeControls(encoded, encodeCaret: false, _escapeSupplementaryCharacters);
+            if (_escapeSupplementaryCharacters)
+            {
+                encoded = EncodeControls(encoded, encodeCaret: false, escapeSupplementaryCharacters: true, controlsAlreadyEncoded: true);
+            }
             return Utf8.GetByteCount(encoded) <= TextGroupByteLimit
                 ? encoded
                 : throw Invalid("The text is longer than a DXF string can be.");
