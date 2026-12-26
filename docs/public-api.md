@@ -385,8 +385,8 @@ The file has:
 
 Numbers have all their digits and stay in drawing units. Entities, layers, linetypes, text styles, blocks and layouts
 keep their handles; vertices, `SEQEND` records and the second piece of a split ARC or ELLIPSE get new ones.
-When an ELLIPSE parameter lies outside the first turn, an end stored as the start plus or minus one turn
-is written as one whole ellipse with parameters from 0 to 2π, before reducing the endpoint phases.
+When an ELLIPSE parameter lies outside the first turn, a start and end stored a whole number of turns apart
+are written as one whole ellipse with parameters from 0 to 2π, before reducing the endpoint phases.
 Names that are empty or used twice in a table are made unique, and all references follow. An entity without a known
 layer is written to layer `0`.
 

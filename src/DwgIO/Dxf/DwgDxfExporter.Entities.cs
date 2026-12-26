@@ -164,10 +164,12 @@ public static partial class DwgDxfExporter
                 if (Math.Abs(start) > Math.Tau || Math.Abs(end) > Math.Tau)
                 {
                     double sweep = end - start;
-                    // Reducing a rounded start ± Tau can separate the phases of a whole ellipse.
-                    // A difference rounded to Tau alone is not enough: it can still be a trim.
+                    double turns = Math.Round(sweep / Math.Tau);
+                    // Reducing each end of a pair rounded whole turns apart can separate the phases of a whole
+                    // ellipse. Either end can be the rounded one. A difference rounded to Tau alone is not
+                    // enough: it can still be a trim.
                     bool whole = double.IsFinite(sweep)
-                        && (sweep > Math.Tau || end == start + Math.Tau || end == start - Math.Tau);
+                        && (sweep > Math.Tau || end == start + turns * Math.Tau || start == end - turns * Math.Tau);
                     entity = whole
                         ? WithParameters(entity, ellipse, 0, Math.Tau)
                         : WithParameters(entity, ellipse, start % Math.Tau, end % Math.Tau);

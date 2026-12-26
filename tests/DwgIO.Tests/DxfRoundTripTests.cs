@@ -142,12 +142,22 @@ public class DxfRoundTripTests
     [InlineData(-0.125, 0, 1)]
     [InlineData(0.2, 0, 1)] // reducing a rounded full turn can create a tiny positive sweep
     [InlineData(1.1, 0, 1)] // or an apparent near-full trim
-    public void EllipticalTrim_ReadsBackWithItsOpening(double start, double gap, int pieces)
+    public void EllipticalTrim_ReadsBackWithItsOpening(double start, double gap, int pieces) =>
+        AssertEllipseReadsBack(start, start + Math.Tau - gap, pieces);
+
+    [Theory]
+    [InlineData(0.4, 0.4 - 2 * Math.Tau)]
+    [InlineData(0.2, 0.2 - 2 * Math.Tau)]
+    [InlineData(0.4 + 3 * Math.Tau, 0.4)]
+    public void WholeEllipseStoredTurnsApart_ReadsBackWhole(double start, double end) =>
+        AssertEllipseReadsBack(start, end, pieces: 1);
+
+    private static void AssertEllipseReadsBack(double start, double end, int pieces)
     {
         var source = new DwgEntity
         {
             Handle = 0x100, TypeCode = 0x23, TypeName = "ELLIPSE", Kind = DwgEntityKind.Ellipse,
-            Geometry = [0, 0, 0, 1e9, 0, 0, 0.5, start, start + Math.Tau - gap, 0, 0, 1], ColorIndex = 256, OwnerHandle = 0x1F,
+            Geometry = [0, 0, 0, 1e9, 0, 0, 0.5, start, end, 0, 0, 1], ColorIndex = 256, OwnerHandle = 0x1F,
         };
         var document = DxfDrawingExportTests.Drawing([source],
             blocks: [DxfDrawingExportTests.Block(0x1F, "*Model_Space", DwgSpace.Model, source.Handle)]);
@@ -463,9 +473,11 @@ public class DxfRoundTripTests
             double sourceStart = g[ellipse ? 7 : 4], sourceEnd = g[ellipse ? 8 : 5];
             double start = Start(first), end = End(first);
             double roundoff = ellipse ? 4e-15 : Tolerance * (Math.PI / 180);
+            double turns = Math.Round((sourceEnd - sourceStart) / Math.Tau);
             if (ellipse && (PhaseGap(sourceStart, sourceEnd) == 0
                 || (Math.Abs(sourceStart) > Math.Tau || Math.Abs(sourceEnd) > Math.Tau)
-                && (sourceEnd - sourceStart > Math.Tau || sourceEnd == sourceStart + Math.Tau || sourceEnd == sourceStart - Math.Tau)))
+                && (sourceEnd - sourceStart > Math.Tau || sourceEnd == sourceStart + turns * Math.Tau
+                    || sourceStart == sourceEnd - turns * Math.Tau)))
             {
                 Assert.Null(second);
                 Assert.Equal((0, Math.Tau), (start, end));

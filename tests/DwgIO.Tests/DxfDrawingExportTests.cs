@@ -852,6 +852,10 @@ public class DxfDrawingExportTests
     [InlineData(7, 0.5, 7 - Math.Tau, 0.5)] // the end is more than a turn below the start
     [InlineData(-7, -14, Math.Tau - 7, 2 * Math.Tau - 14)]
     [InlineData(0.25, 0.25 - 2 * Math.Tau, 0, Math.Tau)]
+    [InlineData(0.4, 0.4 - 2 * Math.Tau, 0, Math.Tau)] // reducing each end alone leaves a tiny gap
+    [InlineData(0.2, 0.2 - 2 * Math.Tau, 0, Math.Tau)]
+    [InlineData(0.4 + Math.Tau, 0.4, 0, Math.Tau)] // the start is the rounded end
+    [InlineData(0.4 + 3 * Math.Tau, 0.4, 0, Math.Tau)]
     public void WriteDrawing_KeepsEllipticalArcsStoredBeyondOneTurn(double start, double end, double expectedStart, double expectedEnd)
     {
         var (dxf, result) = Export(Drawing(
