@@ -18,7 +18,8 @@ public class ObjectStreamTests
             0x01, 0x00, 0x41, 0xC0, // type + handle bit-packed
         };
         record.AddRange(new byte[6]); // payload filler
-        record.AddRange([0xAA, 0xBB]); // CRC placeholder
+        ushort crc = DwgCrc.Crc16(0xC0C1, record.ToArray());
+        record.AddRange([(byte)crc, (byte)(crc >> 8)]);
 
         var data = new List<byte>
         {
