@@ -9,9 +9,7 @@ public static partial class DwgDxfExporter
         private void WriteEntities(Space space)
         {
             _viewports = 1; // Reserve ID 1 even when the sheet's overall viewport is missing.
-            var overall = space.OverallViewportHandle is > 0
-                ? space.Entities.Find(e => e.Kind == DwgEntityKind.Viewport && e.Handle == space.OverallViewportHandle)
-                : null;
+            var overall = space.SheetViewport;
             if (overall is not null)
             {
                 Emit(overall);
@@ -86,7 +84,8 @@ public static partial class DwgDxfExporter
             var (output, placement) = (_dxf.Output, _dxf.Placement);
             using var buffer = new StringWriter { NewLine = "\r\n" };
             _dxf.Output = buffer;
-            _dxf.Placement = new EntityPlacement(space.Record, space.Kind == DwgSpace.Paper, LinetypeNameOf(entity));
+            _dxf.Placement = new EntityPlacement(space.Record, space.Kind == DwgSpace.Paper, LinetypeNameOf(entity),
+                _reactors.GetValueOrDefault(entity));
             _dxf.ReservedHandle = _entityHandles[entity];
             try
             {
@@ -163,7 +162,7 @@ public static partial class DwgDxfExporter
                     WriteHatch(entity, Require(entity.Hatch, "boundary"));
                     break;
                 case DwgEntityKind.Viewport:
-                    WriteViewport(entity, Require(entity.Viewport, "view"), entity.Handle != 0 && entity.Handle == space.OverallViewportHandle);
+                    WriteViewport(entity, Require(entity.Viewport, "view"), entity == space.SheetViewport);
                     break;
                 default:
                     throw new DxfSkipException(DwgDxfSkipReason.NotDecoded, "This entity type is not decoded.");
@@ -198,8 +197,9 @@ public static partial class DwgDxfExporter
         }
 
         /// <summary>The entities that the partial export writes too, with its checks.</summary>
-        private void WriteShared(DwgEntity entity)
+        private void WriteShared(DwgEntity source)
         {
+            var entity = source;
             if (entity is { Kind: DwgEntityKind.Ellipse, Geometry: { Length: >= 12 } ellipse })
             {
                 double start = ellipse[7], end = ellipse[8];
@@ -221,10 +221,17 @@ public static partial class DwgDxfExporter
                 }
             }
 
-            if (!IsValidGeometry(entity, out string? text)
-                || DwgDxfExporter.WriteEntity(_dxf, entity, LayerNameOf(entity), text) == 0)
+            int parts = IsValidGeometry(entity, out string? text)
+                ? DwgDxfExporter.WriteEntity(_dxf, entity, LayerNameOf(entity), text)
+                : 0;
+            if (parts == 0)
             {
                 throw Invalid("The geometry is incomplete, degenerate or outside the range that DXF readers can restore.");
+            }
+
+            if (parts > 1)
+            {
+                _split.Add(source);
             }
         }
 

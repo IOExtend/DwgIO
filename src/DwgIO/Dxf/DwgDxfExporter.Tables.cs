@@ -21,6 +21,7 @@ public static partial class DwgDxfExporter
 
         private readonly List<Space> _blocks = [];
         private readonly Dictionary<ulong, Space> _blocksByHandle = [];
+        private readonly HashSet<DwgEntity> _delimiters = new(ReferenceEqualityComparer.Instance); // BLOCK and ENDBLK records in use
         private readonly List<DwgEntity> _orphans = [];
         private readonly HashSet<DwgEntity> _recursive = new(ReferenceEqualityComparer.Instance);
         private Space _modelSpace = null!, _activePaperSpace = null!;
@@ -38,7 +39,12 @@ public static partial class DwgDxfExporter
             public DwgBlockInfo? Info { get; init; }
             public DwgSpace Kind { get; init; } = DwgSpace.BlockDefinition;
             public (string Name, ulong Handle)? Layout { get; set; }
-            public ulong? OverallViewportHandle { get; set; }
+
+            /// <summary>The viewport of the sheet itself, which has the number 1.</summary>
+            public DwgEntity? SheetViewport { get; set; }
+
+            /// <summary>Source handle of the viewport that was active last: the sheet viewport or a floating one.</summary>
+            public ulong? LastActiveViewport { get; set; }
             public List<DwgEntity> Entities { get; set; } = [];
         }
 
@@ -185,7 +191,7 @@ public static partial class DwgDxfExporter
             {
                 ulong source = block?.Handle ?? 0;
                 var space = new Space(_blockNames.Add(name, "BLOCK"), KeepHandle(source),
-                    KeepHandle(begins.GetValueOrDefault(source)?.Handle ?? 0), KeepHandle(ends.GetValueOrDefault(source)?.Handle ?? 0))
+                    KeepHandle(Delimiter(begins)), KeepHandle(Delimiter(ends)))
                 {
                     Info = block,
                     Kind = kind,
@@ -197,6 +203,17 @@ public static partial class DwgDxfExporter
                 }
 
                 return space;
+
+                ulong Delimiter(Dictionary<ulong, DwgEntity> records)
+                {
+                    if (block is null || !records.TryGetValue(source, out var record))
+                    {
+                        return 0;
+                    }
+
+                    _delimiters.Add(record);
+                    return record.Handle;
+                }
             }
         }
 
@@ -208,7 +225,6 @@ public static partial class DwgDxfExporter
             {
                 var layout = LayoutOf(space);
                 space.Layout = (names.Add(layout?.Name, "Layout"), KeepHandle(layout?.Handle ?? 0));
-                space.OverallViewportHandle = layout?.OverallViewportHandle;
             }
         }
 
@@ -258,6 +274,47 @@ public static partial class DwgDxfExporter
                 space.Entities = [.. space.Entities.Where(e => !_erased.Contains(e))
                     .OrderBy(e => order.GetValueOrDefault(e.Handle, int.MaxValue))];
             }
+
+            foreach (var space in _blocks.Where(b => b.Kind == DwgSpace.Paper))
+            {
+                FindSheetViewport(space);
+            }
+        }
+
+        /// <summary>
+        /// Tells the viewport of the sheet from the one that was active last. A layout stores the active one first, which can
+        /// be empty, and then a list of all its viewports that starts with the sheet viewport.
+        /// </summary>
+        private void FindSheetViewport(Space space)
+        {
+            if (LayoutOf(space) is not { } layout)
+            {
+                return;
+            }
+
+            // The reader gives the first reference that is not empty apart from the others. When it does not come again
+            // among them, no viewport was active and it is the start of the list.
+            var viewports = space.Entities.Where(e => e.Kind == DwgEntityKind.Viewport && e.Handle != 0).ToList();
+            ulong? first = layout.OverallViewportHandle;
+            if (layout.ViewportHandles.Count > 0)
+            {
+                bool isActive = layout.HasActiveViewport && first is ulong handle && layout.ViewportHandles.Contains(handle);
+                space.LastActiveViewport = isActive ? first : null;
+                ulong? sheet = isActive ? layout.ViewportHandles[0] : first;
+                space.SheetViewport = viewports.Find(v => v.Handle == sheet);
+                return;
+            }
+
+            // Many layouts have no list. The sheet viewport then is the first one of the block, and its view is the sheet.
+            space.LastActiveViewport = layout.HasActiveViewport ? first : null;
+            space.SheetViewport = viewports.Find(v => ShowsItsSheet(v.Viewport))
+                ?? (viewports.Exists(v => v.Handle == first) ? viewports[0] : null);
+
+            static bool ShowsItsSheet(DwgViewportData? view) =>
+                view is { Height: > 0 }
+                && Math.Abs(view.ViewHeight - view.Height) <= 1e-6 * view.Height
+                && Math.Abs(view.ViewCenter.X - view.Center.X) <= 1e-6 * view.Height
+                && Math.Abs(view.ViewCenter.Y - view.Center.Y) <= 1e-6 * view.Height;
         }
 
         /// <summary>The block that an entity shows.</summary>

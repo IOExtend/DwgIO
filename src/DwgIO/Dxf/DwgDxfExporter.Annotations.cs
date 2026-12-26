@@ -14,15 +14,18 @@ public static partial class DwgDxfExporter
                 throw Invalid("The text content or placement cannot be safely represented in DXF.");
             }
 
-            // The caret pairs are in place already.
-            text = EncodeControls(text!, encodeCaret: false, _escapeSupplementaryCharacters);
-            if (Utf8.GetByteCount(text) > TextGroupByteLimit)
-            {
-                throw Invalid("The text is longer than a DXF string can be.");
-            }
-
+            text = EscapeLine(text!);
             Begin(entity, "TEXT", "AcDbText");
             WriteTextGroups(_dxf, entity, entity.Geometry!, text, StyleOf(entity.TextStyleHandle).Name);
+        }
+
+        /// <summary>Applies the option for supplementary characters to a text whose caret pairs are in place.</summary>
+        private string EscapeLine(string encoded)
+        {
+            encoded = EncodeControls(encoded, encodeCaret: false, _escapeSupplementaryCharacters);
+            return Utf8.GetByteCount(encoded) <= TextGroupByteLimit
+                ? encoded
+                : throw Invalid("The text is longer than a DXF string can be.");
         }
 
         /// <summary>Writes an ATTDEF or an ATTRIB of <paramref name="insert"/>.</summary>
@@ -38,35 +41,19 @@ public static partial class DwgDxfExporter
 
             // A multiline attribute has MTEXT codes, which a single-line value would show.
             string text = attribute.HasMTextValue ? (entity.PlainText ?? "").ReplaceLineEndings(" ") : entity.Text ?? "";
-            text = EncodeString(text, _escapeSupplementaryCharacters);
-            if (Utf8.GetByteCount(text) > TextGroupByteLimit)
+            geometry = [.. geometry];
+            geometry[5] = geometry[5] > 0 ? geometry[5] : 1.0;
+            placement = placement with { GenerationFlags = placement.GenerationFlags & 6 };
+            if (!geometry.All(double.IsFinite) || !IsValidTextLine(text, placement, geometry, entity.TextExtrusion, out string? encoded))
             {
-                throw Invalid("The text is longer than a DXF string can be.");
+                throw Invalid("The text content or placement cannot be safely represented in DXF.");
             }
 
+            encoded = EscapeLine(encoded!);
             var parent = _dxf.Placement!;
             _dxf.Placement = parent with { Owner = insert ?? parent.Owner };
             Begin(entity, type, "AcDbText");
-            if (placement.Thickness != 0)
-            {
-                _dxf.Pair(39, placement.Thickness);
-            }
-
-            _dxf.Point(10, placement.Insert);
-            _dxf.Pair(40, geometry[3]);
-            _dxf.Pair(1, text);
-            _dxf.Angle(50, geometry[4]);
-            _dxf.Pair(41, geometry[5] > 0 ? geometry[5] : 1.0);
-            _dxf.Angle(51, geometry[6]);
-            _dxf.Pair(7, StyleOf(entity.TextStyleHandle).Name);
-            _dxf.Pair(71, placement.GenerationFlags & 6);
-            _dxf.Pair(72, (int)geometry[7]);
-            if (entity.TextAlignmentPoint is { } alignment)
-            {
-                _dxf.Point(11, alignment);
-            }
-
-            Normal(entity.TextExtrusion);
+            WriteTextLine(_dxf, placement, geometry, entity.TextExtrusion, encoded, StyleOf(entity.TextStyleHandle).Name);
             _dxf.Pair(100, type == "ATTRIB" ? "AcDbAttribute" : "AcDbAttributeDefinition");
             if (type == "ATTDEF")
             {
@@ -455,6 +442,47 @@ public static partial class DwgDxfExporter
             return _linetypes.Find(l => l.Name == name).Handle;
         }
 
+        /// <summary>
+        /// Finds the hatches that can stay associative. A hatch refers to its boundary entities and each of them back to the
+        /// hatch, so all of them have to be in the file, in the same block. Without that the hatch keeps its stored boundary.
+        /// </summary>
+        private void LinkHatches()
+        {
+            _associative.Clear();
+            _reactors.Clear();
+            foreach (var space in _blocks)
+            {
+                HashSet<DwgEntity>? members = null;
+                foreach (var entity in space.Entities)
+                {
+                    if (entity is not { Kind: DwgEntityKind.Hatch, Hatch: { IsAssociative: true } hatch }
+                        || WrittenHandle(entity.Handle) is not ulong handle)
+                    {
+                        continue;
+                    }
+
+                    members ??= new(space.Entities, ReferenceEqualityComparer.Instance);
+                    var sources = hatch.Loops.SelectMany(l => l.BoundaryHandles ?? [0]).Distinct()
+                        .Select(h => WrittenHandle(h) is null ? null : _entitiesByHandle[h]).ToList();
+                    if (sources.Count == 0 || sources.Exists(s => s is null || s == entity || !members.Contains(s) || _split.Contains(s)))
+                    {
+                        continue;
+                    }
+
+                    _associative.Add(entity);
+                    foreach (var source in sources)
+                    {
+                        if (!_reactors.TryGetValue(source!, out var hatches))
+                        {
+                            _reactors.Add(source!, hatches = []);
+                        }
+
+                        hatches.Add(handle);
+                    }
+                }
+            }
+        }
+
         private void WriteHatch(DwgEntity entity, DwgHatchData hatch)
         {
             bool isSolid = hatch.IsSolidFill || hatch.IsGradient;
@@ -463,9 +491,7 @@ public static partial class DwgDxfExporter
                 throw Invalid("The hatch has no boundary or no pattern lines.");
             }
 
-            // Associative only when every boundary entity is in the file.
-            bool isAssociative = hatch.IsAssociative
-                && hatch.Loops.All(l => l.BoundaryHandles is { } handles && handles.All(h => WrittenHandle(h) is not null));
+            bool isAssociative = _associative.Contains(entity);
             Begin(entity, "HATCH", "AcDbHatch");
             _dxf.Vector(10, 0, 0, hatch.Elevation);
             if (!IsUsableNormal(hatch.Extrusion))
@@ -536,9 +562,17 @@ public static partial class DwgDxfExporter
             }
 
             var edges = loop.Edges ?? throw Invalid("A boundary path has no stored edges.");
+            // An arc or ellipse that is nearly a whole turn takes two edges, so the angles come before the count.
+            var sweeps = edges.Select(e => e switch
+            {
+                DwgHatchArcEdge arc => HatchArcSweeps(arc),
+                DwgHatchEllipseEdge ellipse => HatchEllipseSweeps(ellipse.StartAngleRadians, ellipse.EndAngleRadians, ellipse.AxisRatio,
+                    double.Hypot(ellipse.MajorAxisEndPoint.X, ellipse.MajorAxisEndPoint.Y)),
+                _ => [default],
+            }).ToList();
             _dxf.Pair(92, (int)(loop.Flags & ~2u));
-            _dxf.Pair(93, edges.Count);
-            foreach (var edge in edges)
+            _dxf.Pair(93, sweeps.Sum(s => s.Length));
+            foreach (var (edge, (start, end)) in edges.Zip(sweeps).SelectMany(e => e.Second.Select(s => (e.First, s))))
             {
                 switch (edge)
                 {
@@ -552,8 +586,8 @@ public static partial class DwgDxfExporter
                         _dxf.Pair(72, 2);
                         _dxf.Point(10, arc.Center);
                         _dxf.Pair(40, arc.Radius);
-                        _dxf.Angle(50, arc.StartAngleRadians);
-                        _dxf.Angle(51, arc.EndAngleRadians);
+                        _dxf.Pair(50, start);
+                        _dxf.Pair(51, end);
                         _dxf.Flag(73, arc.IsCounterClockwise);
                         break;
                     case DwgHatchEllipseEdge ellipse:
@@ -561,7 +595,8 @@ public static partial class DwgDxfExporter
                         _dxf.Point(10, ellipse.Center);
                         _dxf.Point(11, ellipse.MajorAxisEndPoint);
                         _dxf.Pair(40, ellipse.AxisRatio);
-                        WriteHatchEllipseAngles(ellipse);
+                        _dxf.Pair(50, start);
+                        _dxf.Pair(51, end);
                         _dxf.Flag(73, ellipse.IsCounterClockwise);
                         break;
                     case DwgHatchSplineEdge spline:
@@ -571,22 +606,90 @@ public static partial class DwgDxfExporter
             }
         }
 
-        private void WriteHatchEllipseAngles(DwgHatchEllipseEdge ellipse)
+        /// <summary>The angles of a hatch arc in degrees, as stored unless its ends nearly meet.</summary>
+        private static (double Start, double End)[] HatchArcSweeps(DwgHatchArcEdge arc)
         {
-            double start = ellipse.StartAngleRadians % Math.Tau;
-            double end = ellipse.EndAngleRadians % Math.Tau;
+            double start = arc.StartAngleRadians, end = arc.EndAngleRadians;
+            return Math.Abs(PhaseGap(start, end)) > NearbyHatchAngles * (Math.PI / 180)
+                ? [(start * (180 / Math.PI), end * (180 / Math.PI))]
+                : HatchEllipseSweeps(start, end, 1, arc.Radius);
+        }
+
+        // Some readers take angles this close, in degrees, for the same one.
+        private const double NearbyHatchAngles = 1e-6;
+
+        /// <summary>
+        /// The polar angles in degrees that a hatch ellipse has in DXF, for its stored start and end parameters. One that is
+        /// nearly a whole turn is split in the middle. The entity is skipped when rounding moves an end too far.
+        /// </summary>
+        private static (double Start, double End)[] HatchEllipseSweeps(double start, double end, double ratio, double radius)
+        {
             // DWG equal parameters denote a full turn. Use the explicit full range in DXF.
-            bool full = (end - start) % Math.Tau == 0;
-            _dxf.Angle(50, full ? 0 : Polar(start));
-            _dxf.Angle(51, full ? Math.Tau : Polar(end));
+            if (IsWholeTurn(start, end, radius))
+            {
+                return [(0, 360)];
+            }
+
+            double gap = PhaseGap(start, end), first = Polar(start), last = Polar(end);
+            // The ends of the curve join other edges, so they may move by a small part of the distance between them only.
+            double middle = Math.IEEERemainder(start, Math.Tau) + gap / 2;
+            double chord = 2 * Math.Abs(Math.Sin(gap / 2)) * PointSpeed(middle);
+            if (first == last || !(Displacement(start, first) <= 0.01 * chord) || !(Displacement(end, last) <= 0.01 * chord))
+            {
+                throw Invalid("The ends of a curved boundary edge are too close together for DXF angles.");
+            }
+
+            if (gap > 0 || Math.Abs(Math.IEEERemainder(last - first, 360)) > NearbyHatchAngles)
+            {
+                return [(first, last)];
+            }
+
+            double split = Polar(middle + Math.PI);
+            return [(first, split), (split, last)];
 
             // Both formats mirror clockwise angles. This conversion preserves that convention
             // because the polar angle of a mirrored ellipse parameter is itself mirrored.
             double Polar(double parameter)
             {
-                double angle = Math.Atan2(ellipse.AxisRatio * Math.Sin(parameter), Math.Cos(parameter));
-                return angle < 0 ? angle + Math.Tau : angle;
+                parameter %= Math.Tau;
+                double angle = Math.Atan2(ratio * Math.Sin(parameter), Math.Cos(parameter));
+                return (angle < 0 ? angle + Math.Tau : angle) * (180 / Math.PI);
             }
+
+            // How far a reader's point is from the stored one, for a major radius of 1.
+            double Displacement(double parameter, double degrees)
+            {
+                double polar = degrees * (Math.PI / 180);
+                double reopened = Math.Atan2(Math.Sin(polar) / ratio, Math.Cos(polar));
+                return Math.Abs(PhaseGap(parameter, reopened)) * PointSpeed(parameter);
+            }
+
+            double PointSpeed(double parameter) => double.Hypot(Math.Sin(parameter), ratio * Math.Cos(parameter));
+        }
+
+        private static bool IsWholeTurn(double start, double end, double radius)
+        {
+            double gap = PhaseGap(start, end);
+            if (gap == 0 || end == start + Math.Tau || start == end - Math.Tau)
+            {
+                return true;
+            }
+
+            // Drawings store whole circles whose ends are some roundings apart. On a very large radius the same difference
+            // of the angles is a real opening. A gap forwards is a whole turn only when the angles are a turn apart.
+            return Math.Abs(gap) <= 1e-12 && Math.Abs(gap) * radius <= 1e-9 && (gap < 0 || Math.Abs(end - start) > Math.PI);
+        }
+
+        /// <summary>The angle from <paramref name="start"/> to <paramref name="end"/>, at most half a turn either way.</summary>
+        private static double PhaseGap(double start, double end)
+        {
+            start = Math.IEEERemainder(start, Math.Tau);
+            end = Math.IEEERemainder(end, Math.Tau);
+            double gap = end - start;
+            // Across the half turn, subtract it from both before the difference, which would round a small gap away.
+            return gap > Math.PI ? (end - Math.PI) - (start + Math.PI)
+                : gap < -Math.PI ? (end + Math.PI) - (start - Math.PI)
+                : gap;
         }
 
         private void WriteHatchSpline(DwgHatchSplineEdge spline)

@@ -102,6 +102,13 @@ public static partial class DwgDxfExporter
         private readonly HashSet<ulong> _written = [];
         private readonly HashSet<ulong> _mergedChildren = [];
 
+        // Entities written as two, which have the source handle on the first part only.
+        private readonly HashSet<DwgEntity> _split = new(ReferenceEqualityComparer.Instance);
+
+        // Hatches that follow their boundary entities, and the handles of these hatches by boundary entity.
+        private readonly HashSet<DwgEntity> _associative = new(ReferenceEqualityComparer.Instance);
+        private readonly Dictionary<DwgEntity, List<ulong>> _reactors = new(ReferenceEqualityComparer.Instance);
+
         private readonly Dictionary<DwgEntity, (DwgDxfSkipReason Reason, string Detail)> _skipped = new(ReferenceEqualityComparer.Instance);
         private readonly SortedDictionary<string, int> _writtenByType = new(StringComparer.Ordinal);
         private Groups _dxf = null!;
@@ -161,6 +168,7 @@ public static partial class DwgDxfExporter
             _skipped.Clear();
             _writtenByType.Clear();
             _mergedChildren.Clear();
+            LinkHatches();
             _dxf = new Groups(output) { NextHandle = _nextPreparedHandle, EscapeSupplementaryCharacters = _escapeSupplementaryCharacters };
             WriteHeader();
             WriteClasses();
@@ -309,7 +317,7 @@ public static partial class DwgDxfExporter
 
         private bool IsMerged(DwgEntity entity) =>
             entity.Kind is DwgEntityKind.Block or DwgEntityKind.EndBlk
-                ? entity.OwnerHandle is ulong block && _blocksByHandle.ContainsKey(block)
+                ? _delimiters.Contains(entity)
                 : _mergedChildren.Contains(entity.Handle);
     }
 

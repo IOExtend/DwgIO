@@ -389,7 +389,11 @@ When an ELLIPSE parameter lies outside the first turn, a start and end stored a 
 are written as one whole ellipse with parameters from 0 to 2π, before reducing the endpoint phases.
 Names that are empty or used twice in a table are made unique, and all references follow. An entity without a known
 layer is written to layer `0`.
-`TEXT` uses its resolved text style and the same Unicode escape and placement checks as the partial export.
+`TEXT`, `ATTRIB` and `ATTDEF` use their resolved text style and the same Unicode escape and placement checks as `TEXT` in
+the partial export; an attribute can have an empty value. The sheet viewport has the number 1 also when another viewport
+was active last. A hatch stays associative when all its boundary entities are written as one entity each in the same
+block. A hatch arc or ellipse that is nearly a whole turn becomes two edges, and a hatch is skipped when DXF angles cannot
+tell the ends of such an edge apart.
 
 `DwgDxfDrawingResult` accounts for every entity record: `Written` (and `WrittenByType`), `Merged` for `BLOCK`, `ENDBLK`,
 `VERTEX` and `SEQEND` records represented by a written block or entity sequence, and `Skipped`. Each `DwgDxfSkippedEntity` has

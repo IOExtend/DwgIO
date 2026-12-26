@@ -372,6 +372,11 @@ public static partial class DwgDxfExporter
             _dxf.Vector(17, 0, 1, 0);
             _dxf.Pair(76, 0);
             _dxf.Handle(330, space.Record);
+            if (space.LastActiveViewport is ulong active && space.Entities.Exists(e => e.Kind == DwgEntityKind.Viewport && e.Handle == active)
+                && WrittenHandle(active) is ulong viewport)
+            {
+                _dxf.Handle(331, viewport);
+            }
 
             void WritePoint(int code, DwgPoint3D point, bool is2D = false)
             {
