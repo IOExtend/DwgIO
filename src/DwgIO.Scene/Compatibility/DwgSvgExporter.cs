@@ -1646,7 +1646,7 @@ public static class DwgSvgExporter
     private static (SvgPosition Frame, double MinX, double MinY, double Width, double Height, double Margin) SelectViewport(
         List<SvgShape> shapes, double strokePadding)
     {
-        var (minX, minY, width, height) = ViewBox(shapes, default);
+        var (minX, minY, width, height) = ViewBox(shapes, default, wideInk: false);
         double margin = Margin(width, height, strokePadding);
         var frame = ViewportOrigin(shapes, minX - margin, minY - margin, width, height, margin, strokePadding);
         if (frame.Scaled == default)
@@ -1654,12 +1654,8 @@ public static class DwgSvgExporter
         if (shapes.Any(s => s is SvgPath { ScoreViewportOrigin: true }))
             frame = ScoredViewportOrigin(shapes, frame, width, height, margin, strokePadding);
 
-        if (frame.Scaled != default)
-        {
-            (minX, minY, width, height) = ViewBox(shapes, frame);
-            margin = Margin(width, height, strokePadding);
-        }
-
+        (minX, minY, width, height) = ViewBox(shapes, frame);
+        margin = Margin(width, height, strokePadding);
         return (frame, minX, minY, width, height, margin);
     }
 
@@ -1761,7 +1757,7 @@ public static class DwgSvgExporter
             bool KeepsEndpoint(SvgConstructionLine line)
             {
                 // An off-screen anchor is replaced by the clip boundary in the candidate frame.
-                var (x, y, w, h) = localBounds ??= ViewBox(shapes, frame);
+                var (x, y, w, h) = localBounds ??= ViewBox(shapes, frame, wideInk: false);
                 double pad = Margin(w, h, strokePadding);
                 var (ax, ay) = line.Anchor.RelativeTo(frame);
                 return ax >= x - pad && ax <= x + w + pad && ay >= y - pad && ay <= y + h + pad
@@ -1967,7 +1963,7 @@ public static class DwgSvgExporter
 
     private static FrameBox? MeasureFrame(List<SvgShape> shapes, SvgPosition frame, double strokePadding)
     {
-        var (minX, minY, width, height) = ViewBox(shapes, frame);
+        var (minX, minY, width, height) = ViewBox(shapes, frame, wideInk: false);
         double margin = Margin(width, height, strokePadding);
         return IsUsable(minX - margin, minY - margin, width + 2 * margin, height + 2 * margin)
             ? new FrameBox(minX, minY, width, height, margin) : null;
@@ -2693,7 +2689,8 @@ public static class DwgSvgExporter
         }
     }
 
-    private static (double MinX, double MinY, double MaxX, double MaxY) TextBounds(SvgText label, SvgPosition frame)
+    private static (double MinX, double MinY, double MaxX, double MaxY) TextBounds(
+        SvgText label, SvgPosition frame, bool wideInk = true)
     {
         var (labelX, labelY) = label.Position.RelativeTo(frame);
         // Estimate projected glyphs in their local coordinates: adding a small
@@ -2705,12 +2702,12 @@ public static class DwgSvgExporter
         if (label.HasObliqueShear || label.HasWidthScale)
         {
             // Ink can extend past the alignment-resolved box; shearing and width
-            // scaling magnify that overhang. Keep the original unit-width estimate
-            // for sheared labels and for selecting the unscaled drawing frame.
-            // For width-scaled ink, account for the nominal multi-em dash advances.
-            // Actual advances still depend on the renderer's selected font.
+            // scaling magnify that overhang. Frame selection keeps the smaller
+            // one-em estimate for unit-width labels, then the fixed frame sizes
+            // the viewport with the nominal multi-em dash advances. Actual
+            // advances still depend on the renderer's selected font.
             double inkWidth = Math.Max(textBounds.MaxX - textBounds.MinX,
-                label.Height * label.Text.Split('\n').Max(line => label.HasWidthScale
+                label.Height * label.Text.Split('\n').Max(line => wideInk || label.HasWidthScale
                     ? line.Sum(c => c switch { '\u2E3A' => 2.0, '\u2E3B' => 3.0, _ => 1.0 })
                     : line.Length));
             double overhang = label.Height * TextInkOverhang;
@@ -2748,7 +2745,7 @@ public static class DwgSvgExporter
     }
 
     private static (double MinX, double MinY, double Width, double Height) ViewBox(
-        List<SvgShape> shapes, SvgPosition frame)
+        List<SvgShape> shapes, SvgPosition frame, bool wideInk = true)
     {
         double minX = double.PositiveInfinity, minY = double.PositiveInfinity;
         double maxX = double.NegativeInfinity, maxY = double.NegativeInfinity;
@@ -2795,7 +2792,7 @@ public static class DwgSvgExporter
                     Expand(marker.X, marker.Y);
                     break;
                 case SvgText label:
-                    var textBounds = TextBounds(label, frame);
+                    var textBounds = TextBounds(label, frame, wideInk);
                     Expand(textBounds.MinX, textBounds.MinY);
                     Expand(textBounds.MaxX, textBounds.MaxY);
                     break;

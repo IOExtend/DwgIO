@@ -2979,6 +2979,22 @@ public class DwgSvgExporterTests
         Assert.Equal(WriteLine(0), WriteLine(100_000_004));
     }
 
+    [Fact]
+    public void Write_SlantedUnitWidthMultiEmDashFitsViewport()
+    {
+        var label = new DwgEntity
+        {
+            Handle = 1, TypeCode = 1, TypeName = "TEXT", Kind = DwgEntityKind.Text,
+            Geometry = [0, 0, 0, 101, 0, 1, 15 * Math.PI / 180, 0, 0], Text = "\u2E3B",
+        };
+        var svg = System.Xml.Linq.XDocument.Parse(WriteToString(CreateDocument(label)));
+        var box = svg.Root!.Attribute("viewBox")!.Value.Split(' ').Select(Parse).ToArray();
+        var text = Assert.Single(svg.Descendants(XName("text")));
+        Assert.StartsWith("matrix(1 0 -0.267949 1 0 0)", (string?)text.Attribute("transform"));
+        // The viewport includes the multi-em dash advance, not just one em.
+        Assert.True(box[0] + box[2] >= 3 * 101);
+    }
+
     private static DwgDocument SingleLineSvgDocument() => CreateDocument(
         Entity(0x2A, DwgEntityKind.Line, "LINE", [0.0, 0.0, 0.0, 10.0, 0.0, 0.0]));
 
