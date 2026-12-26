@@ -655,7 +655,7 @@ public class DxfDrawingExportTests
     [Fact]
     public void WriteDrawing_WritesMultiLeaderContextAndLeaderLines()
     {
-        const ulong TextStyle = 0x16, DashHandle = 0x15, ArrowHandle = 0x61;
+        const ulong TextStyle = 0x16, DashHandle = 0x15, ArrowHandle = 0x61, LineArrow = 0x62;
         var leader = new DwgEntity
         {
             Handle = 0x130, TypeCode = 0x77, TypeName = "MULTILEADER", Kind = DwgEntityKind.MultiLeader, ColorIndex = 256,
@@ -667,7 +667,7 @@ public class DxfDrawingExportTests
                     {
                         IsContentValid = true, ConnectionPoint = new(1, 1, 0), Direction = new(1, 0, 0), LeaderIndex = 0,
                         LandingDistance = 3,
-                        Lines = [new DwgMultiLeaderLine { Points = [new(0, 0, 0), new(1, 1, 0)], LineIndex = 0 }],
+                        Lines = [new DwgMultiLeaderLine { Points = [new(0, 0, 0), new(1, 1, 0)], LineIndex = 1 }],
                     },
                 ],
                 ContextScale = 2, ContentBasePoint = new(1, 2, 0), TextHeight = 3.5, ContextArrowheadSize = 2.5,
@@ -684,6 +684,7 @@ public class DxfDrawingExportTests
                 OverrideFlags = 0x400, LeaderType = 1, LineColor = new(7, 0xC3000007, 0), LinetypeHandle = DashHandle,
                 LineWeight = 25, HasLanding = true, HasDogleg = true, LandingDistance = 4.5,
                 ArrowheadHandle = ArrowHandle, ArrowheadSize = 2.5, ContentType = 2, TextStyleHandle = TextStyle,
+                Arrowheads = [new() { IsDefault = true }, new() { ArrowheadHandle = LineArrow }, new() { ArrowheadHandle = 0x99 }],
                 LeftAttachment = 1, RightAttachment = 2, TextAngleType = 1, TextAlignmentType = 0,
                 TextColor = new(7, 0xC3000007, 0), HasTextFrame = true, BlockScale = new(1, 1, 1),
                 BlockConnectionType = 1, IsAnnotative = true, TextAttachmentPoint = 1, Scale = 1.5,
@@ -691,7 +692,8 @@ public class DxfDrawingExportTests
         };
         var (dxf, result) = Export(Drawing(
             [leader],
-            blocks: [Block(Model, "*Model_Space", DwgSpace.Model, 0x130), Block(ArrowHandle, "Arrow", DwgSpace.BlockDefinition)],
+            blocks: [Block(Model, "*Model_Space", DwgSpace.Model, 0x130), Block(ArrowHandle, "Arrow", DwgSpace.BlockDefinition),
+                Block(LineArrow, "CustomArrow", DwgSpace.BlockDefinition)],
             linetypes: [new DwgLinetypeInfo { Handle = DashHandle, Name = "Dash" }],
             styles: [new DwgTextStyleInfo { Handle = TextStyle, Name = "Standard", FontFile = "txt", WidthFactor = 1 }]));
 
@@ -709,6 +711,8 @@ public class DxfDrawingExportTests
         Assert.Equal(2, record.Values(340).Count);
         Assert.Equal("16", record.Values(340)[0]);
         Assert.Equal("61", record[342]);
+        Assert.Equal(["1"], record.Values(94));
+        Assert.Equal(["62"], record.Values(345));
         Assert.Equal("16", record[343]);
         Assert.Equal("15", record[341]);
         Assert.Equal("1024", record.Values(90).Last());

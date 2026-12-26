@@ -296,6 +296,18 @@ public static partial class DwgDxfExporter
             _dxf.Pair(43, leader.BlockRotationRadians);
             _dxf.Pair(176, leader.BlockConnectionType);
             _dxf.Flag(293, leader.IsAnnotative);
+            if (leader.Arrowheads is { } arrows)
+            {
+                for (int index = 0; index < arrows.Count; index++)
+                {
+                    if (!arrows[index].IsDefault && Find(arrows[index].ArrowheadHandle) is { Kind: DwgSpace.BlockDefinition } custom)
+                    {
+                        _dxf.Pair(94, index);
+                        _dxf.Handle(345, custom.Record);
+                    }
+                }
+            }
+
             foreach (var label in leader.BlockLabels)
             {
                 if (WrittenHandle(label.AttributeDefinitionHandle) is ulong definition)
