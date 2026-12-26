@@ -34,6 +34,7 @@ internal sealed class R13R15Container : ISectionContainer
     private readonly long _maxSectionBytes;
     private readonly long _maxDecompressedBytes;
     private readonly int _firstDataOffset;
+    private readonly HashSet<DwgHandleMapEntry> _inSectionEntries = [];
     private SectionEntry? _handleMapSection;
     private byte[]? _handleMapBytes;
     private int _objectsOffset;
@@ -244,7 +245,8 @@ internal sealed class R13R15Container : ISectionContainer
 
     /// <summary>Parses the object map and converts its file offsets to positions in <c>AcDb:AcDbObjects</c>.
     /// Repeated rows are coalesced; out-of-file offsets and conflicting mappings are dropped and reported.
-    /// Offsets inside another section are dropped here and reported during catalog discovery.</summary>
+    /// Offsets inside another section that hold no record with the mapped handle are dropped here and reported
+    /// during catalog discovery.</summary>
     public DwgHandleMap ReadHandleMap(byte[] section, long fileLength, Action<string>? diagnostic, int maxEntries)
     {
         var stored = DwgHandleMap.Parse(section, diagnostic, maxEntries);
@@ -255,7 +257,7 @@ internal sealed class R13R15Container : ISectionContainer
         int invalidCount = 0;
         foreach (var entry in stored.Entries)
         {
-            if (IsInsideKnownSection(entry.Offset))
+            if (_inSectionEntries.Contains(entry))
             {
                 continue;
             }
@@ -432,8 +434,11 @@ internal sealed class R13R15Container : ISectionContainer
         int inSectionCount = 0;
         foreach (var entry in map.Entries)
         {
-            if (IsInsideKnownSection(entry.Offset))
+            // A damaged size can stretch a section over sound records, so a record with the mapped handle counts.
+            if (IsInsideKnownSection(entry.Offset)
+                && ObjectStreamWalker.ReadFrame(source, (int)entry.Offset, hasObjectSize).Handle != entry.Handle)
             {
+                _inSectionEntries.Add(entry);
                 firstInSection ??= entry;
                 inSectionCount++;
             }

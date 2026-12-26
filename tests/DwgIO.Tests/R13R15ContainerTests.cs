@@ -301,6 +301,45 @@ public class R13R15ContainerTests
         Assert.Contains("handle 33", diagnostic, StringComparison.Ordinal);
     }
 
+    [Theory]
+    [InlineData("AC1012", false)]
+    [InlineData("AC1014", false)]
+    [InlineData("AC1015", false)]
+    [InlineData("AC1015", true)]
+    public void ObjectMap_OverstatedThumbnailSize_KeepsTheRecordsItCovers(string magic, bool verifyChecksums)
+    {
+        byte[] file = FlatDrawingBuilder.Complete(magic, magic == "AC1015" ? 6 : 5).Build();
+        int preview = BinaryPrimitives.ReadInt32LittleEndian(file.AsSpan(0x0D));
+        BinaryPrimitives.WriteInt32LittleEndian(file.AsSpan(preview + 16), file.Length - preview - 36); // up to the end of the file
+
+        AssertBothObjects(file, verifyChecksums);
+    }
+
+    [Theory]
+    [InlineData(0)]
+    [InlineData(1)]
+    [InlineData(5)]
+    public void ObjectMap_OverstatedLocatorSize_KeepsTheRecordsItCovers(byte number)
+    {
+        byte[] file = FlatDrawingBuilder.Complete("AC1015").Build();
+        int record = Enumerable.Range(0, 6).Select(i => 0x19 + 9 * i).Single(at => file[at] == number);
+        int offset = BinaryPrimitives.ReadInt32LittleEndian(file.AsSpan(record + 1));
+        BinaryPrimitives.WriteInt32LittleEndian(file.AsSpan(record + 5), file.Length - offset);
+
+        AssertBothObjects(file, verifyChecksums: false); // the table CRC no longer matches
+    }
+
+    private static void AssertBothObjects(byte[] file, bool verifyChecksums)
+    {
+        var doc = Open(file, new DwgReaderOptions
+        {
+            ReadHeader = false, ReadMetadata = false, ReadClasses = false, ReadEntities = false, VerifyChecksums = verifyChecksums,
+        });
+
+        Assert.Equal([0x2Aul, 0x12ul], doc.Objects.Select(o => o.Handle));
+        Assert.DoesNotContain(doc.Diagnostics, d => d.Contains("inside a known section", StringComparison.Ordinal));
+    }
+
     [Fact]
     public void ObjectMap_TwoHandlesForOneRecord_KeepsTheRecordOnce()
     {
