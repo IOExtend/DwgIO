@@ -294,6 +294,9 @@ public sealed class DwgEntity
     /// Null when geometry is only assembled from record order or widths are unknown.</summary>
     internal ulong[]? Polyline2dChildHandles { get; init; }
 
+    /// <summary>Source vertices, faces and any validated terminator used to assemble a mesh or a fallback polyline.</summary>
+    internal ulong[]? AssembledChildHandles { get; set; }
+
     /// <summary>Referenced <c>BLOCK_RECORD</c> handle when the entity is an <c>INSERT</c>, <c>MINSERT</c> or dimension.</summary>
     public ulong? BlockHeaderHandle { get; init; }
 

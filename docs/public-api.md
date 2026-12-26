@@ -387,7 +387,7 @@ unique, and all references follow. An entity without a known layer is written to
 `TEXT` uses its resolved text style and the same Unicode escape and placement checks as the partial export.
 
 `DwgDxfDrawingResult` accounts for every entity record: `Written` (and `WrittenByType`), `Merged` for `BLOCK`, `ENDBLK`,
-`VERTEX` and `SEQEND` records that are part of a written block or entity, and `Skipped`. Each `DwgDxfSkippedEntity` has
+`VERTEX` and `SEQEND` records represented by a written block or entity sequence, and `Skipped`. Each `DwgDxfSkippedEntity` has
 the handle, the type name, a `DwgDxfSkipReason` and a sentence; `SkippedByType` counts them by type and reason. A skipped
 entity never stops the export. Skipped are types without a decoder, damaged or inconsistent records, curve-fit and
 spline-fit 3D polylines, references to missing blocks, references that make a block contain itself, and older copies left

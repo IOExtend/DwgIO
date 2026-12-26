@@ -40,9 +40,33 @@ public static partial class DwgDxfExporter
                 {
                     _dxf.Raw(text);
                     CountWritten(entity);
+                    CountPolylineChildren(entity);
                 }
             }
         }
+
+        private void CountPolylineChildren(DwgEntity entity)
+        {
+            var children = entity.Kind switch
+            {
+                DwgEntityKind.Polyline when entity.TypeCode == 0x0F => entity.Polyline2dChildHandles ?? entity.AssembledChildHandles,
+                DwgEntityKind.Polyline3d => entity.Polyline3dChildHandles ?? entity.AssembledChildHandles,
+                DwgEntityKind.PolyfaceMesh or DwgEntityKind.PolygonMesh => entity.AssembledChildHandles,
+                _ => null,
+            };
+            foreach (ulong handle in children ?? [])
+            {
+                if (SequenceChild(entity, handle) is { Kind: DwgEntityKind.Vertex or DwgEntityKind.SeqEnd })
+                {
+                    _mergedChildren.Add(handle);
+                }
+            }
+        }
+
+        private DwgEntity? SequenceChild(DwgEntity parent, ulong handle) =>
+            _entitiesByHandle.TryGetValue(handle, out var child) && (child.OwnerHandle is null || child.OwnerHandle == parent.Handle)
+                ? child
+                : null;
 
         private void CountWritten(DwgEntity entity)
         {
@@ -432,6 +456,10 @@ public static partial class DwgDxfExporter
             }
 
             BeginOwnedEntity(_dxf, "SEQEND", handle, layer);
+            if (entity.SeqEndHandle is ulong terminatorHandle && SequenceChild(entity, terminatorHandle) is { Kind: DwgEntityKind.SeqEnd })
+            {
+                _mergedChildren.Add(terminatorHandle);
+            }
         }
 
         private void WriteViewport(DwgEntity entity, DwgViewportData view, bool isOverall)

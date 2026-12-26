@@ -341,7 +341,8 @@ public class DxfDrawingExportTests
     [Fact]
     public void WriteDrawing_WritesInsertAndMInsertWithAttributes()
     {
-        const ulong Door = 0x60, InsertHandle = 0x100, AttribHandle = 0x101, MInsertHandle = 0x103;
+        const ulong Door = 0x60, InsertHandle = 0x100, AttribHandle = 0x101, EndHandle = 0x102, MInsertHandle = 0x103,
+            ExtraEnd = 0x104, EmptyInsertEnd = 0x105;
         var attribute = new DwgEntity
         {
             Handle = AttribHandle,
@@ -359,6 +360,7 @@ public class DxfDrawingExportTests
         var insert = new DwgEntity
         {
             Handle = InsertHandle,
+            SeqEndHandle = EndHandle,
             TypeCode = 0x07,
             TypeName = "INSERT",
             Kind = DwgEntityKind.Insert,
@@ -373,6 +375,7 @@ public class DxfDrawingExportTests
         var minsert = new DwgEntity
         {
             Handle = MInsertHandle,
+            SeqEndHandle = EmptyInsertEnd,
             TypeCode = 0x08,
             TypeName = "MINSERT",
             Kind = DwgEntityKind.Insert,
@@ -385,7 +388,9 @@ public class DxfDrawingExportTests
             },
         };
         var (dxf, result) = Export(Drawing(
-            [insert, attribute, minsert],
+            [insert, attribute, minsert, Entity(EndHandle, 6, "SEQEND", DwgEntityKind.SeqEnd, owner: InsertHandle),
+                Entity(ExtraEnd, 6, "SEQEND", DwgEntityKind.SeqEnd, owner: InsertHandle),
+                Entity(EmptyInsertEnd, 6, "SEQEND", DwgEntityKind.SeqEnd, owner: MInsertHandle)],
             blocks:
             [
                 Block(Model, "*Model_Space", DwgSpace.Model, InsertHandle, AttribHandle, MInsertHandle),
@@ -395,7 +400,8 @@ public class DxfDrawingExportTests
 
         AssertStructure(dxf);
         Assert.Equal(3, result.Written);
-        Assert.Empty(result.Skipped);
+        Assert.Equal(1, result.Merged);
+        Assert.Equal([ExtraEnd, EmptyInsertEnd], result.Skipped.Select(s => s.Handle));
         var records = dxf.In("ENTITIES").ToList();
         var insertRecord = records.Single(r => r.Type == "INSERT" && r.Handle == InsertHandle);
         Assert.Equal(["AcDbEntity", "AcDbBlockReference"], insertRecord.Values(100));

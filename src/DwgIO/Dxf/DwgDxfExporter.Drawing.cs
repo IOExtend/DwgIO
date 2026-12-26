@@ -82,6 +82,7 @@ public static partial class DwgDxfExporter
 
         // Source handles of written entities; complete after the first pass.
         private readonly HashSet<ulong> _written = [];
+        private readonly HashSet<ulong> _mergedChildren = [];
 
         private readonly Dictionary<DwgEntity, (DwgDxfSkipReason Reason, string Detail)> _skipped = new(ReferenceEqualityComparer.Instance);
         private readonly SortedDictionary<string, int> _writtenByType = new(StringComparer.Ordinal);
@@ -135,6 +136,7 @@ public static partial class DwgDxfExporter
         {
             _skipped.Clear();
             _writtenByType.Clear();
+            _mergedChildren.Clear();
             _dxf = new Groups(output) { NextHandle = _nextPreparedHandle };
             WriteHeader();
             WriteClasses();
@@ -179,12 +181,11 @@ public static partial class DwgDxfExporter
             _entities.Reverse();
             foreach (var entity in _entities)
             {
-                foreach (ulong child in (entity.Polyline2dChildHandles ?? []).Concat(entity.Polyline3dChildHandles ?? [])
-                    .Concat(entity.Attributes.Select(a => a.Handle)).Append(entity.SeqEndHandle ?? 0))
+                foreach (var attribute in entity.Attributes)
                 {
-                    if (child != 0)
+                    if (attribute.Handle != 0)
                     {
-                        _parents.TryAdd(child, entity);
+                        _parents.TryAdd(attribute.Handle, entity);
                     }
                 }
             }
@@ -204,7 +205,7 @@ public static partial class DwgDxfExporter
             }
         }
 
-        /// <summary>The polyline or block reference that a vertex, attribute or SEQEND belongs to.</summary>
+        /// <summary>The block reference that an attribute belongs to.</summary>
         private DwgEntity? ParentOf(DwgEntity entity) =>
             entity.OwnerHandle is ulong owner && _entitiesByHandle.TryGetValue(owner, out var parent)
                 ? parent
@@ -230,7 +231,7 @@ public static partial class DwgDxfExporter
                         continue;
                     }
 
-                    Skip(entity, DwgDxfSkipReason.MissingReference, "The entity or block it belongs to is not written.");
+                    Skip(entity, DwgDxfSkipReason.MissingReference, "This record is not part of a written block or entity sequence.");
                 }
                 else if (entity.Kind == DwgEntityKind.Attrib && !_written.Contains(entity.Handle))
                 {
@@ -267,7 +268,7 @@ public static partial class DwgDxfExporter
         private bool IsMerged(DwgEntity entity) =>
             entity.Kind is DwgEntityKind.Block or DwgEntityKind.EndBlk
                 ? entity.OwnerHandle is ulong block && _blocksByHandle.ContainsKey(block)
-                : ParentOf(entity) is { } parent && _written.Contains(parent.Handle);
+                : _mergedChildren.Contains(entity.Handle);
     }
 
     /// <summary>Unique names of one table. DXF names are not case-sensitive.</summary>
