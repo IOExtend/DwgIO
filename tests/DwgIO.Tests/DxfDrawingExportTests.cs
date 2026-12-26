@@ -84,6 +84,21 @@ public class DxfDrawingExportTests
     }
 
     [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void WriteDrawing_KeepsLongUnchangedRunsBetweenEscapedMTextCharacters(bool escapeSupplementaryCharacters)
+    {
+        string run = string.Concat(Enumerable.Repeat("Drawing annotation Дверь 門 ", 40));
+        string text = "\n" + run + "🙂\t" + run + "\u2028" + run + "\uD800" + run;
+        var (dxf, result) = Export(Drawing([MText(0x100, text)]), escapeSupplementaryCharacters);
+        var record = dxf.Single("MTEXT");
+        string expected = "^J" + run + (escapeSupplementaryCharacters ? @"\U+D83D\U+DE42" : "🙂")
+            + "^I" + run + " " + run + "\uFFFD" + run;
+        Assert.Empty(result.Skipped);
+        Assert.Equal(expected, string.Concat(record.Values(3)) + record[1]);
+    }
+
+    [Theory]
     [InlineData(0, false)]
     [InlineData(249, false)]
     [InlineData(0, true)]
