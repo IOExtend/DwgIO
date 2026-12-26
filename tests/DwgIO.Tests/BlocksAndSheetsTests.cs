@@ -256,8 +256,39 @@ public class BlocksAndSheetsTests
         Assert.True(Vector3d.Dot(first, second) < 0);
     }
 
+    [Fact]
+    public void PolyfaceInsert_PreservesObtuseNoncoplanarFoldUnderTiltedExtrusion()
+    {
+        DwgPoint3D[] corners = [new(0, 0, 0), new(1, -1, 1), new(2, 0, 0), new(1, 1, 1)];
+        var scene = PlacePolyface(corners, new(1, 2, 3, 4), 0, 2, 3, 4, 0, 0, 1, 1);
+        var geometry = Assert.Single(scene.Geometries);
+        Assert.Equal([0, 1, 2, 0, 2, 3], geometry.Indices);
+        var first = Vector3d.Cross(geometry.Vertices[1] - geometry.Vertices[0],
+            geometry.Vertices[2] - geometry.Vertices[0]);
+        var second = Vector3d.Cross(geometry.Vertices[2] - geometry.Vertices[0],
+            geometry.Vertices[3] - geometry.Vertices[0]);
+        Assert.True(Vector3d.Dot(first, second) < 0);
+        Assert.NotEqual(Vector3d.Zero, Vector3d.Cross(first, second));
+    }
+
+    [Fact]
+    public void PolyfaceInsert_UsesAlternateSplitForScaledConcaveQuad()
+    {
+        DwgPoint3D[] corners = [new(0, 0, 0), new(4, 0, 0), new(4, 4, 0), new(3, 1, 0)];
+        var scene = PlacePolyface(corners, new(1, 2, 3, 4), 0, 2, 3, 4);
+        var geometry = Assert.Single(scene.Geometries);
+        Assert.Equal([0, 1, 3, 1, 2, 3], geometry.Indices);
+        var first = Vector3d.Cross(geometry.Vertices[1] - geometry.Vertices[0],
+            geometry.Vertices[3] - geometry.Vertices[0]);
+        var second = Vector3d.Cross(geometry.Vertices[2] - geometry.Vertices[1],
+            geometry.Vertices[3] - geometry.Vertices[1]);
+        Assert.Equal(new Vector3d(0, 0, 24), first);
+        Assert.Equal(new Vector3d(0, 0, 24), second);
+    }
+
     private static SceneDocument PlacePolyface(DwgPoint3D[] corners, DwgPolyfaceFace face, double y,
-        double sx = 1, double sy = 1, double sz = 1, double rotation = 0)
+        double sx = 1, double sy = 1, double sz = 1, double rotation = 0,
+        double ex = 0, double ey = 0, double ez = 1)
     {
         const ulong model = 0x1F, block = 0x50;
         var mesh = new DwgEntity
@@ -270,7 +301,7 @@ public class BlocksAndSheetsTests
         {
             Handle = 0x101, TypeCode = 0x07, TypeName = "INSERT", Kind = DwgEntityKind.Insert,
             OwnerHandle = model, BlockHeaderHandle = block,
-            Geometry = [0, y, 0, sx, sy, sz, rotation, 0, 0, 1, 1, 1, 0, 0],
+            Geometry = [0, y, 0, sx, sy, sz, rotation, ex, ey, ez, 1, 1, 1, 0, 0],
         };
         var doc = new DwgDocument("mesh.dwg", TestHeader, [mesh, insert], blocks:
         [
