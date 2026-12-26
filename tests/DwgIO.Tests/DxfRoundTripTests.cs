@@ -795,41 +795,34 @@ public class DxfRoundTripTests
             var starts = new List<DxfPoint> { new(0, 0, hatch.Elevation) };
             var ends = new List<DxfPoint>();
             var radii = new List<double>();
-            var (writtenStarts, writtenEnds) = (written.Doubles(50), written.Doubles(51));
-            int next = 0; // the next written curve
-
-            // Compares the angles and returns the number of written pieces: the writer splits a nearly whole turn in two.
-            int CompareCurve(double start, double end, double? ratio)
+            var writtenLoops = HatchRecords(written.Pairs.TakeWhile(p => p.Code != 75), 92);
+            Assert.Equal(hatch.Loops.Count, written.Int(91));
+            Assert.Equal(hatch.Loops.Count, writtenLoops.Count);
+            foreach (var (loop, writtenLoop) in hatch.Loops.Zip(writtenLoops))
             {
-                Assert.InRange(next, 0, Math.Min(writtenStarts.Count, writtenEnds.Count) - 1);
-                int first = next, last = next;
-                double gap = Math.IEEERemainder(end - start, Math.Tau);
-                if (Math.Abs(gap) < 1e-5
-                    && first + 1 < writtenStarts.Count && writtenEnds[first] == writtenStarts[first + 1])
+                Assert.Equal(loop.Vertices is not null, (writtenLoop.Int(92) & 2) != 0);
+                if (loop.Vertices is { } vertices)
                 {
-                    last++;
-                    NearAngle(start + gap / 2 + Math.PI, ParameterDegrees(writtenEnds[first], ratio));
+                    starts.AddRange(vertices.Select(v => new DxfPoint(v.X, v.Y, 0)));
+                    continue;
                 }
 
-                NearAngle(start, ParameterDegrees(writtenStarts[first], ratio));
-                NearAngle(end, ParameterDegrees(writtenEnds[last], ratio));
-                next = last + 1;
-                return next - first;
-            }
-
-            foreach (var loop in hatch.Loops)
-            {
-                starts.AddRange((loop.Vertices ?? []).Select(v => new DxfPoint(v.X, v.Y, 0)));
-                foreach (var edge in loop.Vertices is null ? loop.Edges ?? [] : [])
+                var pieces = HatchRecords(writtenLoop.Pairs, 72);
+                Assert.Equal(pieces.Count, writtenLoop.Int(93));
+                int next = 0;
+                foreach (var edge in loop.Edges ?? [])
                 {
+                    Assert.InRange(next, 0, pieces.Count - 1);
                     switch (edge)
                     {
                         case DwgHatchLineEdge line:
+                            Assert.Equal(1, pieces[next++].Int(72));
                             starts.Add(Point(line.Start));
                             ends.Add(Point(line.End));
                             break;
                         case DwgHatchArcEdge arc:
-                            for (int n = CompareCurve(arc.StartAngleRadians, arc.EndAngleRadians, null); n > 0; n--)
+                            for (int n = CompareCurve(pieces, ref next, arc.StartAngleRadians, arc.EndAngleRadians,
+                                arc.Radius, null, arc.IsCounterClockwise); n > 0; n--)
                             {
                                 starts.Add(Point(arc.Center));
                                 radii.Add(arc.Radius);
@@ -837,7 +830,9 @@ public class DxfRoundTripTests
 
                             break;
                         case DwgHatchEllipseEdge ellipse:
-                            for (int n = CompareCurve(ellipse.StartAngleRadians, ellipse.EndAngleRadians, ellipse.AxisRatio); n > 0; n--)
+                            double radius = double.Hypot(ellipse.MajorAxisEndPoint.X, ellipse.MajorAxisEndPoint.Y);
+                            for (int n = CompareCurve(pieces, ref next, ellipse.StartAngleRadians, ellipse.EndAngleRadians,
+                                radius, ellipse.AxisRatio, ellipse.IsCounterClockwise); n > 0; n--)
                             {
                                 starts.Add(Point(ellipse.Center));
                                 ends.Add(Point(ellipse.MajorAxisEndPoint));
@@ -846,20 +841,87 @@ public class DxfRoundTripTests
 
                             break;
                         case DwgHatchSplineEdge spline:
+                            Assert.Equal(4, pieces[next++].Int(72));
                             starts.AddRange(spline.ControlPoints.Select(Point));
                             break;
                     }
                 }
+                Assert.Equal(pieces.Count, next);
             }
-
             starts.AddRange((hatch.SeedPoints ?? []).Select(Point));
-            Assert.Equal(hatch.Loops.Count, written.Int(91));
             Near(starts, written.Points(10));
             Near(ends, written.Points(11));
             Near([.. hatch.Loops.SelectMany(l => l.Vertices ?? []).Select(v => v.Bulge)], PolylineLoopBulges(written));
             if (!hatch.Loops.Any(l => l.Edges?.Any(e => e is DwgHatchSplineEdge) == true))
                 Near(radii, written.Doubles(40));
-            Assert.Equal((next, next), (writtenStarts.Count, writtenEnds.Count));
+
+            static int CompareCurve(IReadOnlyList<DxfRecord> pieces, ref int next, double start, double end,
+                double radius, double? ratio, bool ccw)
+            {
+                var first = pieces[next++];
+                Assert.Equal(ratio is null ? 2 : 3, first.Int(72));
+                Assert.Equal(ccw ? 1 : 0, first.Int(73));
+                double from = first.Double(50), to = first.Double(51);
+                double gap = PhaseGap(start, end), middle = Math.IEEERemainder(start, Math.Tau) + gap / 2;
+                double chord = radius * (2 * Math.Abs(Math.Sin(gap / 2)))
+                    * double.Hypot(Math.Sin(middle), (ratio ?? 1) * Math.Cos(middle));
+                bool full = gap == 0 || (Math.Abs(gap) <= 1e-12 && (gap < 0 || Math.Abs(end - start) > Math.PI) && chord <= 1e-9);
+                if (full)
+                {
+                    Assert.Equal((0d, 360d), (from, to));
+                    return 1;
+                }
+
+                Assert.NotEqual((0d, 360d), (from, to));
+                NearAngle(start, ParameterDegrees(from, ratio));
+                double midpoint = middle + Math.PI;
+                // A shared angle alone is also an ordinary join. The next edge in this loop must be
+                // the other half of the same curve, including the midpoint and the original outer end.
+                if (gap is < 0 and > -1e-5 && next < pieces.Count
+                    && AngleMatches(midpoint, ParameterDegrees(to, ratio)))
+                {
+                    var continuation = pieces[next];
+                    if (continuation.Int(72) == first.Int(72) && continuation.Int(73) == first.Int(73)
+                        && continuation.Point(10) == first.Point(10) && continuation.Double(40) == first.Double(40)
+                        && (ratio is null || continuation.Point(11) == first.Point(11))
+                        && continuation.Double(50) == to && AngleMatches(end, ParameterDegrees(continuation.Double(51), ratio)))
+                    {
+                        next++;
+                        return 2;
+                    }
+                }
+
+                NearAngle(end, ParameterDegrees(to, ratio));
+                return 1;
+            }
+
+            static bool AngleMatches(double radians, double degrees) =>
+                Math.Abs(Math.IEEERemainder(degrees - radians * (180 / Math.PI), 360)) <= Tolerance;
+
+            static List<DxfRecord> HatchRecords(IEnumerable<DxfPair> pairs, int startCode)
+            {
+                var records = new List<DxfRecord>();
+                List<DxfPair>? groups = null;
+                foreach (var pair in pairs)
+                {
+                    if (pair.Code == startCode)
+                    {
+                        Finish();
+                        groups = [];
+                    }
+
+                    groups?.Add(pair);
+                }
+
+                Finish();
+                return records;
+
+                void Finish()
+                {
+                    if (groups is { Count: > 0 })
+                        records.Add(new DxfRecord("HATCH boundary", groups[0].Line, groups));
+                }
+            }
 
             // DXF stores polar angles for elliptical edges; DWG stores ellipse parameters.
             // Both formats use the same reflected convention for clockwise edges.

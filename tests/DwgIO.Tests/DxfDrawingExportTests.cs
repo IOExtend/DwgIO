@@ -1194,13 +1194,37 @@ public class DxfDrawingExportTests
     public void WriteDrawing_UsesExplicitFullTurnForHatchEllipse(double start, double end, bool ccw)
     {
         var ellipse = new DwgHatchEllipseEdge(new(3, 7), new(8, 0), 0.25, start, end, ccw);
-        var (dxf, result) = Export(Drawing([Hatch(0x100, new DwgHatchLoop { Edges = [ellipse], BoundaryHandles = [0] },
-            [new(0, new(0, 0), new(0, 1), [])], 0)]));
+        var drawing = Drawing([Hatch(0x100, new DwgHatchLoop { Edges = [ellipse], BoundaryHandles = [0] },
+            [new(0, new(0, 0), new(0, 1), [])], 0)]);
+        var (dxf, result) = Export(drawing);
         Assert.Empty(result.Skipped);
         var record = dxf.Single("HATCH");
         Assert.Equal(0, record.Number(50));
         Assert.Equal(360, record.Number(51), 10);
         Assert.Equal(ccw ? "1" : "0", record.Values(73).Single());
+        DxfRoundTripTests.Compare(drawing, expectedEntities: 1);
+    }
+
+    [Fact]
+    public void WriteDrawing_KeepsAdjacentHatchArcsAsDistinctEdges()
+    {
+        const double radius = 1e6, join = 1e-7;
+        var drawing = Drawing([Hatch(0x100, new DwgHatchLoop
+        {
+            Edges = [new DwgHatchArcEdge(new(0, 0), radius, 0, join, true),
+                new DwgHatchArcEdge(new(0, 0), radius, join, Math.PI, true), new DwgHatchLineEdge(new(-radius, 0), new(radius, 0))],
+            BoundaryHandles = [0],
+        }, [new(0, new(0, 0), new(0, 1), [])], 0)]);
+        var (dxf, result) = Export(drawing);
+        Assert.Empty(result.Skipped);
+        var record = dxf.Single("HATCH");
+        Assert.Equal("3", record[93]);
+        Assert.Equal(["2", "2", "1"], record.Values(72));
+        Assert.Equal(record.Number(51, 0), record.Number(50, 1));
+        Assert.Equal(join, record.Number(51, 0) * Math.PI / 180, 15);
+        Assert.Equal(180, record.Number(51, 1), 10);
+        Assert.Equal((-radius, radius), (record.Number(10, 3), record.Number(11)));
+        DxfRoundTripTests.Compare(drawing, expectedEntities: 1);
     }
 
     [Theory]
