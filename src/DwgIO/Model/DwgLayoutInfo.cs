@@ -20,6 +20,12 @@ public sealed class DwgLayoutInfo
     /// <summary>Handles of floating viewports attached to this layout.</summary>
     public IReadOnlyList<ulong> ViewportHandles { get; init; } = [];
 
+    /// <summary>
+    /// False when the reference to the last active viewport is empty, so that <see cref="OverallViewportHandle"/> is the
+    /// first of the listed viewports.
+    /// </summary>
+    internal bool HasActiveViewport { get; init; } = true;
+
     /// <summary>True when this layout represents Model Space (<c>Model</c> or <c>*Model_Space</c>).</summary>
     public bool IsModelSpace { get; init; }
 }

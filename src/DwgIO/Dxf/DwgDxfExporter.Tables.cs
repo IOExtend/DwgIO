@@ -289,7 +289,7 @@ public static partial class DwgDxfExporter
             ulong? first = layout.OverallViewportHandle;
             if (layout.ViewportHandles.Count > 0)
             {
-                bool isActive = first is ulong handle && layout.ViewportHandles.Contains(handle);
+                bool isActive = layout.HasActiveViewport && first is ulong handle && layout.ViewportHandles.Contains(handle);
                 space.LastActiveViewport = isActive ? first : null;
                 ulong? sheet = isActive ? layout.ViewportHandles[0] : first;
                 space.SheetViewport = viewports.Find(v => v.Handle == sheet);
@@ -297,7 +297,7 @@ public static partial class DwgDxfExporter
             }
 
             // Many layouts have no list. The sheet viewport then is the first one of the block, and its view is the sheet.
-            space.LastActiveViewport = first;
+            space.LastActiveViewport = layout.HasActiveViewport ? first : null;
             space.SheetViewport = viewports.Find(v => ShowsItsSheet(v.Viewport))
                 ?? (viewports.Exists(v => v.Handle == first) ? viewports[0] : null);
 

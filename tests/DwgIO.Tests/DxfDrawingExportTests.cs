@@ -809,6 +809,23 @@ public class DxfDrawingExportTests
         Assert.Equal(active == 0 ? [] : [active.ToString("X", CultureInfo.InvariantCulture)], layout.Values(331));
     }
 
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void WriteDrawing_NamesTheOnlyViewportOfALayoutActiveOnlyWhenItWas(bool wasActive)
+    {
+        var viewport = new DwgEntity
+        {
+            Handle = 0x40, TypeCode = 0x22, TypeName = "VIEWPORT", Kind = DwgEntityKind.Viewport, OwnerHandle = Paper,
+            Viewport = new() { Center = new(5, 6, 0), Width = 10, Height = 8, ViewHeight = 20 },
+        };
+        var (dxf, _) = Export(Drawing([viewport], blocks: [Block(Paper, "*Paper_Space", DwgSpace.Paper)],
+            layouts: [new() { Handle = 0x44, Name = "Sheet", BlockHeaderHandle = Paper, OverallViewportHandle = 0x40, HasActiveViewport = wasActive }]));
+
+        Assert.Equal("1", dxf.Single("VIEWPORT")[69]);
+        Assert.Equal(wasActive ? ["40"] : [], dxf.Records.Single(r => r.Handle == 0x44).Values(331));
+    }
+
     [Fact]
     public void WriteDrawing_WritesPolyfaceMeshVerticesAndFaces()
     {
