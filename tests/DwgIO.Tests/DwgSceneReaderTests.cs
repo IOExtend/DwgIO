@@ -255,6 +255,35 @@ public class DwgSceneReaderTests
             Assert.Equal([0, 1, 2], Assert.Single(result.Document.Geometries).Indices);
     }
 
+    [Theory]
+    [InlineData(0, "m")]
+    [InlineData(1, "m")]
+    [InlineData(2, "m")]
+    [InlineData(0, "mm")]
+    [InlineData(1, "mm")]
+    [InlineData(2, "mm")]
+    public void Read_PolyfacePlanarFractionalQuadWorksInEachCoordinatePlane(int axis, string unit)
+    {
+        DwgPoint3D Point(double x, double y) => axis switch
+        {
+            0 => new(7, x, y),
+            1 => new(y, 7, x),
+            _ => new(x, y, 7),
+        };
+        var mesh = new DwgEntity
+        {
+            Handle = 0x52, TypeCode = 0x1D, TypeName = "POLYLINE_PFACE", Kind = DwgEntityKind.PolyfaceMesh,
+            PolyfaceMesh = new()
+            {
+                Vertices = [Point(0.03, 0.07), Point(1.23, 0.07), Point(1.23, 0.89), Point(0.03, 0.89)],
+                Faces = [new(1, 2, 3, 4)],
+            },
+        };
+        var result = DwgSceneReader.Read(CreateDocument(mesh), new DwgSceneOptions { ModelKey = "flat", LengthUnit = unit });
+        var geometry = Assert.Single(result.Document.Geometries);
+        Assert.Equal([0, 1, 2, 0, 2, 3], geometry.Indices);
+    }
+
     [Fact]
     public void Read_PolyfaceCrossingQuadIsNotFilled()
     {
