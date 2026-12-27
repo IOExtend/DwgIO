@@ -373,19 +373,30 @@ public class LegacyCommonEntityDataTests
         Assert.Null(storedNull.LayerHandle);
         Assert.False(storedNull.LayerUnread);
 
+        // A handle stream that ends before the layer reference leaves the layer unread too.
+        var ended = WriteLegacyCircle(year, layerCode: 5, endsBeforeLayer: true);
+        var messages = new List<string>();
+        var notReached = Assert.IsType<DwgEntity>(EntityDecoder.Decode(
+            RecordHandleTests.Info(ended.Payload, ended.Layout.TypeCode), ended.Payload, year, out _, out _,
+            report: messages.Add));
+        var common = Assert.IsType<EntityHandles>(notReached.CommonHandles);
+        Assert.NotNull(common.ExtensionDictionary);
+        Assert.Null(common.Layer);
+        Assert.Equal([2.25, -3.5, 4, 1.75], notReached.Geometry!);
+        Assert.Null(notReached.LayerHandle);
+        Assert.True(notReached.LayerUnread);
+        Assert.Contains(messages, message => message.Contains("layer reference was not read", StringComparison.Ordinal));
+
         var validDrawing = DxfDrawingExportTests.Drawing([valid], layers: layers);
-        var invalidDrawing = DxfDrawingExportTests.Drawing([invalid], layers: layers);
         var nullDrawing = DxfDrawingExportTests.Drawing([storedNull], layers: layers);
 
-        // Write path: the control and the stored null are written; the unread reference is omitted as invalid.
+        // Write path: the control and the stored null are written; an unread reference is omitted as invalid.
         var controlCount = DwgDxfExporter.Write(validDrawing, Stream.Null);
         Assert.Equal((1, 0), (controlCount.Written, controlCount.Invalid));
         var nullCount = DwgDxfExporter.Write(nullDrawing, Stream.Null);
         Assert.Equal((1, 0), (nullCount.Written, nullCount.Invalid));
-        var invalidCount = DwgDxfExporter.Write(invalidDrawing, Stream.Null);
-        Assert.Equal((0, 1), (invalidCount.Written, invalidCount.Invalid));
 
-        // Drawing path: the same counts, and the unread copy is listed as skipped with its reason.
+        // Drawing path: the same counts, and an unread copy is listed as skipped with its reason.
         using (var stream = new MemoryStream())
         {
             Assert.Equal(1, DwgDxfExporter.WriteDrawing(validDrawing, stream).Written);
@@ -394,12 +405,17 @@ public class LegacyCommonEntityDataTests
         {
             Assert.Equal(1, DwgDxfExporter.WriteDrawing(nullDrawing, stream).Written);
         }
-        using (var stream = new MemoryStream())
+        foreach (var unread in new[] { invalid, notReached })
         {
-            var result = DwgDxfExporter.WriteDrawing(invalidDrawing, stream);
+            var drawing = DxfDrawingExportTests.Drawing([unread], layers: layers);
+            var count = DwgDxfExporter.Write(drawing, Stream.Null);
+            Assert.Equal((0, 1), (count.Written, count.Invalid));
+
+            using var stream = new MemoryStream();
+            var result = DwgDxfExporter.WriteDrawing(drawing, stream);
             Assert.Equal(0, result.Written);
-            Assert.Contains(result.Skipped, item => item.Handle == invalid.Handle
-                && item.Reason == DwgDxfSkipReason.DecodingFailed);
+            var skipped = Assert.Single(result.Skipped);
+            Assert.Equal((unread.Handle, DwgDxfSkipReason.DecodingFailed), (skipped.Handle, skipped.Reason));
         }
     }
 
@@ -412,7 +428,8 @@ public class LegacyCommonEntityDataTests
             truncated ? [2.25, -3.5, 4, 1.75, -0.125, 0, 1, 0, 0.25] : [2.25, -3.5, 4, 1.75, -0.125, 0, 1, 0, 0.25, 2.75]),
     });
 
-    private static Record WriteLegacyCircle(int year, byte layerCode, ulong layerTarget = 0x22, byte layerCounter = 1) => Write(new Layout(year)
+    private static Record WriteLegacyCircle(int year, byte layerCode, ulong layerTarget = 0x22, byte layerCounter = 1,
+        bool endsBeforeLayer = false) => Write(new Layout(year)
     {
         TypeCode = 0x12,
         Linetype = 0,
@@ -420,6 +437,7 @@ public class LegacyCommonEntityDataTests
         LayerCode = layerCode,
         LayerTarget = layerTarget,
         LayerCounter = layerCounter,
+        EndsBeforeLayer = endsBeforeLayer,
         WriteBody = writer => WritePackedValues(writer, [2.25, -3.5, 4, 1.75, -0.125, 0, 1, 0]),
     });
 
@@ -562,22 +580,26 @@ public class LegacyCommonEntityDataTests
             WriteLinks();
         }
 
-        w.WriteHandle(layout.LayerCode, layout.LayerCounter, layout.LayerTarget); // layer
-        if (layout.Linetype == 3)
+        if (!layout.EndsBeforeLayer)
         {
-            w.WriteHandle(5, 1, 0x33);
+            w.WriteHandle(layout.LayerCode, layout.LayerCounter, layout.LayerTarget); // layer
+            if (layout.Linetype == 3)
+            {
+                w.WriteHandle(5, 1, 0x33);
+            }
+
+            if (isR2000)
+            {
+                w.WriteHandle(5, 1, 0x34); // plot style
+            }
+            else
+            {
+                WriteLinks();
+            }
+
+            w.WriteHandle(5, 1, FirstOwnReference);
         }
 
-        if (isR2000)
-        {
-            w.WriteHandle(5, 1, 0x34); // plot style
-        }
-        else
-        {
-            WriteLinks();
-        }
-
-        w.WriteHandle(5, 1, FirstOwnReference);
         w.PatchRawUInt32(objectSizeBit, layout.ObjectSizeBits ?? (uint)dataEndBit);
         return new Record(layout, w.ToArray(), commonEndBit, dataEndBit);
 
@@ -620,6 +642,9 @@ public class LegacyCommonEntityDataTests
 
         /// <summary>Byte count of the layer target; 0 stores a null reference.</summary>
         public byte LayerCounter { get; init; } = 1;
+
+        /// <summary>Ends the handle stream before the layer reference; no later reference is written either.</summary>
+        public bool EndsBeforeLayer { get; init; }
     }
 
     private sealed record Record(Layout Layout, byte[] Payload, int CommonEndBit, int DataEndBit);
