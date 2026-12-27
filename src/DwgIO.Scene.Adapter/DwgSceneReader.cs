@@ -2163,11 +2163,25 @@ public static class DwgSceneReader
         Vector3d pa, Vector3d pb, Vector3d pc, Vector3d pd, bool triangle, bool unchanged,
         MeshIntervalFrame? intervalFrame = null)
     {
+        if (!triangle && LocalPreferredCrosses(a, b, c, d))
+            return false;
         var first = MeshIntervalVector.Normal(a, b, c);
-        var placedFirst = unchanged ? first : MeshIntervalVector.Normal(pa, pb, pc);
         if (triangle)
-            return MeshIntervalVector.Dot(intervalFrame?.ApplyNormal(first) ?? first, placedFirst).Positive;
+        {
+            var placedTriangle = unchanged ? first : MeshIntervalVector.Normal(pa, pb, pc);
+            return MeshIntervalVector.Dot(intervalFrame?.ApplyNormal(first) ?? first, placedTriangle).Positive;
+        }
         var second = MeshIntervalVector.Normal(a, c, d);
+        // Certify the local preferred split before computing placed normals: an invalid
+        // diagonal such as a crossing concave quad needs exact arithmetic either way.
+        var boundary = first + second;
+        double largest = Math.Max(boundary.X.MinAbs, Math.Max(boundary.Y.MinAbs, boundary.Z.MinAbs));
+        if (!(largest > 0)
+            || !Agrees(first.X, second.X, boundary.X)
+            || !Agrees(first.Y, second.Y, boundary.Y)
+            || !Agrees(first.Z, second.Z, boundary.Z))
+            return false;
+        var placedFirst = unchanged ? first : MeshIntervalVector.Normal(pa, pb, pc);
         var placedSecond = unchanged ? second : MeshIntervalVector.Normal(pa, pc, pd);
         // A common certified component sign, a positive dot product, or a certified
         // nonzero cross product rules out coplanar opposing triangles. Inconclusive
@@ -2175,13 +2189,6 @@ public static class DwgSceneReader
         if (!NonOpposing(placedFirst, placedSecond))
             return false;
         if (!MeshIntervalVector.Dot(intervalFrame?.ApplyNormal(first) ?? first, placedFirst).Positive)
-            return false;
-        var boundary = first + second;
-        double largest = Math.Max(boundary.X.MinAbs, Math.Max(boundary.Y.MinAbs, boundary.Z.MinAbs));
-        if (!(largest > 0)
-            || !Agrees(first.X, second.X, boundary.X)
-            || !Agrees(first.Y, second.Y, boundary.Y)
-            || !Agrees(first.Z, second.Z, boundary.Z))
             return false;
         return MeshIntervalVector.Dot(intervalFrame?.ApplyNormal(second) ?? second, placedSecond).Positive;
 
@@ -2201,6 +2208,24 @@ public static class DwgSceneReader
 
         bool Agrees(MeshInterval u, MeshInterval v, MeshInterval sum) =>
             sum.MaxAbs < largest || u.Positive && v.Positive || u.Negative && v.Negative;
+    }
+
+    // A concave diagonal can be ruled out before interval normals when a projection
+    // shows the preferred split opposing and the alternate split agreeing.
+    private static bool LocalPreferredCrosses(Vector3d a, Vector3d b, Vector3d c, Vector3d d)
+    {
+        for (int axis = 0; axis < 3; axis++)
+        {
+            int first = ProjectedOrient(axis, a, b, c);
+            int second = ProjectedOrient(axis, a, c, d);
+            if (first == 0 || second == 0 || first == second)
+                continue;
+            int alternateFirst = ProjectedOrient(axis, a, b, d);
+            int alternateSecond = ProjectedOrient(axis, b, c, d);
+            if (alternateFirst != 0 && alternateFirst == alternateSecond)
+                return true;
+        }
+        return false;
     }
 
     private readonly record struct MeshInterval(double Low, double High)

@@ -287,6 +287,21 @@ public class BlocksAndSheetsTests
     }
 
     [Fact]
+    public void PolyfaceInsert_UsesAlternateSplitForInclinedConcaveQuad()
+    {
+        DwgPoint3D[] corners = [new(0, 0, 0), new(4, 0, 4), new(4, 4, 4), new(3, 1, 3)];
+        var scene = PlacePolyface(corners, new(1, 2, 3, 4), 0, 2, 3, 4);
+        var geometry = Assert.Single(scene.Geometries);
+        Assert.Equal([0, 1, 3, 1, 2, 3], geometry.Indices);
+        var first = Vector3d.Cross(geometry.Vertices[1] - geometry.Vertices[0],
+            geometry.Vertices[3] - geometry.Vertices[0]);
+        var second = Vector3d.Cross(geometry.Vertices[2] - geometry.Vertices[1],
+            geometry.Vertices[3] - geometry.Vertices[1]);
+        Assert.Equal(new Vector3d(-48, 0, 24), first);
+        Assert.Equal(new Vector3d(-48, 0, 24), second);
+    }
+
+    [Fact]
     public void PolyfaceInsert_KeepsRotatedAxisAlignedGridOnFilteredPath()
     {
         const int Columns = 100, Rows = 80;
