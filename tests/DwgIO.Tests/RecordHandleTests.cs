@@ -298,6 +298,7 @@ public class RecordHandleTests
                 continue;
             }
 
+            if (document.Version.Magic is "AC1012" or "AC1014") continue; // entity data is incomplete (#30)
             int year = document.Version.Year;
             releases.Add(year);
             byte[] stream = document.ReadSection("AcDb:AcDbObjects");
@@ -356,7 +357,7 @@ public class RecordHandleTests
             }
         }
 
-        Assert.Superset(new HashSet<int> { 2004, 2010, 2013, 2018 }, releases);
+        Assert.Superset(new HashSet<int> { 2000, 2004, 2010, 2013, 2018 }, releases);
     }
 
     private static EntityHandleFlags AllEntityHandles => new()

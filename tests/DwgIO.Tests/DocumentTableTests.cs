@@ -269,6 +269,7 @@ public class DocumentTableTests
                 continue;
             }
 
+            if (doc.Version.Magic is "AC1012" or "AC1014") continue; // entity data is incomplete (#30)
             releases.Add(doc.Version.Year);
             var layers = doc.Layers.ToHashSet();
             Assert.Equal(layers.Count, layers.Select(l => l.Handle).Distinct().Count());
@@ -282,7 +283,7 @@ public class DocumentTableTests
             });
         }
 
-        Assert.Superset(new HashSet<int> { 2004, 2010, 2013, 2018 }, releases);
+        Assert.Superset(new HashSet<int> { 2000, 2004, 2010, 2013, 2018 }, releases);
     }
 
     private static string[] Sorted(IEnumerable<string> names) => [.. names.Order(StringComparer.Ordinal)];

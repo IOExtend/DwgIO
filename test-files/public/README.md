@@ -1,6 +1,6 @@
 # Redistributable test drawings (#33)
 
-These small DWG drawings exercise R2000, R2004, R2007, R2010, R2013 and R2018 in CI on Windows, Linux and macOS.
+These small DWG drawings exercise every release from R13 to R2018 in CI on Windows, Linux and macOS.
 
 ## AutoCAD-saved drawings
 
@@ -80,7 +80,70 @@ extension `.dxf` and is not committed (SHA-256 in table order:
 `bfb38293f35ce52886b0377f761f9513038812f96f49db765ff22864a2691f72`,
 `289929c217f4ffb16b8de03e7c3343dbe73f34a6cbd432a92ba2fb9e22f51759`). Section sizes, the object count and the number
 of records of each type code were read from the section locators and the object map as the Open Design Specification
-lays them out, with a separate script. `R2000FixtureTests` holds these values.
+lays them out, with a separate script. `R2000FixtureTests` holds these values, and `LegacyFixtureTests` the sections,
+full handle list, classes, header variables and tables of `floor-plan-ac1015.dwg`.
+
+## R13 and R14 drawings
+
+Entity data of these releases is not decoded reliably yet (#30), so they have their own drawings. The tests check
+what is read: the container, the object inventory and the classes (`LegacyFixtureTests` and the per-release checks in
+`DwgFixtureTests`).
+
+| Drawing | DWG release | SHA-256 of the committed file |
+| --- | --- | --- |
+| `usfs-bar-graph-ac1012.dwg` | AC1012 (R13) | `b2807babf7922b8dc66c0d3a010c225e2812180f0871bb3854ec3342dc7ee463` |
+| `inventory-ac1014.dwg` | AC1014 (R14) | `df9a0d4364998e371ecd0f1ec041af64bf5bf1b8c9d2ddc68f81d4ff6c9a02b3` |
+
+### R13: US Forest Service drawing
+
+**Origin:** `HM000009.DWG` ("BAR GRAPH") of the road construction drawings of the US Forest Service, Region 6,
+unchanged, from the
+[Internet Archive copy](https://web.archive.org/web/20170621040923id_/https://www.fs.fed.us/.ftproot/pub/acad/dev/roads/HM000009.DWG)
+of the agency's download folder. It was last saved on 1996-12-16, before AutoCAD Release 14 shipped.
+
+**Licence:** a work of the US federal government, which is not subject to copyright in the United States
+(17 U.S.C. §105). The agency's
+[download page](https://web.archive.org/web/20011118124709/http://www.fs.fed.us:80/.ftproot/pub/acad/dev/roads/roadscon.htm)
+lists the file and says of the drawings: "These drawings are created in AutoCad Ver 13 and Ver 14. They are public
+property and are not for sale. They are made available for professional use by engineers qualified to adapt these
+drawings to local conditions. The user accepts full liability for their use."
+
+**Contents:** layers `0`, `BORDER`, `TEXT`, `GRAPH` and `BLOCKS`; text styles `STANDARD` and `SIMPLEX`; no classes.
+Model space holds one 2D POLYLINE, 63 LINE, 3 TRACE and 11 TEXT: a drawing border, four scale bars and the title
+block texts (title, drawing number, date and sheet fields). It names no person.
+
+**Where the expected values come from:** the section sizes and handles from the file's own locator table and object
+map, and the records by handle from ACadSharp 3.8.35 and the type codes stored in them. ACadSharp lists the TRACE
+records as `Solid`.
+
+### R14: written for DwgIO
+
+**Origin and licence:** created from scratch for DwgIO #33 with ACadSharp 3.8.35, distributed under
+[DwgIO's MIT licence](../../LICENSE). It has not been opened in AutoCAD.
+
+**Contents:** layers `0` and `Walls` (colour 1); text styles `Standard` and `Notes` (`romans.shx`, width 0.8); a block
+`Mark` with one circle of radius 2; one line from (1, 2, 3) to (4, 6, 8) on `Walls` in model space; six classes.
+ACadSharp 3.8.35 does not link R14 entities to each other (it reads back only the first of several in a block), so
+model space and the block hold one entity each. To regenerate with the console project described under
+[Drawings written for DwgIO](#drawings-written-for-dwgio):
+
+```csharp
+using ACadSharp;
+using ACadSharp.Entities;
+using ACadSharp.IO;
+using ACadSharp.Tables;
+using CSMath;
+
+var drawing = new CadDocument(ACadVersion.AC1014);
+var walls = new Layer("Walls") { Color = new Color(1) };
+drawing.Layers.Add(walls);
+drawing.TextStyles.Add(new TextStyle("Notes") { Filename = "romans.shx", Width = 0.8 });
+var mark = new BlockRecord("Mark");
+mark.Entities.Add(new Circle(new XYZ(0, 0, 0), 2));
+drawing.BlockRecords.Add(mark);
+drawing.Entities.Add(new Line(new XYZ(1, 2, 3), new XYZ(4, 6, 8)) { Layer = walls });
+DwgWriter.Write("inventory-ac1014.dwg", drawing);
+```
 
 ## Drawings written for DwgIO
 

@@ -167,7 +167,7 @@ public class OpenStreamTests
     private static string Core(string message) => message[(message.IndexOf(": ", StringComparison.Ordinal) + 2)..];
 
     [Theory]
-    [MemberData(nameof(DwgFixtureTests.Releases), MemberType = typeof(DwgFixtureTests))]
+    [MemberData(nameof(DwgFixtureTests.ReleasesFromR13), MemberType = typeof(DwgFixtureTests))]
     [Trait("Category", "Fixtures")]
     public void Open_Stream_MatchesPath_OnEveryAvailableDrawing(string release) => DwgFixtureTests.CheckAll(release, path =>
     {

@@ -512,6 +512,7 @@ public class BlockTableTests
                 continue;
             }
 
+            if (doc.Version.Magic is "AC1012" or "AC1014") continue; // layouts are not read yet (#30)
             releases.Add(doc.Version.Year);
             Assert.DoesNotContain(doc.Diagnostics, d => d.StartsWith("block", StringComparison.Ordinal));
             var typeCodes = new Dictionary<ulong, ushort>();
@@ -574,7 +575,7 @@ public class BlockTableTests
             }
         }
 
-        Assert.Superset(new HashSet<int> { 2004, 2010, 2013, 2018 }, releases);
+        Assert.Superset(new HashSet<int> { 2000, 2004, 2010, 2013, 2018 }, releases);
     }
 
     private static IEnumerable<string> TypeNames(DwgDocument doc, IEnumerable<ulong> handles) =>

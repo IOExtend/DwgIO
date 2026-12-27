@@ -172,6 +172,7 @@ public class BlockReferenceRecordTests
         foreach (string path in TestFiles.PublicDrawings())
         {
             var doc = DwgDocument.Open(path);
+            if (doc.Version.Magic is "AC1012" or "AC1014") continue; // entity data is incomplete (#30)
             var records = doc.Objects.Where(o => o.TypeCode is >= 0x04 and <= 0x08).ToArray();
             var entities = doc.Entities.ToDictionary(e => e.Handle);
             var blocks = doc.Blocks.ToDictionary(b => b.Handle);
@@ -213,7 +214,7 @@ public class BlockReferenceRecordTests
         }
 
         Assert.True(inserts > 0 && attributed > 0, "The public drawings must hold block references with and without attributes.");
-        Assert.Superset(new HashSet<int> { 2004, 2010, 2013, 2018 }, releases);
+        Assert.Superset(new HashSet<int> { 2000, 2004, 2010, 2013, 2018 }, releases);
     }
 
     [Fact]
