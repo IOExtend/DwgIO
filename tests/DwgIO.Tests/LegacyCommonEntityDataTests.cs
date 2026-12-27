@@ -178,6 +178,76 @@ public class LegacyCommonEntityDataTests
         Assert.Equal(5, entity.ColorIndex);
     }
 
+    [Theory]
+    [InlineData(R13)]
+    [InlineData(R14)]
+    public void LegacyLine_ReadsPackedPointsThicknessAndNormal(int year)
+    {
+        var record = Write(new Layout(year) { TypeCode = 0x13, Linetype = 0, WriteBody = writer =>
+        {
+            double[] values = [3.25, -2.5, 0, 7.75, 1, -4.5, -0.75, 0, 1, 0];
+            foreach (double value in values)
+            {
+                if (value == 0) writer.WriteTwoBits(2);
+                else if (value == 1) writer.WriteTwoBits(1);
+                else { writer.WriteTwoBits(0); writer.WriteRawDouble(value); }
+            }
+        } });
+        var entity = Decode(record, out bool ownerFailed);
+        Assert.False(ownerFailed);
+        Assert.Equal(DwgEntityKind.Line, entity.Kind);
+        Assert.Equal([3.25, -2.5, 0, 7.75, 1, -4.5], entity.Geometry!);
+        Assert.Equal(-0.75, entity.LinePointThickness);
+        Assert.Equal(new DwgPoint3D(0, 1, 0), entity.LinePointExtrusion);
+        Assert.Equal(0x22ul, entity.LayerHandle);
+        var truncated = Write(record.Layout with { ObjectSizeBits = (uint)(record.DataEndBit - 1) });
+        Assert.Throws<DwgException>(() => Decode(truncated, out _));
+    }
+
+    [Theory]
+    [InlineData(R13)]
+    [InlineData(R14)]
+    public void LegacyLine_OverstatedSizeKeepsGeometryAndDoesNotReadItsReferences(int year)
+    {
+        var record = Write(new Layout(year) { TypeCode = 0x13, Linetype = 0, WriteBody = writer =>
+        {
+            double[] values = [3.25, -2.5, 0, 7.75, 1, -4.5, -0.75, 0, 1, 0];
+            foreach (double value in values)
+            {
+                if (value == 0) writer.WriteTwoBits(2);
+                else if (value == 1) writer.WriteTwoBits(1);
+                else { writer.WriteTwoBits(0); writer.WriteRawDouble(value); }
+            }
+        } });
+        var overstated = Write(record.Layout with { ObjectSizeBits = (uint)(record.DataEndBit + 8) });
+        var info = RecordHandleTests.Info(overstated.Payload, overstated.Layout.TypeCode);
+        var messages = new List<string>();
+
+        var entity = Assert.IsType<DwgEntity>(EntityDecoder.Decode(
+            info, overstated.Payload, year, out _, out bool ownerReadFailed, report: messages.Add));
+
+        Assert.Equal([3.25, -2.5, 0, 7.75, 1, -4.5], entity.Geometry!);
+        Assert.True(ownerReadFailed);
+        Assert.Null(entity.OwnerHandle);
+        Assert.Null(entity.LayerHandle);
+        Assert.Contains(messages, message => message.Contains("LINE body ends at bit"));
+    }
+
+    [Theory]
+    [InlineData(DwgFixtureTests.R13Drawing, 63, 0x2Dul, 3, 8, 0, 5, 8, 0)]
+    [InlineData(DwgFixtureTests.R14Drawing, 1, 0x4Eul, 1, 2, 3, 4, 6, 8)]
+    public void PublicLegacyLines_MatchIndependentCoordinates(string file, int count, ulong handle,
+        double x1, double y1, double z1, double x2, double y2, double z2)
+    {
+        var doc = DwgDocument.Open(TestFiles.PublicDrawing(file), new DwgReaderOptions { VerifyChecksums = true });
+        var lines = doc.Entities.Where(e => e.Kind == DwgEntityKind.Line).ToArray();
+        Assert.Equal(count, lines.Length);
+        var line = Assert.Single(lines, e => e.Handle == handle);
+        Assert.Equal([x1, y1, z1, x2, y2, z2], line.Geometry!);
+        Assert.Equal(0, line.LinePointThickness);
+        Assert.Null(line.LinePointExtrusion);
+    }
+
     private static DwgEntity Decode(Record record, out bool ownerReadFailed)
     {
         var info = RecordHandleTests.Info(record.Payload, record.Layout.TypeCode);
@@ -239,6 +309,7 @@ public class LegacyCommonEntityDataTests
         }
 
         int commonEndBit = w.BitsUsed;
+        layout.WriteBody?.Invoke(w);
         for (int i = 0; i < layout.BodyBits; i++)
         {
             w.WriteBit(true);
@@ -297,6 +368,7 @@ public class LegacyCommonEntityDataTests
         public ulong Dictionary { get; init; } = 0x32;
 
         public int BodyBits { get; init; }
+        public Action<RecordBitWriter>? WriteBody { get; init; }
 
         /// <summary>Stored object size; null for the correct one.</summary>
         public uint? ObjectSizeBits { get; init; }
