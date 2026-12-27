@@ -1872,7 +1872,7 @@ public static class DwgSceneReader
         if ((long)cellsM * cellsN > int.MaxValue / 6)
             return null;
         return BuildMesh(mesh.Vertices, PolygonCells(mesh.Vertices, m, n, cellsM, cellsN),
-            transform, scale, edges, deduplicateEdges: true);
+            transform, scale, edges, polygonGrid: true);
     }
 
     private static IEnumerable<(int Vertex1, int Vertex2, int Vertex3, int Vertex4)> PolygonCells(
@@ -1936,7 +1936,7 @@ public static class DwgSceneReader
 
     private static (SceneTopology, Vector3d[], IReadOnlyList<int>)? BuildMesh(
         IReadOnlyList<DwgPoint3D> sourceVertices, IEnumerable<(int Vertex1, int Vertex2, int Vertex3, int Vertex4)> faces,
-        Affine3d transform, double scale, List<(int From, int To)>? edges, bool deduplicateEdges = false)
+        Affine3d transform, double scale, List<(int From, int To)>? edges, bool polygonGrid = false)
     {
         if (sourceVertices.Count == 0)
             return null;
@@ -1947,7 +1947,7 @@ public static class DwgSceneReader
         var localVertices = new List<Vector3d>();
         var indices = new List<int>();
         // Let each retained grid cell offer all its edges: a neighbour may have been skipped.
-        var drawnEdges = deduplicateEdges && edges is not null
+        var drawnEdges = polygonGrid && edges is not null
             ? new HashSet<(int From, int To)>(new MeshWireComparer(vertices))
             : null;
         if (!IsFinite(transform.XAxis) || !IsFinite(transform.YAxis) || !IsFinite(transform.ZAxis))
@@ -1979,10 +1979,12 @@ public static class DwgSceneReader
             int edge1 = face.Vertex1, edge2 = face.Vertex2, edge3 = face.Vertex3;
             if (!triangle)
             {
-                // A quad with adjacent corners at the same source position is a triangle:
-                // either quad split would contain a zero-area half. Keep the cyclic order
+                // A quad with adjacent coincident corners is a triangle: either quad
+                // split would contain a zero-area half. Polygon grids can acquire an
+                // exactly coincident corner when the block placement rounds a pole. Keep the cyclic order
                 // and outgoing edge signs of the remaining triangle.
-                bool ab = Coincident(a, b), bc = Coincident(b, c), cd = Coincident(c, d), da = Coincident(d, a);
+                bool ab = Coincident(a, b, c, d), bc = Coincident(b, c, d, a);
+                bool cd = Coincident(c, d, a, b), da = Coincident(d, a, b, c);
                 if (ab || bc || cd || da)
                 {
                     int x, y, z;
@@ -2142,10 +2144,21 @@ public static class DwgSceneReader
             return mapped;
         }
 
-        bool Coincident(int first, int second) =>
-            localVertices[first].X == localVertices[second].X
-            && localVertices[first].Y == localVertices[second].Y
-            && localVertices[first].Z == localVertices[second].Z;
+        bool Coincident(int first, int second, int third, int fourth)
+        {
+            var origin = localVertices[first];
+            if (origin.Equals(localVertices[second]))
+                return true;
+            if (!polygonGrid || !vertices[first].Equals(vertices[second]))
+                return false;
+            // A rounded pole edge is negligible relative to the cell itself.
+            // Do not replace a materially distorted quadrilateral with a triangle.
+            double edge = Extent(localVertices[second] - origin);
+            double extent = Math.Max(Extent(localVertices[third] - origin), Extent(localVertices[fourth] - origin));
+            return double.IsFinite(extent) && edge <= Math.ScaleB(extent, -40);
+
+            static double Extent(Vector3d v) => Math.Max(Math.Abs(v.X), Math.Max(Math.Abs(v.Y), Math.Abs(v.Z)));
+        }
 
         static (ExactMeshVector A, ExactMeshVector B, ExactMeshVector C, ExactMeshVector D) ExactCorners(
             List<Vector3d> points, int a, int b, int c, int d)
