@@ -134,6 +134,32 @@ public class DwgViewerExportTests : IDisposable
         Assert.Equal(1, (int)DwgViewerMode.Scene3D);
     }
 
+    [Theory]
+    [InlineData(DwgViewerMode.Cad2D)]
+    [InlineData(DwgViewerMode.Scene3D)]
+    public void ExportToStream_RoundTripsXmlInvalidScalarsInHtmlJsonPayload(DwgViewerMode mode)
+    {
+        const string scalars = "A\u0002B\u001EC\u001FD\u0000E\uFFFEF\uFFFFG\t\n\U0001F680";
+        var drawing = CreateDocument(new DwgEntity
+        {
+            Handle = 0x2A, TypeCode = 0x01, TypeName = "TEXT", Kind = DwgEntityKind.Text,
+            Geometry = [0, 0, 0, 2, 0], Text = scalars + "\uD800X\uDC00",
+        });
+        using var stream = new MemoryStream();
+        DwgViewerExport.ExportToStream(drawing, stream, new DwgViewerOptions { Mode = mode, Title = scalars });
+
+        string html = System.Text.Encoding.UTF8.GetString(stream.ToArray());
+        int metaStart = html.IndexOf('>', html.IndexOf("id=\"ioviewer-meta\"", StringComparison.Ordinal)) + 1;
+        int metaEnd = html.IndexOf("</script>", metaStart, StringComparison.Ordinal);
+        string meta = html[metaStart..metaEnd];
+        Assert.DoesNotContain('\u001F', meta);
+        Assert.DoesNotContain('\0', meta);
+        using var payload = JsonDocument.Parse(meta);
+        Assert.Equal(scalars, payload.RootElement.GetProperty("title").GetString());
+        var annotation = Assert.Single(payload.RootElement.GetProperty("annotations").EnumerateArray());
+        Assert.Equal(scalars + "\uFFFDX\uFFFD", annotation.GetProperty("text").GetString());
+    }
+
     [Fact]
     public void SaveViewer_Cad2DMode_WritesUnifiedIOViewer2DHtml()
     {

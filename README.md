@@ -197,6 +197,7 @@ dwgio drawing.dwg drawing.glb --unit mm   # binary glTF for viewers and web scen
 ```
 
 Draw model space to SVG (X to the right, Y up, supported entity colours; `--scale` sets pixels per drawing unit).
+Characters that XML 1.0 cannot represent are replaced with U+FFFD in the SVG, with a warning for each affected label.
 TEXT and ATTRIB labels keep their stored oblique angle as a shear about the anchor before the text plane is projected.
 Usable positive width factors scale the glyph baseline before that shear, except in two-point Aligned/Fit modes.
 The SVG viewport uses estimated text bounds, not font metrics; unusually wide symbols or ligatures

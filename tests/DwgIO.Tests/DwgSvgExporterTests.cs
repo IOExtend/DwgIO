@@ -164,6 +164,44 @@ public class DwgSvgExporterTests
         Entity(0x2A, DwgEntityKind.Line, "LINE", [10.0, 20.0, 0.0, 30.0, 20.0, 0.0], colorIndex: 1)));
 
     [Theory]
+    [InlineData(DwgEntityKind.Text, "TEXT", 0x01)]
+    [InlineData(DwgEntityKind.MText, "MTEXT", 0x2C)]
+    [InlineData(DwgEntityKind.Attrib, "ATTRIB", 0x02)]
+    public void Write_ReplacesInvalidXmlCharactersWithoutChangingValidText(DwgEntityKind kind, string type, int typeCode)
+    {
+        DwgDocument Drawing(string text) => CreateDocument(new DwgEntity
+        {
+            Handle = 0x2A, Kind = kind, TypeName = type, TypeCode = (ushort)typeCode,
+            Geometry = [0, 0, 0, 2, 0], Text = text,
+        });
+
+        const string input = "A\u001FB\u0002\tC\U0001F680\rD\nE\u001EF\uD800G\uDC00H\uFFFEI\uFFFFJ\u0000";
+        const string expected = "A\uFFFDB\uFFFD\tC\U0001F680\rD\nE\uFFFDF\uFFFDG\uFFFDH\uFFFDI\uFFFDJ\uFFFD";
+        var diagnostics = new List<string>();
+        var options = new DwgSvgOptions { ReportDiagnostic = diagnostics.Add };
+        string svg = WriteToString(Drawing(input), options);
+        var root = System.Xml.Linq.XDocument.Parse(svg).Root!;
+        var label = Assert.Single(root.Descendants(XName("text")));
+        Assert.Equal(["A\uFFFDB\uFFFD\tC\U0001F680\nD", "E\uFFFDF\uFFFDG\uFFFDH\uFFFDI\uFFFDJ\uFFFD"],
+            label.Elements(XName("tspan")).Select(line => line.Value));
+        Assert.Equal($"svg: entity 2A ({type}): replaced invalid XML characters in text", Assert.Single(diagnostics));
+
+        diagnostics.Clear();
+        Assert.Equal(WriteToString(Drawing(expected), options), svg);
+        Assert.Empty(diagnostics);
+    }
+
+    [Fact]
+    public void Write_ReplacesInvalidXmlCharactersInBackgroundAttribute()
+    {
+        var diagnostics = new List<string>();
+        var options = new DwgSvgOptions { Background = "wh\u001Fite", ReportDiagnostic = diagnostics.Add };
+        var root = System.Xml.Linq.XDocument.Parse(WriteToString(CreateDocument(), options)).Root!;
+        Assert.Equal("wh\uFFFDite", (string?)Assert.Single(root.Elements(XName("rect"))).Attribute("fill"));
+        Assert.Equal("svg: replaced invalid XML characters in the background option", Assert.Single(diagnostics));
+    }
+
+    [Theory]
     [InlineData(false, 1)]
     [InlineData(true, 1)]
     [InlineData(false, 1.1)]

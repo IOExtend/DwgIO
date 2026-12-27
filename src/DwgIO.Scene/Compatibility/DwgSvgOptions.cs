@@ -17,6 +17,6 @@ public sealed class DwgSvgOptions
     /// viewed on light ones, so the default is white and colour 7 (white/black) renders black.</summary>
     public string Background { get; set; } = "white";
 
-    /// <summary>Optional receiver for skipped-entity warnings.</summary>
+    /// <summary>Optional receiver for skipped-entity and invalid XML character replacement warnings.</summary>
     public Action<string>? ReportDiagnostic { get; set; }
 }
