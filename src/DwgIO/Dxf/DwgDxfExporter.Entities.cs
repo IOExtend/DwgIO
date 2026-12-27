@@ -82,15 +82,17 @@ public static partial class DwgDxfExporter
         private string? Capture(Space space, DwgEntity entity, Action write)
         {
             var (output, placement) = (_dxf.Output, _dxf.Placement);
-            using var buffer = new StringWriter { NewLine = "\r\n" };
-            _dxf.Output = buffer;
+            // The first pass only checks entities and assigns handles. Nested captures
+            // (such as INSERT attributes) need the same success/skip result, not their text.
+            using var buffer = ReferenceEquals(output, TextWriter.Null) ? null : new StringWriter { NewLine = "\r\n" };
+            _dxf.Output = buffer ?? output;
             _dxf.Placement = new EntityPlacement(space.Record, space.Kind == DwgSpace.Paper, LinetypeNameOf(entity),
                 _reactors.GetValueOrDefault(entity));
             _dxf.ReservedHandle = _entityHandles[entity];
             try
             {
                 write();
-                return buffer.ToString();
+                return buffer?.ToString() ?? string.Empty;
             }
             catch (DxfSkipException ex)
             {
