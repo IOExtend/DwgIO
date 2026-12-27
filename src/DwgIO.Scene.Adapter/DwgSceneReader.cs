@@ -2130,6 +2130,9 @@ public static class DwgSceneReader
             }
         }
 
+        // Every cell of a polygon grid may collapse to a line or point, which leaves no surface.
+        if (indices.Count == 0)
+            return null;
         return (SceneTopology.Triangles, vertices.ToArray(), indices);
 
         int Map(int index)

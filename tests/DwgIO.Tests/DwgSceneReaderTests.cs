@@ -294,6 +294,21 @@ public class DwgSceneReaderTests
     }
 
     [Theory]
+    [InlineData(1, 2, 3)] // every point on one line
+    [InlineData(0, 0, 0)] // every point in one place
+    public void Read_PolygonMeshWithOnlyCollapsedCellsHasNoGeometry(double x1, double x2, double x3)
+    {
+        var points = new DwgPoint3D[] { new(0, 0, 0), new(x1, 0, 0), new(x2, 0, 0), new(x3, 0, 0) };
+        var result = DwgSceneReader.Read(CreateDocument(Polygon(points, 16, 2, 2)),
+            new DwgSceneOptions { ModelKey = "flat-grid", LengthUnit = "m" });
+        Assert.Equal("52", Assert.Single(result.Document.Elements).SourceId);
+        Assert.Empty(result.Document.Geometries);
+        Assert.Empty(result.Document.Instances);
+        Assert.Equal(0, result.ElementsWithGeometry);
+        Assert.Equal(1, result.EntitiesWithoutGeometry);
+    }
+
+    [Theory]
     [InlineData(1)]
     [InlineData(32)]
     public void Read_PolygonMeshDeduplicatesClosedTwoRowGridWithoutReversedSurface(int closure)
