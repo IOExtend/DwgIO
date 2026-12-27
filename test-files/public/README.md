@@ -1,6 +1,6 @@
 # Redistributable test drawings (#33)
 
-These small DWG drawings exercise R2004, R2007, R2010, R2013 and R2018 in CI on Windows, Linux and macOS.
+These small DWG drawings exercise R2000, R2004, R2007, R2010, R2013 and R2018 in CI on Windows, Linux and macOS.
 
 ## AutoCAD-saved drawings
 
@@ -29,6 +29,7 @@ anything, no attribution needed."
 - two HATCHes (`ANSI31` and `SOLID`) and two DIMENSIONs (linear 60, aligned about 67.082);
 - TEXT `BASIC TEXT 2004` at (0, 190) and MTEXT `BASIC MTEXT` at (80, 195), both of height 5 (the text is the same
   in every release).
+- the layouts `Model`, `Layout1` and `Layout2`.
 
 The source repository holds AutoCAD's own DXF of each drawing (`basics-<year>.dxf`), an independent reference for
 expected values. Each DXF was saved after its DWG, so `$HANDSEED` differs.
@@ -41,6 +42,45 @@ tables, layouts, header variables and the preview image read the same as in the 
 not been opened in AutoCAD.
 
 More R2007 drawings are described under [AutoCAD 2007 drawings](#autocad-2007-drawings-ac1021).
+
+### AutoCAD 2000 drawings (AC1015)
+
+| Drawing | File in the source repository | SHA-256 of the committed file |
+| --- | --- | --- |
+| `floor-plan-ac1015.dwg` | `omd-plan-2000.dwg` | `d7efafab2859f8e2a2bf3973114e151ac7867c297ea9866083b60e77cca6eaa0` |
+| `attributes-ac1015.dwg` | `attrib-2000.dwg` | `13cc52a229e74ce026820a21de9011344da4673872c81749c80e9ce4e413d99f` |
+| `polyline-arcs-ac1015.dwg` | `pl2darc-2000.dwg` | `27d3231e3fd1af160d671d3151fd3923f717a1395c5789a00551f819e712f8e4` |
+
+**Origin and licence:** modified copies of drawings in
+[005SNN/omd-test-drawings at `5f87134`](https://github.com/005SNN/omd-test-drawings/tree/5f87134a0989ece1da587f134b53192d146ed7b1),
+drawn on purpose as test data in AutoCAD LT 2027 for Mac and saved as AutoCAD 2000 drawings. **Author:** GitHub user
+[005SNN](https://github.com/005SNN). **Licence:**
+[CC0 1.0](https://creativecommons.org/publicdomain/zero/1.0/legalcode), as for the drawings above; the source
+repository states that nothing in it comes from a real job.
+
+**Changes to the source files:** the personal text that the drawings stored is overwritten with neutral text of the
+same length: the "last saved by" name is `fixture`, the save path is under `/fixtures/` and, in the attribute and
+polyline drawings, the plot configuration path is under `C:\fixtures\plotters\`. The checksums of the changed object
+records are recomputed. DwgIO decodes the same entities, tables, layouts and header variables from the source files
+and the copies. The changed copies have not been opened in AutoCAD.
+
+**Contents** (millimetre drawings, code page ANSI_1252):
+
+- `floor-plan-ac1015.dwg`: layers `0`, `A-WALL`, `A-DIMS`, `A-VPORT` and `Defpoints`. Model space: a closed
+  LWPOLYLINE, 3 LINE, CIRCLE, SOLID and 8 DIMENSION with their anonymous blocks `*D0` to `*D7`. A sheet with three
+  viewports.
+- `attributes-ac1015.dwg`: block `TB` (a LWPOLYLINE and ATTDEF `SHEET` and `TITLE`), inserted once with the
+  attributes `SHEET` = `A-02` and `TITLE` = `HOUSE`.
+- `polyline-arcs-ac1015.dwg`: one closed 2D POLYLINE of four vertices, one segment a half circle.
+
+**Where the expected values come from:** none was captured from DwgIO. Entities, handles, layers, header variables,
+tables and layouts are those of AutoCAD's DXF export of each drawing, which lies next to the source file with the
+extension `.dxf` and is not committed (SHA-256 in table order:
+`3caaa4dcfa672a4f0957da7a678ec8f185a0ab1ca73f95fc6a2e92baf55e9f87`,
+`bfb38293f35ce52886b0377f761f9513038812f96f49db765ff22864a2691f72`,
+`289929c217f4ffb16b8de03e7c3343dbe73f34a6cbd432a92ba2fb9e22f51759`). Section sizes, the object count and the number
+of records of each type code were read from the section locators and the object map as the Open Design Specification
+lays them out, with a separate script. `R2000FixtureTests` holds these values.
 
 ## Drawings written for DwgIO
 
@@ -1385,6 +1425,7 @@ string in the AC1018 file.
 
 | Drawing | SHA-256 |
 | --- | --- |
+| `leaders-ac1015.dwg` | `00f991c5fc3c649041801f34f846768f8c61d2451c03d053f602ac9dda56cc38` |
 | `leaders-ac1018.dwg` | `1743244ec78388f5b74c90e795149069bc7035522c2f8d39761502fe470f8ade` |
 | `leaders-ac1024.dwg` | `f296e12b1dcb8ea2724e83b25d2575a14fdf1626c82ac1fa374df88fce47fee0` |
 | `leaders-ac1027.dwg` | `9172a5f0c9bf903de522fe44466ec90ba35a4a8945f87299d952334a3321ff07` |
@@ -1709,10 +1750,14 @@ The `polylines-*` drawings are original MIT-licensed drawings generated with ACa
 
 | Drawing | DWG release | SHA-256 of the committed file |
 | --- | --- | --- |
+| `polylines-ac1015.dwg` | AC1015 (2000) | `4177cdfa2dfe721e4c1d50244cb5b29a1585c58f5ddf32d2f2796f156390fe02` |
 | `polylines-ac1018.dwg` | AC1018 (2004) | `16b816a9ec184c3de836f9422f2aa32ed9baf33c2736c037f813b79d42086387` |
 | `polylines-ac1032.dwg` | AC1032 (2018) | `801045947ce0fc3f979a532fcb1c15360c39eea8ea365a73a633d3df0d4ffbfa` |
 
-Model space holds one LWPOLYLINE, 2D POLYLINE, 3D POLYLINE, polyface mesh and polygon mesh:
+Model space holds one LWPOLYLINE, 2D POLYLINE, 3D POLYLINE, polyface mesh and polygon mesh. The R2000 drawing has no
+polyface mesh: ACadSharp 3.8.35 writes next-entity links that do not lead from the first vertex of an R2000 polyface
+mesh to its last face. To regenerate it, add `ACadVersion.AC1015` to the releases of this recipe and leave the polyface
+mesh out for that release:
 
 ```csharp
 using ACadSharp;

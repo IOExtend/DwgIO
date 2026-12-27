@@ -42,7 +42,8 @@ public sealed record DwgDxfSkipCount(string TypeName, DwgDxfSkipReason Reason, i
 
 /// <summary>
 /// What <see cref="DwgDxfExporter.WriteDrawing(DwgDocument, Stream)"/> did with every entity record of the drawing: each one is counted in
-/// <see cref="Written"/> or <see cref="Merged"/>, or listed in <see cref="Skipped"/>.
+/// <see cref="Written"/> or <see cref="Merged"/>, or listed in <see cref="Skipped"/>. The exception is an R2013 or R2018 entity that the
+/// reader recognized as erased: it is not in <see cref="DwgDocument.Entities"/> and is not counted here.
 /// </summary>
 public sealed class DwgDxfDrawingResult
 {

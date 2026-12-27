@@ -227,7 +227,8 @@ internal static partial class EntityDecoder
             handles, commonHandles.IsComplete, info.TypeCode, year, viewportData, frozenViewportLayerCount,
             dimensionData, hatchData, leaderData, multiLeaderData, report, hasAttributes: insertData?.HasAttributes ?? false,
             ownedAttributeCount, ownedVertexCount, ownedVertexCountComplete,
-            out var ownedAttributeHandles, out bool hasCompleteAttributeList, out var seqEndHandle, out ownedVertexList, out ulong? textStyleHandle);
+            out var ownedAttributeHandles, out bool hasCompleteAttributeList, out var seqEndHandle, out ownedVertexList, out ulong? textStyleHandle,
+            out var storedSequence);
         ReportMissingBoundaryHandles(hatchData, report);
         DwgLayerInfo? layer = layerHandle is ulong lh && layersByHandle is not null && layersByHandle.TryGetValue(lh, out var resolved)
             ? resolved
@@ -280,6 +281,7 @@ internal static partial class EntityDecoder
             OwnedAttributeHandles = ownedAttributeHandles,
             HasCompleteAttributeList = hasCompleteAttributeList,
             SeqEndHandle = seqEndHandle,
+            StoredSequence = storedSequence,
             TextStyleHandle = textStyleHandle,
             Insert = insertData,
             BlockName = blockName,
@@ -352,13 +354,15 @@ internal static partial class EntityDecoder
         out bool hasCompleteAttributeList,
         out ulong? seqEndHandle,
         out OwnedVertexList ownedVertexList,
-        out ulong? textStyleHandle)
+        out ulong? textStyleHandle,
+        out StoredSequence? storedSequence)
     {
         ownedAttributeHandles = null;
         hasCompleteAttributeList = false;
         textStyleHandle = null;
         seqEndHandle = null;
-        ownedVertexList = typeCode is 0x10 or 0x1D or 0x1E && year >= 2004
+        storedSequence = null;
+        ownedVertexList = typeCode is 0x10 or 0x1D or 0x1E
             ? new(null, 0, Failed: true)
             : default;
         ulong? blockHeaderHandle = null;
@@ -378,11 +382,18 @@ internal static partial class EntityDecoder
             if (typeCode is 0x07 or 0x08)
             {
                 ReadInsertHandles(handles, year, hasAttributes, ownedAttributeCount, ref blockHeaderHandle, ref ownedAttributeHandles,
-                    ref hasCompleteAttributeList, ref seqEndHandle);
+                    ref hasCompleteAttributeList, ref seqEndHandle, ref storedSequence);
             }
-            else if (typeCode is 0x0F or 0x10 or 0x1D or 0x1E && year >= 2004)
+            else if (typeCode is 0x0F or 0x10 or 0x1D or 0x1E)
             {
-                ReadPolylineHandles(handles, ownedVertexCount, ownedVertexCountComplete, ref ownedVertexList);
+                if (year >= 2004)
+                {
+                    ReadPolylineHandles(handles, ownedVertexCount, ownedVertexCountComplete, ref ownedVertexList);
+                }
+                else
+                {
+                    ReadStoredSequence(handles, ref storedSequence, ref seqEndHandle);
+                }
             }
             else if (typeCode is 0x01 or 0x02 or 0x03 or 0x2C)
             {
@@ -422,12 +433,18 @@ internal static partial class EntityDecoder
     }
 
     private static void ReadInsertHandles(HandleStreamReader handles, int year, bool hasAttributes, uint ownedAttributeCount,
-        ref ulong? blockHeaderHandle, ref ulong[]? ownedAttributeHandles, ref bool hasCompleteAttributeList, ref ulong? seqEndHandle)
+        ref ulong? blockHeaderHandle, ref ulong[]? ownedAttributeHandles, ref bool hasCompleteAttributeList, ref ulong? seqEndHandle,
+        ref StoredSequence? storedSequence)
     {
         blockHeaderHandle = handles.Read(HandleReferenceKind.HardPointer).TargetOrNull;
 
-        // ODA INSERT/MINSERT (R2004+): the BLOCK_RECORD reference is
-        // followed by one handle per owned ATTRIB, then SEQEND.
+        // ODA INSERT/MINSERT: before R2004 the BLOCK_RECORD reference is followed by the first and the last ATTRIB,
+        // from R2004 by one handle per owned ATTRIB. SEQEND comes next in both.
+        if (hasAttributes && year < 2004)
+        {
+            ReadStoredSequence(handles, ref storedSequence, ref seqEndHandle);
+        }
+
         if (hasAttributes && year >= 2004 && ownedAttributeCount < handles.MaxRemaining)
         {
             ulong[] attributes = new ulong[ownedAttributeCount];
@@ -441,6 +458,18 @@ internal static partial class EntityDecoder
             seqEndHandle = handles.Read().TargetOrNull;
             ownedAttributeHandles = attributes; // only after SEQEND: don't publish a truncated list.
             hasCompleteAttributeList = complete && seqEndHandle.HasValue;
+        }
+    }
+
+    /// <summary>Reads the first and last owned record and the SEQEND, as releases before R2004 store them.</summary>
+    private static void ReadStoredSequence(HandleStreamReader handles, ref StoredSequence? storedSequence, ref ulong? seqEndHandle)
+    {
+        var first = handles.Read(HandleReferenceKind.SoftPointer);
+        var last = handles.Read(HandleReferenceKind.SoftPointer);
+        seqEndHandle = handles.Read().TargetOrNull;
+        if (!first.IsInvalid && !last.IsInvalid)
+        {
+            storedSequence = new(first.TargetOrNull, last.TargetOrNull);
         }
     }
 

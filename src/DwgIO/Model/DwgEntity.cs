@@ -278,17 +278,21 @@ public sealed class DwgEntity
     /// <summary>The common references of the record with their kinds. Null when the entity was not decoded from a record.</summary>
     internal Internal.Parsing.EntityHandles? CommonHandles { get; init; }
 
-    internal ulong[]? OwnedAttributeHandles { get; init; }
+    internal ulong[]? OwnedAttributeHandles { get; set; }
     /// <summary>Whether every stored attribute reference and the trailing SEQEND reference were read as non-null handles.</summary>
-    internal bool HasCompleteAttributeList { get; init; }
+    internal bool HasCompleteAttributeList { get; set; }
     /// <summary>The source record's offset, when the entity was decoded from the object stream.</summary>
     internal long? StreamOffset { get; init; }
 
     /// <summary>The STYLE record of a <c>TEXT</c>, <c>MTEXT</c>, <c>ATTRIB</c> or <c>ATTDEF</c>; null when it was not read.</summary>
     internal ulong? TextStyleHandle { get; init; }
 
-    /// <summary>Referenced <c>SEQEND</c> that closes the attributes of an <c>INSERT</c> or <c>MINSERT</c>.</summary>
+    /// <summary>Referenced <c>SEQEND</c> that closes the attributes of an <c>INSERT</c> or <c>MINSERT</c>, or before
+    /// R2004 the vertices of a <c>POLYLINE</c>.</summary>
     internal ulong? SeqEndHandle { get; init; }
+
+    /// <summary>The ends of the vertex or attribute sequence in a release before R2004, which lists no other member.</summary>
+    internal Internal.Parsing.StoredSequence? StoredSequence { get; init; }
 
     /// <summary>For a <c>POLYLINE_3D</c> assembled from its owned records: the validated <c>VERTEX_3D</c> handles in
     /// stored order, then the trailing <c>SEQEND</c> handle. Null when the polyline was not assembled.</summary>

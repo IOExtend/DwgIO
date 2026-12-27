@@ -70,8 +70,9 @@ internal static class ErasedEntities
             return null;
         }
 
-        ulong? paperBlock = blocks.Records.Where(b => b.Info.Space == DwgSpace.Paper).Take(2).ToArray()
-            is [var onlyPaper] ? onlyPaper.Info.Handle : null;
+        // Mode 1 does not say which sheet holds the entity, so the lists of all current sheets together prove its absence.
+        BlockRecord[] sheets = [.. blocks.Records.Where(b => b.Info.Space == DwgSpace.Paper
+            && current.TryGetValue(b.Info.Handle, out var sheet) && current.IsMapped(sheet))];
         var verified = new Dictionary<ulong, bool>();
         HashSet<ulong>? erased = null;
         foreach (ulong handle in unlisted)
@@ -80,47 +81,63 @@ internal static class ErasedEntities
             // retained INSERT/polyline to resolve and validate by its own forward references.
             // The entity reader still drops directly owned children of a proven erased parent.
             if (!current.TryGetValue(handle, out var candidate) || !IsBlockMember(candidate)
-                || ReadBlockOwner(candidate) is not ulong owner || blocks.Find(owner) is not { } block)
+                || ReadOwner(candidate) is not { } stored)
             {
                 continue;
             }
-            if (!verified.TryGetValue(owner, out bool complete))
+            bool complete = stored.EntityMode switch
             {
-                complete = VerifyMemberList(block);
-                verified.Add(owner, complete);
-            }
+                0 => IsVerified(stored.Owner),
+                1 => sheets.Length > 0 && sheets.All(sheet => IsVerified(sheet.Info.Handle)),
+                2 => IsVerified(blocks.ModelSpaceHandle),
+                _ => false,
+            };
             if (complete)
                 (erased ??= []).Add(handle);
         }
         return erased;
 
+        bool IsVerified(ulong? owner)
+        {
+            if (owner is not ulong handle || blocks.Find(handle) is not { } block)
+                return false;
+            if (!verified.TryGetValue(handle, out bool complete))
+            {
+                complete = VerifyMemberList(block);
+                verified.Add(handle, complete);
+            }
+            return complete;
+        }
+
         bool VerifyMemberList(BlockRecord block) => block.Info.HasOwnedEntityList
             && current.TryGetValue(block.Info.Handle, out var ownerRecord) && current.IsMapped(ownerRecord)
-            && IsDelimiter(block.BeginBlock, 0x04) && IsDelimiter(block.EndBlock, 0x05)
+            && IsDelimiter(block, block.BeginBlock, 0x04) && IsDelimiter(block, block.EndBlock, 0x05)
             && block.OwnedEntities.All(reference => reference.Kind == HandleReferenceKind.HardOwner
                 && current.TryGetValue(reference.Target, out var member) && current.IsMapped(member)
-                && IsBlockMember(member) && ReadBlockOwner(member) == block.Info.Handle);
+                && IsBlockMember(member) && BelongsTo(member, block));
 
-        bool IsDelimiter(HandleReference? reference, ushort type) => reference is { IsInvalid: false } target
+        bool IsDelimiter(BlockRecord block, HandleReference? reference, ushort type) => reference is { IsInvalid: false } target
             && (target.IsNull || (target.Kind == HandleReferenceKind.HardOwner
-                && current.TryGetValue(target.Target, out var record) && record.TypeCode == type));
+                && current.TryGetValue(target.Target, out var record) && record.TypeCode == type && BelongsTo(record, block)));
 
         bool IsBlockMember(DwgObjectInfo record) =>
             record.TypeCode is not (0x02 or (>= 0x04 and <= 0x06) or (>= 0x0A and <= 0x0E))
             && DwgObjectTypes.IsEntityInDrawing(record.TypeCode, classes);
 
-        ulong? ReadBlockOwner(DwgObjectInfo record)
+        // The same membership test as BlockTable.TryResolveOwnedEntities.
+        bool BelongsTo(DwgObjectInfo record, BlockRecord block) => ReadOwner(record) is { } stored && stored.EntityMode switch
+        {
+            0 => stored.Owner == block.Info.Handle,
+            1 => block.Info.Space == DwgSpace.Paper,
+            2 => block.Info.Space == DwgSpace.Model,
+            _ => false,
+        };
+
+        (uint EntityMode, ulong? Owner)? ReadOwner(DwgObjectInfo record)
         {
             try
             {
-                var (mode, owner) = EntityDecoder.ReadOwner(record, stream, year);
-                return mode switch
-                {
-                    0 => owner,
-                    1 => paperBlock, // mode 1 alone cannot distinguish multiple sheets
-                    2 => blocks.ModelSpaceHandle,
-                    _ => null,
-                };
+                return EntityDecoder.ReadOwner(record, stream, year);
             }
             catch (Exception ex) when (DwgDocument.IsParseFailure(ex))
             {

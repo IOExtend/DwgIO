@@ -410,6 +410,7 @@ spline-fit 3D polylines, references to missing blocks, references that make a bl
 by incremental saves, and deleted entities whose records the file still holds. For multiple decoded copies of an
 entity, the handle map identifies the current copy when its offset matches; otherwise the last copy is used.
 A recovered entity is classified as deleted only when a complete handle map and a verified owner list both omit it.
+In R2013 and R2018 drawings the reader already leaves such entities out of `Entities`, so the result does not count or list them.
 Each slot must name a distinct member of that block or a distinct ATTRIB of that INSERT. A mapped record whose body
 could not be decoded can still count, unless its known type, space or explicit owner contradicts the list. An
 explicitly empty list is valid.
@@ -557,6 +558,11 @@ Solid `HATCH` fills preserve islands according to the recorded detection style. 
 the fill to the paper viewport. `DwgHatchData.Style` and the drawing JSON `hatch.style` expose that setting.
 In the wireframe paper-space projection, `3DFACE` contributes its visible boundary edges, not its triangulation.
 Each viewport suppresses projected content on its own frozen layers; model space and other viewports are unaffected.
+`DwgLayoutInfo.SheetViewportHandle` identifies the viewport that represents the paper sheet itself. It is null when
+that cannot be told, for example when the sheet viewport of an R2000 drawing could not be decoded; every listed
+viewport is then projected, and the whole-drawing DXF export numbers none of them as the sheet.
+`LastActiveViewportHandle` identifies the last active viewport, which can be a floating viewport. Changing the active
+viewport does not change which floating viewports are projected into the sheet.
 If freezing leaves a paper-space sheet empty, the sheet remains available with bounds based on its viewports.
 `DwgViewportData.FrozenLayerHandles` exposes the host drawing’s stored references. XREF layer overrides are not resolved.
 [AutoCAD hatch island detection](https://help.autodesk.com/cloudhelp/2023/ENU/AutoCAD-Core/files/GUID-981679AC-7097-4724-A30D-33F1CAFDD81D.htm)

@@ -212,6 +212,74 @@ public class ErasedEntityTests
     }
 
     [Theory]
+    [InlineData(2013, "AC1027", "intact", true)]
+    [InlineData(2018, "AC1032", "intact", true)]
+    [InlineData(2018, "AC1032", "listed by the second sheet", false)]
+    [InlineData(2018, "AC1032", "incomplete second list", false)]
+    public void UnlistedPaperLine_IsErasedOnlyWhenTheListsOfAllSheetsOmitIt(int year, string magic, string list, bool erased)
+    {
+        var stream = NewObjectStream();
+        int first = AppendBlock(stream, 0x41, "*Paper_Space", [(3, 0x50)], year);
+        int second = AppendBlock(stream, 0x43, "*Paper_Space0", list switch
+        {
+            "listed by the second sheet" => [(3, 0x52), (3, 0x51)],
+            "incomplete second list" => [(3, 0x52), (3, 0x99)],
+            _ => [(3, 0x52)],
+        }, year);
+        int live = Line(stream, year, 0x50, 1, mode: 1);
+        Line(stream, year, 0x51, 2, mode: 1);
+        int other = Line(stream, year, 0x52, 3, mode: 1);
+
+        var doc = OpenSyntheticObjectStream(stream, handles: Map((0x41, first), (0x43, second), (0x50, live), (0x52, other)), magic: magic);
+
+        Assert.All(doc.Blocks, block => Assert.Equal(DwgSpace.Paper, block.Space));
+        double[] expected = erased ? [1, 3] : [1, 2, 3];
+        Assert.Equal(expected, doc.Entities.Select(e => e.Geometry![0]));
+        using var output = new MemoryStream();
+        Assert.Equal(expected.Length, DwgDxfExporter.WriteDrawing(doc, output).WrittenByType["LINE"]);
+    }
+
+    [Theory]
+    [InlineData(0x40UL, (byte)0, true)]
+    [InlineData(0x40UL, (byte)2, true)]
+    [InlineData(0x60UL, (byte)0, false)] // the ENDBLK of another block
+    public void UnlistedLine_IsErasedOnlyWhenTheEndOfTheBlockIsItsOwn(ulong endOwner, byte mode, bool erased)
+    {
+        var stream = NewObjectStream();
+        int model = AppendBlock(stream, 0x40, "*Model_Space", [(3, 0x50)], endBlock: 0x5F);
+        int live = Line(stream, 2018, 0x50, 1);
+        Line(stream, 2018, 0x51, 2);
+        int end = stream.BytesUsed;
+        new EntityRecordBuilder(2018, 0x05, 0x5F, endOwner, entityMode: mode).Build().AppendTo(stream);
+
+        var doc = OpenSyntheticObjectStream(stream, handles: Map((0x40, model), (0x50, live), (0x5F, end)));
+
+        Assert.Equal(!erased, doc.Entities.Any(e => e.Handle == 0x51));
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void OwnerlessAttributeAndSeqend_FollowTheInsertThatNamesThem(bool keepInsert)
+    {
+        var stream = NewObjectStream();
+        int model = AppendBlock(stream, 0x40, "*Model_Space", keepInsert ? [(3, 0x50), (3, 0x70)] : [(3, 0x50)]);
+        int live = Line(stream, 2018, 0x50, 1);
+        int insert = stream.BytesUsed;
+        DxfDrawingExportTests.AppendInsert(stream, 3, year: 2018, mode: 2);
+        int attribute = stream.BytesUsed;
+        DxfDrawingExportTests.AppendAttribute(stream, "label", owner: 0, year: 2018);
+        int end = stream.BytesUsed;
+        WriteSeqEnd(stream, 0x72, 0);
+        (ulong Handle, int Offset)[] rows = [(0x40, model), (0x50, live), (0x70, insert), (0x71, attribute), (0x72, end)];
+
+        var doc = OpenSyntheticObjectStream(stream, handles: Map([.. rows.Where(r => keepInsert || r.Handle != 0x70)]));
+
+        Assert.Equal(keepInsert ? [0x50UL, 0x70UL, 0x71UL, 0x72UL] : [0x50UL], doc.Entities.Select(e => e.Handle));
+        Assert.True(doc.ErasedEntityHandles.SetEquals(keepInsert ? [] : [0x70UL, 0x71UL, 0x72UL]));
+    }
+
+    [Theory]
     [InlineData("mapped", true)]
     [InlineData("replaced", false)]
     [InlineData("unlisted", false)]
@@ -431,10 +499,11 @@ public class ErasedEntityTests
         Assert.Equal(baseline.Entities.Select(e => (e.Handle, e.Space)), doc.Entities.Select(e => (e.Handle, e.Space)));
     }
 
-    private static int AppendBlock(RecordBitWriter stream, ulong handle, string name, (byte Code, ulong Handle)[] owned, int year = 2018)
+    private static int AppendBlock(RecordBitWriter stream, ulong handle, string name, (byte Code, ulong Handle)[] owned, int year = 2018,
+        ulong endBlock = 0)
     {
         int offset = stream.BytesUsed;
-        byte[] payload = BlockTableTests.BuildBlock(year, [(5, 0), (3, 0), .. owned, (3, 0), (5, 0)],
+        byte[] payload = BlockTableTests.BuildBlock(year, [(5, 0), (3, 0), .. owned, (3, endBlock), (5, 0)],
             ownedCount: (byte)owned.Length, insertCount: 0, name: name, handle: handle);
         stream.WriteRecord(writer =>
         {
