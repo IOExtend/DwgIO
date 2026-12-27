@@ -160,6 +160,21 @@ public class R13R15ContainerTests
     }
 
     [Fact]
+    public void Locators_CountBeyondTheIdSpace_IsRejectedBeforeReadingTheTable()
+    {
+        const int count = 257;
+        var builder = new FlatDrawingBuilder("AC1015", count);
+        for (int i = 0; i < count; i++)
+        {
+            builder.AddLocator(unchecked((byte)i), 0, 0);
+        }
+
+        var source = new CountingSource(new MemoryByteSource(builder.Build()));
+        Assert.Throws<DwgException>(() => R13R15Container.Parse(source, verifyChecksums: true));
+        Assert.Equal((0x15L, sizeof(uint)), Assert.Single(source.Reads));
+    }
+
+    [Fact]
     public void Locators_RepeatedRecord_IsRejected()
     {
         byte[] file = FlatDrawingBuilder.Complete("AC1015").Build();

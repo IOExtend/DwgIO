@@ -22,6 +22,7 @@ internal sealed class R13R15Container : ISectionContainer
     private const int LocatorCountOffset = 0x15;
     private const int LocatorTableOffset = 0x19;
     private const int LocatorSize = 9;
+    private const int MaxLocatorCount = byte.MaxValue + 1; // each locator must have a unique byte ID
     private const int CrcSize = 2;
     private const int SentinelSize = 16;
     private const ushort SectionCrcSeed = 0xC0C1;
@@ -143,6 +144,10 @@ internal sealed class R13R15Container : ISectionContainer
         if (count > (ulong)(fileLength - LocatorTableOffset - CrcSize - SentinelSize) / LocatorSize)
         {
             throw new DwgException($"Section-locator table declares {count} records, more than the file can hold.");
+        }
+        if (count > MaxLocatorCount)
+        {
+            throw new DwgException($"Section-locator table declares {count} records, more than the {MaxLocatorCount} distinct locator IDs.");
         }
 
         var diagnostics = new List<string>();
