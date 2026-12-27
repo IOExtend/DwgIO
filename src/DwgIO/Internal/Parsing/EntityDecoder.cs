@@ -122,12 +122,14 @@ internal static partial class EntityDecoder
             handleStreamUnreadable = true;
         }
 
-        // Fixed-layout legacy primitives have an explicit end before their references. When the stored size
-        // does not fit the record, the body is bounded by the payload instead: the fixed fields are still read,
-        // and the references are never read from such a record (see legacyBoundaryUnverified below).
+        // Fixed-layout legacy primitives have an explicit end before their references. A stored size that does not
+        // fit the record gives no body boundary, and bounding the body by the payload would read handles as geometry,
+        // so such a record is undecodable.
         bool legacyPrimitive = year < 2000 && LegacyPrimitiveDoubleCount(info.TypeCode) != 0;
         if (legacyPrimitive)
         {
+            if (handleStreamUnreadable)
+                throw new DwgException($"Entity {info.Handle:X}: invalid legacy {info.TypeName} object size.");
             reader.LimitTo(objectDataEndBit);
         }
 
@@ -213,13 +215,11 @@ internal static partial class EntityDecoder
         };
 
         // A fixed legacy primitive must end exactly at its stored boundary. Geometry can survive an overstated
-        // or unusable size, but then the handle stream position is unknown, so no reference (owner, layer) is read.
-        bool legacyBoundaryUnverified = legacyPrimitive && (handleStreamUnreadable || reader.PositionBit != objectDataEndBit);
+        // size, but then the handle stream position is unknown, so no reference (owner, layer) is read.
+        bool legacyBoundaryUnverified = legacyPrimitive && reader.PositionBit != objectDataEndBit;
         if (legacyBoundaryUnverified)
         {
-            report?.Invoke(handleStreamUnreadable
-                ? $"{info.TypeName} stored size does not fit its record; its references, including the layer, were not read."
-                : $"{info.TypeName} body ends at bit {reader.PositionBit}, but its stored size ends at bit {objectDataEndBit}; its references, including the layer, were not read.");
+            report?.Invoke($"{info.TypeName} body ends at bit {reader.PositionBit}, but its stored size ends at bit {objectDataEndBit}; its references, including the layer, were not read.");
         }
 
         // SEQEND and VERTEX_3D bodies are always read to their end, so their references cannot start earlier.
@@ -243,6 +243,15 @@ internal static partial class EntityDecoder
         // Until the owner can be read or is known to be absent, null is not a recoverable owner.
         ownerReadFailed = !commonHandles.IsOwnerKnown;
         ulong? layerHandle = commonHandles.Layer?.TargetOrNull;
+        // For a legacy primitive, a layer reference that was not reached or has an unassigned code leaves its layer
+        // unknown; a stored null is the default layer, not an unknown one. Other entities keep their layer as before.
+        bool layerReadFailed = legacyPrimitive && commonHandles.Layer is null or { IsInvalid: true };
+        bool layerUnread = legacyBoundaryUnverified || layerReadFailed;
+        if (layerReadFailed && !legacyBoundaryUnverified)
+        {
+            report?.Invoke($"{info.TypeName} layer reference was not read or has an unassigned code; its layer is unknown.");
+        }
+
         ulong? blockHeaderHandle = ReadTypeSpecificHandles(
             handles, commonHandles.IsComplete, info.TypeCode, year, viewportData, frozenViewportLayerCount,
             dimensionData, hatchData, leaderData, multiLeaderData, report, hasAttributes: insertData?.HasAttributes ?? false,
@@ -316,7 +325,7 @@ internal static partial class EntityDecoder
             LayerName = layer?.Name,
             LayerColorIndex = layer?.ColorIndex,
             LayerTrueColorRgb = layer?.TrueColorRgb,
-            LayerUnread = legacyBoundaryUnverified,
+            LayerUnread = layerUnread,
         };
     }
 
