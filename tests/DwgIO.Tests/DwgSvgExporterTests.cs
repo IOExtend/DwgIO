@@ -3197,6 +3197,25 @@ public class DwgSvgExporterTests
         Assert.InRange(RenderedArcLength(arcs[1]), .12, .8);
     }
 
+    [Fact]
+    public void Write_ConstructionGapRescueKeepsFinitePairAndRunLength()
+    {
+        var svg = System.Xml.Linq.XDocument.Parse(WriteToString(CreateDocument(
+            AxisLine(1, false, 33554435.375, 33554436, 16777228.75),
+            AxisLine(2, false, 1048572.375, 1048573.375, 1048574.875),
+            AxisLine(3, false, 1048572.375, 1048573.375, 1048575.625),
+            AxisLine(4, true, 1048571.5, 1048572.125, 33554439),
+            Entity(5, DwgEntityKind.XLine, "XLINE", [33554435.375, 16777221.5, 0, 1, 0, 0]),
+            Entity(6, DwgEntityKind.XLine, "XLINE", [33554435.375, 16777221.6875, 0, 1, 0, 0]))));
+        var lines = svg.Descendants(XName("line")).ToArray();
+        double Gap(int a, int b) => Math.Abs((double)(float)Parse(lines[a].Attribute("y1")!.Value)
+            - (float)Parse(lines[b].Attribute("y1")!.Value));
+        Assert.Equal(.5, Gap(1, 2));
+        Assert.Equal(.5, RenderedLength(lines[3], "y"));
+        // Do not sacrifice the finite pair to recover the construction-only gap.
+        Assert.Equal(0, Gap(4, 5));
+    }
+
     private static double RenderedArcLength(string[] arc)
     {
         if (!PathChordVisible(arc)) return 0;
