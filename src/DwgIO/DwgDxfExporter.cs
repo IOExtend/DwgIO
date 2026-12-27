@@ -2129,11 +2129,15 @@ public static partial class DwgDxfExporter
 
         public void Pair(int code, string value)
         {
+            if (ReferenceEquals(Output, TextWriter.Null)) return;
             Output.WriteLine(code.ToString(CultureInfo.InvariantCulture));
             Output.WriteLine(value);
         }
 
-        public void Pair(int code, int value) => Pair(code, value.ToString(CultureInfo.InvariantCulture));
+        public void Pair(int code, int value)
+        {
+            if (!ReferenceEquals(Output, TextWriter.Null)) Pair(code, value.ToString(CultureInfo.InvariantCulture));
+        }
 
         public void Pair(int code, double value)
         {
@@ -2142,20 +2146,28 @@ public static partial class DwgDxfExporter
                 throw new DxfSkipException(DwgDxfSkipReason.InvalidData, "A stored number is not finite.");
             }
 
-            Pair(code, value.ToString("R", CultureInfo.InvariantCulture));
+            // Even the handle/validation pass must reject non-finite values, but
+            // it does not need to allocate their text representation.
+            if (!ReferenceEquals(Output, TextWriter.Null)) Pair(code, value.ToString("R", CultureInfo.InvariantCulture));
         }
 
         /// <summary>Writes complete groups that were captured before.</summary>
         public void Raw(string groups) => Output.Write(groups);
 
         /// <summary>Writes stored text; see <see cref="EncodeString"/>.</summary>
-        public void Text(int code, string value) => Pair(code, EncodeString(value, EscapeSupplementaryCharacters));
+        public void Text(int code, string value)
+        {
+            if (!ReferenceEquals(Output, TextWriter.Null)) Pair(code, EncodeString(value, EscapeSupplementaryCharacters));
+        }
 
         public void Flag(int code, bool value) => Pair(code, value ? 1 : 0);
         public void Point(int code, DwgPoint3D value) => Vector(code, value.X, value.Y, value.Z);
         public void Point(int code, DwgPoint2D value) { Pair(code, value.X); Pair(code + 10, value.Y); }
         public void Angle(int code, double radians) => Pair(code, radians * (180 / Math.PI));
-        public void Handle(int code, ulong value) => Pair(code, value.ToString("X", CultureInfo.InvariantCulture));
+        public void Handle(int code, ulong value)
+        {
+            if (!ReferenceEquals(Output, TextWriter.Null)) Pair(code, value.ToString("X", CultureInfo.InvariantCulture));
+        }
         public void Section(string name) { Pair(0, "SECTION"); Pair(2, name); }
         public void EndSection() => Pair(0, "ENDSEC");
 
