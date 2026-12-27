@@ -296,7 +296,7 @@ public class DwgSceneReaderTests
             {
                 int first = vertices.Count;
                 vertices.AddRange(fold.Select(p =>
-                    new DwgPoint3D(8 * column + .03 + p.X, 8 * row + .07 + p.Y, .19 + p.Z)));
+                    new DwgPoint3D(8.0 * column + .03 + p.X, 8.0 * row + .07 + p.Y, .19 + p.Z)));
                 faces.Add(new DwgPolyfaceFace((short)(first + 1), (short)(first + 2),
                     (short)(first + 3), (short)(first + 4)));
                 expected.AddRange([first, first + 1, first + 2, first, first + 2, first + 3]);
