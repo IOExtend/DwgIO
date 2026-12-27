@@ -8,6 +8,8 @@ API between minor releases.
 
 ### Added
 
+- Draw complete unsmoothed polygon meshes in IOScene, respecting M/N closure, block placement and units;
+  paper-space viewports show the grid edges without triangulation diagonals.
 - Public test drawings for R13 and R14 (AC1012, AC1014), a US Forest Service drawing and a drawing written with
   ACadSharp, and fixture tests of the sections, inventory and classes of R13, R14 and R2000 drawings (#33).
 - Draw complete triangular and quadrilateral polyface meshes in IOScene, retaining source identity and units;
