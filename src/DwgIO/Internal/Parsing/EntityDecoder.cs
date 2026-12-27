@@ -134,6 +134,13 @@ internal static partial class EntityDecoder
         RecordStringStream? strings = null;
         RecordStringStream GetStrings() =>
             strings ??= RecordStringStream.Open(info, stream, year, codepage, handleStreamBits, reader.PositionBit, info.TypeName);
+        bool legacySingleLineText = year < 2000 && info.TypeCode is >= 0x01 and <= 0x03;
+        if (legacySingleLineText)
+        {
+            if (handleStreamUnreadable)
+                throw new DwgException($"Entity {info.Handle:X}: invalid legacy {info.TypeName} object size.");
+            reader.LimitTo(objectDataEndBit);
+        }
 
         DwgViewportData? viewportData = null;
         uint frozenViewportLayerCount = 0;
@@ -211,6 +218,10 @@ internal static partial class EntityDecoder
                 DecodeDimension(reader, GetStrings(), DimensionVariant.ArcLength, year, out dimensionData),
             _ => null,
         };
+        if (legacySingleLineText)
+        {
+            EnsureBodyEnd(reader, objectDataEndBit, info.TypeName);
+        }
 
         // A legacy LINE body ends exactly where its stored size says the handle stream starts. When it does not,
         // the stored size is wrong, so its references are not read: they would be taken from a shifted position.
@@ -632,22 +643,32 @@ internal static partial class EntityDecoder
     private static (DwgEntityKind, double[], string) DecodeText(BitReaderMsb reader, RecordStringStream strings, int year,
         out DwgPoint3D? extrusion, out DwgTextPlacement? placement)
     {
-        byte dataFlags = reader.ReadRawByte();
-        double elevation = (dataFlags & 0x01) == 0 ? reader.ReadRawDouble() : 0.0;
+        // R13/R14 store every field explicitly. The omission flags and default-relative alignment are R2000+.
+        bool legacy = year < 2000;
+        byte dataFlags = legacy ? (byte)0 : reader.ReadRawByte();
+        double elevation = (dataFlags & 0x01) == 0 ? Scalar() : 0.0;
         double insX = reader.ReadRawDouble();
         double insY = reader.ReadRawDouble();
         bool hasAlign = (dataFlags & 0x02) == 0;
-        double alignX = hasAlign ? reader.ReadDoubleWithDefault(insX) : insX;
-        double alignY = hasAlign ? reader.ReadDoubleWithDefault(insY) : insY;
+        double alignX = legacy ? reader.ReadRawDouble() : hasAlign ? reader.ReadDoubleWithDefault(insX) : insX;
+        double alignY = legacy ? reader.ReadRawDouble() : hasAlign ? reader.ReadDoubleWithDefault(insY) : insY;
 
-        var normal = ReadExtrusion(reader);
-        extrusion = normal[0] == 0 && normal[1] == 0 && normal[2] == 1
-            ? null : new DwgPoint3D(normal[0], normal[1], normal[2]);
-        double thickness = ReadThickness(reader);
-        double oblique = (dataFlags & 0x04) == 0 ? reader.ReadRawDouble() : 0.0;
-        double rotation = (dataFlags & 0x08) == 0 ? reader.ReadRawDouble() : 0.0;
-        double height = reader.ReadRawDouble();
-        double widthFactor = (dataFlags & 0x10) == 0 ? reader.ReadRawDouble() : 1.0;
+        DwgPoint3D normal;
+        if (legacy)
+        {
+            normal = ReadPackedPoint3d(reader);
+        }
+        else
+        {
+            var direction = ReadExtrusion(reader);
+            normal = new DwgPoint3D(direction[0], direction[1], direction[2]);
+        }
+        extrusion = normal == new DwgPoint3D(0, 0, 1) ? null : normal;
+        double thickness = legacy ? reader.ReadPackedDouble() : ReadThickness(reader);
+        double oblique = (dataFlags & 0x04) == 0 ? Scalar() : 0.0;
+        double rotation = (dataFlags & 0x08) == 0 ? Scalar() : 0.0;
+        double height = Scalar();
+        double widthFactor = (dataFlags & 0x10) == 0 ? Scalar() : 1.0;
 
         string text = strings.Read(reader, "TEXT", year);
 
@@ -665,6 +686,8 @@ internal static partial class EntityDecoder
         double y = useAlign ? alignY : insY;
 
         return (DwgEntityKind.Text, [x, y, elevation, height, rotation, widthFactor, oblique, horizAlign, vertAlign], text);
+
+        double Scalar() => legacy ? reader.ReadPackedDouble() : reader.ReadRawDouble();
     }
 
     private static (DwgEntityKind, double[], string) DecodeMText(BitReaderMsb reader, RecordStringStream strings, int year,

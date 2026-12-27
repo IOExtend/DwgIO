@@ -9,7 +9,7 @@ DwgIO is a .NET library and command line tool that reads Autodesk AutoCAD drawin
 ## What it does
 
 - Detects the DWG version of a file, from AC1012 (R13) to AC1032 (R2018).
-- Opens the container of AutoCAD 2004 and later drawings (AC1018, AC1021, AC1024, AC1027, AC1032): file header, page map, section map and compressed data pages, with optional checksum verification. Damaged bytes of AutoCAD 2007 drawings are repaired where the error correction in the file allows it.
+- Opens the flat section-locator containers of R13, R14 and R2000, and the paged, compressed containers of AutoCAD 2004 and later drawings, with optional checksum verification. Damaged bytes of AutoCAD 2007 drawings are repaired where the error correction in the file allows it.
 - Reads named sections (`AcDb:Header`, `AcDb:AcDbObjects`, ...) as decompressed bytes.
 - Parses drawing metadata: summary information with custom properties and dates, application information, file dependencies and the embedded thumbnail preview.
 - Lists drawing objects through the handle map, resolves class-defined type names and decodes supported entity geometry, text, block references, and hatch boundaries and patterns.
@@ -345,8 +345,8 @@ The documentation site with the API reference is at <https://ioextend.github.io/
 
 | Magic | Release | Container | Status |
 | --- | --- | --- | --- |
-| AC1012 | R13 | flat section locators | sections, classes, layers and object inventory; header variables and other table records (linetypes, text styles, blocks) not read; entity decoding incomplete |
-| AC1014 | R14 | flat section locators | sections, classes, layers and object inventory; header variables and other table records (linetypes, text styles, blocks) not read; entity decoding incomplete |
+| AC1012 | R13 | flat section locators | sections, classes, layers, object inventory and partial entities, including LINE and single-line text |
+| AC1014 | R14 | flat section locators | sections, classes, layers, object inventory and partial entities, including LINE and single-line text |
 | AC1015 | R2000 | flat section locators | sections, header variables, classes, layers, linetypes, text styles, blocks, layouts, entities and object inventory; entity support as listed under Limitations |
 | AC1018 | R2004 | paged, compressed sections | partial; container opens real drawings, entity parity incomplete |
 | AC1021 | R2007 | Reed-Solomon coded pages | done |
@@ -357,7 +357,7 @@ The documentation site with the API reference is at <https://ioextend.github.io/
 ## Limitations
 
 - The library is pre-1.0. The API can change before 1.0.
-- Drawings saved as R13 and R14 open with their section catalog and object inventory, and decode LINE endpoints, thickness and extrusion. Other entity data is not decoded reliably yet: block references and geometry can be missing or wrong. Opening one with entity decoding reports this in `DwgDocument.Diagnostics`. Layer names, colours, visibility and lock flags are read; their header variables and other table records (linetypes, text styles and blocks) are not read. A diagnostic reports those table records.
+- Drawings saved as R13 and R14 open with their section catalog and object inventory. LINE endpoints, thickness and extrusion and the placement and content of TEXT, ATTRIB and ATTDEF are decoded. Other entity data is not decoded reliably yet: block references and geometry can be missing or wrong. Opening one with entity decoding reports this in `DwgDocument.Diagnostics`. Layer names, colours, visibility and lock flags are read; header variables and other table records (linetypes, text styles and blocks) are not read. A diagnostic reports those table records.
 - In R2000 drawings, the entity list of a block is resolved from the stored first and last entity links, and so are the attributes of an INSERT and the vertices of a POLYLINE; without entity decoding the block lists are not read and a diagnostic reports it.
   A valid POLYLINE or INSERT sequence takes precedence over record order. Incomplete sequences do not claim ownerless children, and conflicting complete sequences produce diagnostics instead of assigning their shared children by record order.
   If the handle map exceeds the section-size or object-count limit, the object section is omitted from the catalog and a diagnostic is reported even with `ReadObjects = false`.

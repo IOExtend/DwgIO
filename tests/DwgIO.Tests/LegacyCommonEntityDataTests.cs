@@ -234,6 +234,7 @@ public class LegacyCommonEntityDataTests
     }
 
     [Theory]
+    [Trait("Category", "Fixtures")]
     [InlineData(DwgFixtureTests.R13Drawing, 63, 0x2Dul, 3, 8, 0, 5, 8, 0)]
     [InlineData(DwgFixtureTests.R14Drawing, 1, 0x4Eul, 1, 2, 3, 4, 6, 8)]
     public void PublicLegacyLines_MatchIndependentCoordinates(string file, int count, ulong handle,
@@ -246,6 +247,73 @@ public class LegacyCommonEntityDataTests
         Assert.Equal([x1, y1, z1, x2, y2, z2], line.Geometry!);
         Assert.Equal(0, line.LinePointThickness);
         Assert.Null(line.LinePointExtrusion);
+        Assert.Equal(handle == 0x2D ? 0x20ul : 0x48ul, line.LayerHandle);
+        Assert.Equal(handle == 0x2D ? "GRAPH" : "Walls", line.Layer?.Name);
+        Assert.Equal(256, line.ColorIndex);
+        Assert.Equal(1.0, line.LineTypeScale);
+        Assert.Equal(DwgLinetypeSource.ByLayer, line.LinetypeSource);
+        Assert.False(line.IsInvisible);
+        Assert.True(line.IsModelSpace);
+    }
+
+    [Theory]
+    [InlineData(R13, 1)]
+    [InlineData(R14, 1)]
+    [InlineData(R13, 2)]
+    [InlineData(R14, 3)]
+    public void LegacyText_ReadsExplicitPlacementAndStopsBeforeReferences(int year, byte typeCode)
+    {
+        var layout = new Layout(year) { TypeCode = typeCode, WriteBody = WriteTextBody };
+        var record = Write(layout);
+        var entity = Decode(record, out bool ownerFailed);
+        Assert.False(ownerFailed);
+        Assert.Equal("Legacy label", entity.Text);
+        Assert.Equal([8.5, -6.25, 3.25, 1.5, 0.4, 0.75, 0.2, 1, 3], entity.Geometry!);
+        Assert.Equal(new DwgPoint3D(0, 1, 0), entity.TextExtrusion);
+        Assert.Equal(new DwgTextPlacement(new(1.25, 2.5, 3.25), new(8.5, -6.25, 3.25), -0.5, 2), entity.TextPlacement);
+        Assert.Equal(0x22ul, entity.LayerHandle);
+        Assert.Equal(FirstOwnReference, entity.TextStyleHandle);
+        if (typeCode != 1)
+        {
+            var attribute = Assert.IsType<DwgAttribData>(entity.Attrib);
+            Assert.Equal("LABEL", attribute.Tag);
+            Assert.Equal(4, attribute.Flags);
+            Assert.Equal(typeCode == 3 ? "Label prompt" : null, attribute.Prompt);
+        }
+        Assert.Throws<DwgException>(() => Decode(Write(layout with { ObjectSizeBits = (uint)(record.DataEndBit - 1) }), out _));
+        Assert.Throws<DwgException>(() => Decode(Write(layout with { ObjectSizeBits = (uint)(record.DataEndBit + 1) }), out _));
+
+        void WriteTextBody(RecordBitWriter writer)
+        {
+            Packed(3.25); // elevation
+            foreach (double coordinate in new[] { 1.25, 2.5, 8.5, -6.25 })
+                writer.WriteRawDouble(coordinate);
+            foreach (double value in new[] { 0.0, 1, 0, -0.5, 0.2, 0.4, 1.5, 0.75 })
+                Packed(value);
+            String("Legacy label");
+            writer.WritePackedShortRaw(2); // generation
+            writer.WritePackedShortRaw(1); // center
+            writer.WritePackedShortRaw(3); // top
+            if (typeCode != 1)
+            {
+                String("LABEL");
+                writer.WritePackedShortRaw(6); // field length
+                writer.WriteRawByte(4); // flags
+                if (typeCode == 3) String("Label prompt");
+            }
+
+            void Packed(double value)
+            {
+                writer.WriteTwoBits(0);
+                writer.WriteRawDouble(value);
+            }
+
+            void String(string value)
+            {
+                writer.WritePackedShortRaw((ushort)value.Length);
+                foreach (char character in value) writer.WriteRawByte((byte)character);
+            }
+        }
     }
 
     private static DwgEntity Decode(Record record, out bool ownerReadFailed)
