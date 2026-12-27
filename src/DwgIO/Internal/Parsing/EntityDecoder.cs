@@ -212,9 +212,18 @@ internal static partial class EntityDecoder
             _ => null,
         };
 
+        // A legacy LINE body ends exactly where its stored size says the handle stream starts. When it does not,
+        // the stored size is wrong, so its references are not read: they would be taken from a shifted position.
+        bool legacyLineBoundaryMismatch = year < 2000 && info.TypeCode == 0x13 && reader.PositionBit != objectDataEndBit;
+        if (legacyLineBoundaryMismatch)
+        {
+            report?.Invoke($"LINE body ends at bit {reader.PositionBit}, but its stored size ends at bit {objectDataEndBit}; its references were not read.");
+        }
+
         // SEQEND and VERTEX_3D bodies are always read to their end, so their references cannot start earlier.
         var handles = HandleStreamReader.Open(
-            record, info.Handle, handleStreamBits, info.TypeCode is 0x06 or 0x0B ? reader.PositionBit : 0);
+            record, info.Handle, legacyLineBoundaryMismatch ? 0 : handleStreamBits,
+            info.TypeCode is 0x06 or 0x0B ? reader.PositionBit : 0);
         var commonHandles = EntityHandles.Read(handles, new EntityHandleFlags
         {
             EntityMode = (byte)common.EntityMode,
