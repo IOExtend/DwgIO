@@ -231,6 +231,59 @@ public class LegacyCommonEntityDataTests
         Assert.Null(entity.OwnerHandle);
         Assert.Null(entity.LayerHandle);
         Assert.Contains(messages, message => message.Contains("LINE body ends at bit"));
+        Assert.Throws<DwgException>(() => EntityDecoder.ReadOwner(info, overstated.Payload, year));
+    }
+
+    [Theory]
+    [InlineData(R13, 0x11, DwgEntityKind.Arc)]
+    [InlineData(R14, 0x11, DwgEntityKind.Arc)]
+    [InlineData(R13, 0x12, DwgEntityKind.Circle)]
+    [InlineData(R14, 0x12, DwgEntityKind.Circle)]
+    [InlineData(R13, 0x1B, DwgEntityKind.Point)]
+    [InlineData(R14, 0x1B, DwgEntityKind.Point)]
+    public void LegacyCircularGeometryAndPoint_ReadExplicitPackedFields(int year, byte type, DwgEntityKind kind)
+    {
+        var record = Write(new Layout(year) { TypeCode = type, Linetype = 0, WriteBody = writer =>
+        {
+            double[] values = type switch
+            {
+                0x11 => [2.25, -3.5, 4, 1.75, -0.125, 0, 1, 0, 0.25, 2.75],
+                0x12 => [2.25, -3.5, 4, 1.75, -0.125, 0, 1, 0],
+                _ => [2.25, -3.5, 4, -0.125, 0, 1, 0, 0.5]
+            };
+            foreach (double value in values)
+            {
+                if (value == 0) writer.WriteTwoBits(2);
+                else if (value == 1) writer.WriteTwoBits(1);
+                else { writer.WriteTwoBits(0); writer.WriteRawDouble(value); }
+            }
+        } });
+        var entity = Decode(record, out bool ownerFailed);
+        Assert.False(ownerFailed);
+        Assert.Equal(kind, entity.Kind);
+        double[] expected = type switch
+        {
+            0x11 => [2.25, -3.5, 4, 1.75, 0.25, 2.75],
+            0x12 => [2.25, -3.5, 4, 1.75],
+            _ => [2.25, -3.5, 4]
+        };
+        Assert.Equal(expected, entity.Geometry!);
+        Assert.Equal(0x20ul, entity.OwnerHandle);
+        Assert.Equal(0x22ul, entity.LayerHandle);
+        Assert.Equal(-0.125, type == 0x1B ? entity.LinePointThickness : entity.CircularThickness);
+        Assert.Equal(new DwgPoint3D(0, 1, 0), type == 0x1B ? entity.LinePointExtrusion : entity.CircularExtrusion);
+        if (type == 0x1B) Assert.Equal(0.5, entity.PointRotation);
+        var shortRecord = Write(record.Layout with { ObjectSizeBits = (uint)(record.DataEndBit - 1) });
+        Assert.Throws<DwgException>(() => Decode(shortRecord, out _));
+        var longRecord = Write(record.Layout with { ObjectSizeBits = (uint)(record.DataEndBit + 8) });
+        var messages = new List<string>();
+        var info = RecordHandleTests.Info(longRecord.Payload, longRecord.Layout.TypeCode);
+        var partial = Assert.IsType<DwgEntity>(EntityDecoder.Decode(info, longRecord.Payload, year, out _, out ownerFailed, report: messages.Add));
+        Assert.Equal(expected, partial.Geometry!);
+        Assert.True(ownerFailed);
+        Assert.Null(partial.OwnerHandle);
+        Assert.Contains(messages, message => message.Contains("body ends at bit", StringComparison.Ordinal));
+        Assert.Throws<DwgException>(() => EntityDecoder.ReadOwner(info, longRecord.Payload, year));
     }
 
     [Theory]
@@ -246,6 +299,18 @@ public class LegacyCommonEntityDataTests
         Assert.Equal([x1, y1, z1, x2, y2, z2], line.Geometry!);
         Assert.Equal(0, line.LinePointThickness);
         Assert.Null(line.LinePointExtrusion);
+    }
+
+    [Fact]
+    public void PublicR14Circle_MatchesIndependentReader()
+    {
+        var doc = DwgDocument.Open(TestFiles.PublicDrawing(DwgFixtureTests.R14Drawing),
+            new DwgReaderOptions { VerifyChecksums = true });
+        var entity = Assert.Single(doc.Entities, e => e.Kind == DwgEntityKind.Circle);
+        Assert.Equal(0x4Dul, entity.Handle);
+        Assert.Equal([0, 0, 0, 2], entity.Geometry!);
+        Assert.Equal(0, entity.CircularThickness);
+        Assert.Null(entity.CircularExtrusion);
     }
 
     private static DwgEntity Decode(Record record, out bool ownerReadFailed)
