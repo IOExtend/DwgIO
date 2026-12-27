@@ -3096,21 +3096,228 @@ public class DwgSvgExporterTests
     }
 
     [Theory]
-    [InlineData(0)]
-    [InlineData(-8912898)]
-    public void Write_RebasedFrameKeepsTheGapBetweenClippedConstructionLines(double dy)
+    [InlineData(0, 1)]
+    [InlineData(-8912898, 1)]
+    [InlineData(0, .5)]
+    [InlineData(-8912898, .5)]
+    [InlineData(0, .25)]
+    [InlineData(-8912898, .25)]
+    public void Write_RebasedFrameKeepsTheGapBetweenClippedConstructionLines(double dy, double gap)
     {
         var svg = System.Xml.Linq.XDocument.Parse(WriteToString(CreateDocument(
             AxisLine(1, false, 33554432, 33554433, 16777220 + dy),
             AxisLine(2, true, 1048576.5 + dy, 1048677.5 + dy, 33554432),
             Entity(3, DwgEntityKind.XLine, "XLINE", [33554432, 16777220 + dy, 0, 1, 0, 0]),
-            Entity(4, DwgEntityKind.XLine, "XLINE", [33554432, 16777221 + dy, 0, 1, 0, 0]))));
+            Entity(4, DwgEntityKind.XLine, "XLINE", [33554432, 16777220 + gap + dy, 0, 1, 0, 0]))));
         var lines = svg.Descendants(XName("line")).ToArray();
         Assert.Equal(4, lines.Length);
         Assert.Equal(1, RenderedLength(lines[0], "x"));
         Assert.Equal(101, RenderedLength(lines[1], "y"));
-        Assert.Equal(1, Math.Abs((double)(float)Parse(lines[3].Attribute("y1")!.Value)
+        double actual = Math.Abs((double)(float)Parse(lines[3].Attribute("y1")!.Value)
+            - (float)Parse(lines[2].Attribute("y1")!.Value));
+        if (dy == 0 || gap >= .5)
+            Assert.Equal(gap, actual);
+        else
+            Assert.InRange(actual, .25, .5); // At the shifted origin the gap is already visible, but rounds to half pixels.
+    }
+
+    [Fact]
+    public void Write_RebasedArcSurvivesSeparateIntegerAndFractionRounding()
+    {
+        var svg = System.Xml.Linq.XDocument.Parse(WriteToString(CreateDocument(
+            AxisLine(1, false, 33554432, 33554433, 16777220),
+            AxisLine(2, true, 1048576.5, 1048677.5, 33554432),
+            Entity(3, DwgEntityKind.Arc, "ARC", [33554435, 16777221, 0, 1, -Math.PI / 6, Math.PI / 6]))));
+        var lines = svg.Descendants(XName("line")).ToArray();
+        Assert.Equal(1, RenderedLength(lines[0], "x"));
+        Assert.Equal(101, RenderedLength(lines[1], "y"));
+        var arc = Assert.Single(svg.Descendants(XName("path"))).Attribute("d")!.Value.Split(' ');
+        AssertUnitArcChord(svg);
+        double dx = (double)ReadPathNumber(arc[^2]) - ReadPathNumber(arc[1]);
+        double dy = (double)ReadPathNumber(arc[^1]) - ReadPathNumber(arc[2]);
+        Assert.Equal(1, double.Hypot(dx, dy), 5);
+
+        static float ReadPathNumber(string token)
+        {
+            double value = Parse(token);
+            double integer = Math.Truncate(value);
+            return (float)integer + (float)(value - integer);
+        }
+    }
+
+    [Fact]
+    public void Write_ArcFallbackKeepsOtherVisibleArc()
+    {
+        var svg = System.Xml.Linq.XDocument.Parse(WriteToString(CreateDocument(
+            AxisLine(1, false, 33554442, 33554442.25, 16777220.375),
+            AxisLine(2, true, 1048583.375, 1048685.125, 33554442.625),
+            Entity(3, DwgEntityKind.Arc, "ARC", [33554444.375, 16777217.25, 0, .5, Math.PI / 2, 3 * Math.PI / 2]),
+            Entity(4, DwgEntityKind.Arc, "ARC", [33554443, 1048586.375, 0, .5, Math.PI / 2, 3 * Math.PI / 2]))));
+        var arcs = svg.Descendants(XName("path")).Select(p => p.Attribute("d")!.Value.Split(' ')).ToArray();
+        Assert.Equal(2, arcs.Length);
+        Assert.True(PathChordVisible(arcs[1]));
+    }
+
+    [Fact]
+    public void Write_ArcFallbackKeepsOtherVisibleLine()
+    {
+        var svg = System.Xml.Linq.XDocument.Parse(WriteToString(CreateDocument(
+            AxisLine(1, false, 33554421, 33554422, 16777219.625),
+            AxisLine(2, true, 1048572.25, 1048674, 33554421.5),
+            AxisLine(3, false, 1048572.875, 1048573.875, 1048572),
+            Entity(4, DwgEntityKind.Arc, "ARC", [33554423.125, 16777223.25, 0, .75, -3.485204350076177, 1.129009859883832]),
+            Entity(5, DwgEntityKind.Arc, "ARC", [33554421.375, 1048571.25, 0, .75, -3.485204350076177, 1.129009859883832]))));
+        var lines = svg.Descendants(XName("line")).ToArray();
+        Assert.Equal(1, RenderedLength(lines[2], "x"));
+    }
+
+    [Fact]
+    public void Write_RebasedFrameKeepsExistingConstructionGapWithUnrelatedEndpoints()
+    {
+        var svg = System.Xml.Linq.XDocument.Parse(WriteToString(CreateDocument(
+            AxisLine(1, false, 33554438.5, 33554438.75, 16777225),
+            AxisLine(2, true, 1048571, 1048671.25, 33554434.875),
+            AxisLine(3, false, 1048571.5, 1048571.75, 1048571.5),
+            Entity(4, DwgEntityKind.XLine, "XLINE", [33554438.5, 16777229.25, 0, 1, 0, 0]),
+            Entity(5, DwgEntityKind.XLine, "XLINE", [33554438.5, 16777230.0625, 0, 1, 0, 0]),
+            Entity(6, DwgEntityKind.XLine, "XLINE", [33554438.5, 1048571.0625, 0, 1, 0, 0]))));
+        var lines = svg.Descendants(XName("line")).ToArray();
+        Assert.Equal(.8125, Math.Abs((double)(float)Parse(lines[3].Attribute("y1")!.Value)
+            - (float)Parse(lines[4].Attribute("y1")!.Value)));
+    }
+
+    [Fact]
+    public void Write_LocalFrameKeepsBothShortLinesAndArcs()
+    {
+        var svg = System.Xml.Linq.XDocument.Parse(WriteToString(CreateDocument(
+            AxisLine(1, false, 33554437.25, 33554439.125, 16777218.625),
+            AxisLine(2, false, 1048567.5, 1048568, 1048564.375),
+            Entity(3, DwgEntityKind.Arc, "ARC", [33554428.25, 16777216.75, 0, .5, Math.PI / 2, 3 * Math.PI / 2]),
+            Entity(4, DwgEntityKind.Arc, "ARC", [33554445.75, 1048578.75, 0, .125, -3.485204350076177, 1.129009859883832]))));
+        var lines = svg.Descendants(XName("line")).ToArray();
+        Assert.Equal(1.875, RenderedLength(lines[0], "x"));
+        Assert.Equal(.5, RenderedLength(lines[1], "x"));
+        var arcs = svg.Descendants(XName("path")).Select(p => p.Attribute("d")!.Value.Split(' ')).ToArray();
+        Assert.Equal(2, arcs.Length);
+        Assert.InRange(RenderedArcLength(arcs[0]), 1.56, 1.58);
+        Assert.InRange(RenderedArcLength(arcs[1]), .20, .79);
+    }
+
+    [Fact]
+    public void Write_LocalArcDoesNotDoubleAnotherLine()
+    {
+        var svg = System.Xml.Linq.XDocument.Parse(WriteToString(CreateDocument(
+            AxisLine(1, false, 33554434.125, 33554434.875, 16777221.25),
+            AxisLine(2, false, 1048583.125, 1048584.125, 1048571.125),
+            Entity(3, DwgEntityKind.Arc, "ARC", [33554431.375, 16777220.875, 0, .75, Math.PI / 2, 3 * Math.PI / 2]),
+            Entity(4, DwgEntityKind.Arc, "ARC", [33554439.875, 1048576.75, 0, .375, -3.485204350076177, 1.129009859883832]))));
+        var lines = svg.Descendants(XName("line")).ToArray();
+        Assert.Equal(1, RenderedLength(lines[1], "x"));
+        var paths = svg.Descendants(XName("path")).ToArray();
+        Assert.InRange(RenderedArcLength(paths[0].Attribute("d")!.Value.Split(' ')), 2.35, 2.37);
+        Assert.NotNull(paths[0].Attribute("transform"));
+        Assert.True(PathChordVisible(paths[1].Attribute("d")!.Value.Split(' ')));
+    }
+
+    [Fact]
+    public void Write_ConstructionGapRescueDoesNotEraseAnotherArc()
+    {
+        var svg = System.Xml.Linq.XDocument.Parse(WriteToString(CreateDocument(
+            AxisLine(1, false, 33554426.125, 33554426.5, 16777219.5),
+            AxisLine(2, false, 1048583.625, 1048585.125, 1048573),
+            AxisLine(3, true, 1048580, 1048687.625, 33554432.625),
+            Entity(4, DwgEntityKind.XLine, "XLINE", [33554426.125, 16777219.5, 0, 1, 0, 0]),
+            Entity(5, DwgEntityKind.XLine, "XLINE", [33554426.125, 16777220.25, 0, 1, 0, 0]),
+            Entity(6, DwgEntityKind.Arc, "ARC", [33554418.625, 16777220.75, 0, .375, Math.PI / 2, 3 * Math.PI / 2]),
+            Entity(7, DwgEntityKind.Arc, "ARC", [33554434.125, 1048576.625, 0, .125, -Math.PI / 6, Math.PI / 6]))));
+        var arcs = svg.Descendants(XName("path")).Select(p => p.Attribute("d")!.Value.Split(' ')).ToArray();
+        Assert.All(arcs, a => Assert.True(PathChordVisible(a)));
+        Assert.InRange(RenderedArcLength(arcs[1]), .12, .8);
+    }
+
+    [Fact]
+    public void Write_ConstructionGapRescueKeepsFinitePairAndRunLength()
+    {
+        var svg = System.Xml.Linq.XDocument.Parse(WriteToString(CreateDocument(
+            AxisLine(1, false, 33554435.375, 33554436, 16777228.75),
+            AxisLine(2, false, 1048572.375, 1048573.375, 1048574.875),
+            AxisLine(3, false, 1048572.375, 1048573.375, 1048575.625),
+            AxisLine(4, true, 1048571.5, 1048572.125, 33554439),
+            Entity(5, DwgEntityKind.XLine, "XLINE", [33554435.375, 16777221.5, 0, 1, 0, 0]),
+            Entity(6, DwgEntityKind.XLine, "XLINE", [33554435.375, 16777221.6875, 0, 1, 0, 0]))));
+        var lines = svg.Descendants(XName("line")).ToArray();
+        double Gap(int a, int b) => Math.Abs((double)(float)Parse(lines[a].Attribute("y1")!.Value)
+            - (float)Parse(lines[b].Attribute("y1")!.Value));
+        Assert.Equal(.5, Gap(1, 2));
+        Assert.Equal(.5, RenderedLength(lines[3], "y"));
+        // Do not sacrifice the finite pair to recover the construction-only gap.
+        Assert.Equal(0, Gap(4, 5));
+    }
+
+    [Theory]
+    // The shared frame that opens the XLINE gap would round the far ARC's chord to a whole pixel.
+    [InlineData(1048574.875, .875, 2 * Math.PI / 3, 19 * Math.PI / 24, .2, .4, 0)]
+    // Here it would round a semicircle's chord short of the diameter and move its center away.
+    [InlineData(1048574.75, .625, Math.PI / 2, 3 * Math.PI / 2, 1.9, 2.4, 0)]
+    // An ARC it draws exactly leaves the gap open.
+    [InlineData(1048575, 2, Math.PI / 2, 3 * Math.PI / 2, 6.2, 6.3, .4375)]
+    public void Write_ConstructionGapRescueDoesNotDistortAnArc(
+        double arcY, double radius, double start, double end, double shortest, double longest, double gap)
+    {
+        var svg = System.Xml.Linq.XDocument.Parse(WriteToString(CreateDocument(
+            AxisLine(1, false, 33554429, 33554429.25, 16777218.5),
+            AxisLine(2, true, 1048572, 1048667, 33554431),
+            Entity(3, DwgEntityKind.Arc, "ARC", [33554427.375, arcY, 0, radius, start, end]),
+            Entity(4, DwgEntityKind.XLine, "XLINE", [33554429, 16777218.75, 0, 1, 0, 0]),
+            Entity(5, DwgEntityKind.XLine, "XLINE", [33554429, 16777219.1875, 0, 1, 0, 0]))));
+        var arc = Assert.Single(svg.Descendants(XName("path"))).Attribute("d")!.Value.Split(' ');
+        var lines = svg.Descendants(XName("line")).ToArray();
+        Assert.InRange(RenderedArcLength(arc), shortest, longest);
+        Assert.Equal(gap, Math.Abs((double)(float)Parse(lines[3].Attribute("y1")!.Value)
             - (float)Parse(lines[2].Attribute("y1")!.Value)));
+    }
+
+    [Fact]
+    public void Write_ConstructionGapRescueKeepsArcReadbackWhenRadiusRebuildLosesPrecision()
+    {
+        DwgEntity[] fixedShapes =
+        [
+            AxisLine(1, false, 33554434.625, 33554435.5, 16777219),
+            AxisLine(2, true, 1048569.5, 1048676.5, 33554429.875),
+            Entity(3, DwgEntityKind.Arc, "ARC", [33554432.75, 1048574.75, 0, 0.4375, 7 * Math.PI / 6, 3 * Math.PI / 2]),
+            Entity(4, DwgEntityKind.XLine, "XLINE", [33554432, 16777214, 0, 1, 0, 0]),
+        ];
+        var svg = System.Xml.Linq.XDocument.Parse(WriteToString(CreateDocument(
+            [.. fixedShapes, Entity(5, DwgEntityKind.XLine, "XLINE", [33554432, 16777214.0625, 0, 1, 0, 0])])));
+        var baseline = System.Xml.Linq.XDocument.Parse(WriteToString(CreateDocument(fixedShapes)));
+        var lines = svg.Descendants(XName("line")).ToArray();
+        Assert.Equal(0, Math.Abs((double)(float)Parse(lines[3].Attribute("y1")!.Value)
+            - (float)Parse(lines[2].Attribute("y1")!.Value)));
+        // A renderer rebuilding the center in single precision would distort this arc.
+        // Keep the curve exactly as the frame without the constructed gap renders it.
+        Assert.Equal(
+            Assert.Single(baseline.Descendants(XName("path"))).Attribute("d")!.Value,
+            Assert.Single(svg.Descendants(XName("path"))).Attribute("d")!.Value);
+    }
+
+    private static double RenderedArcLength(string[] arc)
+    {
+        if (!PathChordVisible(arc)) return 0;
+        double chord = double.Hypot((double)ReadPathCoordinate(arc[^2]) - ReadPathCoordinate(arc[1]),
+            (double)ReadPathCoordinate(arc[^1]) - ReadPathCoordinate(arc[2]));
+        double r = Math.Max((float)Parse(arc[4]), chord / 2);
+        double span = 2 * Math.Asin(Math.Min(1, chord / (2 * r)));
+        return r * (arc[7] == "1" ? Math.Tau - span : span);
+    }
+
+    private static bool PathChordVisible(string[] arc) =>
+        ReadPathCoordinate(arc[^2]) != ReadPathCoordinate(arc[1]) || ReadPathCoordinate(arc[^1]) != ReadPathCoordinate(arc[2]);
+
+    private static float ReadPathCoordinate(string token)
+    {
+        double value = Parse(token);
+        double integer = Math.Truncate(value);
+        return (float)integer + (float)(value - integer);
     }
 
     [Theory]

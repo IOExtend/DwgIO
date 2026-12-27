@@ -145,6 +145,7 @@ public static class DwgSvgExporter
         writer.WriteAttributeString("stroke-linecap", "round");
 
         int gradientId = 0;
+        bool hasArcs = shapes.Any(s => s is SvgArc);
         foreach (var shape in shapes)
         {
             string stroke = ColourOf(shape.ColorIndex, shape.TrueColorRgb);
@@ -153,7 +154,14 @@ public static class DwgSvgExporter
                 case SvgLine line:
                     var start = line.Start.RelativeTo(frame);
                     var end = line.End.RelativeTo(frame);
-                    WriteLine(start.X, start.Y, end.X, end.Y, stroke);
+                    // The legacy shared frame can lose a short distant line in a mixed
+                    // drawing. Keep its original position but serialize its extent locally.
+                    if (hasArcs && SvgDelta(start.X, end.X) is 0 && SvgDelta(start.Y, end.Y) is 0
+                        && line.End.RelativeTo(line.Start) is var delta
+                        && IsUsable(delta.X, delta.Y) && (SvgDelta(0, delta.X) is not 0 || SvgDelta(0, delta.Y) is not 0))
+                        WriteLine(0, 0, delta.X, delta.Y, stroke, start);
+                    else
+                        WriteLine(start.X, start.Y, end.X, end.Y, stroke);
                     break;
                 case SvgConstructionLine construction:
                     if (ClipConstructionLine(construction, frame, minX - margin, minY - margin,
@@ -174,12 +182,37 @@ public static class DwgSvgExporter
                     break;
                 case SvgArc worldArc:
                     var arc = InViewport(worldArc, frame);
-                    (double x1, double y1, double x2, double y2) = ArcEndpoints(arc);
+                    var localView = roundedView;
+                    var translation = (X: 0.0, Y: 0.0);
+                    var endpoints = ArcEndpoints(arc);
+                    (string X1, string Y1, string X2, string Y2)? tokens = null;
+                    if (ArcChordCollapsed(endpoints, ref tokens))
+                    {
+                        var local = arc with { Center = new SvgPosition(0, 0) };
+                        var localEndpoints = ArcEndpoints(local);
+                        (string X1, string Y1, string X2, string Y2)? localTokens = null;
+                        if (!ArcChordCollapsed(localEndpoints, ref localTokens))
+                        {
+                            translation = arc.Center.Scaled;
+                            localView = (roundedView.X - translation.X, roundedView.Y - translation.Y,
+                                roundedView.Width, roundedView.Height);
+                            arc = local;
+                            endpoints = localEndpoints;
+                            tokens = localTokens;
+                        }
+                    }
+                    var (x1, y1, x2, y2) = endpoints;
+                    var pathData = SplitNearFullArc(arc, x1, y1, x2, y2, localView);
+                    if (pathData is null)
+                    {
+                        var (sx1, sy1, sx2, sy2) = tokens ?? FormatEndpoints(endpoints);
+                        string radius = Num(arc.Radius);
+                        pathData = FormattableString.Invariant(
+                            $"M {sx1} {sy1} A {radius} {radius} 0 {(arc.Span > Math.PI ? 1 : 0):D} 0 {sx2} {sy2}");
+                    }
                     writer.WriteStartElement("path");
-                    writer.WriteAttributeString("d",
-                        SplitNearFullArc(arc, x1, y1, x2, y2, roundedView)
-                        ?? FormattableString.Invariant(
-                            $"M {Num(x1)} {Num(y1)} A {Num(arc.Radius)} {Num(arc.Radius)} 0 {(arc.Span > Math.PI ? 1 : 0):D} 0 {Num(x2)} {Num(y2)}"));
+                    writer.WriteAttributeString("d", pathData);
+                    WriteTranslation(translation);
                     writer.WriteAttributeString("stroke", stroke);
                     writer.WriteEndElement();
                     break;
@@ -301,13 +334,21 @@ public static class DwgSvgExporter
         writer.WriteEndElement();
         writer.WriteEndDocument();
 
-        void WriteLine(double x1, double y1, double x2, double y2, string stroke)
+        void WriteTranslation((double X, double Y) shift)
+        {
+            if (shift != default)
+                writer.WriteAttributeString("transform", FormattableString.Invariant($"matrix(1 0 0 1 {shift.X:R} {shift.Y:R})"));
+        }
+
+        void WriteLine(double x1, double y1, double x2, double y2, string stroke,
+            (double X, double Y) shift = default)
         {
             writer.WriteStartElement("line");
             writer.WriteAttributeString("x1", Num(x1));
             writer.WriteAttributeString("y1", Num(y1));
             writer.WriteAttributeString("x2", Num(x2));
             writer.WriteAttributeString("y2", Num(y2));
+            WriteTranslation(shift);
             writer.WriteAttributeString("stroke", stroke);
             writer.WriteEndElement();
         }
@@ -1601,7 +1642,8 @@ public static class DwgSvgExporter
         if (!large) factor = -factor;
         float centerX = (u1x + u2x) * 0.5f - dy * factor;
         float centerY = (u1y + u2y) * 0.5f + dx * factor;
-        return double.Hypot((double)centerX * rx - cx, (double)centerY * ry - cy);
+        double error = double.Hypot((double)centerX * rx - cx, (double)centerY * ry - cy);
+        return double.IsFinite(error) ? error : double.PositiveInfinity;
     }
 
     private static SvgArc InViewport(SvgArc arc, SvgPosition frame)
@@ -1735,6 +1777,48 @@ public static class DwgSvgExporter
             var (x1, y1, x2, y2) = ArcEndpoints(InViewport(arc, at));
             return SvgDelta(x1, x2) is 0 && SvgDelta(y1, y2) is 0;
         }
+    }
+
+    // Path parsing can round the integral part before adding the fraction.
+    // Test both readback routes before using the shared frame for an ARC.
+    private static bool ArcChordCollapsed(SvgArc arc)
+    {
+        (string X1, string Y1, string X2, string Y2)? tokens = null;
+        return ArcChordCollapsed(ArcEndpoints(arc), ref tokens);
+    }
+
+    private static (string X1, string Y1, string X2, string Y2) FormatEndpoints(
+        (double X1, double Y1, double X2, double Y2) ends) =>
+        (Num(ends.X1), Num(ends.Y1), Num(ends.X2), Num(ends.Y2));
+
+    private static bool ArcChordCollapsed((double X1, double Y1, double X2, double Y2) ends,
+        ref (string X1, string Y1, string X2, string Y2)? tokens)
+    {
+        // If either axis is well separated at float precision, neither parser can
+        // collapse the chord. Allow two float spacings for separate rounding of the
+        // integral and fractional parts and additional room for six decimal places.
+        if (ClearlySeparated(ends.X1, ends.X2) || ClearlySeparated(ends.Y1, ends.Y2))
+            return false;
+        var (x1, y1, x2, y2) = tokens ??= FormatEndpoints(ends);
+        return (ParseSvgFloat(x1) == ParseSvgFloat(x2) && ParseSvgFloat(y1) == ParseSvgFloat(y2))
+            || (ReadPathCoordinate(x1) == ReadPathCoordinate(x2) && ReadPathCoordinate(y1) == ReadPathCoordinate(y2));
+
+        static bool ClearlySeparated(double a, double b)
+        {
+            float magnitude = (float)Math.Max(Math.Abs(a), Math.Abs(b));
+            double spacing = (double)MathF.BitIncrement(magnitude) - magnitude;
+            return Math.Abs(b - a) > 2 * spacing + 2e-6;
+        }
+    }
+
+    // A path number as a renderer reads it when it rounds the integer and the fraction separately.
+    private static float ReadPathCoordinate(string token)
+    {
+        int point = token.IndexOf('.');
+        if (point < 0 || token.Contains('E') || token.Contains('e')) return ParseSvgFloat(token);
+        float integral = float.Parse(token.AsSpan(0, point), CultureInfo.InvariantCulture);
+        float fraction = float.Parse(token.AsSpan(point), CultureInfo.InvariantCulture);
+        return integral + (token[0] == '-' ? -fraction : fraction);
     }
 
     private static SvgPosition FallbackOrigin(
@@ -1910,6 +1994,7 @@ public static class DwgSvgExporter
         var runs = shapes.OfType<SvgLine>().Select(l => (X1: l.Start.X, Y1: l.Start.Y, X2: l.End.X, Y2: l.End.Y)).ToList();
         // Construction anchors need not be on screen. Compare the runs that will actually be
         // drawn, so rebasing does not trade a good finite line for a closed construction-line gap.
+        int finiteCount = runs.Count;
         if (shapes.Any(s => s is SvgConstructionLine))
         {
             var (minX, minY, w, h) = ViewBox(shapes, default);
@@ -1922,13 +2007,55 @@ public static class DwgSvgExporter
             }
         }
         // A renderer rounds X and Y separately, so each free axis gets its own origin.
-        if (x is 0) x = AxisOrigin(runs.Select(l => (l.X1, l.X2)).ToArray(), losing.Start.X, scale);
-        if (y is 0) y = AxisOrigin(runs.Select(l => (l.Y1, l.Y2)).ToArray(), losing.Start.Y, scale);
-        return new(x, y, scale);
+        double legacyX = x, legacyY = y;
+        if (x is 0) x = AxisOrigin(runs.Select(l => (l.X1, l.X2)).ToArray(), losing.Start.X, scale, finiteCount, out legacyX);
+        if (y is 0) y = AxisOrigin(runs.Select(l => (l.Y1, l.Y2)).ToArray(), losing.Start.Y, scale, finiteCount, out legacyY);
+        var legacy = new SvgPosition(legacyX, legacyY, scale);
+        var rescued = new SvgPosition(x, y, scale);
+        // Gap recovery must not lose or redraw a curve before the scorer sees it.
+        if (rescued != legacy && shapes.OfType<SvgArc>().Any(arc => HarmsArc(arc, legacy, rescued)))
+            return legacy;
+        return rescued;
+    }
+
+    private static bool HarmsArc(SvgArc arc, SvgPosition legacy, SvgPosition rescued)
+    {
+        bool lostBefore = ArcChordCollapsed(InViewport(arc, legacy));
+        if (ArcChordCollapsed(InViewport(arc, rescued))) return !lostBefore;
+        // The writer draws a collapsed chord in the ARC's own frame, where nothing is rounded away.
+        var before = lostBefore ? default : ArcShapeErrors(arc, legacy);
+        var after = ArcShapeErrors(arc, rescued);
+        // Changes below a hundredth of a pixel are rounding noise.
+        return after.Chord > before.Chord + .01 || after.Center > before.Center + .01;
+    }
+
+    // How far the drawn ARC's chord, and its center as seen from the start point, are from the true ones,
+    // wherever the ARC is placed. The worse of the two ways of reading a path number counts.
+    private static (double Chord, double Center) ArcShapeErrors(SvgArc arc, SvgPosition frame)
+    {
+        var (x1, y1, x2, y2) = FormatEndpoints(ArcEndpoints(InViewport(arc, frame)));
+        var exact = ArcEndpoints(arc with { Center = new SvgPosition(0, 0) });
+        bool large = arc.Span > Math.PI;
+        var actual = ReconstructedArc(exact.X1, exact.Y1, exact.X2, exact.Y2, arc.Radius, large);
+        var whole = Errors(ParseSvgFloat(x1), ParseSvgFloat(y1), ParseSvgFloat(x2), ParseSvgFloat(y2));
+        var split = Errors(ReadPathCoordinate(x1), ReadPathCoordinate(y1), ReadPathCoordinate(x2), ReadPathCoordinate(y2));
+        return (Math.Max(whole.Chord, split.Chord), Math.Max(whole.Center, split.Center));
+
+        (double Chord, double Center) Errors(double ax, double ay, double bx, double by)
+        {
+            double radius = Rounded(arc.Radius);
+            var drawn = ReconstructedArc(ax, ay, bx, by, radius, large);
+            double centerX = actual.CenterX - exact.X1, centerY = actual.CenterY - exact.Y1;
+            // Renderers rebuild the center in single precision, where a distant chord can
+            // lose the center direction even though the rounded chord itself looks intact.
+            double renderer = RendererArcCenterError(ax, ay, bx, by, radius, large, ax + centerX, ay + centerY);
+            return (double.Hypot(bx - ax - (exact.X2 - exact.X1), by - ay - (exact.Y2 - exact.Y1)),
+                Math.Max(double.Hypot(drawn.CenterX - ax - centerX, drawn.CenterY - ay - centerY), renderer));
+        }
     }
 
     // The origin of one axis: the losing line's start, the drawing origin, or the middle of the lines.
-    private static double AxisOrigin((double From, double To)[] lines, double lineStart, double scale)
+    private static double AxisOrigin((double From, double To)[] lines, double lineStart, double scale, int finiteCount, out double legacy)
     {
         var ends = new double[2 * lines.Length];
         for (int i = 0; i < lines.Length; i++)
@@ -1936,15 +2063,99 @@ public static class DwgSvgExporter
         Array.Sort(ends);
 
         var best = Measure(lineStart);
-        if (best.WithinPixel) return lineStart;
         double origin = lineStart;
-        var unmoved = Measure(0);
-        if (Wins(unmoved))
-            (origin, best) = (0, unmoved);
-
-        // An origin at one end can stretch the runs at the other; the middle halves the largest coordinate.
         double middle = (float)((ends[0] / 2 + ends[^1] / 2) * scale) / scale;
-        return double.IsFinite(middle) && Wins(Measure(middle)) ? middle : origin;
+        if (!best.WithinPixel)
+        {
+            var unmoved = Measure(0);
+            if (Wins(unmoved)) (origin, best) = (0, unmoved);
+            // Halve the largest coordinate when neither end is accurate enough.
+            if (double.IsFinite(middle))
+            {
+                var measured = Measure(middle);
+                if (Wins(measured)) (origin, best) = (middle, measured);
+            }
+        }
+
+        // Protect every already visible construction gap in the legacy frame.
+        // Score small construction gaps separately from unrelated finite endpoints.
+        legacy = origin;
+        if (lines.Length - finiteCount < 2) return origin;
+        var constructionEnds = lines.Skip(finiteCount)
+            .SelectMany(l => new[] { l.From, l.To }).Distinct().Order().ToArray();
+        double reference = origin;
+        int remaining = ConstructionLosses(reference);
+        if (remaining == 0) return origin;
+        var referenceScore = best;
+        // A construction-line rescue must not erase a finite endpoint gap, even
+        // when the two finite runs are individually preserved. Sorted endpoints
+        // also cover overlapping runs without a quadratic pair search.
+        var finiteEnds = new double[2 * finiteCount];
+        for (int i = 0; i < finiteCount; i++)
+            (finiteEnds[2 * i], finiteEnds[2 * i + 1]) = lines[i];
+        Array.Sort(finiteEnds);
+
+        double halfPixel = .5 / scale;
+        foreach (var candidate in new[] { lineStart, 0, middle,
+            lineStart + halfPixel, lineStart - halfPixel, middle + halfPixel, middle - halfPixel,
+            reference + halfPixel, reference - halfPixel })
+        {
+            if (!double.IsFinite(candidate)) continue;
+            int lost = ConstructionLosses(candidate);
+            if (lost < 0 || lost > remaining || LosesFiniteGeometry(candidate)) continue;
+            var score = Measure(candidate);
+            if (score.Collapsed > referenceScore.Collapsed || score.Closed > referenceScore.Closed
+                || lines.Any(l => Math.Abs(l.To - l.From) * scale >= 1e-6
+                    && ReadAt(l.From, reference) != ReadAt(l.To, reference)
+                    && ReadAt(l.From, candidate) == ReadAt(l.To, candidate))) continue;
+            if (lost < remaining || (score.WithinPixel && !best.WithinPixel))
+                (origin, best, remaining) = (candidate, score, lost);
+        }
+        return origin;
+
+        bool LosesFiniteGeometry(double at)
+        {
+            // Compare each finite run's size with the same run in the reference,
+            // not the total number of nonzero runs. Allow only serialization-scale noise.
+            for (int i = 0; i < finiteCount; i++)
+            {
+                var (from, to) = lines[i];
+                double extent = (to - from) * scale;
+                double beforeError = Math.Abs((double)ReadAt(to, reference) - ReadAt(from, reference) - extent);
+                double afterError = Math.Abs((double)ReadAt(to, at) - ReadAt(from, at) - extent);
+                if (afterError > beforeError + 1e-6) return true;
+            }
+
+            // Float readback is monotone along an axis. Each equal-coordinate group
+            // therefore contains every pair that this origin merges on that axis.
+            double first = finiteEnds[0];
+            float shown = ReadAt(first, at);
+            for (int i = 1; i < finiteEnds.Length; i++)
+            {
+                double value = finiteEnds[i];
+                float read = ReadAt(value, at);
+                if (read != shown)
+                    (first, shown) = (value, read);
+                else if ((value - first) * scale >= 1e-6 && ReadAt(first, reference) != ReadAt(value, reference))
+                    return true;
+            }
+            return false;
+        }
+
+        int ConstructionLosses(double at)
+        {
+            int lost = 0;
+            for (int i = 1; i < constructionEnds.Length; i++)
+            {
+                double a = constructionEnds[i - 1], b = constructionEnds[i];
+                if (Math.Abs(b - a) * scale < 1e-6 || ReadAt(a, at) != ReadAt(b, at)) continue;
+                if (ReadAt(a, reference) != ReadAt(b, reference)) return -1;
+                lost++;
+            }
+            return lost;
+        }
+
+        float ReadAt(double value, double at) => (float)((value - at) * scale);
 
         // Move only to save lines or gaps, or to lose nothing at all; other trades stay where they are.
         bool Wins((int Collapsed, int Closed, bool WithinPixel) candidate) =>
@@ -1963,7 +2174,7 @@ public static class DwgSvgExporter
                 stretched |= Off(from, to);
             }
 
-            // Neighbouring coordinates, whichever lines they belong to: a pixel apart must stay apart.
+            // Neighbouring coordinates: a pixel apart must stay apart.
             double first = ends[0];
             float shown = Read(first);
             for (int i = 1; i < ends.Length; i++)
