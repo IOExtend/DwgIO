@@ -3216,6 +3216,29 @@ public class DwgSvgExporterTests
         Assert.Equal(0, Gap(4, 5));
     }
 
+    [Theory]
+    // The shared frame that opens the XLINE gap would round the far ARC's chord to a whole pixel.
+    [InlineData(1048574.875, .875, 2 * Math.PI / 3, 19 * Math.PI / 24, .2, .4, 0)]
+    // Here it would round a semicircle's chord short of the diameter and move its center away.
+    [InlineData(1048574.75, .625, Math.PI / 2, 3 * Math.PI / 2, 1.9, 2.4, 0)]
+    // An ARC it draws exactly leaves the gap open.
+    [InlineData(1048575, 2, Math.PI / 2, 3 * Math.PI / 2, 6.2, 6.3, .4375)]
+    public void Write_ConstructionGapRescueDoesNotDistortAnArc(
+        double arcY, double radius, double start, double end, double shortest, double longest, double gap)
+    {
+        var svg = System.Xml.Linq.XDocument.Parse(WriteToString(CreateDocument(
+            AxisLine(1, false, 33554429, 33554429.25, 16777218.5),
+            AxisLine(2, true, 1048572, 1048667, 33554431),
+            Entity(3, DwgEntityKind.Arc, "ARC", [33554427.375, arcY, 0, radius, start, end]),
+            Entity(4, DwgEntityKind.XLine, "XLINE", [33554429, 16777218.75, 0, 1, 0, 0]),
+            Entity(5, DwgEntityKind.XLine, "XLINE", [33554429, 16777219.1875, 0, 1, 0, 0]))));
+        var arc = Assert.Single(svg.Descendants(XName("path"))).Attribute("d")!.Value.Split(' ');
+        var lines = svg.Descendants(XName("line")).ToArray();
+        Assert.InRange(RenderedArcLength(arc), shortest, longest);
+        Assert.Equal(gap, Math.Abs((double)(float)Parse(lines[3].Attribute("y1")!.Value)
+            - (float)Parse(lines[2].Attribute("y1")!.Value)));
+    }
+
     private static double RenderedArcLength(string[] arc)
     {
         if (!PathChordVisible(arc)) return 0;

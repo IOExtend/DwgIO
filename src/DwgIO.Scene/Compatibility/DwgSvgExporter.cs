@@ -1795,15 +1795,16 @@ public static class DwgSvgExporter
             double spacing = (double)MathF.BitIncrement(magnitude) - magnitude;
             return Math.Abs(b - a) > 2 * spacing + 2e-6;
         }
+    }
 
-        static float ReadPathCoordinate(string token)
-        {
-            int point = token.IndexOf('.');
-            if (point < 0 || token.Contains('E') || token.Contains('e')) return ParseSvgFloat(token);
-            float integral = float.Parse(token.AsSpan(0, point), CultureInfo.InvariantCulture);
-            float fraction = float.Parse(token.AsSpan(point), CultureInfo.InvariantCulture);
-            return integral + (token[0] == '-' ? -fraction : fraction);
-        }
+    // A path number as a renderer reads it when it rounds the integer and the fraction separately.
+    private static float ReadPathCoordinate(string token)
+    {
+        int point = token.IndexOf('.');
+        if (point < 0 || token.Contains('E') || token.Contains('e')) return ParseSvgFloat(token);
+        float integral = float.Parse(token.AsSpan(0, point), CultureInfo.InvariantCulture);
+        float fraction = float.Parse(token.AsSpan(point), CultureInfo.InvariantCulture);
+        return integral + (token[0] == '-' ? -fraction : fraction);
     }
 
     private static SvgPosition FallbackOrigin(
@@ -1997,11 +1998,41 @@ public static class DwgSvgExporter
         if (y is 0) y = AxisOrigin(runs.Select(l => (l.Y1, l.Y2)).ToArray(), losing.Start.Y, scale, finiteCount, out legacyY);
         var legacy = new SvgPosition(legacyX, legacyY, scale);
         var rescued = new SvgPosition(x, y, scale);
-        // Gap recovery must not replace a drawable curve before the scorer sees it.
-        if (rescued != legacy && shapes.OfType<SvgArc>().Any(arc =>
-            !ArcChordCollapsed(InViewport(arc, legacy)) && ArcChordCollapsed(InViewport(arc, rescued))))
+        // Gap recovery must not lose or redraw a curve before the scorer sees it.
+        if (rescued != legacy && shapes.OfType<SvgArc>().Any(arc => HarmsArc(arc, legacy, rescued)))
             return legacy;
         return rescued;
+    }
+
+    private static bool HarmsArc(SvgArc arc, SvgPosition legacy, SvgPosition rescued)
+    {
+        bool lostBefore = ArcChordCollapsed(InViewport(arc, legacy));
+        if (ArcChordCollapsed(InViewport(arc, rescued))) return !lostBefore;
+        // The writer draws a collapsed chord in the ARC's own frame, where nothing is rounded away.
+        var before = lostBefore ? default : ArcShapeErrors(arc, legacy);
+        var after = ArcShapeErrors(arc, rescued);
+        // Changes below a hundredth of a pixel are rounding noise.
+        return after.Chord > before.Chord + .01 || after.Center > before.Center + .01;
+    }
+
+    // How far the drawn ARC's chord, and its center as seen from the start point, are from the true ones,
+    // wherever the ARC is placed. The worse of the two ways of reading a path number counts.
+    private static (double Chord, double Center) ArcShapeErrors(SvgArc arc, SvgPosition frame)
+    {
+        var (x1, y1, x2, y2) = FormatEndpoints(ArcEndpoints(InViewport(arc, frame)));
+        var exact = ArcEndpoints(arc with { Center = new SvgPosition(0, 0) });
+        bool large = arc.Span > Math.PI;
+        var actual = ReconstructedArc(exact.X1, exact.Y1, exact.X2, exact.Y2, arc.Radius, large);
+        var whole = Errors(ParseSvgFloat(x1), ParseSvgFloat(y1), ParseSvgFloat(x2), ParseSvgFloat(y2));
+        var split = Errors(ReadPathCoordinate(x1), ReadPathCoordinate(y1), ReadPathCoordinate(x2), ReadPathCoordinate(y2));
+        return (Math.Max(whole.Chord, split.Chord), Math.Max(whole.Center, split.Center));
+
+        (double Chord, double Center) Errors(double ax, double ay, double bx, double by)
+        {
+            var drawn = ReconstructedArc(ax, ay, bx, by, Rounded(arc.Radius), large);
+            return (double.Hypot(bx - ax - (exact.X2 - exact.X1), by - ay - (exact.Y2 - exact.Y1)),
+                double.Hypot(drawn.CenterX - ax - (actual.CenterX - exact.X1), drawn.CenterY - ay - (actual.CenterY - exact.Y1)));
+        }
     }
 
     // The origin of one axis: the losing line's start, the drawing origin, or the middle of the lines.
