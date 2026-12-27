@@ -126,8 +126,15 @@ public sealed partial class DwgDocument
                 {
                     options.Progress?.Report(new DwgReadProgress("entities", 0, Objects.Count));
                     HasReadBlockErasure = Version.Year is 2013 or 2018;
+                    // A skipped or unreadable header section is not evidence that its layout dictionary is absent.
+                    ulong? headerLayoutDictionary = HeaderVariables?.Handles.LayoutsDictionary;
+                    if (headerLayoutDictionary is null && container.SectionMap.FindByName("AcDb:Header") is null)
+                    {
+                        headerLayoutDictionary = 0;
+                    }
                     var erased = ErasedEntities.Find(Version.Year, HandleMap, hasUnreachedMapEntries, current, BlockTable,
-                        _objectStreamBytes, classesByCode, AddDiagnostic, out bool mapContradicted);
+                        Layouts, SymbolTables, headerLayoutDictionary, _objectStreamBytes,
+                        classesByCode, AddDiagnostic, out bool mapContradicted);
                     IsHandleMapContradicted = mapContradicted;
                     Entities = ReadOptionalEntities(current.Values, classesByCode, layersByHandle, erased);
                     if (fileHeader.Version.Year is >= 2000 and < 2004)
@@ -286,7 +293,8 @@ public sealed partial class DwgDocument
 
     /// <summary>
     /// Decoded entities with geometry — requires ReadObjects. There is one per handle, in the order of the object
-    /// stream. Replaced copies and, in R2013 and R2018 with a trusted handle map, erased entities are left out.
+    /// stream. Replaced copies are left out, and in R2013 and R2018 so are the entities that a complete handle map and
+    /// the verified block lists prove erased. An entity whose erasure cannot be proven is kept.
     /// </summary>
     public IReadOnlyList<DwgEntity> Entities { get; } = [];
 

@@ -32,7 +32,9 @@ public sealed class DwgReaderOptions
     /// <summary>Parse metadata sections: AppInfo, FileDepList, Preview, RevHistory, AuxHeader, Template (default: true).</summary>
     public bool ReadMetadata { get; set; } = true;
 
-    /// <summary>Parse drawing system variables from <c>AcDb:Header</c> (default: true).</summary>
+    /// <summary>Parse drawing system variables from <c>AcDb:Header</c> (default: true).
+    /// If a stored header is skipped, R2013/R2018 paper-space entities without a stored owner are not inferred to be erased.
+    /// </summary>
     public bool ReadHeader { get; set; } = true;
 
     /// <summary>Parse the <c>AcDb:Classes</c> section to resolve class names and entity flags (default: true).</summary>

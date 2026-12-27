@@ -6,10 +6,12 @@ internal static class ErasedEntities
 {
     public static HashSet<ulong>? Find(
         int year, DwgHandleMap? map, bool hasUnreachedMapEntries, CurrentRecords current, BlockTable blocks,
-        byte[]? stream, Dictionary<ushort, DwgClassInfo>? classes, Action<string> diagnostic, out bool mapContradicted)
+        IReadOnlyList<DwgLayoutInfo> layouts, SymbolTables symbols, ulong? headerLayoutDictionary,
+        byte[]? stream, Dictionary<ushort, DwgClassInfo>? classes,
+        Action<string> diagnostic, out bool mapContradicted)
     {
         mapContradicted = false;
-        if (stream is null || map is null || (map.IsComplete && year is not (2013 or 2018)))
+        if (stream is null || map is null || year is not (2013 or 2018))
         {
             return null;
         }
@@ -77,6 +79,7 @@ internal static class ErasedEntities
             && blocks.Find(record.Handle) is null);
         BlockRecord[] sheets = [.. blocks.Records.Where(b => b.Info.Space == DwgSpace.Paper
             && current.TryGetValue(b.Info.Handle, out var sheet) && current.IsMapped(sheet))];
+        bool allSheetsKnown = allBlockRecordsRead && sheets.Length > 0 && ControlSheetsSeen() && AllLayoutSheetsSeen();
         var verified = new Dictionary<ulong, bool>();
         HashSet<ulong>? erased = null;
         foreach (ulong handle in unlisted)
@@ -92,7 +95,7 @@ internal static class ErasedEntities
             bool complete = stored.EntityMode switch
             {
                 0 => IsVerified(stored.Owner),
-                1 => allBlockRecordsRead && sheets.Length > 0 && sheets.All(sheet => IsVerified(sheet.Info.Handle)),
+                1 => allSheetsKnown && sheets.All(sheet => IsVerified(sheet.Info.Handle)),
                 2 => IsVerified(blocks.ModelSpaceHandle),
                 _ => false,
             };
@@ -100,6 +103,47 @@ internal static class ErasedEntities
                 (erased ??= []).Add(handle);
         }
         return erased;
+
+        // Nonactive sheets are among the ordinary block references. An unresolved slot could hide one.
+        bool ControlSheetsSeen() => current.Values.All(record =>
+            record.TypeCode != BlockControl.TypeCode || !current.IsMapped(record)
+            || (blocks.Control is { IsComplete: true, PaperSpace: { IsInvalid: false } paper } control
+                && control.Handle == record.Handle && (paper.IsNull || HasMappedSheet(paper.Target))
+                && control.Records.All(reference => !reference.IsInvalid
+                    && blocks.Find(reference.Target) is { Layout: { IsInvalid: false } }
+                    && current.TryGetValue(reference.Target, out var target) && current.IsMapped(target))));
+
+        bool HasMappedSheet(ulong handle) => sheets.Any(sheet => sheet.Info.Handle == handle);
+
+        bool AllLayoutSheetsSeen()
+        {
+            if (headerLayoutDictionary is not ulong header)
+            {
+                return false;
+            }
+            // The root and header may name different dictionaries. Neither can prove the other's sheets absent.
+            var byHandle = layouts.ToDictionary(layout => layout.Handle);
+            var rootLayoutDictionary = symbols.NamedObjects?.Find("ACAD_LAYOUT");
+            if (rootLayoutDictionary is { } root && (root.IsNull || root.IsInvalid || !HasSeenDictionary(root.Target)))
+            {
+                return false;
+            }
+            if (header != 0 && header != rootLayoutDictionary?.Target && !HasSeenDictionary(header))
+            {
+                return false;
+            }
+            return current.Values.Where(record => LayoutParser.IsLayout(record) && current.IsMapped(record))
+                .All(record => HasSeenLayoutSheet(record.Handle));
+
+            bool HasSeenDictionary(ulong handle) => symbols.FindDictionary(handle) is { } dictionary
+                && dictionary.Entries.All(entry => !entry.Target.IsInvalid && HasSeenLayoutSheet(entry.Target.Target));
+
+            // Only a resolved model block exempts a layout. A model name pointing elsewhere is conflicting evidence.
+            bool HasSeenLayoutSheet(ulong handle) => byHandle.TryGetValue(handle, out var layout)
+                && layout.BlockHeaderHandle is ulong block
+                && (block == blocks.ModelSpaceHandle
+                    || (!layout.IsModelSpace && HasMappedSheet(block)));
+        }
 
         bool IsVerified(ulong? owner)
         {

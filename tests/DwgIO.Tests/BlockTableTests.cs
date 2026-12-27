@@ -670,7 +670,7 @@ public class BlockTableTests
         return BlockControl.Parse(Info(payload, BlockControl.TypeCode, Control), payload, year, codepage: 30);
     }
 
-    private static byte[] BuildControl(int year, byte count, params (byte, ulong)[] references) =>
+    internal static byte[] BuildControl(int year, byte count, params (byte, ulong)[] references) =>
         BuildObject(year, BlockControl.TypeCode, Control, hasExtensionDictionary: false, w =>
         {
             w.WriteTwoBits(1);
@@ -700,7 +700,7 @@ public class BlockTableTests
         }
     }
 
-    private static byte[] BuildObject(int year, ushort typeCode, ulong handle, bool hasExtensionDictionary,
+    internal static byte[] BuildObject(int year, ushort typeCode, ulong handle, bool hasExtensionDictionary,
         Action<RecordBitWriter> writeBody, string[] strings, (byte Code, ulong Value)[] references)
     {
         var w = new RecordBitWriter();

@@ -330,7 +330,7 @@ internal sealed class R13R15Container : ISectionContainer
             diagnostic?.Invoke($"handle map: {conflicts.Count} handle(s) with conflicting offsets are dropped; first: {conflicts.First():X}");
         }
 
-        return new DwgHandleMap { Entries = entries, IsComplete = stored.IsComplete && entries.Count == stored.Count };
+        return new DwgHandleMap { Entries = entries };
     }
 
     private bool IsInsideData(ulong offset, long fileLength) =>

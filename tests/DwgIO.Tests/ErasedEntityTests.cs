@@ -217,28 +217,240 @@ public class ErasedEntityTests
     [InlineData(2018, "AC1032", "listed by the second sheet", false)]
     [InlineData(2018, "AC1032", "incomplete second list", false)]
     [InlineData(2018, "AC1032", "unreadable second sheet", false)]
+    [InlineData(2013, "AC1027", "second sheet not in the map", false)]
+    [InlineData(2018, "AC1032", "second sheet not in the map", false)]
+    [InlineData(2018, "AC1032", "second sheet missing", false)]
+    [InlineData(2018, "AC1032", "unreadable second layout", false)]
+    [InlineData(2013, "AC1027", "dictionary names unlisted layout", false)]
+    [InlineData(2018, "AC1032", "dictionary names unlisted layout", false)]
+    [InlineData(2018, "AC1032", "dictionary names missing layout", false)]
+    [InlineData(2018, "AC1032", "dictionary names unreadable layout", false)]
+    [InlineData(2018, "AC1032", "dictionary omits unlisted layout", true)]
+    [InlineData(2013, "AC1027", "Model layout names unlisted paper block", false)]
+    [InlineData(2018, "AC1032", "Model layout names unlisted paper block", false)]
+    [InlineData(2018, "AC1032", "Model layout names mapped paper block", false)]
+    [InlineData(2018, "AC1032", "Model layout has no resolved block", false)]
+    [InlineData(2018, "AC1032", "deleted sheet with a layout not in the map", true)]
+    [InlineData(2018, "AC1032", "deleted sheet with a replaced layout", true)]
     public void UnlistedPaperLine_IsErasedOnlyWhenTheListsOfAllSheetsOmitIt(int year, string magic, string list, bool erased)
     {
         var stream = NewObjectStream();
-        int first = AppendBlock(stream, 0x41, "*Paper_Space", [(3, 0x50)], year);
-        int second = AppendBlock(stream, 0x43, "*Paper_Space0", list switch
+        var rows = new List<(ulong, int)> { (0x41, AppendBlock(stream, 0x41, "*Paper_Space", [(3, 0x50)], year)) };
+        bool secondBlockUnlisted = list is "second sheet not in the map" or "dictionary names unlisted layout"
+            or "dictionary omits unlisted layout" or "Model layout names unlisted paper block";
+        bool secondLayoutNamedModel = list is "Model layout names unlisted paper block" or "Model layout names mapped paper block";
+        if (list != "second sheet missing")
         {
-            "listed by the second sheet" => [(3, 0x52), (3, 0x51)],
-            "incomplete second list" => [(3, 0x52), (3, 0x99)],
-            "unreadable second sheet" => [(3, 0x52), (3, 0x51)],
-            _ => [(3, 0x52)],
-        }, year, unreadable: list == "unreadable second sheet");
-        int live = Line(stream, year, 0x50, 1, mode: 1);
+            int second = AppendBlock(stream, 0x43, "*Paper_Space0", list switch
+            {
+                "listed by the second sheet" or "second sheet not in the map" or "unreadable second sheet"
+                    or "dictionary names unlisted layout" or "dictionary omits unlisted layout"
+                    or "Model layout names unlisted paper block"
+                    => [(3, 0x52), (3, 0x51)],
+                "incomplete second list" => [(3, 0x52), (3, 0x99)],
+                _ => [(3, 0x52)],
+            }, year, unreadable: list == "unreadable second sheet");
+            if (!secondBlockUnlisted)
+                rows.Add((0x43, second));
+        }
+        if (list.StartsWith("deleted sheet", StringComparison.Ordinal))
+            AppendBlock(stream, 0x45, "*Paper_Space1", [(3, 0x51)], year);
+
+        if (list != "Model layout has no resolved block")
+            rows.Add((0x40, AppendBlock(stream, 0x40, "*Model_Space", [], year)));
+        rows.Add((0x60, AppendLayout(stream, year, 0x60, 0x40, "Model")));
+        rows.Add((0x61, AppendLayout(stream, year, 0x61, 0x41)));
+        if (list == "deleted sheet with a replaced layout")
+            AppendLayout(stream, year, 0x62, 0x45);
+        if (list != "dictionary names missing layout")
+        {
+            int secondLayout = AppendLayout(stream, year, 0x62, 0x43, name: secondLayoutNamedModel ? "Model" : "Sheet2",
+                unreadable: list is "unreadable second layout" or "dictionary names unreadable layout");
+            if (!list.StartsWith("dictionary", StringComparison.Ordinal))
+                rows.Add((0x62, secondLayout));
+        }
+        if (list == "deleted sheet with a layout not in the map")
+            AppendLayout(stream, year, 0x63, 0x45);
+        if (list.StartsWith("dictionary", StringComparison.Ordinal))
+        {
+            rows.Add((0x1A, AppendDictionary(stream, year, 0x1A, 0, [("ACAD_LAYOUT", 0x1B)])));
+            (string, ulong)[] entries = list == "dictionary omits unlisted layout"
+                ? [("Sheet1", 0x61)] : [("Sheet1", 0x61), ("Sheet2", 0x62)];
+            rows.Add((0x1B, AppendDictionary(stream, year, 0x1B, 0x1A, entries)));
+        }
+        rows.Add((0x50, Line(stream, year, 0x50, 1, mode: 1)));
         Line(stream, year, 0x51, 2, mode: 1);
-        int other = Line(stream, year, 0x52, 3, mode: 1);
+        rows.Add((0x52, Line(stream, year, 0x52, 3, mode: 1)));
 
-        var doc = OpenSyntheticObjectStream(stream, handles: Map((0x41, first), (0x43, second), (0x50, live), (0x52, other)), magic: magic);
+        var doc = OpenSyntheticObjectStream(stream, handles: Map([.. rows]), magic: magic);
 
-        Assert.All(doc.Blocks, block => Assert.Equal(DwgSpace.Paper, block.Space));
+        if (list.StartsWith("dictionary", StringComparison.Ordinal))
+        {
+            var dictionary = Assert.IsType<DictionaryRecord>(doc.SymbolTables.FindNamedDictionary("ACAD_LAYOUT"));
+            Assert.Equal(list == "dictionary omits unlisted layout" ? null : (ulong?)0x62, dictionary.Find("Sheet2")?.Target);
+        }
+        Assert.All(doc.Blocks, block => Assert.Equal(block.Handle == 0x40 ? DwgSpace.Model : DwgSpace.Paper, block.Space));
+        if (secondLayoutNamedModel)
+        {
+            var layout = Assert.Single(doc.Layouts, layout => layout.Handle == 0x62);
+            Assert.Equal(0x43UL, layout.BlockHeaderHandle);
+            Assert.True(layout.IsModelSpace); // The parsed name is not proof of its target's space.
+        }
         double[] expected = erased ? [1, 3] : [1, 2, 3];
+        Assert.Equal(expected, doc.Entities.Select(e => e.Geometry![0]));
+        Assert.Equal(list is "listed by the second sheet" or "unreadable second sheet" or "unreadable second layout"
+            or "dictionary names unreadable layout",
+            doc.Diagnostics.Count > 0);
+        using var output = new MemoryStream();
+        Assert.Equal(expected.Length, DwgDxfExporter.WriteDrawing(doc, output).WrittenByType["LINE"]);
+        output.Position = 0;
+        var dxf = DxfReader.Read(output);
+        var lines = dxf.Entities.Concat(dxf.Blocks.Values.SelectMany(b => b.Entities))
+            .Where(e => e.Type == "LINE").OrderBy(e => e.Handle).ToList();
+        Assert.Equal(expected, lines.Select(e => e.Point(10).X));
+        if (list is "listed by the second sheet" or "second sheet not in the map" or "dictionary names unlisted layout"
+            or "Model layout names unlisted paper block")
+        {
+            Assert.Equal(0x43UL, doc.Entities.Single(e => e.Handle == 0x51).OwnerHandle);
+            Assert.Equal(0x43UL, lines.Single(e => e.Handle == 0x51).Owner);
+        }
+    }
+
+    [Theory]
+    [InlineData(2018, "AC1032", 0x41UL, 2, 0, true)]
+    [InlineData(2018, "AC1032", 0x43UL, 2, 0, false)]
+    [InlineData(2018, "AC1032", 0x44UL, 2, 0, false)]
+    [InlineData(2018, "AC1032", 0UL, 2, 0, true)]
+    [InlineData(2013, "AC1027", 0x41UL, 2, 0x43, false)] // unlisted nonactive sheet
+    [InlineData(2018, "AC1032", 0x41UL, 2, 0x43, false)]
+    [InlineData(2018, "AC1032", 0x41UL, 2, 0x44, false)] // missing record
+    [InlineData(2018, "AC1032", 0x41UL, 2, 0x50, false)] // wrong record type
+    [InlineData(2018, "AC1032", 0x41UL, 8, 0, false)] // invalid relative reference from handle 1
+    [InlineData(2018, "AC1032", 0x41UL, 2, 0x42, true)] // mapped block definition
+    public void UnlistedPaperLine_RequiresTheMappedControlsSheetReferencesToBeResolved(
+        int year, string magic, ulong activeSheet, byte code, ulong ordinaryRecord, bool erased)
+    {
+        var stream = NewObjectStream();
+        int control = stream.BytesUsed;
+        byte[] payload = BlockTableTests.BuildControl(year, 1, (code, ordinaryRecord), (3, 0x40), (3, activeSheet));
+        stream.WriteRecord(writer =>
+        {
+            foreach (byte value in payload)
+                writer.WriteRawByte(value);
+        }, handleSizeBytes: 2);
+        int model = AppendBlock(stream, 0x40, "*Model_Space", [], year);
+        int firstSheet = AppendBlock(stream, 0x41, "*Paper_Space", [(3, 0x50)], year);
+        int definition = AppendBlock(stream, 0x42, "Detail", [], year);
+        AppendBlock(stream, 0x43, "*Paper_Space0", [(3, 0x51)], year);
+        int firstLayout = AppendLayout(stream, year, 0x61, 0x41, "Sheet1");
+        AppendLayout(stream, year, 0x62, 0x43, "Sheet2");
+        int firstLine = Line(stream, year, 0x50, 1, mode: 1);
+        Line(stream, year, 0x51, 2, mode: 1);
+        byte[] handles = Map((0x01, control), (0x40, model), (0x41, firstSheet), (0x42, definition),
+            (0x50, firstLine), (0x61, firstLayout));
+
+        var doc = OpenSyntheticObjectStream(stream, strict: true, handles, magic);
+
+        Assert.True(doc.HandleMap!.IsComplete);
+        Assert.True(doc.BlockTable.Control!.IsComplete);
+        Assert.Equal(activeSheet, doc.BlockTable.Control.PaperSpace!.Value.Target);
+        Assert.Equal(erased, doc.ErasedEntityHandles.Contains(0x51));
+        AssertPaperLines(doc, erased);
+    }
+
+    [Theory]
+    [InlineData(2013, "AC1027", "readable root", true, false)]
+    [InlineData(2018, "AC1032", "readable root", true, false)]
+    [InlineData(2013, "AC1027", "readable root", false, false)]
+    [InlineData(2018, "AC1032", "readable root", false, false)]
+    [InlineData(2013, "AC1027", "unreadable root", true, false)]
+    [InlineData(2018, "AC1032", "unreadable root", true, false)]
+    [InlineData(2013, "AC1027", "unreadable root", false, false)]
+    [InlineData(2018, "AC1032", "unreadable root", false, false)]
+    [InlineData(2018, "AC1032", "missing dictionary", true, false)]
+    [InlineData(2018, "AC1032", "unreadable dictionary", true, false)]
+    [InlineData(2018, "AC1032", "dictionary omits second sheet", true, true)]
+    [InlineData(2018, "AC1032", "unreadable header", true, false)]
+    public void UnlistedPaperLine_RequiresTheHeaderLayoutDictionaryToBeChecked(
+        int year, string magic, string scenario, bool readHeader, bool erased)
+    {
+        var stream = NewObjectStream();
+        bool readableRoot = scenario is "readable root" or "unreadable header";
+        int root = AppendDictionary(stream, year, 0x0C, 0, [("ACAD_LAYOUT", 0x1B)], unreadable: !readableRoot);
+        var rows = new List<(ulong, int)>
+        {
+            (0x0C, root),
+            (0x1B, AppendDictionary(stream, year, 0x1B, 0x0C, [("Sheet1", 0x61)])),
+        };
+        if (scenario != "missing dictionary")
+        {
+            (string, ulong)[] entries = erased ? [("Sheet1", 0x61)] : [("Sheet1", 0x61), ("Sheet2", 0x62)];
+            rows.Add((0x1A, AppendDictionary(stream, year, 0x1A, 0x0C, entries, scenario == "unreadable dictionary")));
+        }
+        rows.Add((0x40, AppendBlock(stream, 0x40, "*Model_Space", [], year)));
+        rows.Add((0x41, AppendBlock(stream, 0x41, "*Paper_Space", [(3, 0x50)], year)));
+        AppendBlock(stream, 0x43, "*Paper_Space0", [(3, 0x51)], year);
+        rows.Add((0x61, AppendLayout(stream, year, 0x61, 0x41, "Sheet1")));
+        AppendLayout(stream, year, 0x62, 0x43, "Sheet2");
+        rows.Add((0x50, Line(stream, year, 0x50, 1, mode: 1)));
+        Line(stream, year, 0x51, 2, mode: 1);
+        Line(stream, year, 0x53, 3, mode: 2);
+
+        byte[] header = scenario == "unreadable header" ? [0] : HeaderLayoutTests.BuildHeader(year, new());
+        var doc = OpenSyntheticObjectStream(stream, strict: scenario == "readable root", handles: Map([.. rows]),
+            magic: magic, header: header, readHeader: readHeader);
+
+        Assert.True(doc.HandleMap!.IsComplete);
+        Assert.Equal(readHeader && scenario != "unreadable header" ? (ulong?)0x1A : null,
+            doc.HeaderVariables?.Handles.LayoutsDictionary);
+        if (!readableRoot)
+        {
+            Assert.Null(doc.SymbolTables.NamedObjects);
+            Assert.Contains(doc.Diagnostics, diagnostic => diagnostic.StartsWith("DICTIONARY C @", StringComparison.Ordinal));
+        }
+        else
+        {
+            Assert.Equal(0x1BUL, doc.SymbolTables.NamedObjects!.Find("ACAD_LAYOUT")!.Value.Target);
+        }
+        Assert.Contains(0x53UL, doc.ErasedEntityHandles); // model-space erasure does not need the layout dictionary
+        Assert.Equal(erased, doc.ErasedEntityHandles.Contains(0x51));
+        AssertPaperLines(doc, erased);
+    }
+
+    private static void AssertPaperLines(DwgDocument doc, bool erased)
+    {
+        double[] expected = erased ? [1] : [1, 2];
         Assert.Equal(expected, doc.Entities.Select(e => e.Geometry![0]));
         using var output = new MemoryStream();
         Assert.Equal(expected.Length, DwgDxfExporter.WriteDrawing(doc, output).WrittenByType["LINE"]);
+        output.Position = 0;
+        var dxf = DxfReader.Read(output);
+        var lines = dxf.Entities.Concat(dxf.Blocks.Values.SelectMany(b => b.Entities))
+            .Where(e => e.Type == "LINE").OrderBy(e => e.Handle);
+        Assert.Equal(expected, lines.Select(e => e.Point(10).X));
+        if (!erased)
+        {
+            Assert.Equal(0x43UL, doc.Entities.Single(e => e.Handle == 0x51).OwnerHandle);
+            Assert.Equal(0x43UL, lines.Single(e => e.Handle == 0x51).Owner);
+        }
+    }
+
+    [Theory]
+    [InlineData(2004, "AC1018", false)]
+    [InlineData(2004, "AC1018", true)]
+    [InlineData(2010, "AC1024", false)]
+    [InlineData(2010, "AC1024", true)]
+    public void IncompleteMap_IsNotSummarizedOutsideR2013AndR2018(int year, string magic, bool zeroSizeBlock)
+    {
+        var stream = NewObjectStream();
+        Line(stream, year, 0x50, 1);
+        Line(stream, year, 0x51, 2);
+        byte[] handles = zeroSizeBlock ? [0, 0] : HandleMapTests.Block();
+
+        var doc = OpenSyntheticObjectStream(stream, strict: true, handles, magic);
+
+        Assert.False(doc.HandleMap!.IsComplete);
+        Assert.Equal([0x50UL, 0x51UL], doc.Entities.Select(e => e.Handle));
     }
 
     [Theory]
@@ -509,6 +721,42 @@ public class ErasedEntityTests
             ownedCount: (byte)owned.Length, insertCount: 0, name: name, handle: handle);
         if (unreadable)
             payload = payload[..6];
+        stream.WriteRecord(writer =>
+        {
+            foreach (byte value in payload)
+                writer.WriteRawByte(value);
+        }, handleSizeBytes: 2);
+        return offset;
+    }
+
+    private static int AppendLayout(RecordBitWriter stream, int year, ulong handle, ulong block, string name = "Sheet",
+        bool unreadable = false)
+    {
+        int offset = stream.BytesUsed;
+        byte[] payload = BlockTableTests.BuildObject(year, LayoutParser.LayoutTypeCode, handle, hasExtensionDictionary: false,
+            _ => { }, [string.Empty, string.Empty, string.Empty, string.Empty, name], [(4, 0x1A), (4, block)]);
+        if (unreadable)
+            payload = payload[..6];
+        stream.WriteRecord(writer =>
+        {
+            foreach (byte value in payload)
+                writer.WriteRawByte(value);
+        }, handleSizeBytes: 2);
+        return offset;
+    }
+
+    private static int AppendDictionary(RecordBitWriter stream, int year, ulong handle, ulong owner,
+        (string Name, ulong Target)[] entries, bool unreadable = false)
+    {
+        int offset = stream.BytesUsed;
+        byte[] payload = BlockTableTests.BuildObject(year, SymbolTableParser.DictionaryTypeCode, handle,
+            hasExtensionDictionary: false, w =>
+            {
+                w.WriteTwoBits(1); // packed count with a one-byte value
+                w.WriteRawByte(unreadable ? byte.MaxValue : (byte)entries.Length);
+                w.WritePackedShortRaw(0); // cloning flag
+                w.WriteRawByte(0); // soft-owner entries
+            }, [.. entries.Select(e => e.Name)], [(4, owner), .. entries.Select(e => ((byte)2, e.Target))]);
         stream.WriteRecord(writer =>
         {
             foreach (byte value in payload)

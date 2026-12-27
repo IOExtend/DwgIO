@@ -1408,15 +1408,18 @@ public class PolylineVertexOrderTests
     internal static void WriteSeqEnd(RecordBitWriter stream, ulong handle, ulong owner) =>
         WriteEntityRecord(stream, 0x06, handle, owner, 0x22, _ => { }, []);
 
-    /// <summary>Opens a drawing that holds only the object stream and, if given, an AcDb:Handles section.</summary>
+    /// <summary>Opens a drawing with the object stream and optional handle map and header sections.</summary>
     internal static DwgDocument OpenSyntheticObjectStream(
         RecordBitWriter stream, bool strict = false, byte[]? handles = null, string magic = "AC1032",
-        bool readEntities = true, bool encryptedHandles = false, int maxObjectCount = DwgReaderOptions.DefaultMaxObjectCount) =>
-        OpenSyntheticObjectStream(stream.ToArray(), strict, handles, magic, readEntities, encryptedHandles, maxObjectCount);
+        bool readEntities = true, bool encryptedHandles = false, int maxObjectCount = DwgReaderOptions.DefaultMaxObjectCount,
+        byte[]? header = null, bool readHeader = true) =>
+        OpenSyntheticObjectStream(stream.ToArray(), strict, handles, magic, readEntities, encryptedHandles,
+            maxObjectCount, header, readHeader);
 
     internal static DwgDocument OpenSyntheticObjectStream(
         byte[] stream, bool strict = false, byte[]? handles = null, string magic = "AC1032",
-        bool readEntities = true, bool encryptedHandles = false, int maxObjectCount = DwgReaderOptions.DefaultMaxObjectCount)
+        bool readEntities = true, bool encryptedHandles = false, int maxObjectCount = DwgReaderOptions.DefaultMaxObjectCount,
+        byte[]? header = null, bool readHeader = true)
     {
         var file = new List<byte>();
         var pages = new List<PageMapEntry>();
@@ -1425,6 +1428,10 @@ public class PolylineVertexOrderTests
         if (handles is not null)
         {
             AddSection("AcDb:Handles", handles, encryptedHandles);
+        }
+        if (header is not null)
+        {
+            AddSection("AcDb:Header", header);
         }
 
         void AddSection(string name, byte[] content, bool encrypted = false)
@@ -1454,7 +1461,7 @@ public class PolylineVertexOrderTests
         var fileHeader = new DwgFileHeader
         {
             Version = DwgVersionInfo.FromMagic(Encoding.ASCII.GetBytes(magic)),
-            MaintenanceVersion = 0,
+            MaintenanceVersion = header is not null ? (byte)6 : (byte)0, // Match the synthetic header builder's size words.
             PreviewOffset = 0,
             Codepage = 30,
         };
@@ -1497,7 +1504,7 @@ public class PolylineVertexOrderTests
             {
                 ReadSummaryInfo = false,
                 ReadMetadata = false,
-                ReadHeader = false,
+                ReadHeader = header is not null && readHeader,
                 ReadClasses = false,
                 ReadEntities = readEntities,
                 MaxObjectCount = maxObjectCount,
