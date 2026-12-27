@@ -543,7 +543,8 @@ public class DxfDrawingExportTests
         Assert.Empty(result.Skipped);
         // The actual output pass still buffers one entity at a time; permit headroom
         // above that pass and drawing bookkeeping, but not a second full set of strings.
-        Assert.True(allocated < 32 * 1024 * 1024, $"Full DXF export allocated {allocated} bytes.");
+        int limit = (Environment.Is64BitProcess ? 32 : 25) * 1024 * 1024;
+        Assert.True(allocated < limit, $"Full DXF export allocated {allocated} bytes (limit {limit}).");
     }
 
     [Fact]
@@ -754,7 +755,7 @@ public class DxfDrawingExportTests
             Geometry = [1, 2, 3, 2.5, Math.PI / 6, 1, Math.PI / 4, 0, 0],
             TextPlacement = new(new DwgPoint3D(1, 2, 3), null, 0, 0),
             Text = "default value",
-            Attrib = new DwgAttribData { Tag = "TAG", Prompt = "Enter value", Flags = 4 },
+            Attrib = new DwgAttribData { Tag = "LEVEL^ZONE", Prompt = "Enter value^", Flags = 4 },
             TextStyleHandle = NotesStyle.Handle,
             ColorIndex = 256,
             OwnerHandle = Door,
@@ -776,8 +777,8 @@ public class DxfDrawingExportTests
         Assert.Equal("Notes", record[7]);
         Assert.Equal(["AcDbEntity", "AcDbText", "AcDbAttributeDefinition"], record.Values(100));
         Assert.Equal("default value", record[1]);
-        Assert.Equal("TAG", record[2]);
-        Assert.Equal("Enter value", record[3]);
+        Assert.Equal("LEVEL^ ZONE", record[2]);
+        Assert.Equal("Enter value^ ", record[3]);
         Assert.Equal("4", record[70]);
         Assert.Equal((1, 2, 3), (record.Number(10), record.Number(20), record.Number(30)));
         Assert.Equal(2.5, record.Number(40));
