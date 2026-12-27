@@ -122,6 +122,15 @@ internal static partial class EntityDecoder
             handleStreamUnreadable = true;
         }
 
+        // The legacy LINE body has an explicit end before the handle stream.
+        // Never consume references as coordinates when its data is truncated.
+        if (year < 2000 && info.TypeCode == 0x13)
+        {
+            if (handleStreamUnreadable)
+                throw new DwgException($"Entity {info.Handle:X}: invalid legacy LINE object size.");
+            reader.LimitTo(objectDataEndBit);
+        }
+
         RecordStringStream? strings = null;
         RecordStringStream GetStrings() =>
             strings ??= RecordStringStream.Open(info, stream, year, codepage, handleStreamBits, reader.PositionBit, info.TypeName);
@@ -182,7 +191,7 @@ internal static partial class EntityDecoder
             0x10 => WithNoText(DecodePolyline3d(reader, year, objectDataEndBit, out ownedVertexCount, out polyline3dFitted)),
             0x11 => WithNoText(DecodeArc(reader, out circularExtrusion, out circularThickness)),
             0x12 => WithNoText(DecodeCircle(reader, out circularExtrusion, out circularThickness)),
-            0x13 => WithNoText(DecodeLine(reader, out linePointExtrusion, out linePointThickness)),
+            0x13 => WithNoText(DecodeLine(reader, year, out linePointExtrusion, out linePointThickness)),
             >= 0x14 and <= 0x1A => DecodeDimension(reader, GetStrings(), (DimensionVariant)info.TypeCode, year, out dimensionData),
             0x1B => WithNoText(DecodePoint(reader, out linePointExtrusion, out linePointThickness, out pointRotation)),
             0x1C => WithNoText(DecodeFace3d(reader, out faceInvisibleEdges)),
@@ -796,9 +805,20 @@ internal static partial class EntityDecoder
         return [reader.ReadPackedDouble(), reader.ReadPackedDouble(), reader.ReadPackedDouble()];
     }
 
-    private static (DwgEntityKind, double[]) DecodeLine(BitReaderMsb reader,
+    private static (DwgEntityKind, double[]) DecodeLine(BitReaderMsb reader, int year,
         out DwgPoint3D? extrusion, out double thickness)
     {
+        if (year < 2000)
+        {
+            // R13 and R14 store two packed 3D points followed by explicit
+            // packed thickness and normal, with no default-value flag bits.
+            var points = new double[6];
+            for (int i = 0; i < points.Length; i++) points[i] = reader.ReadPackedDouble();
+            thickness = reader.ReadPackedDouble();
+            var n = new DwgPoint3D(reader.ReadPackedDouble(), reader.ReadPackedDouble(), reader.ReadPackedDouble());
+            extrusion = n.X == 0 && n.Y == 0 && n.Z == 1 ? null : n;
+            return (DwgEntityKind.Line, points);
+        }
         bool zIsZero = reader.ReadBit();
         double x1 = reader.ReadRawDouble();
         double x2 = reader.ReadDoubleWithDefault(x1);
