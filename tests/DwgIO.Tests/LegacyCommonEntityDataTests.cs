@@ -419,6 +419,90 @@ public class LegacyCommonEntityDataTests
         }
     }
 
+    [Theory]
+    [InlineData(R13, 0x22, "Off")]
+    [InlineData(R13, 0x23, null)]
+    [InlineData(R13, 0, "0")]
+    [InlineData(R14, 0x22, "Off")]
+    [InlineData(R14, 0x23, null)]
+    [InlineData(R14, 0, "0")]
+    public void LegacyCircle_DxfSkipsOnlyUnresolvedLayerTargets(int year, int target, string? expectedLayer)
+    {
+        using var input = new MemoryStream(BuildLegacyCircleDrawing(year, (ulong)target));
+        var drawing = DwgDocument.Open(input, options: new DwgReaderOptions
+        {
+            ReadHeader = false, ReadMetadata = false, ReadClasses = false, VerifyChecksums = true,
+        });
+        Assert.Equal("Off", Assert.Single(drawing.Layers).Name);
+        var circle = Assert.Single(drawing.Entities);
+        Assert.Equal(DwgEntityKind.Circle, circle.Kind);
+        Assert.False(circle.LayerUnread);
+        Assert.Equal(target == 0 ? (ulong?)null : (ulong)target, circle.LayerHandle);
+
+        using var partial = new MemoryStream();
+        var partialResult = DwgDxfExporter.Write(drawing, partial);
+        Assert.Equal(expectedLayer is null ? (0, 1) : (1, 0), (partialResult.Written, partialResult.Invalid));
+        CheckOutput(partial);
+
+        using var whole = new MemoryStream();
+        var wholeResult = DwgDxfExporter.WriteDrawing(drawing, whole);
+        if (expectedLayer is null)
+        {
+            Assert.Equal(0, wholeResult.Written);
+            var skipped = Assert.Single(wholeResult.Skipped);
+            Assert.Equal((circle.Handle, DwgDxfSkipReason.MissingReference), (skipped.Handle, skipped.Reason));
+        }
+        else
+        {
+            Assert.Equal(1, wholeResult.Written);
+            Assert.Empty(wholeResult.Skipped);
+        }
+        CheckOutput(whole);
+
+        void CheckOutput(MemoryStream output)
+        {
+            output.Position = 0;
+            var dxf = DxfReader.Read(output);
+            var offLayer = Assert.Single(dxf.Records("LAYER"), record => record.Name == "Off");
+            Assert.Equal(-12, offLayer.Int(62));
+            if (expectedLayer is null)
+            {
+                Assert.Empty(dxf.Entities);
+                return;
+            }
+            var written = Assert.Single(dxf.ModelSpace);
+            Assert.Equal("CIRCLE", written.Type);
+            Assert.Equal(expectedLayer, written.Layer);
+            Assert.Equal(1.75, written.Double(40));
+        }
+    }
+
+    private static byte[] BuildLegacyCircleDrawing(int year, ulong layerTarget)
+    {
+        var builder = new FlatDrawingBuilder(year == R13 ? "AC1012" : "AC1014", 3);
+        builder.AddSection(0, new byte[4]);
+        builder.AddSection(1, new byte[4]);
+        builder.AddObjectRecord(0x22, LayerParser.LayerTypeCode, layer =>
+        {
+            layer.WritePackedShortRaw(3);
+            layer.WriteRawByte((byte)'O');
+            layer.WriteRawByte((byte)'f');
+            layer.WriteRawByte((byte)'f');
+            layer.WriteBit(false); // 64-flag
+            layer.WriteTwoBits(2); // xref index
+            layer.WriteBit(false); // xref dependent
+            layer.WriteBits(0, 4); // layer flags
+            layer.WritePackedShortRaw(unchecked((ushort)-12)); // signed colour: layer off
+        }, 0, 0, 0, 0);
+        byte[] payload = WriteLegacyCircle(year, layerCode: 5, layerTarget: layerTarget).Payload;
+        byte[] record = [(byte)payload.Length, 0, .. payload];
+        builder.Map.Add((EntityHandle, builder.Position));
+        builder.AddBytes(record);
+        builder.AddBytes(BitConverter.GetBytes(DwgCrc.Crc16(0xC0C1, record)));
+        builder.AddMap();
+        return builder.Build();
+    }
+
     private static Record WriteLegacyArc(int year, bool truncated, uint? objectSizeBits = null) => Write(new Layout(year)
     {
         TypeCode = 0x11,

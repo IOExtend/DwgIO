@@ -388,7 +388,9 @@ keep their handles; vertices, `SEQEND` records and the second piece of a split A
 When an ELLIPSE parameter lies outside the first turn, a start and end stored a whole number of turns apart
 are written as one whole ellipse with parameters from 0 to 2π, before reducing the endpoint phases.
 Names that are empty or used twice in a table are made unique, and all references follow. An entity without a known
-layer is written to layer `0`.
+layer is normally written to layer `0`. Entities with unread layer references are skipped. In R13/R14 drawings, LINE,
+ARC, CIRCLE and POINT entities with unresolved nonzero layer references are skipped as `MissingReference`. A stored
+null still means layer `0`.
 `TEXT`, `ATTRIB` and `ATTDEF` use their resolved text style and the same Unicode escape and placement checks as `TEXT` in
 the partial export; an attribute can have an empty value. The sheet viewport has the number 1 also when another viewport
 was active last. A hatch stays associative when all its boundary entities are written as one entity each in the same

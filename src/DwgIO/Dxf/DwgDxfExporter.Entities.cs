@@ -118,6 +118,13 @@ public static partial class DwgDxfExporter
                 throw new DxfSkipException(DwgDxfSkipReason.DecodingFailed,
                     "The layer reference was not read, so the entity is not written on a guessed layer.");
             }
+            if (_document.Version.Year < 2000
+                && entity.Kind is DwgEntityKind.Line or DwgEntityKind.Arc or DwgEntityKind.Circle or DwgEntityKind.Point
+                && entity.LayerHandle is ulong layer && layer != 0 && !_layersByHandle.ContainsKey(layer))
+            {
+                throw new DxfSkipException(DwgDxfSkipReason.MissingReference,
+                    "The referenced layer is not in the drawing, so the entity is not written on a guessed layer.");
+            }
 
             switch (entity.Kind)
             {
