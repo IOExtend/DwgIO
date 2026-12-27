@@ -15,6 +15,8 @@ public static partial class DwgDxfExporter
     private const ulong ModelRecordHandle = 0x1B;
     private const string PaperRecord = "1C";
     private const string LayerTable = "10";
+    // Fixed table, block and object handles sit below the generated layer and entity range.
+    private const string NormalPlotStyle = "27";
     private const ulong FirstLayerHandle = 0x100;
     private const int TextGroupByteLimit = 2049;
     private const double EllipseParameterTolerance = 1e-8;
@@ -61,14 +63,12 @@ public static partial class DwgDxfExporter
         }
 
         layers.TryAdd("0", new DwgLayerInfo { Handle = 0, Name = "0" });
-        bool hasText = false;
         ulong extraVertexHandles = 0;
         foreach (var entity in document.Entities)
         {
             if (entity.IsModelSpace && IsSupported(entity) && LayerName(entity, layersByHandle) is { } name)
             {
                 layers.TryAdd(name, new DwgLayerInfo { Handle = 0, Name = name });
-                hasText = hasText || (entity.Kind is DwgEntityKind.Text or DwgEntityKind.MText && IsValidGeometry(entity, out _));
                 if (entity.Kind == DwgEntityKind.Polyline3d && entity.Geometry is { Length: >= 7 } vertices)
                 {
                     extraVertexHandles += (ulong)((vertices.Length - 1) / 3);
@@ -244,7 +244,7 @@ public static partial class DwgDxfExporter
 
         dxf.EndSection();
         dxf.Section("TABLES");
-        WriteTables(dxf, layers.Values, hasText);
+        WriteTables(dxf, layers.Values);
         dxf.EndSection();
 
         dxf.Section("BLOCKS");
@@ -318,6 +318,7 @@ public static partial class DwgDxfExporter
         }
 
         dxf.EndSection();
+        WritePrimitiveObjects(dxf);
         dxf.Pair(0, "EOF");
         return new DwgDxfExportResult(written, outsideModelSpace, invalid,
             new ReadOnlyDictionary<DwgEntityKind, int>(skipped));
@@ -922,8 +923,12 @@ public static partial class DwgDxfExporter
         || (double.IsFinite(normal.X) && double.IsFinite(normal.Y) && double.IsFinite(normal.Z)
             && (normal.X != 0 || normal.Y != 0 || normal.Z != 0));
 
-    private static void WriteTables(Groups dxf, Dictionary<string, DwgLayerInfo>.ValueCollection layers, bool hasText)
+    private static void WriteTables(Groups dxf, Dictionary<string, DwgLayerInfo>.ValueCollection layers)
     {
+        // Navisworks expects the standard tables even in a geometry-only AC1021 drawing.
+        dxf.Table("VPORT", "28", 0);
+        dxf.Pair(0, "ENDTAB");
+
         dxf.Table("LTYPE", "11", 3);
         WriteLinetype(dxf, "12", "BYBLOCK");
         WriteLinetype(dxf, "13", "BYLAYER");
@@ -956,24 +961,57 @@ public static partial class DwgDxfExporter
             {
                 dxf.Pair(370, layer.LineWeight);
             }
+
+            dxf.Pair(390, NormalPlotStyle);
         }
 
         dxf.Pair(0, "ENDTAB");
-        if (hasText)
-        {
-            dxf.Table("STYLE", "15", 1);
-            dxf.Pair(0, "STYLE"); dxf.Pair(5, "16"); dxf.Pair(330, "15");
-            dxf.Pair(100, "AcDbSymbolTableRecord"); dxf.Pair(100, "AcDbTextStyleTableRecord");
-            dxf.Pair(2, "Standard"); dxf.Pair(70, 0); dxf.Pair(40, 0); dxf.Pair(41, 1);
-            dxf.Pair(50, 0); dxf.Pair(71, 0); dxf.Pair(42, 1);
-            dxf.Pair(3, "txt"); dxf.Pair(4, string.Empty);
-            dxf.Pair(0, "ENDTAB");
-        }
+
+        dxf.Table("STYLE", "15", 1);
+        dxf.Pair(0, "STYLE"); dxf.Pair(5, "16"); dxf.Pair(330, "15");
+        dxf.Pair(100, "AcDbSymbolTableRecord"); dxf.Pair(100, "AcDbTextStyleTableRecord");
+        dxf.Pair(2, "Standard"); dxf.Pair(70, 0); dxf.Pair(40, 0); dxf.Pair(41, 1);
+        dxf.Pair(50, 0); dxf.Pair(71, 0); dxf.Pair(42, 1);
+        dxf.Pair(3, "txt"); dxf.Pair(4, string.Empty);
+        dxf.Pair(0, "ENDTAB");
+
+        dxf.Table("VIEW", "2A", 0);
+        dxf.Pair(0, "ENDTAB");
+        dxf.Table("UCS", "2C", 0);
+        dxf.Pair(0, "ENDTAB");
+
+        const string appIdTable = "2E";
+        dxf.Table("APPID", appIdTable, 1);
+        dxf.Pair(0, "APPID"); dxf.Pair(5, "2F"); dxf.Pair(330, appIdTable);
+        dxf.Pair(100, "AcDbSymbolTableRecord"); dxf.Pair(100, "AcDbRegAppTableRecord");
+        dxf.Pair(2, "ACAD"); dxf.Pair(70, 0);
+        dxf.Pair(0, "ENDTAB");
+
+        dxf.Table("DIMSTYLE", "30", 0);
+        dxf.Pair(100, "AcDbDimStyleTable");
+        dxf.Pair(0, "ENDTAB");
 
         dxf.Table("BLOCK_RECORD", "1A", 2);
         WriteSpaceRecord(dxf, ModelRecord, "*Model_Space");
         WriteSpaceRecord(dxf, PaperRecord, "*Paper_Space");
         dxf.Pair(0, "ENDTAB");
+    }
+
+    private static void WritePrimitiveObjects(Groups dxf)
+    {
+        const string root = "23", plotStyles = "26";
+        dxf.Section("OBJECTS");
+        dxf.Pair(0, "DICTIONARY"); dxf.Pair(5, root); dxf.Pair(330, "0");
+        dxf.Pair(100, "AcDbDictionary"); dxf.Pair(281, 1);
+        dxf.Pair(3, "ACAD_PLOTSTYLENAME"); dxf.Pair(350, plotStyles);
+
+        dxf.Pair(0, "ACDBDICTIONARYWDFLT"); dxf.Pair(5, plotStyles); dxf.Pair(330, root);
+        dxf.Pair(100, "AcDbDictionary"); dxf.Pair(281, 1);
+        dxf.Pair(3, "Normal"); dxf.Pair(350, NormalPlotStyle);
+        dxf.Pair(100, "AcDbDictionaryWithDefault"); dxf.Pair(340, NormalPlotStyle);
+
+        dxf.Pair(0, "ACDBPLACEHOLDER"); dxf.Pair(5, NormalPlotStyle); dxf.Pair(330, plotStyles);
+        dxf.EndSection();
     }
 
     private static void WriteLinetype(Groups dxf, string handle, string name)

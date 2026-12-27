@@ -437,6 +437,9 @@ Manage 2027. It was not opened in AutoCAD itself.
 
 `DwgDxfExporter.Write(document, stream)` writes UTF-8 ASCII DXF (AC1021) for
 decoded model-space LINE, POINT, CIRCLE, ARC, LWPOLYLINE, plain 2D/3D POLYLINE, SPLINE, ELLIPSE, RAY, XLINE, 3DFACE, SOLID, TRACE, TEXT and plain MTEXT. It leaves the stream open.
+The output includes the standard DXF symbol tables and a default plot style for reader interoperability.
+It does not reconstruct layouts, source plot styles or other drawing-wide data; use
+`DwgDxfExporter.WriteDrawing` (`dwgio convert`) for whole-drawing export.
 The result reports the written count and separate counts for non-model-space,
 invalid and unsupported entities. Coordinates stay in drawing units; absent
 or unrepresentable insertion units are marked unitless rather than assumed.

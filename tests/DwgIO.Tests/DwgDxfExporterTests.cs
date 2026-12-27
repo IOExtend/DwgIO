@@ -14,6 +14,63 @@ public class DwgDxfExporterTests
     private static readonly string[] PrimitiveKinds = ["LINE", "POINT", "ARC", "CIRCLE"];
     private static readonly int[] PolylineDxfCoordinateCodes = [10, 20, 30];
 
+    [Fact]
+    public void Write_ProvidesStandardTablesEvenWithoutText()
+    {
+        using var stream = new MemoryStream();
+        var document = CreateDrawing([Entity(DwgEntityKind.Line, [1, 2, 3, 4, 5, 6])]);
+        Assert.Equal(1, DwgDxfExporter.Write(document, stream).Written);
+        var records = Records(Encoding.UTF8.GetString(stream.ToArray()), "TABLES");
+        var tables = records.Where(r => r[0].Single() == "TABLE").ToDictionary(r => r[2].Single());
+        foreach (string name in new[] { "VPORT", "LTYPE", "LAYER", "STYLE", "VIEW", "UCS", "APPID", "DIMSTYLE", "BLOCK_RECORD" })
+        {
+            Assert.Contains(name, tables.Keys);
+        }
+
+        var appId = Assert.Single(records, r => r[0].Single() == "APPID");
+        Assert.Equal("ACAD", appId[2].Single());
+        Assert.Equal(tables["APPID"][5].Single(), appId[330].Single());
+        Assert.Collection(appId[100],
+            marker => Assert.Equal("AcDbSymbolTableRecord", marker),
+            marker => Assert.Equal("AcDbRegAppTableRecord", marker));
+    }
+
+    [Fact]
+    public void Write_ResolvesTheNormalPlotStyleForEveryLayer()
+    {
+        using var stream = new MemoryStream();
+        var document = CreateDrawing([Entity(DwgEntityKind.Line, [1, 2, 3, 4, 5, 6], layer: "Geometry")]);
+        Assert.Equal(1, DwgDxfExporter.Write(document, stream).Written);
+        string text = Encoding.UTF8.GetString(stream.ToArray());
+        var objects = Records(text, "OBJECTS");
+        var root = objects[0];
+        Assert.Equal("DICTIONARY", root[0].Single());
+        Assert.Equal("0", root[330].Single());
+        var styles = Assert.Single(objects, r => r[5].Single() == DictionaryEntry(root, "ACAD_PLOTSTYLENAME"));
+        Assert.Equal("ACDBDICTIONARYWDFLT", styles[0].Single());
+        Assert.Equal(root[5].Single(), styles[330].Single());
+        Assert.Contains("AcDbDictionaryWithDefault", styles[100]);
+        string normalHandle = DictionaryEntry(styles, "Normal");
+        Assert.Equal(normalHandle, styles[340].Single());
+        var normal = Assert.Single(objects, r => r[5].Single() == normalHandle);
+        Assert.Equal("ACDBPLACEHOLDER", normal[0].Single());
+        Assert.Equal(styles[5].Single(), normal[330].Single());
+
+        var tables = Records(text, "TABLES");
+        var layers = tables.Where(r => r[0].Single() == "LAYER").ToDictionary(r => r[2].Single());
+        Assert.Contains("0", layers.Keys);
+        Assert.Contains("Geometry", layers.Keys);
+        Assert.All(layers.Values, layer => Assert.Equal(normalHandle, layer[390].Single()));
+
+        // A valid link must not also identify a table, block or entity.
+        var handles = tables.Concat(Records(text, "BLOCKS")).Concat(Entities(text)).Concat(objects)
+            .SelectMany(r => r[5].Concat(r[105])).ToArray();
+        Assert.Equal(handles.Length, handles.Distinct(StringComparer.OrdinalIgnoreCase).Count());
+
+        static string DictionaryEntry(ILookup<int, string> dictionary, string name) =>
+            Assert.Single(dictionary[3].Zip(dictionary[350]), entry => entry.First == name).Second;
+    }
+
     [Theory]
     [InlineData("editing-flags-ac1024.dwg", true, false, true)]
     [InlineData("editing-flags-ac1032.dwg", false, true, false)]
@@ -3949,11 +4006,20 @@ public class DwgDxfExporterTests
         IsInvisible = true, ColorIndex = 3, LayerName = "Terrain", Geometry = geometry,
     };
 
-    private static List<ILookup<int, string>> Entities(string text)
+    private static List<ILookup<int, string>> Entities(string text) => Records(text, "ENTITIES");
+
+    private static List<ILookup<int, string>> Records(string text, string section)
     {
         string[] lines = text.Split("\r\n");
-        int start = Array.FindIndex(lines, line => line == "ENTITIES") + 1;
-        Assert.True(start > 0);
+        int start = 0;
+        while (start < lines.Length - 3 && (lines[start] != "0" || lines[start + 1] != "SECTION"
+            || lines[start + 2] != "2" || lines[start + 3] != section))
+        {
+            start += 2;
+        }
+
+        Assert.True(start < lines.Length - 3, $"Missing DXF section: {section}");
+        start += 4;
         var result = new List<ILookup<int, string>>();
         while (lines[start + 1] != "ENDSEC")
         {
