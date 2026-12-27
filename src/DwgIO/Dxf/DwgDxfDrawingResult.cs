@@ -17,7 +17,7 @@ public enum DwgDxfSkipReason
     /// <summary>The decoded data is incomplete, not finite or outside what DXF can store.</summary>
     InvalidData,
 
-    /// <summary>The block or entity that the entity needs is not in the drawing or is not written.</summary>
+    /// <summary>The layer, block or entity that the entity needs is not in the drawing or is not written.</summary>
     MissingReference,
 
     /// <summary>An older copy of an entity, left in the file by an incremental save.</summary>

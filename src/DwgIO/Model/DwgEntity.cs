@@ -394,6 +394,14 @@ public sealed class DwgEntity
     /// <summary>Name of the entity's layer, resolved from <see cref="DwgDocument.Layers"/> when decoded.</summary>
     public string? LayerName { get; init; }
 
+    /// <summary>
+    /// True when the layer of a legacy (R13/R14) primitive is unknown: its layer reference was not read, because its
+    /// stored size did not match its body, or was not reached, or its code is unassigned. A null
+    /// <see cref="LayerHandle"/> then means the layer is unknown, not the default layer 0, so DXF writers do not
+    /// place such an entity on a layer. A stored null reference is not unread.
+    /// </summary>
+    public bool LayerUnread { get; init; }
+
     /// <summary>ACI colour index inherited from the entity's layer, when <see cref="LayerHandle"/> resolved.</summary>
     public int? LayerColorIndex { get; init; }
 

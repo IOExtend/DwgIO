@@ -21,7 +21,8 @@ have what the check looks at, such as a preview or a summary section.
 
 Entity data of R13 and R14 (AC1012 and AC1014) is not decoded reliably yet. Both releases take the checks of
 the section map, header section, checksums, classes, object inventory, preview and stream input. The two committed
-legacy drawings also have focused LINE geometry checks (endpoints, thickness and extrusion in the native model),
+legacy drawings also have focused LINE geometry checks (endpoints, thickness and extrusion in the native model);
+R14 additionally checks the stored CIRCLE centre, radius, thickness and extrusion,
 while the general per-release entity suite remains excluded for R13 and R14. R2000 (AC1015) also takes the entity
 checks. None of the three takes the metadata tests, because their drawings have no summary or application information
 sections. Their required drawings are `usfs-bar-graph-ac1012.dwg`,

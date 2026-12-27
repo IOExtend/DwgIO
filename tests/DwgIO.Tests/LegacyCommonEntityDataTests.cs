@@ -1,3 +1,4 @@
+using DwgIO.Dxf;
 using DwgIO.Internal.Container;
 using DwgIO.Internal.Parsing;
 using DwgIO.Model;
@@ -231,6 +232,59 @@ public class LegacyCommonEntityDataTests
         Assert.Null(entity.OwnerHandle);
         Assert.Null(entity.LayerHandle);
         Assert.Contains(messages, message => message.Contains("LINE body ends at bit"));
+        Assert.Throws<DwgException>(() => EntityDecoder.ReadOwner(info, overstated.Payload, year));
+    }
+
+    [Theory]
+    [InlineData(R13, 0x11, DwgEntityKind.Arc)]
+    [InlineData(R14, 0x11, DwgEntityKind.Arc)]
+    [InlineData(R13, 0x12, DwgEntityKind.Circle)]
+    [InlineData(R14, 0x12, DwgEntityKind.Circle)]
+    [InlineData(R13, 0x1B, DwgEntityKind.Point)]
+    [InlineData(R14, 0x1B, DwgEntityKind.Point)]
+    public void LegacyCircularGeometryAndPoint_ReadExplicitPackedFields(int year, byte type, DwgEntityKind kind)
+    {
+        var record = Write(new Layout(year) { TypeCode = type, Linetype = 0, WriteBody = writer =>
+        {
+            double[] values = type switch
+            {
+                0x11 => [2.25, -3.5, 4, 1.75, -0.125, 0, 1, 0, 0.25, 2.75],
+                0x12 => [2.25, -3.5, 4, 1.75, -0.125, 0, 1, 0],
+                _ => [2.25, -3.5, 4, -0.125, 0, 1, 0, 0.5]
+            };
+            foreach (double value in values)
+            {
+                if (value == 0) writer.WriteTwoBits(2);
+                else if (value == 1) writer.WriteTwoBits(1);
+                else { writer.WriteTwoBits(0); writer.WriteRawDouble(value); }
+            }
+        } });
+        var entity = Decode(record, out bool ownerFailed);
+        Assert.False(ownerFailed);
+        Assert.Equal(kind, entity.Kind);
+        double[] expected = type switch
+        {
+            0x11 => [2.25, -3.5, 4, 1.75, 0.25, 2.75],
+            0x12 => [2.25, -3.5, 4, 1.75],
+            _ => [2.25, -3.5, 4]
+        };
+        Assert.Equal(expected, entity.Geometry!);
+        Assert.Equal(0x20ul, entity.OwnerHandle);
+        Assert.Equal(0x22ul, entity.LayerHandle);
+        Assert.Equal(-0.125, type == 0x1B ? entity.LinePointThickness : entity.CircularThickness);
+        Assert.Equal(new DwgPoint3D(0, 1, 0), type == 0x1B ? entity.LinePointExtrusion : entity.CircularExtrusion);
+        if (type == 0x1B) Assert.Equal(0.5, entity.PointRotation);
+        var shortRecord = Write(record.Layout with { ObjectSizeBits = (uint)(record.DataEndBit - 1) });
+        Assert.Throws<DwgException>(() => Decode(shortRecord, out _));
+        var longRecord = Write(record.Layout with { ObjectSizeBits = (uint)(record.DataEndBit + 8) });
+        var messages = new List<string>();
+        var info = RecordHandleTests.Info(longRecord.Payload, longRecord.Layout.TypeCode);
+        var partial = Assert.IsType<DwgEntity>(EntityDecoder.Decode(info, longRecord.Payload, year, out _, out ownerFailed, report: messages.Add));
+        Assert.Equal(expected, partial.Geometry!);
+        Assert.True(ownerFailed);
+        Assert.Null(partial.OwnerHandle);
+        Assert.Contains(messages, message => message.Contains("body ends at bit", StringComparison.Ordinal));
+        Assert.Throws<DwgException>(() => EntityDecoder.ReadOwner(info, longRecord.Payload, year));
     }
 
     [Theory]
@@ -247,6 +301,287 @@ public class LegacyCommonEntityDataTests
         Assert.Equal(0, line.LinePointThickness);
         Assert.Null(line.LinePointExtrusion);
     }
+
+    [Fact]
+    public void PublicR14Circle_MatchesIndependentReader()
+    {
+        var doc = DwgDocument.Open(TestFiles.PublicDrawing(DwgFixtureTests.R14Drawing),
+            new DwgReaderOptions { VerifyChecksums = true });
+        var entity = Assert.Single(doc.Entities, e => e.Kind == DwgEntityKind.Circle);
+        Assert.Equal(0x4Dul, entity.Handle);
+        Assert.Equal([0, 0, 0, 2], entity.Geometry!);
+        Assert.Equal(0, entity.CircularThickness);
+        Assert.Null(entity.CircularExtrusion);
+    }
+
+    [Theory]
+    [InlineData(R13)]
+    [InlineData(R14)]
+    public void LegacyLine_SizeBeyondTheRecordIsUndecodable(int year)
+    {
+        var exact = WriteLegacyLine(year);
+        var beyond = WriteLegacyLine(year, (uint)(exact.Payload.Length * 8 + 1));
+        var info = RecordHandleTests.Info(beyond.Payload, beyond.Layout.TypeCode);
+
+        // With no body boundary, the payload cannot bound the fixed fields: the record is rejected, not read as geometry.
+        Assert.Throws<DwgException>(() => EntityDecoder.Decode(info, beyond.Payload, year, out _, out _));
+        Assert.Throws<DwgException>(() => EntityDecoder.ReadOwner(info, beyond.Payload, year));
+    }
+
+    [Theory]
+    [InlineData(R13)]
+    [InlineData(R14)]
+    public void LegacyArc_TruncatedAndIntactBodiesWithTheSameOversizedSizeAreBothUndecodable(int year)
+    {
+        var intact = WriteLegacyArc(year, truncated: false);
+        uint oversized = (uint)(intact.Payload.Length * 8 + 1);
+
+        // The truncated body has no end angle, so its fixed fields end where the handle stream starts.
+        foreach (bool truncated in new[] { false, true })
+        {
+            var record = WriteLegacyArc(year, truncated, oversized);
+            var info = RecordHandleTests.Info(record.Payload, record.Layout.TypeCode);
+            Assert.Throws<DwgException>(() => EntityDecoder.Decode(info, record.Payload, year, out _, out _));
+        }
+
+        // Control: the intact body with its exact size keeps its geometry and its layer.
+        var control = Decode(intact, out _);
+        Assert.Equal(DwgEntityKind.Arc, control.Kind);
+        Assert.Equal([2.25, -3.5, 4, 1.75, 0.25, 2.75], control.Geometry!);
+        Assert.False(control.LayerUnread);
+    }
+
+    [Theory]
+    [InlineData(R13)]
+    [InlineData(R14)]
+    public void LegacyCircle_LayerReferenceNotReadOrInvalidIsUnreadAndNotWrittenOnLayerZero(int year)
+    {
+        var layers = new[] { new DwgLayerInfo { Handle = 0x22, Name = "Off" } };
+        var valid = Decode(WriteLegacyCircle(year, layerCode: 5), out _);
+        var invalid = Decode(WriteLegacyCircle(year, layerCode: 7), out _);
+        var storedNull = Decode(WriteLegacyCircle(year, layerCode: 5, layerTarget: 0, layerCounter: 0), out _);
+
+        Assert.Equal(0x22ul, valid.LayerHandle);
+        Assert.False(valid.LayerUnread);
+
+        // An unassigned reference code does not name a layer: the geometry is kept, the layer is unread.
+        Assert.Equal([2.25, -3.5, 4, 1.75], invalid.Geometry!);
+        Assert.Null(invalid.LayerHandle);
+        Assert.True(invalid.LayerUnread);
+
+        // A stored null is the default layer, not an unread reference.
+        Assert.Null(storedNull.LayerHandle);
+        Assert.False(storedNull.LayerUnread);
+
+        // A handle stream that ends before the layer reference leaves the layer unread too.
+        var ended = WriteLegacyCircle(year, layerCode: 5, endsBeforeLayer: true);
+        var messages = new List<string>();
+        var notReached = Assert.IsType<DwgEntity>(EntityDecoder.Decode(
+            RecordHandleTests.Info(ended.Payload, ended.Layout.TypeCode), ended.Payload, year, out _, out _,
+            report: messages.Add));
+        var common = Assert.IsType<EntityHandles>(notReached.CommonHandles);
+        Assert.NotNull(common.ExtensionDictionary);
+        Assert.Null(common.Layer);
+        Assert.Equal([2.25, -3.5, 4, 1.75], notReached.Geometry!);
+        Assert.Null(notReached.LayerHandle);
+        Assert.True(notReached.LayerUnread);
+        Assert.Contains(messages, message => message.Contains("layer reference was not read", StringComparison.Ordinal));
+
+        var validDrawing = DxfDrawingExportTests.Drawing([valid], layers: layers);
+        var nullDrawing = DxfDrawingExportTests.Drawing([storedNull], layers: layers);
+
+        // Write path: the control and the stored null are written; an unread reference is omitted as invalid.
+        var controlCount = DwgDxfExporter.Write(validDrawing, Stream.Null);
+        Assert.Equal((1, 0), (controlCount.Written, controlCount.Invalid));
+        var nullCount = DwgDxfExporter.Write(nullDrawing, Stream.Null);
+        Assert.Equal((1, 0), (nullCount.Written, nullCount.Invalid));
+
+        // Drawing path: the same counts, and an unread copy is listed as skipped with its reason.
+        using (var stream = new MemoryStream())
+        {
+            Assert.Equal(1, DwgDxfExporter.WriteDrawing(validDrawing, stream).Written);
+        }
+        using (var stream = new MemoryStream())
+        {
+            Assert.Equal(1, DwgDxfExporter.WriteDrawing(nullDrawing, stream).Written);
+        }
+        foreach (var unread in new[] { invalid, notReached })
+        {
+            var drawing = DxfDrawingExportTests.Drawing([unread], layers: layers);
+            var count = DwgDxfExporter.Write(drawing, Stream.Null);
+            Assert.Equal((0, 1), (count.Written, count.Invalid));
+
+            using var stream = new MemoryStream();
+            var result = DwgDxfExporter.WriteDrawing(drawing, stream);
+            Assert.Equal(0, result.Written);
+            var skipped = Assert.Single(result.Skipped);
+            Assert.Equal((unread.Handle, DwgDxfSkipReason.DecodingFailed), (skipped.Handle, skipped.Reason));
+        }
+    }
+
+    [Theory]
+    [InlineData(R13, 0x22, "Off")]
+    [InlineData(R13, 0x23, null)]
+    [InlineData(R13, 0, "0")]
+    [InlineData(R14, 0x22, "Off")]
+    [InlineData(R14, 0x23, null)]
+    [InlineData(R14, 0, "0")]
+    public void LegacyCircle_DxfSkipsOnlyUnresolvedLayerTargets(int year, int target, string? expectedLayer)
+    {
+        using var input = new MemoryStream(BuildLegacyCircleDrawing(year, (ulong)target));
+        var drawing = DwgDocument.Open(input, options: new DwgReaderOptions
+        {
+            ReadHeader = false, ReadMetadata = false, ReadClasses = false, VerifyChecksums = true,
+        });
+        Assert.Equal("Off", Assert.Single(drawing.Layers).Name);
+        var circle = Assert.Single(drawing.Entities);
+        Assert.Equal(DwgEntityKind.Circle, circle.Kind);
+        Assert.False(circle.LayerUnread);
+        Assert.Equal(target == 0 ? (ulong?)null : (ulong)target, circle.LayerHandle);
+
+        using var partial = new MemoryStream();
+        var partialResult = DwgDxfExporter.Write(drawing, partial);
+        Assert.Equal(expectedLayer is null ? (0, 1) : (1, 0), (partialResult.Written, partialResult.Invalid));
+        CheckOutput(partial);
+
+        using var whole = new MemoryStream();
+        var wholeResult = DwgDxfExporter.WriteDrawing(drawing, whole);
+        if (expectedLayer is null)
+        {
+            Assert.Equal(0, wholeResult.Written);
+            var skipped = Assert.Single(wholeResult.Skipped);
+            Assert.Equal((circle.Handle, DwgDxfSkipReason.MissingReference), (skipped.Handle, skipped.Reason));
+        }
+        else
+        {
+            Assert.Equal(1, wholeResult.Written);
+            Assert.Empty(wholeResult.Skipped);
+        }
+        CheckOutput(whole);
+
+        void CheckOutput(MemoryStream output)
+        {
+            output.Position = 0;
+            var dxf = DxfReader.Read(output);
+            var offLayer = Assert.Single(dxf.Records("LAYER"), record => record.Name == "Off");
+            Assert.Equal(-12, offLayer.Int(62));
+            if (expectedLayer is null)
+            {
+                Assert.Empty(dxf.Entities);
+                return;
+            }
+            var written = Assert.Single(dxf.ModelSpace);
+            Assert.Equal("CIRCLE", written.Type);
+            Assert.Equal(expectedLayer, written.Layer);
+            Assert.Equal(1.75, written.Double(40));
+        }
+    }
+
+    private static byte[] BuildLegacyCircleDrawing(int year, ulong layerTarget)
+    {
+        var builder = new FlatDrawingBuilder(year == R13 ? "AC1012" : "AC1014", 3);
+        builder.AddSection(0, new byte[4]);
+        builder.AddSection(1, new byte[4]);
+        builder.AddObjectRecord(0x22, LayerParser.LayerTypeCode, layer =>
+        {
+            layer.WritePackedShortRaw(3);
+            layer.WriteRawByte((byte)'O');
+            layer.WriteRawByte((byte)'f');
+            layer.WriteRawByte((byte)'f');
+            layer.WriteBit(false); // 64-flag
+            layer.WriteTwoBits(2); // xref index
+            layer.WriteBit(false); // xref dependent
+            layer.WriteBits(0, 4); // layer flags
+            layer.WritePackedShortRaw(unchecked((ushort)-12)); // signed colour: layer off
+        }, 0, 0, 0, 0);
+        byte[] payload = WriteLegacyCircle(year, layerCode: 5, layerTarget: layerTarget).Payload;
+        byte[] record = [(byte)payload.Length, 0, .. payload];
+        builder.Map.Add((EntityHandle, builder.Position));
+        builder.AddBytes(record);
+        builder.AddBytes(BitConverter.GetBytes(DwgCrc.Crc16(0xC0C1, record)));
+        builder.AddMap();
+        return builder.Build();
+    }
+
+    private static Record WriteLegacyArc(int year, bool truncated, uint? objectSizeBits = null) => Write(new Layout(year)
+    {
+        TypeCode = 0x11,
+        Linetype = 0,
+        ObjectSizeBits = objectSizeBits,
+        WriteBody = writer => WritePackedValues(writer,
+            truncated ? [2.25, -3.5, 4, 1.75, -0.125, 0, 1, 0, 0.25] : [2.25, -3.5, 4, 1.75, -0.125, 0, 1, 0, 0.25, 2.75]),
+    });
+
+    private static Record WriteLegacyCircle(int year, byte layerCode, ulong layerTarget = 0x22, byte layerCounter = 1,
+        bool endsBeforeLayer = false) => Write(new Layout(year)
+    {
+        TypeCode = 0x12,
+        Linetype = 0,
+        EntityMode = 2,
+        LayerCode = layerCode,
+        LayerTarget = layerTarget,
+        LayerCounter = layerCounter,
+        EndsBeforeLayer = endsBeforeLayer,
+        WriteBody = writer => WritePackedValues(writer, [2.25, -3.5, 4, 1.75, -0.125, 0, 1, 0]),
+    });
+
+    private static void WritePackedValues(RecordBitWriter writer, double[] values)
+    {
+        foreach (double value in values)
+        {
+            if (value == 0) writer.WriteTwoBits(2);
+            else if (value == 1) writer.WriteTwoBits(1);
+            else { writer.WriteTwoBits(0); writer.WriteRawDouble(value); }
+        }
+    }
+
+    [Theory]
+    [InlineData(R13)]
+    [InlineData(R14)]
+    public void LegacyLine_UnreadLayerIsNotWrittenOnADefaultLayer(int year)
+    {
+        var layers = new[] { new DwgLayerInfo { Handle = 0x22, Name = "Off" } };
+        var exact = WriteLegacyLine(year, entityMode: 2);
+        var overstated = WriteLegacyLine(year, (uint)(exact.DataEndBit + 8), entityMode: 2);
+        var control = Decode(exact, out _);
+        var unread = Decode(overstated, out _);
+        Assert.True(control.IsModelSpace);
+        Assert.False(control.LayerUnread);
+        Assert.True(unread.LayerUnread);
+        Assert.Null(unread.LayerHandle);
+
+        // The control is written on its layer; the overstated copy keeps its geometry in the model but is not
+        // written on layer 0, which would be a visible layer the drawing never assigned.
+        var controlDrawing = DxfDrawingExportTests.Drawing([control], layers: layers);
+        Assert.Equal(1, DwgDxfExporter.Write(controlDrawing, Stream.Null).Written);
+        Assert.Equal(1, DwgDxfExporter.WriteDrawing(controlDrawing, Stream.Null).Written);
+
+        var unreadDrawing = DxfDrawingExportTests.Drawing([unread], layers: layers);
+        Assert.Equal(0, DwgDxfExporter.Write(unreadDrawing, Stream.Null).Written);
+        using var stream = new MemoryStream();
+        var result = DwgDxfExporter.WriteDrawing(unreadDrawing, stream);
+        Assert.Equal(0, result.Written);
+        Assert.Contains(result.Skipped, skipped => skipped.Handle == unread.Handle
+            && skipped.Reason == DwgDxfSkipReason.DecodingFailed);
+    }
+
+    private static Record WriteLegacyLine(int year, uint? objectSizeBits = null, uint entityMode = 0) => Write(new Layout(year)
+    {
+        TypeCode = 0x13,
+        Linetype = 0,
+        ObjectSizeBits = objectSizeBits,
+        EntityMode = entityMode,
+        WriteBody = writer =>
+        {
+            double[] values = [3.25, -2.5, 0, 7.75, 1, -4.5, -0.75, 0, 1, 0];
+            foreach (double value in values)
+            {
+                if (value == 0) writer.WriteTwoBits(2);
+                else if (value == 1) writer.WriteTwoBits(1);
+                else { writer.WriteTwoBits(0); writer.WriteRawDouble(value); }
+            }
+        },
+    });
 
     private static DwgEntity Decode(Record record, out bool ownerReadFailed)
     {
@@ -283,7 +618,7 @@ public class LegacyCommonEntityDataTests
             w.WriteRawUInt32(0);
         }
 
-        w.WriteTwoBits(0); // entity mode: an owner reference is stored
+        w.WriteTwoBits(layout.EntityMode); // entity mode: 0 stores an owner reference, 2 is model space
         w.WriteTwoBits(1); // two reactors
         w.WriteRawByte(2);
         if (!isR2000)
@@ -316,7 +651,11 @@ public class LegacyCommonEntityDataTests
         }
 
         int dataEndBit = w.BitsUsed;
-        w.WriteHandle(4, 1, 0x20); // owner
+        if (layout.EntityMode == 0)
+        {
+            w.WriteHandle(4, 1, 0x20); // owner: stored only for entity mode 0
+        }
+
         w.WriteHandle(4, 1, 0x30); // reactors
         w.WriteHandle(4, 1, 0x31);
         w.WriteHandle(3, (byte)(layout.Dictionary == 0 ? 0 : 1), layout.Dictionary);
@@ -325,22 +664,26 @@ public class LegacyCommonEntityDataTests
             WriteLinks();
         }
 
-        w.WriteHandle(5, 1, 0x22); // layer
-        if (layout.Linetype == 3)
+        if (!layout.EndsBeforeLayer)
         {
-            w.WriteHandle(5, 1, 0x33);
+            w.WriteHandle(layout.LayerCode, layout.LayerCounter, layout.LayerTarget); // layer
+            if (layout.Linetype == 3)
+            {
+                w.WriteHandle(5, 1, 0x33);
+            }
+
+            if (isR2000)
+            {
+                w.WriteHandle(5, 1, 0x34); // plot style
+            }
+            else
+            {
+                WriteLinks();
+            }
+
+            w.WriteHandle(5, 1, FirstOwnReference);
         }
 
-        if (isR2000)
-        {
-            w.WriteHandle(5, 1, 0x34); // plot style
-        }
-        else
-        {
-            WriteLinks();
-        }
-
-        w.WriteHandle(5, 1, FirstOwnReference);
         w.PatchRawUInt32(objectSizeBit, layout.ObjectSizeBits ?? (uint)dataEndBit);
         return new Record(layout, w.ToArray(), commonEndBit, dataEndBit);
 
@@ -372,6 +715,20 @@ public class LegacyCommonEntityDataTests
 
         /// <summary>Stored object size; null for the correct one.</summary>
         public uint? ObjectSizeBits { get; init; }
+
+        /// <summary>Entity mode: 0 stores an owner reference, 2 is model space and stores none.</summary>
+        public uint EntityMode { get; init; }
+
+        /// <summary>Layer reference code: 5 is a hard pointer, 7 is unassigned.</summary>
+        public byte LayerCode { get; init; } = 5;
+
+        public ulong LayerTarget { get; init; } = 0x22;
+
+        /// <summary>Byte count of the layer target; 0 stores a null reference.</summary>
+        public byte LayerCounter { get; init; } = 1;
+
+        /// <summary>Ends the handle stream before the layer reference; no later reference is written either.</summary>
+        public bool EndsBeforeLayer { get; init; }
     }
 
     private sealed record Record(Layout Layout, byte[] Payload, int CommonEndBit, int DataEndBit);
