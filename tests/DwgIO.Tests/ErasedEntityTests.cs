@@ -217,28 +217,62 @@ public class ErasedEntityTests
     [InlineData(2018, "AC1032", "listed by the second sheet", false)]
     [InlineData(2018, "AC1032", "incomplete second list", false)]
     [InlineData(2018, "AC1032", "unreadable second sheet", false)]
+    [InlineData(2013, "AC1027", "second sheet not in the map", false)]
+    [InlineData(2018, "AC1032", "second sheet not in the map", false)]
+    [InlineData(2018, "AC1032", "second sheet missing", false)]
+    [InlineData(2018, "AC1032", "unreadable second layout", false)]
+    [InlineData(2018, "AC1032", "deleted sheet with a layout not in the map", true)]
+    [InlineData(2018, "AC1032", "deleted sheet with a replaced layout", true)]
     public void UnlistedPaperLine_IsErasedOnlyWhenTheListsOfAllSheetsOmitIt(int year, string magic, string list, bool erased)
     {
         var stream = NewObjectStream();
-        int first = AppendBlock(stream, 0x41, "*Paper_Space", [(3, 0x50)], year);
-        int second = AppendBlock(stream, 0x43, "*Paper_Space0", list switch
+        var rows = new List<(ulong, int)> { (0x41, AppendBlock(stream, 0x41, "*Paper_Space", [(3, 0x50)], year)) };
+        if (list != "second sheet missing")
         {
-            "listed by the second sheet" => [(3, 0x52), (3, 0x51)],
-            "incomplete second list" => [(3, 0x52), (3, 0x99)],
-            "unreadable second sheet" => [(3, 0x52), (3, 0x51)],
-            _ => [(3, 0x52)],
-        }, year, unreadable: list == "unreadable second sheet");
-        int live = Line(stream, year, 0x50, 1, mode: 1);
-        Line(stream, year, 0x51, 2, mode: 1);
-        int other = Line(stream, year, 0x52, 3, mode: 1);
+            int second = AppendBlock(stream, 0x43, "*Paper_Space0", list switch
+            {
+                "listed by the second sheet" or "second sheet not in the map" or "unreadable second sheet"
+                    => [(3, 0x52), (3, 0x51)],
+                "incomplete second list" => [(3, 0x52), (3, 0x99)],
+                _ => [(3, 0x52)],
+            }, year, unreadable: list == "unreadable second sheet");
+            if (list != "second sheet not in the map")
+                rows.Add((0x43, second));
+        }
+        if (list.StartsWith("deleted sheet", StringComparison.Ordinal))
+            AppendBlock(stream, 0x45, "*Paper_Space1", [(3, 0x51)], year);
 
-        var doc = OpenSyntheticObjectStream(stream, handles: Map((0x41, first), (0x43, second), (0x50, live), (0x52, other)), magic: magic);
+        // The model layout names no sheet, even though its block is not in this drawing.
+        rows.Add((0x60, AppendLayout(stream, year, 0x60, 0x40, "Model")));
+        rows.Add((0x61, AppendLayout(stream, year, 0x61, 0x41)));
+        if (list == "deleted sheet with a replaced layout")
+            AppendLayout(stream, year, 0x62, 0x45);
+        rows.Add((0x62, AppendLayout(stream, year, 0x62, 0x43, unreadable: list == "unreadable second layout")));
+        if (list == "deleted sheet with a layout not in the map")
+            AppendLayout(stream, year, 0x63, 0x45);
+        rows.Add((0x50, Line(stream, year, 0x50, 1, mode: 1)));
+        Line(stream, year, 0x51, 2, mode: 1);
+        rows.Add((0x52, Line(stream, year, 0x52, 3, mode: 1)));
+
+        var doc = OpenSyntheticObjectStream(stream, handles: Map([.. rows]), magic: magic);
 
         Assert.All(doc.Blocks, block => Assert.Equal(DwgSpace.Paper, block.Space));
         double[] expected = erased ? [1, 3] : [1, 2, 3];
         Assert.Equal(expected, doc.Entities.Select(e => e.Geometry![0]));
+        Assert.Equal(list is "listed by the second sheet" or "unreadable second sheet" or "unreadable second layout",
+            doc.Diagnostics.Count > 0);
         using var output = new MemoryStream();
         Assert.Equal(expected.Length, DwgDxfExporter.WriteDrawing(doc, output).WrittenByType["LINE"]);
+        output.Position = 0;
+        var dxf = DxfReader.Read(output);
+        var lines = dxf.Entities.Concat(dxf.Blocks.Values.SelectMany(b => b.Entities))
+            .Where(e => e.Type == "LINE").OrderBy(e => e.Handle).ToList();
+        Assert.Equal(expected, lines.Select(e => e.Point(10).X));
+        if (list is "listed by the second sheet" or "second sheet not in the map")
+        {
+            Assert.Equal(0x43UL, doc.Entities.Single(e => e.Handle == 0x51).OwnerHandle);
+            Assert.Equal(0x43UL, lines.Single(e => e.Handle == 0x51).Owner);
+        }
     }
 
     [Theory]
@@ -525,6 +559,22 @@ public class ErasedEntityTests
         int offset = stream.BytesUsed;
         byte[] payload = BlockTableTests.BuildBlock(year, [(5, 0), (3, 0), .. owned, (3, endBlock), (5, 0)],
             ownedCount: (byte)owned.Length, insertCount: 0, name: name, handle: handle);
+        if (unreadable)
+            payload = payload[..6];
+        stream.WriteRecord(writer =>
+        {
+            foreach (byte value in payload)
+                writer.WriteRawByte(value);
+        }, handleSizeBytes: 2);
+        return offset;
+    }
+
+    private static int AppendLayout(RecordBitWriter stream, int year, ulong handle, ulong block, string name = "Sheet",
+        bool unreadable = false)
+    {
+        int offset = stream.BytesUsed;
+        byte[] payload = BlockTableTests.BuildObject(year, LayoutParser.LayoutTypeCode, handle, hasExtensionDictionary: false,
+            _ => { }, [string.Empty, string.Empty, string.Empty, string.Empty, name], [(4, 0x1A), (4, block)]);
         if (unreadable)
             payload = payload[..6];
         stream.WriteRecord(writer =>

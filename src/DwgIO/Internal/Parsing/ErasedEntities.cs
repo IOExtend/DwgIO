@@ -6,7 +6,8 @@ internal static class ErasedEntities
 {
     public static HashSet<ulong>? Find(
         int year, DwgHandleMap? map, bool hasUnreachedMapEntries, CurrentRecords current, BlockTable blocks,
-        byte[]? stream, Dictionary<ushort, DwgClassInfo>? classes, Action<string> diagnostic, out bool mapContradicted)
+        IReadOnlyList<DwgLayoutInfo> layouts, byte[]? stream, Dictionary<ushort, DwgClassInfo>? classes,
+        Action<string> diagnostic, out bool mapContradicted)
     {
         mapContradicted = false;
         if (stream is null || map is null || year is not (2013 or 2018))
@@ -77,6 +78,12 @@ internal static class ErasedEntities
             && blocks.Find(record.Handle) is null);
         BlockRecord[] sheets = [.. blocks.Records.Where(b => b.Info.Space == DwgSpace.Paper
             && current.TryGetValue(b.Info.Handle, out var sheet) && current.IsMapped(sheet))];
+        // A mapped layout shows that its sheet is live even when the map leaves out that sheet's block record. A replaced
+        // or unlisted layout shows nothing; a mapped one that cannot be read may name any sheet.
+        bool allLayoutSheetsSeen = current.Values.Where(record => LayoutParser.IsLayout(record) && current.IsMapped(record))
+            .All(record => layouts.FirstOrDefault(l => l.Handle == record.Handle) is { } layout
+                && (layout.IsModelSpace || sheets.Any(sheet => sheet.Info.Handle == layout.BlockHeaderHandle)));
+        bool allSheetsKnown = allBlockRecordsRead && allLayoutSheetsSeen && sheets.Length > 0;
         var verified = new Dictionary<ulong, bool>();
         HashSet<ulong>? erased = null;
         foreach (ulong handle in unlisted)
@@ -92,7 +99,7 @@ internal static class ErasedEntities
             bool complete = stored.EntityMode switch
             {
                 0 => IsVerified(stored.Owner),
-                1 => allBlockRecordsRead && sheets.Length > 0 && sheets.All(sheet => IsVerified(sheet.Info.Handle)),
+                1 => allSheetsKnown && sheets.All(sheet => IsVerified(sheet.Info.Handle)),
                 2 => IsVerified(blocks.ModelSpaceHandle),
                 _ => false,
             };

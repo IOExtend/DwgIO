@@ -699,7 +699,7 @@ public class BlockTableTests
         }
     }
 
-    private static byte[] BuildObject(int year, ushort typeCode, ulong handle, bool hasExtensionDictionary,
+    internal static byte[] BuildObject(int year, ushort typeCode, ulong handle, bool hasExtensionDictionary,
         Action<RecordBitWriter> writeBody, string[] strings, (byte Code, ulong Value)[] references)
     {
         var w = new RecordBitWriter();

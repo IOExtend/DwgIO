@@ -84,10 +84,13 @@ API between minor releases.
 
 ### Fixed
 
-- Leave erased entities and their directly owned records out of R2013 and R2018 drawing output only when a
-  complete handle map has unique, resolved entries and the owning block's verified member list omits the
-  entity. Keep the raw object inventory and unlisted sequence records of retained INSERTs and polylines.
-  Report incomplete or contradicted maps rather than using them to infer erasure.
+- Leave an erased entity out of R2013 and R2018 drawing output only when a complete handle map with unique,
+  resolved entries omits it and the verified member list of every block that can own it does not name it. An
+  entity on a paper sheet that names no owner needs the lists of all sheets, including every sheet a current
+  layout names. Entities of unlisted or unverifiable blocks and unlisted sequence records of retained INSERTs
+  and polylines are kept, as is every recovered entity of a damaged, missing or contradicted map. Owned records
+  of an erased entity are left out with it, and the raw object inventory is unchanged. Report incomplete or
+  contradicted maps of these releases rather than using them to infer erasure.
 - Read the layout names of R2004 (AC1018) drawings. Layouts appeared as `Layout_<handle>` in
   `DwgDocument.Layouts`, scenes, the HTML viewer and DXF export.
 
