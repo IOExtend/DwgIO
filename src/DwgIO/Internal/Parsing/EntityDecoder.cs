@@ -122,12 +122,13 @@ internal static partial class EntityDecoder
             handleStreamUnreadable = true;
         }
 
-        // The legacy LINE body has an explicit end before the handle stream.
-        // Never consume references as coordinates when its data is truncated.
-        if (year < 2000 && info.TypeCode == 0x13)
+        // Fixed-layout legacy primitives have an explicit end before their
+        // references. Never consume handles as geometry if data is truncated.
+        bool legacyPrimitive = year < 2000 && LegacyPrimitiveDoubleCount(info.TypeCode) != 0;
+        if (legacyPrimitive)
         {
             if (handleStreamUnreadable)
-                throw new DwgException($"Entity {info.Handle:X}: invalid legacy LINE object size.");
+                throw new DwgException($"Entity {info.Handle:X}: invalid legacy {info.TypeName} object size.");
             reader.LimitTo(objectDataEndBit);
         }
 
@@ -189,11 +190,11 @@ internal static partial class EntityDecoder
             0x0F => WithNoText(DecodePolyline2d(reader, year, objectDataEndBit, out polylineExtrusion, out legacyPolylineThickness, out polylineDefaultWidths,
                 out polyline2dFlags, out polyline2dCurveType, out ownedVertexCount, out ownedVertexCountComplete)),
             0x10 => WithNoText(DecodePolyline3d(reader, year, objectDataEndBit, out ownedVertexCount, out polyline3dFitted)),
-            0x11 => WithNoText(DecodeArc(reader, out circularExtrusion, out circularThickness)),
-            0x12 => WithNoText(DecodeCircle(reader, out circularExtrusion, out circularThickness)),
+            0x11 => WithNoText(DecodeArc(reader, year, out circularExtrusion, out circularThickness)),
+            0x12 => WithNoText(DecodeCircle(reader, year, out circularExtrusion, out circularThickness)),
             0x13 => WithNoText(DecodeLine(reader, year, out linePointExtrusion, out linePointThickness)),
             >= 0x14 and <= 0x1A => DecodeDimension(reader, GetStrings(), (DimensionVariant)info.TypeCode, year, out dimensionData),
-            0x1B => WithNoText(DecodePoint(reader, out linePointExtrusion, out linePointThickness, out pointRotation)),
+            0x1B => WithNoText(DecodePoint(reader, year, out linePointExtrusion, out linePointThickness, out pointRotation)),
             0x1C => WithNoText(DecodeFace3d(reader, out faceInvisibleEdges)),
             0x1D => DecodePolyfaceMesh(reader, year, GetStrings().BodyEndBit, out meshFields, out ownedVertexCount),
             0x1E => DecodePolygonMesh(reader, year, GetStrings().BodyEndBit, out meshFields, out ownedVertexCount),
@@ -212,17 +213,17 @@ internal static partial class EntityDecoder
             _ => null,
         };
 
-        // A legacy LINE body ends exactly where its stored size says the handle stream starts. When it does not,
-        // the stored size is wrong, so its references are not read: they would be taken from a shifted position.
-        bool legacyLineBoundaryMismatch = year < 2000 && info.TypeCode == 0x13 && reader.PositionBit != objectDataEndBit;
-        if (legacyLineBoundaryMismatch)
+        // A fixed legacy primitive ends at its stored boundary. Geometry
+        // can survive an overstated size, but the shifted handles are unknown.
+        bool legacyPrimitiveBoundaryMismatch = legacyPrimitive && reader.PositionBit != objectDataEndBit;
+        if (legacyPrimitiveBoundaryMismatch)
         {
-            report?.Invoke($"LINE body ends at bit {reader.PositionBit}, but its stored size ends at bit {objectDataEndBit}; its references were not read.");
+            report?.Invoke($"{info.TypeName} body ends at bit {reader.PositionBit}, but its stored size ends at bit {objectDataEndBit}; its references were not read.");
         }
 
         // SEQEND and VERTEX_3D bodies are always read to their end, so their references cannot start earlier.
         var handles = HandleStreamReader.Open(
-            record, info.Handle, legacyLineBoundaryMismatch ? 0 : handleStreamBits,
+            record, info.Handle, legacyPrimitiveBoundaryMismatch ? 0 : handleStreamBits,
             info.TypeCode is 0x06 or 0x0B ? reader.PositionBit : 0);
         var commonHandles = EntityHandles.Read(handles, new EntityHandleFlags
         {
@@ -336,6 +337,20 @@ internal static partial class EntityDecoder
         byte[] record = stream[info.BitsStart..(info.BitsStart + info.BitsLength)];
         var reader = new BitReaderMsb(record);
         var (common, handleStreamBits) = ReadEntityPreamble(reader, info, year);
+        int fields = year < 2000 ? LegacyPrimitiveDoubleCount(info.TypeCode) : 0;
+        if (fields != 0)
+        {
+            // Owner-only recovery must not trust the same shifted boundary
+            // that the full decoder rejects.
+            int recordBits = info.BitsLength * 8;
+            if (handleStreamBits == 0 || handleStreamBits > (ulong)recordBits)
+                throw new DwgException($"Entity {info.Handle:X}: invalid legacy {info.TypeName} object size.");
+            int end = recordBits - (int)handleStreamBits;
+            reader.LimitTo(end);
+            for (int i = 0; i < fields; i++) _ = reader.ReadPackedDouble();
+            if (reader.PositionBit != end)
+                throw new DwgException($"Entity {info.Handle:X}: legacy {info.TypeName} object size does not match its body.");
+        }
         if (common.EntityMode != 0)
         {
             return (common.EntityMode, null);
@@ -802,11 +817,20 @@ internal static partial class EntityDecoder
         return text;
     }
 
-    private static double ReadThickness(BitReaderMsb reader) => reader.ReadBit() ? 0.0 : reader.ReadPackedDouble();
-
-    private static double[] ReadExtrusion(BitReaderMsb reader)
+    // R13/R14 primitive fields consist entirely of explicitly packed doubles.
+    private static int LegacyPrimitiveDoubleCount(ushort typeCode) => typeCode switch
     {
-        if (reader.ReadBit())
+        0x11 or 0x13 => 10, // ARC or LINE
+        0x12 or 0x1B => 8,  // CIRCLE or POINT
+        _ => 0
+    };
+
+    private static double ReadThickness(BitReaderMsb reader, int year = 2000) =>
+        year >= 2000 && reader.ReadBit() ? 0.0 : reader.ReadPackedDouble();
+
+    private static double[] ReadExtrusion(BitReaderMsb reader, int year = 2000)
+    {
+        if (year >= 2000 && reader.ReadBit())
         {
             return [0.0, 0.0, 1.0];
         }
@@ -848,29 +872,29 @@ internal static partial class EntityDecoder
         return (DwgEntityKind.Line, [x1, y1, z1, x2, y2, z2]);
     }
 
-    private static (DwgEntityKind, double[]) DecodeCircle(BitReaderMsb reader, out DwgPoint3D? extrusion,
+    private static (DwgEntityKind, double[]) DecodeCircle(BitReaderMsb reader, int year, out DwgPoint3D? extrusion,
         out double thickness)
     {
         double cx = reader.ReadPackedDouble();
         double cy = reader.ReadPackedDouble();
         double cz = reader.ReadPackedDouble();
         double radius = reader.ReadPackedDouble();
-        thickness = ReadThickness(reader);
-        var normal = ReadExtrusion(reader);
+        thickness = ReadThickness(reader, year);
+        var normal = ReadExtrusion(reader, year);
         extrusion = normal[0] == 0 && normal[1] == 0 && normal[2] == 1
             ? null : new DwgPoint3D(normal[0], normal[1], normal[2]);
         return (DwgEntityKind.Circle, [cx, cy, cz, radius]);
     }
 
-    private static (DwgEntityKind, double[]) DecodeArc(BitReaderMsb reader, out DwgPoint3D? extrusion,
+    private static (DwgEntityKind, double[]) DecodeArc(BitReaderMsb reader, int year, out DwgPoint3D? extrusion,
         out double thickness)
     {
         double cx = reader.ReadPackedDouble();
         double cy = reader.ReadPackedDouble();
         double cz = reader.ReadPackedDouble();
         double radius = reader.ReadPackedDouble();
-        thickness = ReadThickness(reader);
-        var normal = ReadExtrusion(reader);
+        thickness = ReadThickness(reader, year);
+        var normal = ReadExtrusion(reader, year);
         extrusion = normal[0] == 0 && normal[1] == 0 && normal[2] == 1
             ? null : new DwgPoint3D(normal[0], normal[1], normal[2]);
         double startAngle = reader.ReadPackedDouble();
@@ -878,14 +902,14 @@ internal static partial class EntityDecoder
         return (DwgEntityKind.Arc, [cx, cy, cz, radius, startAngle, endAngle]);
     }
 
-    private static (DwgEntityKind, double[]) DecodePoint(BitReaderMsb reader,
+    private static (DwgEntityKind, double[]) DecodePoint(BitReaderMsb reader, int year,
         out DwgPoint3D? extrusion, out double thickness, out double rotation)
     {
         double x = reader.ReadPackedDouble();
         double y = reader.ReadPackedDouble();
         double z = reader.ReadPackedDouble();
-        thickness = ReadThickness(reader);
-        var normal = ReadExtrusion(reader);
+        thickness = ReadThickness(reader, year);
+        var normal = ReadExtrusion(reader, year);
         extrusion = normal[0] == 0 && normal[1] == 0 && normal[2] == 1
             ? null : new DwgPoint3D(normal[0], normal[1], normal[2]);
         rotation = reader.ReadPackedDouble();
