@@ -19,7 +19,8 @@ API between minor releases.
   later releases, and the object map gives the object inventory. R2000 header variables, layers, linetypes, text
   styles, block records, layouts and entities are read too, checked against AutoCAD's DXF of the same drawings,
   including attribute and vertex sequences, MULTILEADER colours and layout names. For R13 and R14 a diagnostic
-  reports that the table records are not read, and another that their entity data is not decoded reliably yet.
+  reports that linetypes, text styles and blocks are not read, and another that their entity data is not decoded reliably yet.
+  R13 and R14 layer names, indexed colours, state flags and linetype references are decoded separately.
   A record that the object map lists and whose checksum is wrong is kept and reported unless another listed
   record contradicts it; `VerifyChecksums` leaves it out (#30).
 - Decode polyface meshes and polygon meshes (`POLYLINE_PFACE`, `POLYLINE_MESH`) with their vertices and faces.
