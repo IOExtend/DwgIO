@@ -119,6 +119,68 @@ public class LayersTests
         Assert.Throws<DwgException>(() => LayerParser.Parse(info, body.ToArray(), year, 30));
     }
 
+    [Theory]
+    [InlineData(1994)]
+    [InlineData(1997)]
+    public void LegacyLayer_ReportsDamagedLinetypeReferenceButNotAStoredNull(int year)
+    {
+        // A stored null linetype is valid and is not reported.
+        var reports = new List<string>();
+        // The linetype is the last handle in this layout, as in LegacyLayer_UsesSignedColorAndBoundsTheTypeSpecificData.
+        var stored = ParseLegacyLayer(year, reports, (4, 2), (4, 0), (4, 0), (4, 0));
+        Assert.Empty(reports);
+        Assert.True(stored.References!.Linetype!.Value.IsNull);
+        Assert.False(stored.References.Linetype!.Value.IsInvalid);
+
+        // An unassigned code keeps the name and the other references, and is reported.
+        reports.Clear();
+        var invalid = ParseLegacyLayer(year, reports, (4, 2), (4, 0), (4, 0), (1, 0x15));
+        Assert.Equal("X", invalid.Name);
+        Assert.Equal(12, invalid.ColorIndex);
+        Assert.True(invalid.References!.Linetype!.Value.IsInvalid);
+        var message = Assert.Single(reports);
+        Assert.StartsWith("layer 40 @0: linetype reference has unassigned or out-of-range code", message);
+
+        // A linetype reference that is missing from the stream is reported too.
+        reports.Clear();
+        var missing = ParseLegacyLayer(year, reports, (4, 2), (4, 0), (4, 0));
+        Assert.Equal("X", missing.Name);
+        Assert.Null(missing.References!.Linetype);
+        Assert.StartsWith("layer 40 @0: linetype reference could not be read", Assert.Single(reports));
+    }
+
+    // Each reference is written as a one-byte value, as the other handle streams in these tests are.
+    private static DwgLayerInfo ParseLegacyLayer(int year, List<string> reports, params (byte Code, ulong Value)[] references)
+    {
+        var body = new RecordBitWriter();
+        body.WritePackedShortRaw(LayerParser.LayerTypeCode);
+        body.WriteHandle(0, 1, 0x40);
+        body.WriteTwoBits(2); // no EED
+        int sizeBit = body.BitsUsed;
+        body.WriteRawUInt32(0);
+        body.WriteTwoBits(2); // no reactors
+        body.WritePackedShortRaw(2);
+        body.WriteRawByte((byte)'X');
+        body.WriteRawByte(0); // trailing NUL
+        body.WriteBit(false);
+        body.WriteTwoBits(2); // xref index
+        body.WriteBit(false);
+        body.WriteBits(0, 4); // no flags
+        body.WritePackedShortRaw(unchecked((ushort)-12));
+        int dataEnd = body.BitsUsed;
+        body.PatchRawUInt32(sizeBit, (uint)dataEnd);
+        foreach (var (code, value) in references)
+            body.WriteHandle(code, 1, value);
+
+        byte[] stream = body.ToArray();
+        var info = new DwgObjectInfo
+        {
+            StreamOffset = 0, SizeBytes = (uint)stream.Length, TypeCode = LayerParser.LayerTypeCode,
+            Handle = 0x40, StreamHandle = new DwgHandle(0, 1, 0x40), BitsStart = 0, BitsLength = stream.Length,
+        };
+        return LayerParser.Parse(info, stream, year, 30, reports.Add);
+    }
+
     [Fact]
     public void SyntheticR2018AndR2004Layers_DecodeFlagsColorsAndByLayerResolution()
     {

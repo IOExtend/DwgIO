@@ -101,7 +101,7 @@ public sealed partial class DwgDocument
                 if (options.ReadLayers || fileHeader.Version.Year >= 2000)
                 {
                     var layers = options.ReadLayers ? ReadOptionalLayers() : [];
-                    SymbolTables = ReadSymbolTables(layers);
+                    SymbolTables = ReadSymbolTables(layers, current);
                     Layers = SymbolTables.Layers.All; // without the copies of a layer that an incremental save has replaced
                 }
 
@@ -1065,7 +1065,7 @@ public sealed partial class DwgDocument
 
             try
             {
-                layers.Add(LayerParser.Parse(info, _objectStreamBytes, year, codepage));
+                layers.Add(LayerParser.Parse(info, _objectStreamBytes, year, codepage, AddDiagnostic));
             }
             catch (Exception ex) when (IsParseFailure(ex))
             {
@@ -1076,10 +1076,10 @@ public sealed partial class DwgDocument
         return layers;
     }
 
-    private SymbolTables ReadSymbolTables(IReadOnlyList<DwgLayerInfo> layers) => _objectStreamBytes is null
+    private SymbolTables ReadSymbolTables(IReadOnlyList<DwgLayerInfo> layers, CurrentRecords current) => _objectStreamBytes is null
         ? SymbolTables.Empty
         : SymbolTables.Read(
-            new SymbolTableSource(Objects, HandleMap, _objectStreamBytes, FileHeader.Version.Year, FileHeader.Codepage),
+            new SymbolTableSource(Objects, HandleMap, _objectStreamBytes, FileHeader.Version.Year, FileHeader.Codepage, current),
             layers,
             HeaderVariables?.Handles,
             (info, ex) => AddDiagnostic($"{info.TypeName} {info.Handle:X} @{info.StreamOffset}: {ex.Message}"));

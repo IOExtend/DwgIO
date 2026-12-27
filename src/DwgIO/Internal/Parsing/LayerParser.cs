@@ -25,7 +25,8 @@ internal static class LayerParser
         _ => null,
     };
 
-    public static DwgLayerInfo Parse(DwgObjectInfo info, byte[] stream, int year, ushort codepage)
+    // report receives the problems found in the layer's references, prefixed with the layer's handle.
+    public static DwgLayerInfo Parse(DwgObjectInfo info, byte[] stream, int year, ushort codepage, Action<string>? report = null)
     {
         var record = ObjectRecord.Open(info, stream, year, codepage);
         var reader = record.Data;
@@ -110,7 +111,8 @@ internal static class LayerParser
             LineWeight = lineWeight,
             StreamOffset = info.StreamOffset,
             IsXrefDependent = isXrefDependent,
-            References = LayerReferences.Read(record.Handles, year),
+            References = LayerReferences.Read(record.Handles, year,
+                report is null ? null : message => report($"layer {info.Handle:X} @{info.StreamOffset}: {message}")),
         };
     }
 }
