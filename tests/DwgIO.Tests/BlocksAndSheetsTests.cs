@@ -379,7 +379,52 @@ public class BlocksAndSheetsTests
         Assert.True(allocated < 1600L * faceCount, $"Rotated concave grid allocated {allocated} bytes.");
     }
 
-    private static DwgDocument RotatedPolyfaceDrawing(List<DwgPoint3D> vertices, List<DwgPolyfaceFace> faces)
+    [Theory]
+    [InlineData(0.0, 0.0)]
+    [InlineData(0.1, 0.3)]
+    public void PolyfaceInsert_KeepsInclinedConcaveGridOnFilteredPath(double offsetX, double offsetZ)
+    {
+        const int Columns = 100, Rows = 80;
+        int faceCount = Columns * Rows;
+        var vertices = new List<DwgPoint3D>(4 * faceCount);
+        var faces = new List<DwgPolyfaceFace>(faceCount);
+        for (int row = 0; row < Rows; row++)
+            for (int column = 0; column < Columns; column++)
+            {
+                double x = offsetX + 6 * column, z = offsetZ + 6 * row;
+                short a = (short)(vertices.Count + 1);
+                vertices.Add(new(x, 0, z));
+                vertices.Add(new(x + 4, 0, z + 4));
+                vertices.Add(new(x + 4, 4, z + 4));
+                vertices.Add(new(x + 3, 1, z + 3));
+                faces.Add(new(a, (short)(a + 1), (short)(a + 2), (short)(a + 3)));
+            }
+
+        var doc = RotatedPolyfaceDrawing(vertices, faces, 0);
+        var options = new DwgSceneOptions { ModelKey = "mesh", LengthUnit = "m" };
+        _ = DwgSceneReader.Read(doc, options);
+        long before = GC.GetAllocatedBytesForCurrentThread();
+        var scene = DwgSceneReader.Read(doc, options).Document;
+        long allocated = GC.GetAllocatedBytesForCurrentThread() - before;
+
+        var geometry = Assert.Single(scene.Geometries);
+        Assert.Equal(4 * faceCount, geometry.Vertices.Count);
+        Assert.Equal(6 * faceCount, geometry.Indices.Count);
+        for (int i = 0; i < faceCount; i++)
+        {
+            int a = 4 * i, j = 6 * i;
+            Assert.Equal([a, a + 1, a + 3, a + 1, a + 2, a + 3], geometry.Indices.Skip(j).Take(6));
+        }
+        var expected = new Vector3d(-48, 0, 24);
+        Assert.True((Vector3d.Cross(geometry.Vertices[1] - geometry.Vertices[0],
+            geometry.Vertices[3] - geometry.Vertices[0]) - expected).Length < 1e-9);
+        Assert.True((Vector3d.Cross(geometry.Vertices[2] - geometry.Vertices[1],
+            geometry.Vertices[3] - geometry.Vertices[1]) - expected).Length < 1e-9);
+        Assert.True(allocated < 1000L * faceCount, $"Inclined concave grid allocated {allocated} bytes.");
+    }
+
+    private static DwgDocument RotatedPolyfaceDrawing(List<DwgPoint3D> vertices, List<DwgPolyfaceFace> faces,
+        double rotation = Math.PI / 2)
     {
         const ulong model = 0x1F, block = 0x50;
         var mesh = new DwgEntity
@@ -392,7 +437,7 @@ public class BlocksAndSheetsTests
         {
             Handle = 0x101, TypeCode = 0x07, TypeName = "INSERT", Kind = DwgEntityKind.Insert,
             OwnerHandle = model, BlockHeaderHandle = block,
-            Geometry = [16, 16, 0, 2, 3, 4, Math.PI / 2, 0, 0, 1, 1, 1, 0, 0],
+            Geometry = [16, 16, 0, 2, 3, 4, rotation, 0, 0, 1, 1, 1, 0, 0],
         };
         return new DwgDocument("mesh.dwg", TestHeader, [mesh, insert], blocks:
         [

@@ -1891,7 +1891,7 @@ public static class DwgSceneReader
                     vertices[a], vertices[b], vertices[c], vertices[d], triangle, out alternate);
             else
                 fast = TryFilteredSpatialSplit(localVertices[a], localVertices[b], localVertices[c], localVertices[d],
-                    vertices[a], vertices[b], vertices[c], vertices[d], triangle, unchanged, intervalFrame);
+                    vertices[a], vertices[b], vertices[c], vertices[d], triangle, unchanged, out alternate, intervalFrame);
             if (fast)
             {
                 // The filters prove the local split and winding of the placed triangles.
@@ -2043,7 +2043,7 @@ public static class DwgSceneReader
 
         int axis = LocalPlaneAxis(a, b, c, d);
         if (axis < 0)
-            return TryFilteredSpatialSplit(a, b, c, d, pa, pb, pc, pd, triangle, unchanged);
+            return TryFilteredSpatialSplit(a, b, c, d, pa, pb, pc, pd, triangle, unchanged, out alternate);
 
         int first = ProjectedOrient(axis, a, b, c);
         if (triangle)
@@ -2155,8 +2155,9 @@ public static class DwgSceneReader
     // This admits tilted planar grids without accepting uncertain winding.
     private static bool TryFilteredSpatialSplit(Vector3d a, Vector3d b, Vector3d c, Vector3d d,
         Vector3d pa, Vector3d pb, Vector3d pc, Vector3d pd, bool triangle, bool unchanged,
-        MeshIntervalFrame? intervalFrame = null)
+        out bool alternate, MeshIntervalFrame? intervalFrame = null)
     {
+        alternate = false;
         var first = MeshIntervalVector.Normal(a, b, c);
         if (triangle)
         {
@@ -2167,22 +2168,44 @@ public static class DwgSceneReader
         // Certify the local preferred split before computing placed normals: an invalid
         // diagonal such as a crossing concave quad needs exact arithmetic either way.
         var boundary = first + second;
-        double largest = Math.Max(boundary.X.MinAbs, Math.Max(boundary.Y.MinAbs, boundary.Z.MinAbs));
-        if (!(largest > 0)
-            || !Agrees(first.X, second.X, boundary.X)
-            || !Agrees(first.Y, second.Y, boundary.Y)
-            || !Agrees(first.Z, second.Z, boundary.Z))
+        double largest = LargestBoundary(boundary);
+        if (largest > 0 && Agrees(first, second, boundary, largest))
+        {
+            var placedFirst = unchanged ? first : MeshIntervalVector.Normal(pa, pb, pc);
+            var placedSecond = unchanged ? second : MeshIntervalVector.Normal(pa, pc, pd);
+            return CertifiesPlacedPair(first, second, placedFirst, placedSecond);
+        }
+        // A preferred diagonal crossing in every possible dominant projection cannot
+        // be the local split, so an alternate diagonal agreeing in those projections
+        // can use the placed checks without repeating the local work exactly.
+        if (!RulesOut(first, second, boundary, largest))
             return false;
-        var placedFirst = unchanged ? first : MeshIntervalVector.Normal(pa, pb, pc);
-        var placedSecond = unchanged ? second : MeshIntervalVector.Normal(pa, pc, pd);
-        // A common certified component sign, a positive dot product, or a certified
-        // nonzero cross product rules out coplanar opposing triangles. Inconclusive
-        // signs use exact arithmetic.
-        if (!NonOpposing(placedFirst, placedSecond))
+        var third = MeshIntervalVector.Normal(a, b, d);
+        var fourth = MeshIntervalVector.Normal(b, c, d);
+        if (!Agrees(third, fourth, boundary, largest))
             return false;
-        if (!MeshIntervalVector.Dot(intervalFrame?.ApplyNormal(first) ?? first, placedFirst).Positive)
+        var placedThird = unchanged ? third : MeshIntervalVector.Normal(pa, pb, pd);
+        var placedFourth = unchanged ? fourth : MeshIntervalVector.Normal(pb, pc, pd);
+        if (!CertifiesPlacedPair(third, fourth, placedThird, placedFourth))
             return false;
-        return MeshIntervalVector.Dot(intervalFrame?.ApplyNormal(second) ?? second, placedSecond).Positive;
+        alternate = true;
+        return true;
+
+        bool CertifiesPlacedPair(MeshIntervalVector localFirst, MeshIntervalVector localSecond,
+            MeshIntervalVector placedFirst, MeshIntervalVector placedSecond)
+        {
+            // A common certified component sign, a positive dot product, or a certified
+            // nonzero cross product rules out coplanar opposing triangles. Inconclusive
+            // signs use exact arithmetic.
+            if (!NonOpposing(placedFirst, placedSecond))
+                return false;
+            if (!MeshIntervalVector.Dot(intervalFrame?.ApplyNormal(localFirst) ?? localFirst, placedFirst).Positive)
+                return false;
+            return MeshIntervalVector.Dot(intervalFrame?.ApplyNormal(localSecond) ?? localSecond, placedSecond).Positive;
+        }
+
+        static double LargestBoundary(MeshIntervalVector value) =>
+            Math.Max(value.X.MinAbs, Math.Max(value.Y.MinAbs, value.Z.MinAbs));
 
         static bool NonOpposing(MeshIntervalVector u, MeshIntervalVector v)
         {
@@ -2198,8 +2221,21 @@ public static class DwgSceneReader
             u.Y.Positive && v.Y.Positive || u.Y.Negative && v.Y.Negative ||
             u.Z.Positive && v.Z.Positive || u.Z.Negative && v.Z.Negative;
 
-        bool Agrees(MeshInterval u, MeshInterval v, MeshInterval sum) =>
-            sum.MaxAbs < largest || u.Positive && v.Positive || u.Negative && v.Negative;
+        static bool Agrees(MeshIntervalVector u, MeshIntervalVector v, MeshIntervalVector boundary, double largest) =>
+            AgreesComponent(u.X, v.X, boundary.X, largest)
+            && AgreesComponent(u.Y, v.Y, boundary.Y, largest)
+            && AgreesComponent(u.Z, v.Z, boundary.Z, largest);
+
+        static bool AgreesComponent(MeshInterval u, MeshInterval v, MeshInterval boundary, double largest) =>
+            boundary.MaxAbs < largest || u.Positive && v.Positive || u.Negative && v.Negative;
+
+        static bool RulesOut(MeshIntervalVector u, MeshIntervalVector v, MeshIntervalVector boundary, double largest) =>
+            RulesOutComponent(u.X, v.X, boundary.X, largest)
+            && RulesOutComponent(u.Y, v.Y, boundary.Y, largest)
+            && RulesOutComponent(u.Z, v.Z, boundary.Z, largest);
+
+        static bool RulesOutComponent(MeshInterval u, MeshInterval v, MeshInterval boundary, double largest) =>
+            boundary.MaxAbs < largest || u.Positive && v.Negative || u.Negative && v.Positive;
     }
 
     private readonly record struct MeshInterval(double Low, double High)
