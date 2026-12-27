@@ -27,6 +27,15 @@ internal sealed class ObjectRecord
         Data = new BitReaderMsb(record);
         _handleStreamBits = ObjectRecordPreamble.ReadUpToHandle(Data, year, info.BitsLength * 8);
         EntityDecoder.SkipExtendedData(Data);
+        if (year < 2000)
+        {
+            // R13/R14 place the size after EED instead of after the type.
+            uint dataEnd = Data.ReadRawUInt32();
+            _handleStreamBits = ObjectRecordPreamble.HandleStreamBits(dataEnd, info.BitsLength * 8);
+            if (_handleStreamBits == 0 || dataEnd <= Data.PositionBit)
+                throw new DwgException($"Record {info.Handle:X}: the legacy object size does not fit the record.");
+            Data.LimitTo((int)dataEnd);
+        }
         uint reactorCount = Data.ReadPackedInt();
         // R13 to R2000 have no flag and always store the reference, as a null one when there is no dictionary.
         bool hasExtensionDictionary = year < 2004 || !Data.ReadBit();
@@ -55,7 +64,7 @@ internal sealed class ObjectRecord
     /// <summary>Encoding of the 8-bit strings (before R2007).</summary>
     public Encoding Encoding => MetadataByteCursor.GetEncoding(_codepage);
 
-    /// <summary>Opens a record of an R2000 or later drawing.</summary>
+    /// <summary>Opens a non-entity record of an R13 or later drawing.</summary>
     /// <param name="info">Inventory entry of the record.</param>
     /// <param name="stream">The decompressed <c>AcDb:AcDbObjects</c> section.</param>
     /// <param name="year">Release year of the drawing.</param>

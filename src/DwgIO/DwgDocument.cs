@@ -98,11 +98,17 @@ public sealed partial class DwgDocument
                 options.Progress?.Report(new DwgReadProgress("objects"));
                 Objects = ReadOptionalObjects(options.MaxObjectCount, classesByCode, out bool hasUnreachedMapEntries);
                 var current = new CurrentRecords(Objects, HandleMap); // without replaced copies
+                if (options.ReadLayers || fileHeader.Version.Year >= 2000)
+                {
+                    var layers = options.ReadLayers
+                        ? ReadOptionalLayers(Objects, current, _objectStreamBytes, fileHeader.Version.Year, fileHeader.Codepage, AddDiagnostic)
+                        : [];
+                    SymbolTables = ReadSymbolTables(layers, current);
+                    Layers = SymbolTables.Layers.All; // without the copies of a layer that an incremental save has replaced
+                }
+
                 if (fileHeader.Version.Year >= 2000)
                 {
-                    var layers = options.ReadLayers ? ReadOptionalLayers() : [];
-                    SymbolTables = ReadSymbolTables(layers);
-                    Layers = SymbolTables.Layers.All; // without the copies of a layer that an incremental save has replaced
                     Linetypes = SymbolTables.Linetypes.All;
                     TextStyles = SymbolTables.TextStyles.All;
                     BlockTable = ReadOptionalBlockTable(current);
@@ -114,11 +120,11 @@ public sealed partial class DwgDocument
 
                     Layouts = ReadOptionalLayouts(Blocks, current.Values);
                 }
-                else if (Objects.Any(o => o.TypeCode is LayerParser.LayerTypeCode or SymbolTableParser.LinetypeTypeCode
+                else if (Objects.Any(o => o.TypeCode is SymbolTableParser.LinetypeTypeCode
                     or SymbolTableParser.StyleTypeCode or BlockRecordParser.BlockRecordTypeCode))
                 {
-                    // R13 and R14 store the object size and the fields of these records in other places than R2000.
-                    AddDiagnostic("R13-R14 table records are not read: layers, linetypes, text styles and blocks are missing.");
+                    // The other legacy table bodies are not decoded yet.
+                    AddDiagnostic("R13-R14 table records are not read: linetypes, text styles and blocks are missing.");
                 }
 
                 var layersByHandle = BuildLayerLookup(Layers);
@@ -1042,40 +1048,49 @@ public sealed partial class DwgDocument
         return [.. map.Entries.Where(e => !reached.Contains((e.Handle, e.Offset)))];
     }
 
-    private List<DwgLayerInfo> ReadOptionalLayers()
+    /// <summary>
+    /// Parses every layer record, including the copies that an incremental save replaced. Problems are
+    /// reported only for the copy that <paramref name="current"/> selects for its handle: a replaced copy is
+    /// not part of the drawing, so its damage is not a drawing problem.
+    /// </summary>
+    internal static List<DwgLayerInfo> ReadOptionalLayers(
+        IReadOnlyList<DwgObjectInfo> objects, CurrentRecords current, byte[]? stream, int year, ushort codepage, Action<string> report)
     {
-        if (_objectStreamBytes is null)
+        if (stream is null)
         {
             return [];
         }
 
-        int year = FileHeader.Version.Year;
-        ushort codepage = FileHeader.Codepage;
         var layers = new List<DwgLayerInfo>();
-        foreach (var info in Objects)
+        foreach (var info in objects)
         {
             if (info.TypeCode != LayerParser.LayerTypeCode)
             {
                 continue;
             }
 
+            // A replaced copy is still parsed, so the symbol tables can match it by its offset.
+            bool isCurrent = current.TryGetValue(info.Handle, out var chosen) && ReferenceEquals(chosen, info);
             try
             {
-                layers.Add(LayerParser.Parse(info, _objectStreamBytes, year, codepage));
+                layers.Add(LayerParser.Parse(info, stream, year, codepage, isCurrent ? report : null));
             }
             catch (Exception ex) when (IsParseFailure(ex))
             {
-                AddDiagnostic($"layer {info.Handle:X} @{info.StreamOffset}: {ex.Message}");
+                if (isCurrent)
+                {
+                    report($"layer {info.Handle:X} @{info.StreamOffset}: {ex.Message}");
+                }
             }
         }
 
         return layers;
     }
 
-    private SymbolTables ReadSymbolTables(IReadOnlyList<DwgLayerInfo> layers) => _objectStreamBytes is null
+    private SymbolTables ReadSymbolTables(IReadOnlyList<DwgLayerInfo> layers, CurrentRecords current) => _objectStreamBytes is null
         ? SymbolTables.Empty
         : SymbolTables.Read(
-            new SymbolTableSource(Objects, HandleMap, _objectStreamBytes, FileHeader.Version.Year, FileHeader.Codepage),
+            new SymbolTableSource(Objects, HandleMap, _objectStreamBytes, FileHeader.Version.Year, FileHeader.Codepage, current),
             layers,
             HeaderVariables?.Handles,
             (info, ex) => AddDiagnostic($"{info.TypeName} {info.Handle:X} @{info.StreamOffset}: {ex.Message}"));

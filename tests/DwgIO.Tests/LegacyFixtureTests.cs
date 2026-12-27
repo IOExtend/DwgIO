@@ -137,6 +137,23 @@ public class LegacyFixtureTests
             : o.TypeName == typeName));
     }
 
+    [Theory]
+    [InlineData(R13, "F:0:7", "1D:BORDER:7", "1E:TEXT:2", "20:GRAPH:7", "21:BLOCKS:7")]
+    [InlineData(R14, "3C:0:7", "48:Walls:1")]
+    public void LegacyLayers_MatchIndependentReader(string fileName, params string[] expected)
+    {
+        var doc = Open(fileName);
+        Assert.Equal(expected, doc.Layers.OrderBy(l => l.Handle).Select(l => $"{l.Handle:X}:{l.Name}:{l.ColorIndex}"));
+        Assert.All(doc.Layers, l =>
+        {
+            Assert.True(l.IsOn && l.IsPlottable);
+            Assert.False(l.IsFrozen || l.IsLocked || l.IsFrozenInNewViewports);
+            Assert.Equal(-3, l.LineWeight);
+            Assert.Equal(fileName == R13 ? 0x14ul : 0x3Bul, l.References!.Linetype!.Value.Target);
+            Assert.Null(l.References!.PlotStyle);
+        });
+    }
+
     [Fact]
     public void R13AndR14Drawings_ReportNothingButTheUnreadTables()
     {

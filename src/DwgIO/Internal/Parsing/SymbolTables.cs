@@ -95,12 +95,20 @@ internal sealed class SymbolTables
         DwgHeaderHandles? roots,
         Action<DwgObjectInfo, Exception> reportFailure)
     {
-        var current = new CurrentRecords(source.Objects, source.HandleMap);
+        var current = source.Current ?? new CurrentRecords(source.Objects, source.HandleMap);
         var layersByOffset = new Dictionary<long, DwgLayerInfo>(layers.Count);
         foreach (var layer in layers)
         {
             layersByOffset.TryAdd(layer.StreamOffset, layer);
         }
+
+        // Only the layer table is decoded before R2000; do not interpret the
+        // other legacy table bodies or dictionaries with later layouts.
+        if (source.Year < 2000)
+            return new SymbolTables(
+                ReadTable(SymbolTableParser.LayerControlTypeCode, roots?.LayerControl, LayerParser.LayerTypeCode,
+                    info => layersByOffset.GetValueOrDefault(info.StreamOffset)),
+                Empty.Linetypes, Empty.TextStyles);
 
         var rootInfo = Locate(roots?.NamedObjectsDictionary ?? 0, SymbolTableParser.IsDictionary)
             ?? current.Values.FirstOrDefault(IsRootDictionary);
@@ -228,9 +236,11 @@ internal sealed class SymbolTables
     }
 }
 
-/// <summary>The decompressed object stream of an R2004 or later drawing with what is needed to open its records.</summary>
+/// <summary>The decompressed object stream of an R2004 or later drawing with what is needed to open its records.
+/// <paramref name="Current"/> is the drawing's already built record set; when null it is built from the objects.</summary>
 internal sealed record SymbolTableSource(
-    IReadOnlyList<DwgObjectInfo> Objects, DwgHandleMap? HandleMap, byte[] Stream, int Year, ushort Codepage)
+    IReadOnlyList<DwgObjectInfo> Objects, DwgHandleMap? HandleMap, byte[] Stream, int Year, ushort Codepage,
+    CurrentRecords? Current = null)
 {
     public ObjectRecord Open(DwgObjectInfo info) => ObjectRecord.Open(info, Stream, Year, Codepage);
 }

@@ -66,19 +66,30 @@ internal sealed class LayerReferences
 
     public HandleReference? Linetype { get; private set; }
 
-    public static LayerReferences Read(HandleStreamReader handles, int year)
+    // report receives a message for a linetype reference that could not be read or has an unassigned code.
+    public static LayerReferences Read(HandleStreamReader handles, int year, Action<string>? report = null)
     {
         var result = new LayerReferences();
         try
         {
             result.XrefBlock = handles.Read(HandleReferenceKind.HardPointer);
-            result.PlotStyle = handles.Read(HandleReferenceKind.HardPointer);
+            result.PlotStyle = year >= 2000 ? handles.Read(HandleReferenceKind.HardPointer) : null;
             result.Material = year >= 2007 ? handles.Read(HandleReferenceKind.HardPointer) : null;
             result.Linetype = handles.Read(HandleReferenceKind.HardPointer);
         }
         catch (DwgException)
         {
             // Keep what was read cleanly.
+        }
+
+        // A stored null is valid; an unassigned code or a missing reference is damage that the layer must report.
+        if (result.Linetype is null)
+        {
+            report?.Invoke("linetype reference could not be read");
+        }
+        else if (result.Linetype.Value.IsInvalid)
+        {
+            report?.Invoke($"linetype reference has unassigned or out-of-range code {result.Linetype.Value.Code}");
         }
 
         return result;

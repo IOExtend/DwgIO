@@ -74,6 +74,169 @@ public class LayersTests
         Assert.Equal(expected, handle.ResolveTarget(ownerHandle));
     }
 
+    [Theory]
+    [InlineData(1994)]
+    [InlineData(1997)]
+    public void LegacyLayer_UsesSignedColorAndBoundsTheTypeSpecificData(int year)
+    {
+        var body = new RecordBitWriter();
+        body.WritePackedShortRaw(LayerParser.LayerTypeCode);
+        body.WriteHandle(0, 1, 0x40);
+        body.WriteTwoBits(2); // no EED
+        int sizeBit = body.BitsUsed;
+        body.WriteRawUInt32(0);
+        body.WriteTwoBits(2); // no reactors
+        body.WritePackedShortRaw(2);
+        body.WriteRawByte((byte)'X');
+        body.WriteRawByte(0); // trailing NUL
+        body.WriteBit(false);
+        body.WriteTwoBits(2); // xref index
+        body.WriteBit(false);
+        body.WriteBits(0, 4); // no flags
+        body.WritePackedShortRaw(unchecked((ushort)-12));
+        int dataEnd = body.BitsUsed;
+        body.PatchRawUInt32(sizeBit, (uint)dataEnd);
+        ulong[] references = [2, 0, 0, 0x15];
+        foreach (ulong reference in references)
+            body.WriteHandle(4, 1, reference);
+
+        byte[] stream = body.ToArray();
+        var info = new DwgObjectInfo
+        {
+            StreamOffset = 0, SizeBytes = (uint)stream.Length, TypeCode = LayerParser.LayerTypeCode,
+            Handle = 0x40, StreamHandle = new DwgHandle(0, 1, 0x40), BitsStart = 0, BitsLength = stream.Length,
+        };
+
+        var layer = LayerParser.Parse(info, stream, year, 30);
+        Assert.Equal("X", layer.Name);
+        Assert.Equal(12, layer.ColorIndex);
+        Assert.True(layer.IsOff);
+        Assert.Equal(0x15ul, layer.References!.Linetype!.Value.Target);
+
+        body.PatchRawUInt32(sizeBit, (uint)(dataEnd - 1));
+        Assert.Throws<DwgException>(() => LayerParser.Parse(info, body.ToArray(), year, 30));
+        body.PatchRawUInt32(sizeBit, uint.MaxValue);
+        Assert.Throws<DwgException>(() => LayerParser.Parse(info, body.ToArray(), year, 30));
+    }
+
+    [Theory]
+    [InlineData(1994)]
+    [InlineData(1997)]
+    public void LegacyLayer_ReportsDamagedLinetypeReferenceButNotAStoredNull(int year)
+    {
+        // A stored null linetype is valid and is not reported.
+        var reports = new List<string>();
+        // The linetype is the last handle in this layout, as in LegacyLayer_UsesSignedColorAndBoundsTheTypeSpecificData.
+        var stored = ParseLegacyLayer(year, reports, (4, 2), (4, 0), (4, 0), (4, 0));
+        Assert.Empty(reports);
+        Assert.True(stored.References!.Linetype!.Value.IsNull);
+        Assert.False(stored.References.Linetype!.Value.IsInvalid);
+
+        // An unassigned code keeps the name and the other references, and is reported.
+        reports.Clear();
+        var invalid = ParseLegacyLayer(year, reports, (4, 2), (4, 0), (4, 0), (1, 0x15));
+        Assert.Equal("X", invalid.Name);
+        Assert.Equal(12, invalid.ColorIndex);
+        Assert.True(invalid.References!.Linetype!.Value.IsInvalid);
+        var message = Assert.Single(reports);
+        Assert.StartsWith("layer 40 @0: linetype reference has unassigned or out-of-range code", message);
+
+        // A linetype reference that is missing from the stream is reported too.
+        reports.Clear();
+        var missing = ParseLegacyLayer(year, reports, (4, 2), (4, 0), (4, 0));
+        Assert.Equal("X", missing.Name);
+        Assert.Null(missing.References!.Linetype);
+        Assert.StartsWith("layer 40 @0: linetype reference could not be read", Assert.Single(reports));
+    }
+
+    // Each reference is written as a one-byte value, as the other handle streams in these tests are.
+    private static DwgLayerInfo ParseLegacyLayer(int year, List<string> reports, params (byte Code, ulong Value)[] references)
+    {
+        byte[] stream = BuildLegacyLayer(references);
+        return LayerParser.Parse(LegacyLayerInfo(0, stream.Length), stream, year, 30, reports.Add);
+    }
+
+    private static DwgObjectInfo LegacyLayerInfo(int offset, int length) => new()
+    {
+        StreamOffset = offset, SizeBytes = (uint)length, TypeCode = LayerParser.LayerTypeCode,
+        Handle = 0x40, StreamHandle = new DwgHandle(0, 1, 0x40), BitsStart = offset, BitsLength = length,
+    };
+
+    private static byte[] BuildLegacyLayer(params (byte Code, ulong Value)[] references)
+    {
+        var body = new RecordBitWriter();
+        body.WritePackedShortRaw(LayerParser.LayerTypeCode);
+        body.WriteHandle(0, 1, 0x40);
+        body.WriteTwoBits(2); // no EED
+        int sizeBit = body.BitsUsed;
+        body.WriteRawUInt32(0);
+        body.WriteTwoBits(2); // no reactors
+        body.WritePackedShortRaw(2);
+        body.WriteRawByte((byte)'X');
+        body.WriteRawByte(0); // trailing NUL
+        body.WriteBit(false);
+        body.WriteTwoBits(2); // xref index
+        body.WriteBit(false);
+        body.WriteBits(0, 4); // no flags
+        body.WritePackedShortRaw(unchecked((ushort)-12));
+        int dataEnd = body.BitsUsed;
+        body.PatchRawUInt32(sizeBit, (uint)dataEnd);
+        foreach (var (code, value) in references)
+            body.WriteHandle(code, 1, value);
+
+        return body.ToArray();
+    }
+
+    [Theory]
+    [InlineData(1994)]
+    [InlineData(1997)]
+    public void ReplacedLayerCopyWithDamagedLinetypeIsNotReported(int year)
+    {
+        // An incremental save keeps the replaced copy, with the same handle, ahead of the current one.
+        // The replaced copy lacks its linetype reference; only the current copy is part of the drawing.
+        byte[] replaced = BuildLegacyLayer((4, 2), (4, 0), (4, 0));
+        byte[] current = BuildLegacyLayer((4, 2), (4, 0), (4, 0), (4, 0x15));
+        byte[] stream = [.. replaced, .. current];
+        var objects = new[] { LegacyLayerInfo(0, replaced.Length), LegacyLayerInfo(replaced.Length, current.Length) };
+        var map = new DwgHandleMap
+        {
+            Entries = [new DwgHandleMapEntry(0x40, (ulong)replaced.Length)], // the map lists only the current copy
+        };
+
+        var reports = new List<string>();
+        var layers = DwgDocument.ReadOptionalLayers(
+            objects, new CurrentRecords(objects, map), stream, year, 30, reports.Add);
+
+        Assert.Empty(reports);
+        Assert.Equal(2, layers.Count);
+        var chosen = Assert.Single(layers, layer => layer.StreamOffset == replaced.Length);
+        Assert.Equal(0x15ul, chosen.References!.Linetype!.Value.Target);
+    }
+
+    [Theory]
+    [InlineData(1994)]
+    [InlineData(1997)]
+    public void CurrentLayerCopyWithDamagedLinetypeIsReported(int year)
+    {
+        // The current copy lacks its linetype reference, so its problem is still reported. The replaced copy is intact.
+        byte[] replaced = BuildLegacyLayer((4, 2), (4, 0), (4, 0), (4, 0x15));
+        byte[] current = BuildLegacyLayer((4, 2), (4, 0), (4, 0));
+        byte[] stream = [.. replaced, .. current];
+        var objects = new[] { LegacyLayerInfo(0, replaced.Length), LegacyLayerInfo(replaced.Length, current.Length) };
+        var map = new DwgHandleMap
+        {
+            Entries = [new DwgHandleMapEntry(0x40, (ulong)replaced.Length)], // the map lists only the current copy
+        };
+
+        var reports = new List<string>();
+        var layers = DwgDocument.ReadOptionalLayers(
+            objects, new CurrentRecords(objects, map), stream, year, 30, reports.Add);
+
+        Assert.Equal(2, layers.Count);
+        var message = Assert.Single(reports);
+        Assert.StartsWith($"layer 40 @{replaced.Length}: linetype reference could not be read", message);
+    }
+
     [Fact]
     public void SyntheticR2018AndR2004Layers_DecodeFlagsColorsAndByLayerResolution()
     {

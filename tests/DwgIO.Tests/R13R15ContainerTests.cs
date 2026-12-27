@@ -1807,7 +1807,7 @@ public class R13R15ContainerTests
     [Theory]
     [InlineData("AC1012")]
     [InlineData("AC1014")]
-    public void Open_R13R14_ReportsUnreadTableRecordsOnce(string magic)
+    public void Open_R13R14_ReadsLayersAndReportsOtherUnreadTableRecordsOnce(string magic)
     {
         var builder = new FlatDrawingBuilder(magic, 3);
         builder.AddSection(0, new byte[4]);
@@ -1818,7 +1818,7 @@ public class R13R15ContainerTests
             builder.AddObjectRecord(handle, LayerParser.LayerTypeCode, data =>
             {
                 WriteEntryName(data, name);
-                data.WriteBits(0b0100, 4);      // not frozen, on, not frozen in new viewports, not locked
+                data.WriteBits(handle == 0x10 ? 0b0000ul : 0b1111ul, 4); // on/unlocked or frozen, off, frozen in new viewports, locked
                 data.WritePackedShortRaw(80);   // colour
             }, 0x02, 0, 0, 0x15);               // owner, extension dictionary, xref block, linetype
         }
@@ -1832,11 +1832,24 @@ public class R13R15ContainerTests
         var doc = Open(file, new DwgReaderOptions { ReadHeader = false, ReadMetadata = false, ReadClasses = false, VerifyChecksums = true });
 
         Assert.Equal([0x02ul, 0x10ul, 0x11ul, 0x15ul, 0x16ul, 0x41ul], doc.Objects.Select(o => o.Handle));
-        Assert.Empty(doc.Layers);
+        Assert.Equal(["W", "Walls"], doc.Layers.Select(l => l.Name));
+        var on = doc.Layers[0];
+        Assert.True(on.IsOn);
+        Assert.True(on.IsPlottable);
+        Assert.Equal(-3, on.LineWeight);
+        Assert.Equal(80, on.ColorIndex);
+        var off = doc.Layers[1];
+        Assert.True(off.IsOff && off.IsFrozen && off.IsFrozenInNewViewports && off.IsLocked);
+        Assert.All(doc.Layers, layer => Assert.Equal(0x15ul, layer.References!.Linetype!.Value.Target));
+        Assert.All(doc.Layers, layer => Assert.Null(layer.References!.PlotStyle));
+        Assert.Single(doc.SymbolTables.Layers.Records);
+        Assert.Single(doc.SymbolTables.Layers.Unlisted);
         Assert.Empty(doc.Linetypes);
         Assert.Empty(doc.TextStyles);
         Assert.Empty(doc.Blocks);
         Assert.Contains("table records are not read", Assert.Single(doc.Diagnostics), StringComparison.Ordinal);
+        var withoutLayers = Open(file, new DwgReaderOptions { ReadLayers = false, ReadHeader = false, ReadMetadata = false, ReadClasses = false, ReadEntities = false });
+        Assert.Empty(withoutLayers.Layers);
     }
 
     /// <summary>Writes the name and the cross-reference fields a table record starts with.</summary>
