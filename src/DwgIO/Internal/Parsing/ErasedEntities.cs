@@ -79,7 +79,7 @@ internal static class ErasedEntities
             && blocks.Find(record.Handle) is null);
         BlockRecord[] sheets = [.. blocks.Records.Where(b => b.Info.Space == DwgSpace.Paper
             && current.TryGetValue(b.Info.Handle, out var sheet) && current.IsMapped(sheet))];
-        bool allSheetsKnown = allBlockRecordsRead && sheets.Length > 0 && ActivePaperSheetSeen() && AllLayoutSheetsSeen();
+        bool allSheetsKnown = allBlockRecordsRead && sheets.Length > 0 && ControlSheetsSeen() && AllLayoutSheetsSeen();
         var verified = new Dictionary<ulong, bool>();
         HashSet<ulong>? erased = null;
         foreach (ulong handle in unlisted)
@@ -104,11 +104,14 @@ internal static class ErasedEntities
         }
         return erased;
 
-        // Read the stored slot rather than the name fallback: a dangling active-sheet reference still counts.
-        bool ActivePaperSheetSeen() => current.Values.All(record =>
+        // Nonactive sheets are among the ordinary block references. An unresolved slot could hide one.
+        bool ControlSheetsSeen() => current.Values.All(record =>
             record.TypeCode != BlockControl.TypeCode || !current.IsMapped(record)
             || (blocks.Control is { IsComplete: true, PaperSpace: { IsInvalid: false } paper } control
-                && control.Handle == record.Handle && (paper.IsNull || HasMappedSheet(paper.Target))));
+                && control.Handle == record.Handle && (paper.IsNull || HasMappedSheet(paper.Target))
+                && control.Records.All(reference => !reference.IsInvalid
+                    && blocks.Find(reference.Target) is { Layout: { IsInvalid: false } }
+                    && current.TryGetValue(reference.Target, out var target) && current.IsMapped(target))));
 
         bool HasMappedSheet(ulong handle) => sheets.Any(sheet => sheet.Info.Handle == handle);
 

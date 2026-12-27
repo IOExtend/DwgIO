@@ -56,7 +56,7 @@ internal sealed class BlockControl
 
     public ulong Handle { get; private init; }
 
-    /// <summary>The non-null references to the records other than <see cref="ModelSpace"/> and <see cref="PaperSpace"/>.</summary>
+    /// <summary>The references to other records, including invalid references but excluding stored nulls.</summary>
     public IReadOnlyList<HandleReference> Records { get; private set; } = [];
 
     public HandleReference? ModelSpace { get; private set; }
@@ -75,7 +75,7 @@ internal sealed class BlockControl
         var control = new BlockControl { Handle = info.Handle };
         try
         {
-            control.Records = [.. record.Handles.ReadMany(count, HandleReferenceKind.SoftOwner).Where(r => !r.IsNull)];
+            control.Records = [.. record.Handles.ReadMany(count, HandleReferenceKind.SoftOwner).Where(r => !r.IsNull || r.IsInvalid)];
             control.ModelSpace = record.Handles.Read(HandleReferenceKind.HardOwner);
             control.PaperSpace = record.Handles.Read(HandleReferenceKind.HardOwner);
             control.IsComplete = true;

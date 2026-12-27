@@ -317,30 +317,39 @@ public class ErasedEntityTests
     }
 
     [Theory]
-    [InlineData(0x41UL, true)]
-    [InlineData(0x43UL, false)]
-    [InlineData(0x44UL, false)]
-    [InlineData(0UL, true)]
-    public void UnlistedPaperLine_RequiresTheMappedControlActiveSheetToBeSeen(ulong activeSheet, bool erased)
+    [InlineData(2018, "AC1032", 0x41UL, 2, 0, true)]
+    [InlineData(2018, "AC1032", 0x43UL, 2, 0, false)]
+    [InlineData(2018, "AC1032", 0x44UL, 2, 0, false)]
+    [InlineData(2018, "AC1032", 0UL, 2, 0, true)]
+    [InlineData(2013, "AC1027", 0x41UL, 2, 0x43, false)] // unlisted nonactive sheet
+    [InlineData(2018, "AC1032", 0x41UL, 2, 0x43, false)]
+    [InlineData(2018, "AC1032", 0x41UL, 2, 0x44, false)] // missing record
+    [InlineData(2018, "AC1032", 0x41UL, 2, 0x50, false)] // wrong record type
+    [InlineData(2018, "AC1032", 0x41UL, 8, 0, false)] // invalid relative reference from handle 1
+    [InlineData(2018, "AC1032", 0x41UL, 2, 0x42, true)] // mapped block definition
+    public void UnlistedPaperLine_RequiresTheMappedControlsSheetReferencesToBeResolved(
+        int year, string magic, ulong activeSheet, byte code, ulong ordinaryRecord, bool erased)
     {
         var stream = NewObjectStream();
         int control = stream.BytesUsed;
-        byte[] payload = BlockTableTests.BuildControl(2018, 0, (3, 0x40), (3, activeSheet));
+        byte[] payload = BlockTableTests.BuildControl(year, 1, (code, ordinaryRecord), (3, 0x40), (3, activeSheet));
         stream.WriteRecord(writer =>
         {
             foreach (byte value in payload)
                 writer.WriteRawByte(value);
         }, handleSizeBytes: 2);
-        int model = AppendBlock(stream, 0x40, "*Model_Space", []);
-        int firstSheet = AppendBlock(stream, 0x41, "*Paper_Space", [(3, 0x50)]);
-        AppendBlock(stream, 0x43, "*Paper_Space0", [(3, 0x51)]);
-        int firstLayout = AppendLayout(stream, 2018, 0x61, 0x41, "Sheet1");
-        AppendLayout(stream, 2018, 0x62, 0x43, "Sheet2");
-        int firstLine = Line(stream, 2018, 0x50, 1, mode: 1);
-        Line(stream, 2018, 0x51, 2, mode: 1);
-        byte[] handles = Map((0x01, control), (0x40, model), (0x41, firstSheet), (0x50, firstLine), (0x61, firstLayout));
+        int model = AppendBlock(stream, 0x40, "*Model_Space", [], year);
+        int firstSheet = AppendBlock(stream, 0x41, "*Paper_Space", [(3, 0x50)], year);
+        int definition = AppendBlock(stream, 0x42, "Detail", [], year);
+        AppendBlock(stream, 0x43, "*Paper_Space0", [(3, 0x51)], year);
+        int firstLayout = AppendLayout(stream, year, 0x61, 0x41, "Sheet1");
+        AppendLayout(stream, year, 0x62, 0x43, "Sheet2");
+        int firstLine = Line(stream, year, 0x50, 1, mode: 1);
+        Line(stream, year, 0x51, 2, mode: 1);
+        byte[] handles = Map((0x01, control), (0x40, model), (0x41, firstSheet), (0x42, definition),
+            (0x50, firstLine), (0x61, firstLayout));
 
-        var doc = OpenSyntheticObjectStream(stream, strict: true, handles);
+        var doc = OpenSyntheticObjectStream(stream, strict: true, handles, magic);
 
         Assert.True(doc.HandleMap!.IsComplete);
         Assert.True(doc.BlockTable.Control!.IsComplete);
