@@ -286,6 +286,38 @@ public class DxfDrawingExportTests
             (layout.Number(12), layout.Number(22), layout.Number(32));
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void WriteDrawing_OmitsInsertionBaseOfFallbackSheetWhenHeaderNamesUnreadPaperSpace(bool reverseOrder)
+    {
+        const ulong unreadPaper = 0x399, other = 0x5B;
+        DwgBlockInfo[] sheets = reverseOrder
+            ? [Block(other, "*Paper_Space", DwgSpace.Paper), Block(Sheet, "*Paper_Space", DwgSpace.Paper)]
+            : [Block(Sheet, "*Paper_Space", DwgSpace.Paper), Block(other, "*Paper_Space", DwgSpace.Paper)];
+        var (dxf, _) = Export(Drawing([], blocks:
+            [Block(Model, "*Model_Space", DwgSpace.Model), .. sheets], layouts:
+            [
+                new DwgLayoutInfo { Handle = 0x300, Name = "First", BlockHeaderHandle = Sheet },
+                new DwgLayoutInfo { Handle = 0x301, Name = "Second", BlockHeaderHandle = other },
+            ], header: new DwgHeaderVariables
+            {
+                InsBase = new(1.25, -2.5, 3.75), PInsBase = new(-18.5, 7.125, 2.5),
+                PLimMin = new(-4, -5), PLimMax = new(9, 10),
+                Handles = new DwgHeaderHandles { ModelSpaceBlockRecord = Model, PaperSpaceBlockRecord = unreadPaper },
+            }));
+        Assert.Equal("-18.5,7.125,2.5", dxf.Header("$PINSBASE"));
+        var layouts = dxf.Records.Where(r => r.Type == "LAYOUT").ToDictionary(r => r.Values(1).Last());
+        Assert.Equal((1.25, -2.5, 3.75), InsertionBase(layouts["Model"]));
+        Assert.Equal((0.0, 0.0, 0.0), InsertionBase(layouts["First"]));
+        Assert.Equal((0.0, 0.0, 0.0), InsertionBase(layouts["Second"]));
+        Assert.Equal((0.0, 0.0), (layouts["First"].Number(10), layouts["First"].Number(20)));
+        Assert.Equal((0.0, 0.0), (layouts["Second"].Number(10), layouts["Second"].Number(20)));
+
+        static (double, double, double) InsertionBase(Record layout) =>
+            (layout.Number(12), layout.Number(22), layout.Number(32));
+    }
+
     [Fact]
     public void WriteDrawing_KeepsFiniteInsertionBaseWhenTheComponentSumOverflows()
     {

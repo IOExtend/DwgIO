@@ -356,10 +356,12 @@ public static partial class DwgDxfExporter
             _dxf.Pair(1, space.Layout.Value.Name);
             _dxf.Pair(70, 1);
             _dxf.Pair(71, tab);
-            // The header has the limits, extents and insertion base of model space and the active sheet only.
+            // The header has the limits, extents and insertion base of model space and the sheet it names as active only.
+            // A sheet the exporter picked as a fallback is not that sheet, so it receives none of them.
             var (limMin, limMax, extMin, extMax, insBase) = _header is not { } header ? default
                 : isModel ? (header.LimMin, header.LimMax, header.ExtMin, header.ExtMax, header.InsBase)
-                : space == _activePaperSpace ? (header.PLimMin, header.PLimMax, header.PExtMin, header.PExtMax, header.PInsBase)
+                : space == _activePaperSpace && space.Info is { } sheet && header.Handles.PaperSpaceBlockRecord == sheet.Handle
+                    ? (header.PLimMin, header.PLimMax, header.PExtMin, header.PExtMax, header.PInsBase)
                 : default;
             WritePoint(10, new(limMin.X, limMin.Y, 0), is2D: true);
             WritePoint(11, new(limMax.X, limMax.Y, 0), is2D: true);
