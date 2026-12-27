@@ -246,6 +246,68 @@ public class DxfDrawingExportTests
     }
 
     [Fact]
+    public void WriteDrawing_KeepsPublicModelInsertionBaseInHeaderAndLayout()
+    {
+        var document = DwgDocument.Open(TestFiles.PublicDrawing("model-insbase-ac1032.dwg"));
+        var (dxf, result) = Export(document);
+        Assert.Empty(result.Skipped);
+        Assert.Equal("11.25,-7.5,3.125", dxf.Header("$INSBASE"));
+        var layout = Assert.Single(dxf.Records, r => r.Type == "LAYOUT" && r.Values(1).Last() == "Model");
+        Assert.Equal((11.25, -7.5, 3.125), (layout.Number(12), layout.Number(22), layout.Number(32)));
+        var line = dxf.Single("LINE");
+        Assert.Equal((11.25, -7.5, 3.125, 13.25, -4.5, 7.125),
+            (line.Number(10), line.Number(20), line.Number(30), line.Number(11), line.Number(21), line.Number(31)));
+    }
+
+    [Fact]
+    public void WriteDrawing_KeepsInsertionBasesOnlyForTheModelAndActiveSheet()
+    {
+        var (dxf, _) = Export(Drawing([], blocks:
+            [
+                Block(Model, "*Model_Space", DwgSpace.Model), Block(Paper, "*Paper_Space", DwgSpace.Paper),
+                Block(Sheet, "*Paper_Space", DwgSpace.Paper),
+            ], layouts:
+            [
+                new DwgLayoutInfo { Handle = 0x300, Name = "Active", BlockHeaderHandle = Paper },
+                new DwgLayoutInfo { Handle = 0x301, Name = "Other", BlockHeaderHandle = Sheet },
+            ], header: new DwgHeaderVariables
+            {
+                InsBase = new(1.25, -2.5, 3.75), PInsBase = new(-18.5, 7.125, 2.5),
+                Handles = new DwgHeaderHandles { ModelSpaceBlockRecord = Model, PaperSpaceBlockRecord = Paper },
+            }));
+        Assert.Equal("1.25,-2.5,3.75", dxf.Header("$INSBASE"));
+        Assert.Equal("-18.5,7.125,2.5", dxf.Header("$PINSBASE"));
+        var layouts = dxf.Records.Where(r => r.Type == "LAYOUT").ToDictionary(r => r.Values(1).Last());
+        Assert.Equal((1.25, -2.5, 3.75), InsertionBase(layouts["Model"]));
+        Assert.Equal((-18.5, 7.125, 2.5), InsertionBase(layouts["Active"]));
+        Assert.Equal((0.0, 0.0, 0.0), InsertionBase(layouts["Other"]));
+
+        static (double, double, double) InsertionBase(Record layout) =>
+            (layout.Number(12), layout.Number(22), layout.Number(32));
+    }
+
+    [Fact]
+    public void WriteDrawing_KeepsFiniteInsertionBaseWhenTheComponentSumOverflows()
+    {
+        var (dxf, _) = Export(Drawing([], header: new DwgHeaderVariables { InsBase = new(1e308, 1e308, -1e308) }));
+        Assert.NotNull(dxf.Header("$INSBASE"));
+        var layout = Assert.Single(dxf.Records, r => r.Type == "LAYOUT" && r.Values(1).Last() == "Model");
+        Assert.Equal((1e308, 1e308, -1e308), (layout.Number(12), layout.Number(22), layout.Number(32)));
+    }
+
+    [Theory]
+    [InlineData(double.NaN, 1, 2)]
+    [InlineData(1, double.PositiveInfinity, 2)]
+    [InlineData(1, 2, double.NegativeInfinity)]
+    public void WriteDrawing_KeepsNonFiniteInsertionBasesOutOfTheHeaderAndLayout(double x, double y, double z)
+    {
+        var (dxf, _) = Export(Drawing([], header: new DwgHeaderVariables { InsBase = new(x, y, z) }));
+        Assert.Null(dxf.Header("$INSBASE"));
+        var layout = Assert.Single(dxf.Records, r => r.Type == "LAYOUT" && r.Values(1).Last() == "Model");
+        Assert.Equal((0.0, 0.0, 0.0), (layout.Number(12), layout.Number(22), layout.Number(32)));
+    }
+
+    [Fact]
     public void WriteDrawing_NumbersAnonymousBlockWhoseBlockEntityNamesAnotherBlock()
     {
         const ulong copy = 0x61, numbered = 0x62;
