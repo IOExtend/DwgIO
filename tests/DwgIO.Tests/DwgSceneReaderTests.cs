@@ -266,6 +266,34 @@ public class DwgSceneReaderTests
     }
 
     [Theory]
+    [InlineData("m")]
+    [InlineData("mm")]
+    public void Read_PolygonMeshSkipsRepeatedSeamCellBesideValidCells(string unit)
+    {
+        // Two closed rings store the first column twice; the wrapping cell spans only a line.
+        double[] x = [0, 4, 4, 0, 0], y = [0, 0, 4, 4, 0];
+        var points = new DwgPoint3D[10];
+        for (int n = 0; n < 5; n++)
+        {
+            points[n] = new(x[n], y[n], 0);
+            points[5 + n] = new(1 + x[n] / 2, 1 + y[n] / 2, 1);
+        }
+
+        var geometry = Assert.Single(DwgSceneReader.Read(CreateDocument(Polygon(points, 48, 2, 5)),
+            new DwgSceneOptions { ModelKey = "seam", LengthUnit = unit }).Document.Geometries);
+        Assert.Equal(SceneTopology.Triangles, geometry.Topology);
+        Assert.Equal(10, geometry.Vertices.Count);
+        Assert.Equal(24, geometry.Indices.Count);
+        for (int i = 0; i < geometry.Indices.Count; i += 3)
+        {
+            Vector3d a = geometry.Vertices[geometry.Indices[i]];
+            Vector3d b = geometry.Vertices[geometry.Indices[i + 1]];
+            Vector3d c = geometry.Vertices[geometry.Indices[i + 2]];
+            Assert.True(Vector3d.Cross(b - a, c - a).Length > 0);
+        }
+    }
+
+    [Theory]
     [InlineData(1)]
     [InlineData(32)]
     public void Read_PolygonMeshDeduplicatesClosedTwoRowGridWithoutReversedSurface(int closure)

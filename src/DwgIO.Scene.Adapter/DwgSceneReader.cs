@@ -1871,7 +1871,55 @@ public static class DwgSceneReader
         int cellsN = closedN ? (n == 2 ? 1 : n) : n - 1;
         if ((long)cellsM * cellsN > int.MaxValue / 6)
             return null;
-        return BuildMesh(mesh.Vertices, PolygonFaces(m, n, cellsM, cellsN, closedM, closedN), transform, scale, edges);
+        return BuildMesh(mesh.Vertices, PolygonCells(mesh.Vertices, m, n, cellsM, cellsN, closedM, closedN),
+            transform, scale, edges);
+    }
+
+    private static IEnumerable<(int Vertex1, int Vertex2, int Vertex3, int Vertex4)> PolygonCells(
+        IReadOnlyList<DwgPoint3D> vertices, int mCount, int nCount, int cellsM, int cellsN, bool closedM, bool closedN)
+    {
+        foreach (var face in PolygonFaces(mCount, nCount, cellsM, cellsN, closedM, closedN))
+        {
+            if (!CollapsesToLineOrPoint(vertices, face))
+                yield return face;
+        }
+    }
+
+    // A repeated seam vertex can make a stored cell span only one line or point.
+    // It has no surface and must not reject the rest of the grid.
+    private static bool CollapsesToLineOrPoint(
+        IReadOnlyList<DwgPoint3D> vertices, (int Vertex1, int Vertex2, int Vertex3, int Vertex4) face)
+    {
+        var a = Source(face.Vertex1);
+        var b = Source(face.Vertex2);
+        var c = Source(face.Vertex3);
+        var d = Source(face.Vertex4);
+        if (!IsFinite(a) || !IsFinite(b) || !IsFinite(c) || !IsFinite(d))
+            return false;
+        if (CertifiedArea(a, b, c) || CertifiedArea(a, c, d)
+            || CertifiedArea(a, b, d) || CertifiedArea(b, c, d))
+            return false;
+        int exponent = ExactMeshVector.CommonExponent(a, b, c, d);
+        var ea = ExactMeshVector.From(a, exponent);
+        var eb = ExactMeshVector.From(b, exponent);
+        var ec = ExactMeshVector.From(c, exponent);
+        var ed = ExactMeshVector.From(d, exponent);
+        return ExactMeshVector.Normal(ea, eb, ec).IsZero && ExactMeshVector.Normal(ea, ec, ed).IsZero
+            && ExactMeshVector.Normal(ea, eb, ed).IsZero && ExactMeshVector.Normal(eb, ec, ed).IsZero;
+
+        Vector3d Source(int index)
+        {
+            var p = vertices[Math.Abs(index) - 1];
+            return new Vector3d(p.X, p.Y, p.Z);
+        }
+
+        static bool CertifiedArea(Vector3d u, Vector3d v, Vector3d w)
+        {
+            var normal = MeshIntervalVector.Normal(u, v, w);
+            return normal.X.Positive || normal.X.Negative
+                || normal.Y.Positive || normal.Y.Negative
+                || normal.Z.Positive || normal.Z.Negative;
+        }
     }
 
     // The implicit grid uses int indices: unlike DWG polyface indices it need not
