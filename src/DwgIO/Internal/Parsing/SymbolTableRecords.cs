@@ -72,7 +72,7 @@ internal sealed class LayerReferences
         try
         {
             result.XrefBlock = handles.Read(HandleReferenceKind.HardPointer);
-            result.PlotStyle = handles.Read(HandleReferenceKind.HardPointer);
+            result.PlotStyle = year >= 2000 ? handles.Read(HandleReferenceKind.HardPointer) : null;
             result.Material = year >= 2007 ? handles.Read(HandleReferenceKind.HardPointer) : null;
             result.Linetype = handles.Read(HandleReferenceKind.HardPointer);
         }

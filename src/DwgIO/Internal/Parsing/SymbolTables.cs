@@ -102,6 +102,14 @@ internal sealed class SymbolTables
             layersByOffset.TryAdd(layer.StreamOffset, layer);
         }
 
+        // Only the layer table is decoded before R2000; do not interpret the
+        // other legacy table bodies or dictionaries with later layouts.
+        if (source.Year < 2000)
+            return new SymbolTables(
+                ReadTable(SymbolTableParser.LayerControlTypeCode, roots?.LayerControl, LayerParser.LayerTypeCode,
+                    info => layersByOffset.GetValueOrDefault(info.StreamOffset)),
+                Empty.Linetypes, Empty.TextStyles);
+
         var rootInfo = Locate(roots?.NamedObjectsDictionary ?? 0, SymbolTableParser.IsDictionary)
             ?? current.Values.FirstOrDefault(IsRootDictionary);
         var root = rootInfo is null ? null : ParseDictionary(rootInfo);

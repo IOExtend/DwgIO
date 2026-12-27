@@ -31,14 +31,20 @@ internal static class LayerParser
         var reader = record.Data;
         string name = record.ReadString();
         bool isXrefDependent = ObjectRecordPreamble.ReadTableEntryXrefFields(reader, year);
-        ushort flags = (ushort)reader.ReadPackedShort();
+        // Before R2000 these four flags are individual bits. Actual legacy
+        // drawings store the second bit set for an OFF layer, as in the later
+        // packed flags; a negative colour index also indicates OFF.
+        ushort flags = year < 2000
+            ? (ushort)((reader.ReadBit() ? 1 : 0) | (reader.ReadBit() ? 2 : 0) |
+                (reader.ReadBit() ? 4 : 0) | (reader.ReadBit() ? 8 : 0))
+            : (ushort)reader.ReadPackedShort();
         bool isFrozen = (flags & 0x0001) != 0;
         bool isOff = (flags & 0x0002) != 0;
         bool isFrozenInNewViewports = (flags & 0x0004) != 0;
         bool isLocked = (flags & 0x0008) != 0;
-        bool isPlottable = (flags & 0x0010) != 0;
+        bool isPlottable = year < 2000 || (flags & 0x0010) != 0;
         int lwIndex = (flags & 0x03E0) >> 5;
-        short lineWeight = lwIndex < LineWeightTable.Length ? LineWeightTable[lwIndex] : (short)-3;
+        short lineWeight = year >= 2000 && lwIndex < LineWeightTable.Length ? LineWeightTable[lwIndex] : (short)-3;
 
         short bsIndex = (short)reader.ReadPackedShort();
         int colorIndex = Math.Abs((int)bsIndex);
