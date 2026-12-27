@@ -286,6 +286,58 @@ public class BlocksAndSheetsTests
         Assert.Equal(new Vector3d(0, 0, 24), second);
     }
 
+    [Fact]
+    public void PolyfaceInsert_KeepsRotatedAxisAlignedGridOnFilteredPath()
+    {
+        const int Columns = 100, Rows = 80;
+        var vertices = new List<DwgPoint3D>((Columns + 1) * (Rows + 1));
+        for (int row = 0; row <= Rows; row++)
+            for (int column = 0; column <= Columns; column++)
+                vertices.Add(new DwgPoint3D(0, 0.125 + 4 * column, 0.375 + 4 * row));
+        var faces = new List<DwgPolyfaceFace>(Columns * Rows);
+        for (int row = 0; row < Rows; row++)
+            for (int column = 0; column < Columns; column++)
+            {
+                short a = (short)(row * (Columns + 1) + column + 1);
+                short b = (short)(a + 1);
+                short c = (short)(b + Columns + 1);
+                short d = (short)(a + Columns + 1);
+                faces.Add(new DwgPolyfaceFace(a, b, c, d));
+            }
+
+        const ulong model = 0x1F, block = 0x50;
+        var mesh = new DwgEntity
+        {
+            Handle = 0x102, TypeCode = 0x1D, TypeName = "POLYLINE_PFACE", Kind = DwgEntityKind.PolyfaceMesh,
+            IsModelSpace = false, OwnerHandle = block,
+            PolyfaceMesh = new() { Vertices = vertices, Faces = faces },
+        };
+        var insert = new DwgEntity
+        {
+            Handle = 0x101, TypeCode = 0x07, TypeName = "INSERT", Kind = DwgEntityKind.Insert,
+            OwnerHandle = model, BlockHeaderHandle = block,
+            Geometry = [16, 16, 0, 2, 3, 4, Math.PI / 2, 0, 0, 1, 1, 1, 0, 0],
+        };
+        var doc = new DwgDocument("mesh.dwg", TestHeader, [mesh, insert], blocks:
+        [
+            new() { Handle = model, Name = "*Model_Space", OwnedEntityHandles = [0x101] },
+            new() { Handle = block, Name = "Mesh", OwnedEntityHandles = [0x102] },
+        ]);
+        var options = new DwgSceneOptions { ModelKey = "mesh", LengthUnit = "m" };
+        _ = DwgSceneReader.Read(doc, options);
+        long before = GC.GetAllocatedBytesForCurrentThread();
+        var scene = DwgSceneReader.Read(doc, options).Document;
+        long allocated = GC.GetAllocatedBytesForCurrentThread() - before;
+
+        var geometry = Assert.Single(scene.Geometries);
+        Assert.Equal(Columns * Rows * 6, geometry.Indices.Count);
+        Assert.Equal(new Vector3d(0, 192, 0),
+            Vector3d.Cross(geometry.Vertices[1] - geometry.Vertices[0], geometry.Vertices[2] - geometry.Vertices[0]));
+        Assert.Equal(new Vector3d(0, 192, 0),
+            Vector3d.Cross(geometry.Vertices[2] - geometry.Vertices[0], geometry.Vertices[3] - geometry.Vertices[0]));
+        Assert.True(allocated < 12 * 1024 * 1024, $"Rotated axis-aligned grid allocated {allocated} bytes.");
+    }
+
     private static SceneDocument PlacePolyface(DwgPoint3D[] corners, DwgPolyfaceFace face, double y,
         double sx = 1, double sy = 1, double sz = 1, double rotation = 0,
         double ex = 0, double ey = 0, double ez = 1)

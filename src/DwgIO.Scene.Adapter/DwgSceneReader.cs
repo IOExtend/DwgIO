@@ -1884,10 +1884,15 @@ public static class DwgSceneReader
                 fast = TryFastPolyfaceSplit(localVertices[a], localVertices[b], localVertices[c], localVertices[d],
                     vertices[a], vertices[b], vertices[c], vertices[d], triangle, unchanged, out alternate);
             else if (localAxis >= 0)
+            {
                 fast = TryAxisAlignedPolyfaceSplit(localAxis,
                     localAxis == 0 ? cofactorXSigns : localAxis == 1 ? cofactorYSigns : cofactorZSigns,
                     localVertices[a], localVertices[b], localVertices[c], localVertices[d],
-                    vertices[a], vertices[b], vertices[c], vertices[d], triangle, out alternate);
+                    vertices[a], vertices[b], vertices[c], vertices[d], triangle, out alternate, out bool inconclusive);
+                if (!fast && inconclusive)
+                    fast = TryFilteredSpatialSplit(localVertices[a], localVertices[b], localVertices[c], localVertices[d],
+                        vertices[a], vertices[b], vertices[c], vertices[d], triangle, unchanged, intervalFrame);
+            }
             else
                 fast = TryFilteredSpatialSplit(localVertices[a], localVertices[b], localVertices[c], localVertices[d],
                     vertices[a], vertices[b], vertices[c], vertices[d], triangle, unchanged, intervalFrame);
@@ -2082,29 +2087,33 @@ public static class DwgSceneReader
     // the placed winding and excludes coplanar opposition without interval normals.
     private static bool TryAxisAlignedPolyfaceSplit(int axis, MeshAxisSigns cofactor,
         Vector3d a, Vector3d b, Vector3d c, Vector3d d,
-        Vector3d pa, Vector3d pb, Vector3d pc, Vector3d pd, bool triangle, out bool alternate)
+        Vector3d pa, Vector3d pb, Vector3d pc, Vector3d pd, bool triangle, out bool alternate,
+        out bool inconclusive)
     {
         alternate = false;
+        inconclusive = false;
         if (cofactor.IsZero)
             return false;
         int first = ProjectedOrient(axis, a, b, c);
         if (triangle)
-            return first != 0 && Certifies(pa, pb, pc, first, cofactor);
+            return first != 0 && Certifies(pa, pb, pc, first, cofactor, ref inconclusive);
         int second = ProjectedOrient(axis, a, c, d);
         if (first == 0 || second == 0)
             return false;
         if (first == second)
-            return Certifies(pa, pb, pc, first, cofactor) && Certifies(pa, pc, pd, second, cofactor);
+            return Certifies(pa, pb, pc, first, cofactor, ref inconclusive)
+                && Certifies(pa, pc, pd, second, cofactor, ref inconclusive);
         int alternateFirst = ProjectedOrient(axis, a, b, d);
         int alternateSecond = ProjectedOrient(axis, b, c, d);
         if (alternateFirst == 0 || alternateFirst != alternateSecond
-            || !Certifies(pa, pb, pd, alternateFirst, cofactor)
-            || !Certifies(pb, pc, pd, alternateSecond, cofactor))
+            || !Certifies(pa, pb, pd, alternateFirst, cofactor, ref inconclusive)
+            || !Certifies(pb, pc, pd, alternateSecond, cofactor, ref inconclusive))
             return false;
         alternate = true;
         return true;
 
-        static bool Certifies(Vector3d u, Vector3d v, Vector3d w, int localSign, MeshAxisSigns cofactor)
+        static bool Certifies(Vector3d u, Vector3d v, Vector3d w, int localSign, MeshAxisSigns cofactor,
+            ref bool inconclusive)
         {
             bool any = false;
             for (int component = 0; component < 3; component++)
@@ -2114,7 +2123,14 @@ public static class DwgSceneReader
                     continue;
                 any = true;
                 int placed = ProjectedOrient(component, u, v, w);
-                if (placed == 0 || placed != localSign * sign)
+                // A negligible transformed component can be too small to certify; the
+                // spatial interval filter can still decide it before exact arithmetic.
+                if (placed == 0)
+                {
+                    inconclusive = true;
+                    return false;
+                }
+                if (placed != localSign * sign)
                     return false;
             }
             return any;
