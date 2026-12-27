@@ -379,6 +379,7 @@ The file has:
 - the header variables that AutoCAD 2007 knows and the reader decodes,
 - the tables `VPORT`, `LTYPE`, `LAYER`, `STYLE`, `VIEW`, `UCS`, `APPID`, `DIMSTYLE` and `BLOCK_RECORD`,
 - the block definitions and external references, and a layout for model space and each sheet,
+  with finite insertion bases copied from the model and active paper-space header variables without moving entities,
 - LINE, POINT, CIRCLE, ARC, ELLIPSE, LWPOLYLINE, 2D and 3D POLYLINE, polyface and polygon meshes, SPLINE, RAY, XLINE,
   3DFACE, SOLID, TRACE, TEXT, MTEXT, ATTDEF, INSERT and MINSERT with ATTRIB, DIMENSION, ARC_DIMENSION, LEADER,
   MULTILEADER, HATCH and VIEWPORT.
