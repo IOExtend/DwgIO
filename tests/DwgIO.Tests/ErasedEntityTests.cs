@@ -359,20 +359,29 @@ public class ErasedEntityTests
     }
 
     [Theory]
-    [InlineData(2013, "AC1027", "readable root", false)]
-    [InlineData(2018, "AC1032", "readable root", false)]
-    [InlineData(2013, "AC1027", "unreadable root", false)]
-    [InlineData(2018, "AC1032", "unreadable root", false)]
-    [InlineData(2018, "AC1032", "missing dictionary", false)]
-    [InlineData(2018, "AC1032", "unreadable dictionary", false)]
-    [InlineData(2018, "AC1032", "dictionary omits second sheet", true)]
+    [InlineData(2013, "AC1027", "readable root", true, false)]
+    [InlineData(2018, "AC1032", "readable root", true, false)]
+    [InlineData(2013, "AC1027", "readable root", false, false)]
+    [InlineData(2018, "AC1032", "readable root", false, false)]
+    [InlineData(2013, "AC1027", "unreadable root", true, false)]
+    [InlineData(2018, "AC1032", "unreadable root", true, false)]
+    [InlineData(2013, "AC1027", "unreadable root", false, false)]
+    [InlineData(2018, "AC1032", "unreadable root", false, false)]
+    [InlineData(2018, "AC1032", "missing dictionary", true, false)]
+    [InlineData(2018, "AC1032", "unreadable dictionary", true, false)]
+    [InlineData(2018, "AC1032", "dictionary omits second sheet", true, true)]
+    [InlineData(2018, "AC1032", "unreadable header", true, false)]
     public void UnlistedPaperLine_RequiresTheHeaderLayoutDictionaryToBeChecked(
-        int year, string magic, string scenario, bool erased)
+        int year, string magic, string scenario, bool readHeader, bool erased)
     {
         var stream = NewObjectStream();
-        int root = AppendDictionary(stream, year, 0x0C, 0, [("ACAD_LAYOUT", 0x1A)],
-            unreadable: scenario != "readable root");
-        var rows = new List<(ulong, int)> { (0x0C, root) };
+        bool readableRoot = scenario is "readable root" or "unreadable header";
+        int root = AppendDictionary(stream, year, 0x0C, 0, [("ACAD_LAYOUT", 0x1B)], unreadable: !readableRoot);
+        var rows = new List<(ulong, int)>
+        {
+            (0x0C, root),
+            (0x1B, AppendDictionary(stream, year, 0x1B, 0x0C, [("Sheet1", 0x61)])),
+        };
         if (scenario != "missing dictionary")
         {
             (string, ulong)[] entries = erased ? [("Sheet1", 0x61)] : [("Sheet1", 0x61), ("Sheet2", 0x62)];
@@ -385,17 +394,25 @@ public class ErasedEntityTests
         AppendLayout(stream, year, 0x62, 0x43, "Sheet2");
         rows.Add((0x50, Line(stream, year, 0x50, 1, mode: 1)));
         Line(stream, year, 0x51, 2, mode: 1);
+        Line(stream, year, 0x53, 3, mode: 2);
 
+        byte[] header = scenario == "unreadable header" ? [0] : HeaderLayoutTests.BuildHeader(year, new());
         var doc = OpenSyntheticObjectStream(stream, strict: scenario == "readable root", handles: Map([.. rows]),
-            magic: magic, header: HeaderLayoutTests.BuildHeader(year, new()));
+            magic: magic, header: header, readHeader: readHeader);
 
         Assert.True(doc.HandleMap!.IsComplete);
-        Assert.Equal(0x1AUL, doc.HeaderVariables!.Handles.LayoutsDictionary);
-        if (scenario != "readable root")
+        Assert.Equal(readHeader && scenario != "unreadable header" ? (ulong?)0x1A : null,
+            doc.HeaderVariables?.Handles.LayoutsDictionary);
+        if (!readableRoot)
         {
             Assert.Null(doc.SymbolTables.NamedObjects);
             Assert.Contains(doc.Diagnostics, diagnostic => diagnostic.StartsWith("DICTIONARY C @", StringComparison.Ordinal));
         }
+        else
+        {
+            Assert.Equal(0x1BUL, doc.SymbolTables.NamedObjects!.Find("ACAD_LAYOUT")!.Value.Target);
+        }
+        Assert.Contains(0x53UL, doc.ErasedEntityHandles); // model-space erasure does not need the layout dictionary
         Assert.Equal(erased, doc.ErasedEntityHandles.Contains(0x51));
         AssertPaperLines(doc, erased);
     }

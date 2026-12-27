@@ -126,8 +126,14 @@ public sealed partial class DwgDocument
                 {
                     options.Progress?.Report(new DwgReadProgress("entities", 0, Objects.Count));
                     HasReadBlockErasure = Version.Year is 2013 or 2018;
+                    // A skipped or unreadable header section is not evidence that its layout dictionary is absent.
+                    ulong? headerLayoutDictionary = HeaderVariables?.Handles.LayoutsDictionary;
+                    if (headerLayoutDictionary is null && container.SectionMap.FindByName("AcDb:Header") is null)
+                    {
+                        headerLayoutDictionary = 0;
+                    }
                     var erased = ErasedEntities.Find(Version.Year, HandleMap, hasUnreachedMapEntries, current, BlockTable,
-                        Layouts, SymbolTables, HeaderVariables?.Handles.LayoutsDictionary ?? 0, _objectStreamBytes,
+                        Layouts, SymbolTables, headerLayoutDictionary, _objectStreamBytes,
                         classesByCode, AddDiagnostic, out bool mapContradicted);
                     IsHandleMapContradicted = mapContradicted;
                     Entities = ReadOptionalEntities(current.Values, classesByCode, layersByHandle, erased);

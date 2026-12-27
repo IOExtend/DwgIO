@@ -6,7 +6,7 @@ internal static class ErasedEntities
 {
     public static HashSet<ulong>? Find(
         int year, DwgHandleMap? map, bool hasUnreachedMapEntries, CurrentRecords current, BlockTable blocks,
-        IReadOnlyList<DwgLayoutInfo> layouts, SymbolTables symbols, ulong headerLayoutDictionary,
+        IReadOnlyList<DwgLayoutInfo> layouts, SymbolTables symbols, ulong? headerLayoutDictionary,
         byte[]? stream, Dictionary<ushort, DwgClassInfo>? classes,
         Action<string> diagnostic, out bool mapContradicted)
     {
@@ -117,6 +117,10 @@ internal static class ErasedEntities
 
         bool AllLayoutSheetsSeen()
         {
+            if (headerLayoutDictionary is not ulong header)
+            {
+                return false;
+            }
             // The root and header may name different dictionaries. Neither can prove the other's sheets absent.
             var byHandle = layouts.ToDictionary(layout => layout.Handle);
             var rootLayoutDictionary = symbols.NamedObjects?.Find("ACAD_LAYOUT");
@@ -124,8 +128,7 @@ internal static class ErasedEntities
             {
                 return false;
             }
-            if (headerLayoutDictionary != 0 && headerLayoutDictionary != rootLayoutDictionary?.Target
-                && !HasSeenDictionary(headerLayoutDictionary))
+            if (header != 0 && header != rootLayoutDictionary?.Target && !HasSeenDictionary(header))
             {
                 return false;
             }

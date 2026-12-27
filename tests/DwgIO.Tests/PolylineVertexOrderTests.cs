@@ -1412,13 +1412,14 @@ public class PolylineVertexOrderTests
     internal static DwgDocument OpenSyntheticObjectStream(
         RecordBitWriter stream, bool strict = false, byte[]? handles = null, string magic = "AC1032",
         bool readEntities = true, bool encryptedHandles = false, int maxObjectCount = DwgReaderOptions.DefaultMaxObjectCount,
-        byte[]? header = null) =>
-        OpenSyntheticObjectStream(stream.ToArray(), strict, handles, magic, readEntities, encryptedHandles, maxObjectCount, header);
+        byte[]? header = null, bool readHeader = true) =>
+        OpenSyntheticObjectStream(stream.ToArray(), strict, handles, magic, readEntities, encryptedHandles,
+            maxObjectCount, header, readHeader);
 
     internal static DwgDocument OpenSyntheticObjectStream(
         byte[] stream, bool strict = false, byte[]? handles = null, string magic = "AC1032",
         bool readEntities = true, bool encryptedHandles = false, int maxObjectCount = DwgReaderOptions.DefaultMaxObjectCount,
-        byte[]? header = null)
+        byte[]? header = null, bool readHeader = true)
     {
         var file = new List<byte>();
         var pages = new List<PageMapEntry>();
@@ -1503,7 +1504,7 @@ public class PolylineVertexOrderTests
             {
                 ReadSummaryInfo = false,
                 ReadMetadata = false,
-                ReadHeader = header is not null,
+                ReadHeader = header is not null && readHeader,
                 ReadClasses = false,
                 ReadEntities = readEntities,
                 MaxObjectCount = maxObjectCount,
