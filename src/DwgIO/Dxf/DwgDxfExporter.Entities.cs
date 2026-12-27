@@ -113,6 +113,12 @@ public static partial class DwgDxfExporter
 
         private void WriteEntity(Space space, DwgEntity entity)
         {
+            if (entity.LayerUnread)
+            {
+                throw new DxfSkipException(DwgDxfSkipReason.DecodingFailed,
+                    "The layer reference was not read, so the entity is not written on a guessed layer.");
+            }
+
             switch (entity.Kind)
             {
                 case DwgEntityKind.Line or DwgEntityKind.Point or DwgEntityKind.Circle or DwgEntityKind.Arc or DwgEntityKind.Ellipse

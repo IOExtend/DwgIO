@@ -1,3 +1,4 @@
+using DwgIO.Dxf;
 using DwgIO.Internal.Container;
 using DwgIO.Internal.Parsing;
 using DwgIO.Model;
@@ -313,6 +314,76 @@ public class LegacyCommonEntityDataTests
         Assert.Null(entity.CircularExtrusion);
     }
 
+    [Theory]
+    [InlineData(R13)]
+    [InlineData(R14)]
+    public void LegacyLine_SizeBeyondTheRecordKeepsGeometryAndLeavesTheLayerUnread(int year)
+    {
+        var exact = WriteLegacyLine(year);
+        var beyond = WriteLegacyLine(year, (uint)(exact.Payload.Length * 8 + 1));
+        var info = RecordHandleTests.Info(beyond.Payload, beyond.Layout.TypeCode);
+        var messages = new List<string>();
+
+        var entity = Assert.IsType<DwgEntity>(EntityDecoder.Decode(
+            info, beyond.Payload, year, out _, out bool ownerReadFailed, report: messages.Add));
+
+        Assert.Equal([3.25, -2.5, 0, 7.75, 1, -4.5], entity.Geometry!);
+        Assert.True(ownerReadFailed);
+        Assert.Null(entity.OwnerHandle);
+        Assert.Null(entity.LayerHandle);
+        Assert.True(entity.LayerUnread);
+        Assert.Contains(messages, message => message.Contains("does not fit its record", StringComparison.Ordinal));
+        Assert.Throws<DwgException>(() => EntityDecoder.ReadOwner(info, beyond.Payload, year));
+    }
+
+    [Theory]
+    [InlineData(R13)]
+    [InlineData(R14)]
+    public void LegacyLine_UnreadLayerIsNotWrittenOnADefaultLayer(int year)
+    {
+        var layers = new[] { new DwgLayerInfo { Handle = 0x22, Name = "Off" } };
+        var exact = WriteLegacyLine(year, entityMode: 2);
+        var overstated = WriteLegacyLine(year, (uint)(exact.DataEndBit + 8), entityMode: 2);
+        var control = Decode(exact, out _);
+        var unread = Decode(overstated, out _);
+        Assert.True(control.IsModelSpace);
+        Assert.False(control.LayerUnread);
+        Assert.True(unread.LayerUnread);
+        Assert.Null(unread.LayerHandle);
+
+        // The control is written on its layer; the overstated copy keeps its geometry in the model but is not
+        // written on layer 0, which would be a visible layer the drawing never assigned.
+        var controlDrawing = DxfDrawingExportTests.Drawing([control], layers: layers);
+        Assert.Equal(1, DwgDxfExporter.Write(controlDrawing, Stream.Null).Written);
+        Assert.Equal(1, DwgDxfExporter.WriteDrawing(controlDrawing, Stream.Null).Written);
+
+        var unreadDrawing = DxfDrawingExportTests.Drawing([unread], layers: layers);
+        Assert.Equal(0, DwgDxfExporter.Write(unreadDrawing, Stream.Null).Written);
+        using var stream = new MemoryStream();
+        var result = DwgDxfExporter.WriteDrawing(unreadDrawing, stream);
+        Assert.Equal(0, result.Written);
+        Assert.Contains(result.Skipped, skipped => skipped.Handle == unread.Handle
+            && skipped.Reason == DwgDxfSkipReason.DecodingFailed);
+    }
+
+    private static Record WriteLegacyLine(int year, uint? objectSizeBits = null, uint entityMode = 0) => Write(new Layout(year)
+    {
+        TypeCode = 0x13,
+        Linetype = 0,
+        ObjectSizeBits = objectSizeBits,
+        EntityMode = entityMode,
+        WriteBody = writer =>
+        {
+            double[] values = [3.25, -2.5, 0, 7.75, 1, -4.5, -0.75, 0, 1, 0];
+            foreach (double value in values)
+            {
+                if (value == 0) writer.WriteTwoBits(2);
+                else if (value == 1) writer.WriteTwoBits(1);
+                else { writer.WriteTwoBits(0); writer.WriteRawDouble(value); }
+            }
+        },
+    });
+
     private static DwgEntity Decode(Record record, out bool ownerReadFailed)
     {
         var info = RecordHandleTests.Info(record.Payload, record.Layout.TypeCode);
@@ -348,7 +419,7 @@ public class LegacyCommonEntityDataTests
             w.WriteRawUInt32(0);
         }
 
-        w.WriteTwoBits(0); // entity mode: an owner reference is stored
+        w.WriteTwoBits(layout.EntityMode); // entity mode: 0 stores an owner reference, 2 is model space
         w.WriteTwoBits(1); // two reactors
         w.WriteRawByte(2);
         if (!isR2000)
@@ -381,7 +452,11 @@ public class LegacyCommonEntityDataTests
         }
 
         int dataEndBit = w.BitsUsed;
-        w.WriteHandle(4, 1, 0x20); // owner
+        if (layout.EntityMode == 0)
+        {
+            w.WriteHandle(4, 1, 0x20); // owner: stored only for entity mode 0
+        }
+
         w.WriteHandle(4, 1, 0x30); // reactors
         w.WriteHandle(4, 1, 0x31);
         w.WriteHandle(3, (byte)(layout.Dictionary == 0 ? 0 : 1), layout.Dictionary);
@@ -437,6 +512,9 @@ public class LegacyCommonEntityDataTests
 
         /// <summary>Stored object size; null for the correct one.</summary>
         public uint? ObjectSizeBits { get; init; }
+
+        /// <summary>Entity mode: 0 stores an owner reference, 2 is model space and stores none.</summary>
+        public uint EntityMode { get; init; }
     }
 
     private sealed record Record(Layout Layout, byte[] Payload, int CommonEndBit, int DataEndBit);

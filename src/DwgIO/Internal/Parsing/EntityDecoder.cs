@@ -122,13 +122,12 @@ internal static partial class EntityDecoder
             handleStreamUnreadable = true;
         }
 
-        // Fixed-layout legacy primitives have an explicit end before their
-        // references. Never consume handles as geometry if data is truncated.
+        // Fixed-layout legacy primitives have an explicit end before their references. When the stored size
+        // does not fit the record, the body is bounded by the payload instead: the fixed fields are still read,
+        // and the references are never read from such a record (see legacyBoundaryUnverified below).
         bool legacyPrimitive = year < 2000 && LegacyPrimitiveDoubleCount(info.TypeCode) != 0;
         if (legacyPrimitive)
         {
-            if (handleStreamUnreadable)
-                throw new DwgException($"Entity {info.Handle:X}: invalid legacy {info.TypeName} object size.");
             reader.LimitTo(objectDataEndBit);
         }
 
@@ -213,17 +212,19 @@ internal static partial class EntityDecoder
             _ => null,
         };
 
-        // A fixed legacy primitive ends at its stored boundary. Geometry
-        // can survive an overstated size, but the shifted handles are unknown.
-        bool legacyPrimitiveBoundaryMismatch = legacyPrimitive && reader.PositionBit != objectDataEndBit;
-        if (legacyPrimitiveBoundaryMismatch)
+        // A fixed legacy primitive must end exactly at its stored boundary. Geometry can survive an overstated
+        // or unusable size, but then the handle stream position is unknown, so no reference (owner, layer) is read.
+        bool legacyBoundaryUnverified = legacyPrimitive && (handleStreamUnreadable || reader.PositionBit != objectDataEndBit);
+        if (legacyBoundaryUnverified)
         {
-            report?.Invoke($"{info.TypeName} body ends at bit {reader.PositionBit}, but its stored size ends at bit {objectDataEndBit}; its references were not read.");
+            report?.Invoke(handleStreamUnreadable
+                ? $"{info.TypeName} stored size does not fit its record; its references, including the layer, were not read."
+                : $"{info.TypeName} body ends at bit {reader.PositionBit}, but its stored size ends at bit {objectDataEndBit}; its references, including the layer, were not read.");
         }
 
         // SEQEND and VERTEX_3D bodies are always read to their end, so their references cannot start earlier.
         var handles = HandleStreamReader.Open(
-            record, info.Handle, legacyPrimitiveBoundaryMismatch ? 0 : handleStreamBits,
+            record, info.Handle, legacyBoundaryUnverified ? 0 : handleStreamBits,
             info.TypeCode is 0x06 or 0x0B ? reader.PositionBit : 0);
         var commonHandles = EntityHandles.Read(handles, new EntityHandleFlags
         {
@@ -315,6 +316,7 @@ internal static partial class EntityDecoder
             LayerName = layer?.Name,
             LayerColorIndex = layer?.ColorIndex,
             LayerTrueColorRgb = layer?.TrueColorRgb,
+            LayerUnread = legacyBoundaryUnverified,
         };
     }
 

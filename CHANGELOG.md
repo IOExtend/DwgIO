@@ -10,6 +10,7 @@ API between minor releases.
 
 - Read R13/R14 LINE endpoints, signed thickness and extrusion from their explicit packed-double fields (#30).
 - Decode legacy ARC, CIRCLE and POINT geometry, thickness, normal and angles; report invalid boundaries without reading displaced references (#30).
+- Keep the geometry of a legacy LINE, ARC, CIRCLE or POINT whose stored size does not fit its record; DXF writers skip entities whose layer was not read instead of writing them on layer 0 (#30).
 
 - Draw complete unsmoothed polygon meshes in IOScene, respecting M/N closure, block placement and units;
   paper-space viewports show the grid edges without triangulation diagonals.
