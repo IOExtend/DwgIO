@@ -95,6 +95,7 @@ API between minor releases.
 
 ### Fixed
 
+- Full DXF export keeps the stored model and active paper-space insertion bases in their LAYOUT records as well as the HEADER. Other sheet anchors remain unknown; entity coordinates are unchanged.
 - Preserve polygon-grid pole cells when block placement rounds adjacent corners to the same position.
 
 - Leave an erased entity out of R2013 and R2018 drawing output only when a complete handle map with unique,
