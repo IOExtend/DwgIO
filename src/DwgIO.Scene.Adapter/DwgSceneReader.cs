@@ -2163,8 +2163,6 @@ public static class DwgSceneReader
         Vector3d pa, Vector3d pb, Vector3d pc, Vector3d pd, bool triangle, bool unchanged,
         MeshIntervalFrame? intervalFrame = null)
     {
-        if (!triangle && LocalPreferredCrosses(a, b, c, d))
-            return false;
         var first = MeshIntervalVector.Normal(a, b, c);
         if (triangle)
         {
@@ -2208,24 +2206,6 @@ public static class DwgSceneReader
 
         bool Agrees(MeshInterval u, MeshInterval v, MeshInterval sum) =>
             sum.MaxAbs < largest || u.Positive && v.Positive || u.Negative && v.Negative;
-    }
-
-    // A concave diagonal can be ruled out before interval normals when a projection
-    // shows the preferred split opposing and the alternate split agreeing.
-    private static bool LocalPreferredCrosses(Vector3d a, Vector3d b, Vector3d c, Vector3d d)
-    {
-        for (int axis = 0; axis < 3; axis++)
-        {
-            int first = ProjectedOrient(axis, a, b, c);
-            int second = ProjectedOrient(axis, a, c, d);
-            if (first == 0 || second == 0 || first == second)
-                continue;
-            int alternateFirst = ProjectedOrient(axis, a, b, d);
-            int alternateSecond = ProjectedOrient(axis, b, c, d);
-            if (alternateFirst != 0 && alternateFirst == alternateSecond)
-                return true;
-        }
-        return false;
     }
 
     private readonly record struct MeshInterval(double Low, double High)
