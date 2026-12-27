@@ -170,7 +170,12 @@ public class BlocksAndSheetsTests
     public void PolygonMeshInsert_RoundsNearPointPolesWithoutDroppingTheGridOrPaperWire()
     {
         var atOrigin = ReadPoleGrid(0, 0, exact: false, paper: false);
-        Assert.Equal(96 * 3, Assert.Single(atOrigin.Document.Geometries).Indices.Count);
+        Assert.Equal(80 * 3, Assert.Single(atOrigin.Document.Geometries).Indices.Count);
+        foreach (var (x, y) in new[] { (1000d, 0d), (0d, 500d), (-1000d, 0d), (10d, 0d) })
+        {
+            var rotated = ReadPoleGrid(x, y, exact: false, paper: false, rotation: Math.PI / 6);
+            Assert.Equal(80 * 3, Assert.Single(rotated.Document.Geometries).Indices.Count);
+        }
         var exact = ReadPoleGrid(1000, 500, exact: true, paper: true);
         var near = ReadPoleGrid(1000, 500, exact: false, paper: true);
         var exactMesh = Assert.Single(exact.Document.Geometries, g => g.Topology == SceneTopology.Triangles);
@@ -184,7 +189,7 @@ public class BlocksAndSheetsTests
         Assert.Equal(exactPaper.Vertices, nearPaper.Vertices);
         Assert.Equal(exactPaper.Indices, nearPaper.Indices);
 
-        static DwgSceneResult ReadPoleGrid(double x, double y, bool exact, bool paper)
+        static DwgSceneResult ReadPoleGrid(double x, double y, bool exact, bool paper, double rotation = 0)
         {
             const ulong model = 0x1F, block = 0x50;
             const int rows = 7, columns = 8;
@@ -214,7 +219,7 @@ public class BlocksAndSheetsTests
             {
                 Handle = 0x110, TypeCode = 0x07, TypeName = "INSERT", Kind = DwgEntityKind.Insert,
                 IsModelSpace = true, OwnerHandle = model, BlockHeaderHandle = block,
-                Geometry = [x, y, 0, 1, 1, 1, 0, 0, 0, 1, 1, 1, 0, 0],
+                Geometry = [x, y, 0, 1, 1, 1, rotation, 0, 0, 1, 1, 1, 0, 0],
             };
             var gridBlock = new DwgBlockInfo { Handle = block, Name = "Grid", OwnedEntityHandles = [0x111] };
             if (!paper)

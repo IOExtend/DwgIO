@@ -2146,16 +2146,22 @@ public static class DwgSceneReader
 
         bool Coincident(int first, int second, int third, int fourth)
         {
-            var origin = localVertices[first];
-            if (origin.Equals(localVertices[second]))
+            if (localVertices[first].Equals(localVertices[second]))
                 return true;
-            if (!polygonGrid || !vertices[first].Equals(vertices[second]))
+            if (!polygonGrid)
                 return false;
-            // A rounded pole edge is negligible relative to the cell itself.
-            // Do not replace a materially distorted quadrilateral with a triangle.
-            double edge = Extent(localVertices[second] - origin);
-            double extent = Math.Max(Extent(localVertices[third] - origin), Extent(localVertices[fourth] - origin));
-            return double.IsFinite(extent) && edge <= Math.ScaleB(extent, -40);
+            // A rounded pole edge is negligible relative to the cell itself, both before and
+            // after placement. Do not replace a materially distorted quadrilateral with a triangle.
+            return NegligibleEdge(localVertices, first, second, third, fourth)
+                && NegligibleEdge(vertices, first, second, third, fourth);
+
+            static bool NegligibleEdge(List<Vector3d> points, int first, int second, int third, int fourth)
+            {
+                var origin = points[first];
+                double edge = Extent(points[second] - origin);
+                double extent = Math.Max(Extent(points[third] - origin), Extent(points[fourth] - origin));
+                return double.IsFinite(extent) && edge <= Math.ScaleB(extent, -40);
+            }
 
             static double Extent(Vector3d v) => Math.Max(Math.Abs(v.X), Math.Max(Math.Abs(v.Y), Math.Abs(v.Z)));
         }
