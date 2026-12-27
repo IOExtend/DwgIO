@@ -2244,14 +2244,34 @@ public static class DwgSceneReader
         public bool Negative => double.IsFinite(Low) && double.IsFinite(High) && High < 0;
         public double MinAbs => Positive ? Low : Negative ? -High : 0;
         public double MaxAbs => Math.Max(Math.Abs(Low), Math.Abs(High));
+        private bool IsZero => Low == 0 && High == 0;
+        private bool IsFinite => double.IsFinite(Low) && double.IsFinite(High);
 
         private static MeshInterval Enclose(double low, double high) =>
             new(Math.BitDecrement(low), Math.BitIncrement(high));
 
-        public static MeshInterval operator +(MeshInterval a, MeshInterval b) => Enclose(a.Low + b.Low, a.High + b.High);
-        public static MeshInterval operator -(MeshInterval a, MeshInterval b) => Enclose(a.Low - b.High, a.High - b.Low);
+        // Outward rounding never yields a single point, so [0, 0] is always an exact zero.
+        // Most edge offsets and INSERT cofactors vanish exactly and need no widening.
+        // A product that only rounds to zero may have underflowed and is still widened.
+        public static MeshInterval operator +(MeshInterval a, MeshInterval b) =>
+            a.IsZero ? b : b.IsZero ? a : Enclose(a.Low + b.Low, a.High + b.High);
+
+        public static MeshInterval operator -(MeshInterval a, MeshInterval b)
+        {
+            if (b.IsZero)
+                return a;
+            if (a.IsZero)
+                return new(-b.High, -b.Low);
+            // Equal finite coordinates differ by exactly zero.
+            if (a.Low == a.High && b.Low == b.High && a.Low == b.Low && a.IsFinite)
+                return new(0, 0);
+            return Enclose(a.Low - b.High, a.High - b.Low);
+        }
+
         public static MeshInterval operator *(MeshInterval a, MeshInterval b)
         {
+            if (a.IsZero && b.IsFinite || b.IsZero && a.IsFinite)
+                return new(0, 0);
             double p = a.Low * b.Low, q = a.Low * b.High, r = a.High * b.Low, s = a.High * b.High;
             return Enclose(Math.Min(Math.Min(p, q), Math.Min(r, s)), Math.Max(Math.Max(p, q), Math.Max(r, s)));
         }
