@@ -679,7 +679,7 @@ public static class DwgSceneReader
                 AddAnnotation(dimensionLabel, dimensionBaseline, recordForViewports, layers);
             }
 
-            List<(int From, int To)>? polyfaceEdges = recordForViewports && entity.Kind == DwgEntityKind.PolyfaceMesh ? [] : null;
+            List<(int From, int To)>? meshEdges = recordForViewports && entity.Kind is DwgEntityKind.PolyfaceMesh or DwgEntityKind.PolygonMesh ? [] : null;
             (SceneTopology topology, Vector3d[] vertices, IReadOnlyList<int> indices)? built = entity.Kind switch
             {
                 DwgEntityKind.Line when entity.Geometry is { Length: 6 } g =>
@@ -714,7 +714,9 @@ public static class DwgSceneReader
                 DwgEntityKind.Face3d when entity.Geometry is { Length: 12 } g =>
                     BuildQuad(g, transform, scale, bowtieOrder: false),
                 DwgEntityKind.PolyfaceMesh when entity.PolyfaceMesh is { } mesh =>
-                    BuildPolyface(mesh, transform, scale, polyfaceEdges),
+                    BuildPolyface(mesh, transform, scale, meshEdges),
+                DwgEntityKind.PolygonMesh when entity.PolygonMesh is { } mesh =>
+                    BuildPolygonMesh(mesh, transform, scale, meshEdges),
                 _ => null,
             };
 
@@ -780,9 +782,9 @@ public static class DwgSceneReader
                 }
             }
 
-            if (polyfaceEdges is not null)
+            if (meshEdges is not null)
             {
-                foreach (var (from, to) in polyfaceEdges)
+                foreach (var (from, to) in meshEdges)
                     _modelSegments.Add((built.Value.vertices[from], built.Value.vertices[to], instanceColor, entity.LayerName, layers));
             }
 
@@ -1843,8 +1845,62 @@ public static class DwgSceneReader
 
     private static (SceneTopology, Vector3d[], IReadOnlyList<int>)? BuildPolyface(
         DwgPolyfaceMeshData mesh, Affine3d transform, double scale, List<(int From, int To)>? edges)
+        => mesh.Faces.Count == 0 ? null : BuildMesh(mesh.Vertices, PolyfaceFaces(mesh.Faces), transform, scale, edges);
+
+    private static IEnumerable<(int Vertex1, int Vertex2, int Vertex3, int Vertex4)> PolyfaceFaces(
+        IReadOnlyList<DwgPolyfaceFace> faces)
     {
-        if (mesh.Faces.Count == 0 || mesh.Vertices.Count == 0)
+        foreach (var face in faces)
+            yield return (face.Vertex1, face.Vertex2, face.Vertex3, face.Vertex4);
+    }
+
+    private static (SceneTopology, Vector3d[], IReadOnlyList<int>)? BuildPolygonMesh(
+        DwgPolygonMeshData mesh, Affine3d transform, double scale, List<(int From, int To)>? edges)
+    {
+        int m = mesh.MVertexCount, n = mesh.NVertexCount;
+        // Only the stored, unsmoothed rectangular grid is reconstructible. Other
+        // vertex roles may describe a fitted surface rather than its control grid.
+        if (mesh.CurveType != 0 || (mesh.Flags & ~(1 | 16 | 32 | 128)) != 0
+            || m < 2 || n < 2 || (long)m * n != mesh.Vertices.Count
+            || mesh.VertexFlags.Count != mesh.Vertices.Count || mesh.VertexFlags.Any(flag => flag != 64))
+            return null;
+        bool closedM = (mesh.Flags & 1) != 0, closedN = (mesh.Flags & 32) != 0;
+        int cellsM = closedM ? m : m - 1, cellsN = closedN ? n : n - 1;
+        if ((long)cellsM * cellsN > int.MaxValue / 6)
+            return null;
+        return BuildMesh(mesh.Vertices, PolygonFaces(m, n, cellsM, cellsN), transform, scale, edges);
+    }
+
+    // The implicit grid uses int indices: unlike DWG polyface indices it need not
+    // fit in signed 16 bits. Compute one cell on demand, without a face array.
+    private static IEnumerable<(int Vertex1, int Vertex2, int Vertex3, int Vertex4)> PolygonFaces(
+        int mCount, int nCount, int cellsM, int cellsN)
+    {
+        for (int m = 0; m < cellsM; m++)
+        {
+            int nextM = (m + 1) % mCount;
+            for (int n = 0; n < cellsN; n++)
+            {
+                int nextN = (n + 1) % nCount;
+                int a = m * nCount + n + 1, b = nextM * nCount + n + 1;
+                int c = nextM * nCount + nextN + 1, d = m * nCount + nextN + 1;
+                // Signs only suppress repeated shared wire edges. The triangle
+                // builder uses the same absolute indices for all surface cells.
+                bool lastOpenM = cellsM < mCount && m == cellsM - 1;
+                bool lastOpenN = cellsN < nCount && n == cellsN - 1;
+                bool duplicateM = cellsM == mCount && mCount == 2 && m == 1;
+                bool duplicateN = cellsN == nCount && nCount == 2 && n == 1;
+                yield return (duplicateM ? -a : a, lastOpenM && !duplicateN ? b : -b,
+                    lastOpenN && !duplicateM ? c : -c, duplicateN ? -d : d);
+            }
+        }
+    }
+
+    private static (SceneTopology, Vector3d[], IReadOnlyList<int>)? BuildMesh(
+        IReadOnlyList<DwgPoint3D> sourceVertices, IEnumerable<(int Vertex1, int Vertex2, int Vertex3, int Vertex4)> faces,
+        Affine3d transform, double scale, List<(int From, int To)>? edges)
+    {
+        if (sourceVertices.Count == 0)
             return null;
 
         // Compact to referenced vertices; unused control points must not enlarge the scene bounds.
@@ -1869,7 +1925,7 @@ public static class DwgSceneReader
         var cofactorYSigns = MeshAxisSigns.From(cofactorY);
         var cofactorZSigns = MeshAxisSigns.From(cofactorZ);
         var intervalFrame = translationOnly ? default : MeshIntervalFrame.From(transform);
-        foreach (var face in mesh.Faces)
+        foreach (var face in faces)
         {
             int a = Map(face.Vertex1), b = Map(face.Vertex2), c = Map(face.Vertex3);
             bool triangle = face.Vertex4 == 0;
@@ -1970,15 +2026,15 @@ public static class DwgSceneReader
 
         return (SceneTopology.Triangles, vertices.ToArray(), indices);
 
-        int Map(short index)
+        int Map(int index)
         {
-            int source = Math.Abs((int)index) - 1;
-            if ((uint)source >= (uint)mesh.Vertices.Count)
+            int source = Math.Abs(index) - 1;
+            if ((uint)source >= (uint)sourceVertices.Count)
                 return -1;
             if (remap.TryGetValue(source, out int mapped))
                 return mapped;
 
-            var p = mesh.Vertices[source];
+            var p = sourceVertices[source];
             var local = new Vector3d(p.X, p.Y, p.Z);
             var vertex = transform.Apply(local) * scale;
             if (!IsFinite(local) || !IsFinite(vertex))
@@ -2023,7 +2079,7 @@ public static class DwgSceneReader
                 || !ExactMeshVector.Cross(placedFirst, placedSecond).IsZero;
         }
 
-        void AddEdge(int from, int to, short signed)
+        void AddEdge(int from, int to, int signed)
         {
             if (signed > 0 && from != to)
                 edges?.Add((from, to));
