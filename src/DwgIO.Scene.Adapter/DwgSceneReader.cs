@@ -679,7 +679,7 @@ public static class DwgSceneReader
                 AddAnnotation(dimensionLabel, dimensionBaseline, recordForViewports, layers);
             }
 
-            List<(int From, int To)>? polyfaceEdges = recordForViewports && entity.Kind == DwgEntityKind.PolyfaceMesh ? [] : null;
+            List<(int From, int To)>? meshEdges = recordForViewports && entity.Kind is DwgEntityKind.PolyfaceMesh or DwgEntityKind.PolygonMesh ? [] : null;
             (SceneTopology topology, Vector3d[] vertices, IReadOnlyList<int> indices)? built = entity.Kind switch
             {
                 DwgEntityKind.Line when entity.Geometry is { Length: 6 } g =>
@@ -714,7 +714,9 @@ public static class DwgSceneReader
                 DwgEntityKind.Face3d when entity.Geometry is { Length: 12 } g =>
                     BuildQuad(g, transform, scale, bowtieOrder: false),
                 DwgEntityKind.PolyfaceMesh when entity.PolyfaceMesh is { } mesh =>
-                    BuildPolyface(mesh, transform, scale, polyfaceEdges),
+                    BuildPolyface(mesh, transform, scale, meshEdges),
+                DwgEntityKind.PolygonMesh when entity.PolygonMesh is { } mesh =>
+                    BuildPolygonMesh(mesh, transform, scale, meshEdges),
                 _ => null,
             };
 
@@ -780,9 +782,9 @@ public static class DwgSceneReader
                 }
             }
 
-            if (polyfaceEdges is not null)
+            if (meshEdges is not null)
             {
-                foreach (var (from, to) in polyfaceEdges)
+                foreach (var (from, to) in meshEdges)
                     _modelSegments.Add((built.Value.vertices[from], built.Value.vertices[to], instanceColor, entity.LayerName, layers));
             }
 
@@ -1843,8 +1845,100 @@ public static class DwgSceneReader
 
     private static (SceneTopology, Vector3d[], IReadOnlyList<int>)? BuildPolyface(
         DwgPolyfaceMeshData mesh, Affine3d transform, double scale, List<(int From, int To)>? edges)
+        => mesh.Faces.Count == 0 ? null : BuildMesh(mesh.Vertices, PolyfaceFaces(mesh.Faces), transform, scale, edges);
+
+    private static IEnumerable<(int Vertex1, int Vertex2, int Vertex3, int Vertex4)> PolyfaceFaces(
+        IReadOnlyList<DwgPolyfaceFace> faces)
     {
-        if (mesh.Faces.Count == 0 || mesh.Vertices.Count == 0)
+        foreach (var face in faces)
+            yield return (face.Vertex1, face.Vertex2, face.Vertex3, face.Vertex4);
+    }
+
+    private static (SceneTopology, Vector3d[], IReadOnlyList<int>)? BuildPolygonMesh(
+        DwgPolygonMeshData mesh, Affine3d transform, double scale, List<(int From, int To)>? edges)
+    {
+        int m = mesh.MVertexCount, n = mesh.NVertexCount;
+        // Only the stored, unsmoothed rectangular grid is reconstructible. Other
+        // vertex roles may describe a fitted surface rather than its control grid.
+        if (mesh.CurveType != 0 || (mesh.Flags & ~(1 | 16 | 32 | 128)) != 0
+            || m < 2 || n < 2 || (long)m * n != mesh.Vertices.Count
+            || mesh.VertexFlags.Count != mesh.Vertices.Count || mesh.VertexFlags.Any(flag => flag != 64))
+            return null;
+        bool closedM = (mesh.Flags & 1) != 0, closedN = (mesh.Flags & 32) != 0;
+        // A closed axis with two stored rows visits the same cell in both windings.
+        // Draw that cell once; the reverse wrap would add a second, opposing surface.
+        int cellsM = closedM ? (m == 2 ? 1 : m) : m - 1;
+        int cellsN = closedN ? (n == 2 ? 1 : n) : n - 1;
+        if ((long)cellsM * cellsN > int.MaxValue / 6)
+            return null;
+        return BuildMesh(mesh.Vertices, PolygonCells(mesh.Vertices, m, n, cellsM, cellsN),
+            transform, scale, edges, deduplicateEdges: true);
+    }
+
+    private static IEnumerable<(int Vertex1, int Vertex2, int Vertex3, int Vertex4)> PolygonCells(
+        IReadOnlyList<DwgPoint3D> vertices, int mCount, int nCount, int cellsM, int cellsN)
+        => PolygonFaces(mCount, nCount, cellsM, cellsN).Where(face => !CollapsesToLineOrPoint(vertices, face));
+
+    // A repeated seam vertex can make a stored cell span only one line or point.
+    // It has no surface and must not reject the rest of the grid.
+    private static bool CollapsesToLineOrPoint(
+        IReadOnlyList<DwgPoint3D> vertices, (int Vertex1, int Vertex2, int Vertex3, int Vertex4) face)
+    {
+        var a = Source(face.Vertex1);
+        var b = Source(face.Vertex2);
+        var c = Source(face.Vertex3);
+        var d = Source(face.Vertex4);
+        if (!IsFinite(a) || !IsFinite(b) || !IsFinite(c) || !IsFinite(d))
+            return false;
+        if (CertifiedArea(a, b, c) || CertifiedArea(a, c, d)
+            || CertifiedArea(a, b, d) || CertifiedArea(b, c, d))
+            return false;
+        int exponent = ExactMeshVector.CommonExponent(a, b, c, d);
+        var ea = ExactMeshVector.From(a, exponent);
+        var eb = ExactMeshVector.From(b, exponent);
+        var ec = ExactMeshVector.From(c, exponent);
+        var ed = ExactMeshVector.From(d, exponent);
+        return ExactMeshVector.Normal(ea, eb, ec).IsZero && ExactMeshVector.Normal(ea, ec, ed).IsZero
+            && ExactMeshVector.Normal(ea, eb, ed).IsZero && ExactMeshVector.Normal(eb, ec, ed).IsZero;
+
+        Vector3d Source(int index)
+        {
+            var p = vertices[index - 1];
+            return new Vector3d(p.X, p.Y, p.Z);
+        }
+
+        static bool CertifiedArea(Vector3d u, Vector3d v, Vector3d w)
+        {
+            var normal = MeshIntervalVector.Normal(u, v, w);
+            return normal.X.Positive || normal.X.Negative
+                || normal.Y.Positive || normal.Y.Negative
+                || normal.Z.Positive || normal.Z.Negative;
+        }
+    }
+
+    // The implicit grid uses int indices: unlike DWG polyface indices it need not
+    // fit in signed 16 bits. Compute one cell on demand, without a face array.
+    private static IEnumerable<(int Vertex1, int Vertex2, int Vertex3, int Vertex4)> PolygonFaces(
+        int mCount, int nCount, int cellsM, int cellsN)
+    {
+        for (int m = 0; m < cellsM; m++)
+        {
+            int nextM = (m + 1) % mCount;
+            for (int n = 0; n < cellsN; n++)
+            {
+                int nextN = (n + 1) % nCount;
+                int a = m * nCount + n + 1, b = nextM * nCount + n + 1;
+                int c = nextM * nCount + nextN + 1, d = m * nCount + nextN + 1;
+                yield return (a, b, c, d);
+            }
+        }
+    }
+
+    private static (SceneTopology, Vector3d[], IReadOnlyList<int>)? BuildMesh(
+        IReadOnlyList<DwgPoint3D> sourceVertices, IEnumerable<(int Vertex1, int Vertex2, int Vertex3, int Vertex4)> faces,
+        Affine3d transform, double scale, List<(int From, int To)>? edges, bool deduplicateEdges = false)
+    {
+        if (sourceVertices.Count == 0)
             return null;
 
         // Compact to referenced vertices; unused control points must not enlarge the scene bounds.
@@ -1852,6 +1946,10 @@ public static class DwgSceneReader
         var vertices = new List<Vector3d>();
         var localVertices = new List<Vector3d>();
         var indices = new List<int>();
+        // Let each retained grid cell offer all its edges: a neighbour may have been skipped.
+        var drawnEdges = deduplicateEdges && edges is not null
+            ? new HashSet<(int From, int To)>(new MeshWireComparer(vertices))
+            : null;
         if (!IsFinite(transform.XAxis) || !IsFinite(transform.YAxis) || !IsFinite(transform.ZAxis))
             return null;
         bool identity = transform == Affine3d.Identity;
@@ -1869,7 +1967,7 @@ public static class DwgSceneReader
         var cofactorYSigns = MeshAxisSigns.From(cofactorY);
         var cofactorZSigns = MeshAxisSigns.From(cofactorZ);
         var intervalFrame = translationOnly ? default : MeshIntervalFrame.From(transform);
-        foreach (var face in mesh.Faces)
+        foreach (var face in faces)
         {
             int a = Map(face.Vertex1), b = Map(face.Vertex2), c = Map(face.Vertex3);
             bool triangle = face.Vertex4 == 0;
@@ -1877,6 +1975,50 @@ public static class DwgSceneReader
             if (a < 0 || b < 0 || c < 0 || d < 0 || a == b || a == c || b == c
                 || !triangle && (d == a || d == b || d == c))
                 return null;
+
+            int edge1 = face.Vertex1, edge2 = face.Vertex2, edge3 = face.Vertex3;
+            if (!triangle)
+            {
+                // A quad with adjacent corners at the same source position is a triangle:
+                // either quad split would contain a zero-area half. Keep the cyclic order
+                // and outgoing edge signs of the remaining triangle.
+                bool ab = Coincident(a, b), bc = Coincident(b, c), cd = Coincident(c, d), da = Coincident(d, a);
+                if (ab || bc || cd || da)
+                {
+                    int x, y, z;
+                    if (ab)
+                    {
+                        (x, y, z) = (a, c, d);
+                        (edge1, edge2, edge3) = (face.Vertex2, face.Vertex3, face.Vertex4);
+                    }
+                    else if (bc)
+                    {
+                        (x, y, z) = (a, b, d);
+                        (edge1, edge2, edge3) = (face.Vertex1, face.Vertex3, face.Vertex4);
+                    }
+                    else if (cd)
+                    {
+                        (x, y, z) = (a, b, c);
+                        (edge1, edge2, edge3) = (face.Vertex1, face.Vertex2, face.Vertex4);
+                    }
+                    else
+                    {
+                        (x, y, z) = (a, b, c);
+                        (edge1, edge2, edge3) = (face.Vertex1, face.Vertex2, face.Vertex3);
+                    }
+
+                    int exponent = ExactMeshVector.CommonExponent(
+                        localVertices[x], localVertices[y], localVertices[z]);
+                    if (!ExactMeshVector.Normal(
+                            ExactMeshVector.From(localVertices[x], exponent),
+                            ExactMeshVector.From(localVertices[y], exponent),
+                            ExactMeshVector.From(localVertices[z], exponent)).IsZero)
+                    {
+                        triangle = true;
+                        (a, b, c, d) = (x, y, z, z);
+                    }
+                }
+            }
 
             bool alternate = false;
             int localAxis = LocalPlaneAxis(localVertices[a], localVertices[b], localVertices[c], localVertices[d]);
@@ -1961,24 +2103,35 @@ public static class DwgSceneReader
             }
 
             // Signs control only the outgoing wire edges, not the filled surface.
-            AddEdge(a, b, face.Vertex1);
-            AddEdge(b, c, face.Vertex2);
-            if (!triangle)
+            if (triangle)
+            {
+                AddEdge(a, b, edge1);
+                AddEdge(b, c, edge2);
+                AddEdge(c, a, edge3);
+            }
+            else
+            {
+                AddEdge(a, b, face.Vertex1);
+                AddEdge(b, c, face.Vertex2);
                 AddEdge(c, d, face.Vertex3);
-            AddEdge(d, a, face.Vertex4 == 0 ? face.Vertex3 : face.Vertex4);
+                AddEdge(d, a, face.Vertex4);
+            }
         }
 
+        // Every cell of a polygon grid may collapse to a line or point, which leaves no surface.
+        if (indices.Count == 0)
+            return null;
         return (SceneTopology.Triangles, vertices.ToArray(), indices);
 
-        int Map(short index)
+        int Map(int index)
         {
-            int source = Math.Abs((int)index) - 1;
-            if ((uint)source >= (uint)mesh.Vertices.Count)
+            int source = Math.Abs(index) - 1;
+            if ((uint)source >= (uint)sourceVertices.Count)
                 return -1;
             if (remap.TryGetValue(source, out int mapped))
                 return mapped;
 
-            var p = mesh.Vertices[source];
+            var p = sourceVertices[source];
             var local = new Vector3d(p.X, p.Y, p.Z);
             var vertex = transform.Apply(local) * scale;
             if (!IsFinite(local) || !IsFinite(vertex))
@@ -1988,6 +2141,11 @@ public static class DwgSceneReader
             localVertices.Add(local);
             return mapped;
         }
+
+        bool Coincident(int first, int second) =>
+            localVertices[first].X == localVertices[second].X
+            && localVertices[first].Y == localVertices[second].Y
+            && localVertices[first].Z == localVertices[second].Z;
 
         static (ExactMeshVector A, ExactMeshVector B, ExactMeshVector C, ExactMeshVector D) ExactCorners(
             List<Vector3d> points, int a, int b, int c, int d)
@@ -2023,11 +2181,28 @@ public static class DwgSceneReader
                 || !ExactMeshVector.Cross(placedFirst, placedSecond).IsZero;
         }
 
-        void AddEdge(int from, int to, short signed)
+        void AddEdge(int from, int to, int signed)
         {
-            if (signed > 0 && from != to)
-                edges?.Add((from, to));
+            if (edges is not null && signed > 0 && from != to && (drawnEdges?.Add((from, to)) ?? true))
+                edges.Add((from, to));
         }
+    }
+
+    // Store only vertex indices in the set. Compare placed positions so distinct
+    // records along a repeated seam still share a wire. Positions never change after insertion.
+    private sealed class MeshWireComparer(List<Vector3d> vertices) : IEqualityComparer<(int From, int To)>
+    {
+        public bool Equals((int From, int To) x, (int From, int To) y)
+            => (SamePosition(x.From, y.From) && SamePosition(x.To, y.To))
+                || (SamePosition(x.From, y.To) && SamePosition(x.To, y.From));
+
+        public int GetHashCode((int From, int To) edge)
+        {
+            int from = vertices[edge.From].GetHashCode(), to = vertices[edge.To].GetHashCode();
+            return from < to ? HashCode.Combine(from, to) : HashCode.Combine(to, from);
+        }
+
+        private bool SamePosition(int a, int b) => a == b || vertices[a].Equals(vertices[b]);
     }
 
     // For translation-only placement, ordinary well-conditioned faces can be decided

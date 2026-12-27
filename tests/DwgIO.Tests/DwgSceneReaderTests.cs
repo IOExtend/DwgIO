@@ -165,6 +165,209 @@ public class DwgSceneReaderTests
         Assert.Equal(expectedIndices, geometry.Indices);
     }
 
+    [Theory]
+    [InlineData(16, 6)]
+    [InlineData(17, 9)]
+    [InlineData(48, 8)]
+    [InlineData(49, 12)]
+    public void Read_PolygonMeshDrawsStoredGridWithIndependentClosure(int flags, int faceCount)
+    {
+        var points = new DwgPoint3D[12];
+        for (int m = 0; m < 3; m++)
+        {
+            double major = m * (2 * Math.PI / 3);
+            for (int n = 0; n < 4; n++)
+            {
+                double minor = n * (Math.PI / 2);
+                double radius = 5 + Math.Cos(minor) * (1 + m * 0.1);
+                points[m * 4 + n] = new(1000 * radius * Math.Cos(major), 1000 * radius * Math.Sin(major),
+                    1000 * Math.Sin(minor) * (1 + m * 0.1));
+            }
+        }
+        var mesh = Polygon(points, flags, 3, 4);
+        var result = DwgSceneReader.Read(CreateDocument(mesh), new DwgSceneOptions { ModelKey = "grid", LengthUnit = "mm" });
+        var geometry = Assert.Single(result.Document.Geometries);
+        Assert.Equal(SceneTopology.Triangles, geometry.Topology);
+        Assert.Equal(12, geometry.Vertices.Count);
+        Assert.Equal(faceCount * 6, geometry.Indices.Count);
+        Assert.Equal("52", Assert.Single(result.Document.Elements).SourceId);
+        Assert.Equal(new RgbaColor(255, 0, 0), Assert.Single(result.Document.Instances).Color);
+
+        // Map every triangle back to its stored grid vertex. Adjacent cells share
+        // corners even when one or both dimensions wrap.
+        int[] source = geometry.Vertices.Select(p => Array.FindIndex(points,
+            q => (new Vector3d(q.X, q.Y, q.Z) * 0.001 - p).Length < 1e-9)).ToArray();
+        Assert.Equal(Enumerable.Range(0, 12), source.Order());
+        int cell = 0;
+        for (int m = 0; m < ((flags & 1) != 0 ? 3 : 2); m++)
+        for (int n = 0; n < ((flags & 32) != 0 ? 4 : 3); n++)
+        {
+            int a = m * 4 + n, b = ((m + 1) % 3) * 4 + n;
+            int c = ((m + 1) % 3) * 4 + ((n + 1) % 4), d = m * 4 + ((n + 1) % 4);
+            int[] actual = geometry.Indices.Skip(cell++ * 6).Take(6).Select(i => source[i]).ToArray();
+            Assert.True(actual.SequenceEqual([a, b, c, a, c, d]) || actual.SequenceEqual([a, b, d, b, c, d]));
+        }
+    }
+
+    [Theory]
+    [InlineData("m")]
+    [InlineData("mm")]
+    public void Read_PolygonMeshDrawsCoincidentApexAsTrianglesWithoutDroppingLowerBand(string unit)
+    {
+        // Two square rings and four distinct vertex records at the same apex, closed in N.
+        double[] x = [2, 0, -2, 0], y = [0, 2, 0, -2];
+        var points = new DwgPoint3D[12];
+        for (int n = 0; n < 4; n++)
+        {
+            points[n] = new(x[n], y[n], 0);
+            points[4 + n] = new(x[n] / 2, y[n] / 2, 1);
+            points[8 + n] = new(0, 0, 2);
+        }
+
+        var geometry = Assert.Single(DwgSceneReader.Read(CreateDocument(Polygon(points, 48, 3, 4)),
+            new DwgSceneOptions { ModelKey = "apex", LengthUnit = unit }).Document.Geometries);
+        Assert.Equal(SceneTopology.Triangles, geometry.Topology);
+        Assert.Equal(12, geometry.Vertices.Count);
+        Assert.Equal(36, geometry.Indices.Count);
+        Assert.Equal(12, geometry.Indices.Distinct().Count());
+
+        double scale = unit == "mm" ? .001 : 1;
+        var apex = new Vector3d(0, 0, 2 * scale);
+        Assert.Equal(4, geometry.Vertices.Count(p => p == apex));
+        int tip = 0, lower = 0;
+        for (int i = 0; i < geometry.Indices.Count; i += 3)
+        {
+            Vector3d a = geometry.Vertices[geometry.Indices[i]];
+            Vector3d b = geometry.Vertices[geometry.Indices[i + 1]];
+            Vector3d c = geometry.Vertices[geometry.Indices[i + 2]];
+            Assert.True(Vector3d.Cross(b - a, c - a).Length > 0);
+            Vector3d[] corners = [a, b, c];
+            int apexCount = corners.Count(p => p == apex);
+            if (apexCount == 1)
+            {
+                // Each pole cell contributes one triangle from the second ring to the apex.
+                Vector3d[] others = [.. corners.Where(p => p != apex)];
+                Assert.All(others, p => Assert.Equal(scale, p.Z));
+                Assert.NotEqual(others[0], others[1]);
+                tip++;
+            }
+            else
+            {
+                // The lower band keeps both triangles of every quad between the two rings.
+                Assert.Equal(0, apexCount);
+                Assert.Contains(corners, p => p.Z == 0);
+                Assert.Contains(corners, p => p.Z == scale);
+                lower++;
+            }
+        }
+
+        Assert.Equal(4, tip);
+        Assert.Equal(8, lower);
+    }
+
+    [Theory]
+    [InlineData("m")]
+    [InlineData("mm")]
+    public void Read_PolygonMeshSkipsRepeatedSeamCellBesideValidCells(string unit)
+    {
+        // Two closed rings store the first column twice; the wrapping cell spans only a line.
+        double[] x = [0, 4, 4, 0, 0], y = [0, 0, 4, 4, 0];
+        var points = new DwgPoint3D[10];
+        for (int n = 0; n < 5; n++)
+        {
+            points[n] = new(x[n], y[n], 0);
+            points[5 + n] = new(1 + x[n] / 2, 1 + y[n] / 2, 1);
+        }
+
+        var geometry = Assert.Single(DwgSceneReader.Read(CreateDocument(Polygon(points, 48, 2, 5)),
+            new DwgSceneOptions { ModelKey = "seam", LengthUnit = unit }).Document.Geometries);
+        Assert.Equal(SceneTopology.Triangles, geometry.Topology);
+        Assert.Equal(10, geometry.Vertices.Count);
+        Assert.Equal(24, geometry.Indices.Count);
+        for (int i = 0; i < geometry.Indices.Count; i += 3)
+        {
+            Vector3d a = geometry.Vertices[geometry.Indices[i]];
+            Vector3d b = geometry.Vertices[geometry.Indices[i + 1]];
+            Vector3d c = geometry.Vertices[geometry.Indices[i + 2]];
+            Assert.True(Vector3d.Cross(b - a, c - a).Length > 0);
+        }
+    }
+
+    [Theory]
+    [InlineData(1, 2, 3)] // every point on one line
+    [InlineData(0, 0, 0)] // every point in one place
+    public void Read_PolygonMeshWithOnlyCollapsedCellsHasNoGeometry(double x1, double x2, double x3)
+    {
+        var points = new DwgPoint3D[] { new(0, 0, 0), new(x1, 0, 0), new(x2, 0, 0), new(x3, 0, 0) };
+        var result = DwgSceneReader.Read(CreateDocument(Polygon(points, 16, 2, 2)),
+            new DwgSceneOptions { ModelKey = "flat-grid", LengthUnit = "m" });
+        Assert.Equal("52", Assert.Single(result.Document.Elements).SourceId);
+        Assert.Empty(result.Document.Geometries);
+        Assert.Empty(result.Document.Instances);
+        Assert.Equal(0, result.ElementsWithGeometry);
+        Assert.Equal(1, result.EntitiesWithoutGeometry);
+    }
+
+    [Theory]
+    [InlineData(1)]
+    [InlineData(32)]
+    public void Read_PolygonMeshDeduplicatesClosedTwoRowGridWithoutReversedSurface(int closure)
+    {
+        // Warped patch: a reversed duplicate would triangulate the opposite diagonal and close a tetrahedron.
+        var points = new DwgPoint3D[] { new(0, 0, 0), new(0, 1, 0), new(1, 0, 0), new(1, 1, 1) };
+        var open = Assert.Single(DwgSceneReader.Read(CreateDocument(Polygon(points, 16, 2, 2)),
+            new DwgSceneOptions { ModelKey = "patch", LengthUnit = "m" }).Document.Geometries);
+        Assert.NotEqual(0, Vector3d.Dot(Vector3d.Cross(open.Vertices[1] - open.Vertices[0],
+            open.Vertices[2] - open.Vertices[0]), open.Vertices[3] - open.Vertices[0]));
+
+        var closed = Assert.Single(DwgSceneReader.Read(CreateDocument(Polygon(points, 16 | closure, 2, 2)),
+            new DwgSceneOptions { ModelKey = "patch", LengthUnit = "m" }).Document.Geometries);
+        Assert.Equal(SceneTopology.Triangles, closed.Topology);
+        Assert.Equal(open.Vertices, closed.Vertices);
+        Assert.Equal(open.Indices, closed.Indices);
+        Assert.Equal(6, closed.Indices.Count);
+    }
+
+    [Theory]
+    [InlineData(20, 0, 2, 2, 64, 4)] // smooth flag
+    [InlineData(16, 6, 2, 2, 64, 4)] // fitted curve type
+    [InlineData(16, 0, 2, 2, 72, 4)] // surface point role
+    [InlineData(16, 0, 2, 3, 64, 4)] // incomplete grid
+    [InlineData(16, 0, 1, 4, 64, 4)] // no cells
+    [InlineData(16, 0, 2, 2, 64, 3)] // incomplete roles
+    public void Read_PolygonMeshDoesNotInferSurfaceFromUnconfirmedGrid(int flags, int curve, int m, int n, byte role, int roleCount)
+    {
+        var points = new DwgPoint3D[] { new(0, 0, 0), new(0, 2, 0), new(3, 0, 0), new(3, 2, 0) };
+        var result = DwgSceneReader.Read(CreateDocument(Polygon(points, flags, m, n, curve, role, roleCount)), new DwgSceneOptions { ModelKey = "invalid-grid", LengthUnit = "m" });
+        Assert.Equal("52", Assert.Single(result.Document.Elements).SourceId);
+        Assert.Empty(result.Document.Geometries);
+        Assert.Empty(result.Document.Instances);
+        Assert.Equal(1, result.EntitiesWithoutGeometry);
+    }
+
+    [Fact]
+    public void Read_PolygonMeshIndicesCanExceedSignedShortRange()
+    {
+        // A rectangular grid is not subject to the signed-short limit on stored polyface face indices.
+        const int m = 2, n = 16_385;
+        var points = Enumerable.Range(0, m * n).Select(i => new DwgPoint3D(i / n, i % n, 0)).ToArray();
+        var geometry = Assert.Single(DwgSceneReader.Read(CreateDocument(Polygon(points, 16, m, n)),
+            new DwgSceneOptions { ModelKey = "large-grid", LengthUnit = "m" }).Document.Geometries);
+        Assert.Equal(m * n, geometry.Vertices.Count);
+        Assert.Equal((n - 1) * 6, geometry.Indices.Count);
+        Assert.Equal(m * n - 1, geometry.Indices.Max());
+    }
+
+    private static DwgEntity Polygon(DwgPoint3D[] points, int flags, int m, int n, int curve = 0, byte role = 64, int? roleCount = null) => new()
+    {
+        Handle = 0x52, TypeCode = 0x1E, TypeName = "POLYLINE_MESH", Kind = DwgEntityKind.PolygonMesh, ColorIndex = 1,
+        PolygonMesh = new()
+        {
+            Flags = flags, CurveType = curve, MVertexCount = m, NVertexCount = n,
+            Vertices = points, VertexFlags = Enumerable.Repeat(role, roleCount ?? points.Length).ToArray(),
+        },
+    };
+
     [Fact]
     public void Read_PolyfaceMeshPreservesSignedIndicesUnitsAndReferencedBounds()
     {
