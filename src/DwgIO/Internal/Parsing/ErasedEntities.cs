@@ -117,8 +117,11 @@ internal static class ErasedEntities
             return current.Values.Where(record => LayoutParser.IsLayout(record) && current.IsMapped(record))
                 .All(record => HasSeenLayoutSheet(record.Handle));
 
+            // Only a resolved model block exempts a layout. A model name pointing elsewhere is conflicting evidence.
             bool HasSeenLayoutSheet(ulong handle) => byHandle.TryGetValue(handle, out var layout)
-                && (layout.IsModelSpace || sheets.Any(sheet => sheet.Info.Handle == layout.BlockHeaderHandle));
+                && layout.BlockHeaderHandle is ulong block
+                && (block == blocks.ModelSpaceHandle
+                    || (!layout.IsModelSpace && sheets.Any(sheet => sheet.Info.Handle == block)));
         }
 
         bool IsVerified(ulong? owner)

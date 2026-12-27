@@ -226,6 +226,10 @@ public class ErasedEntityTests
     [InlineData(2018, "AC1032", "dictionary names missing layout", false)]
     [InlineData(2018, "AC1032", "dictionary names unreadable layout", false)]
     [InlineData(2018, "AC1032", "dictionary omits unlisted layout", true)]
+    [InlineData(2013, "AC1027", "Model layout names unlisted paper block", false)]
+    [InlineData(2018, "AC1032", "Model layout names unlisted paper block", false)]
+    [InlineData(2018, "AC1032", "Model layout names mapped paper block", false)]
+    [InlineData(2018, "AC1032", "Model layout has no resolved block", false)]
     [InlineData(2018, "AC1032", "deleted sheet with a layout not in the map", true)]
     [InlineData(2018, "AC1032", "deleted sheet with a replaced layout", true)]
     public void UnlistedPaperLine_IsErasedOnlyWhenTheListsOfAllSheetsOmitIt(int year, string magic, string list, bool erased)
@@ -233,13 +237,15 @@ public class ErasedEntityTests
         var stream = NewObjectStream();
         var rows = new List<(ulong, int)> { (0x41, AppendBlock(stream, 0x41, "*Paper_Space", [(3, 0x50)], year)) };
         bool secondBlockUnlisted = list is "second sheet not in the map" or "dictionary names unlisted layout"
-            or "dictionary omits unlisted layout";
+            or "dictionary omits unlisted layout" or "Model layout names unlisted paper block";
+        bool secondLayoutNamedModel = list is "Model layout names unlisted paper block" or "Model layout names mapped paper block";
         if (list != "second sheet missing")
         {
             int second = AppendBlock(stream, 0x43, "*Paper_Space0", list switch
             {
                 "listed by the second sheet" or "second sheet not in the map" or "unreadable second sheet"
                     or "dictionary names unlisted layout" or "dictionary omits unlisted layout"
+                    or "Model layout names unlisted paper block"
                     => [(3, 0x52), (3, 0x51)],
                 "incomplete second list" => [(3, 0x52), (3, 0x99)],
                 _ => [(3, 0x52)],
@@ -250,14 +256,15 @@ public class ErasedEntityTests
         if (list.StartsWith("deleted sheet", StringComparison.Ordinal))
             AppendBlock(stream, 0x45, "*Paper_Space1", [(3, 0x51)], year);
 
-        // The model layout names no sheet, even though its block is not in this drawing.
+        if (list != "Model layout has no resolved block")
+            rows.Add((0x40, AppendBlock(stream, 0x40, "*Model_Space", [], year)));
         rows.Add((0x60, AppendLayout(stream, year, 0x60, 0x40, "Model")));
         rows.Add((0x61, AppendLayout(stream, year, 0x61, 0x41)));
         if (list == "deleted sheet with a replaced layout")
             AppendLayout(stream, year, 0x62, 0x45);
         if (list != "dictionary names missing layout")
         {
-            int secondLayout = AppendLayout(stream, year, 0x62, 0x43,
+            int secondLayout = AppendLayout(stream, year, 0x62, 0x43, name: secondLayoutNamedModel ? "Model" : "Sheet2",
                 unreadable: list is "unreadable second layout" or "dictionary names unreadable layout");
             if (!list.StartsWith("dictionary", StringComparison.Ordinal))
                 rows.Add((0x62, secondLayout));
@@ -282,7 +289,13 @@ public class ErasedEntityTests
             var dictionary = Assert.IsType<DictionaryRecord>(doc.SymbolTables.FindNamedDictionary("ACAD_LAYOUT"));
             Assert.Equal(list == "dictionary omits unlisted layout" ? null : (ulong?)0x62, dictionary.Find("Sheet2")?.Target);
         }
-        Assert.All(doc.Blocks, block => Assert.Equal(DwgSpace.Paper, block.Space));
+        Assert.All(doc.Blocks, block => Assert.Equal(block.Handle == 0x40 ? DwgSpace.Model : DwgSpace.Paper, block.Space));
+        if (secondLayoutNamedModel)
+        {
+            var layout = Assert.Single(doc.Layouts, layout => layout.Handle == 0x62);
+            Assert.Equal(0x43UL, layout.BlockHeaderHandle);
+            Assert.True(layout.IsModelSpace); // The parsed name is not proof of its target's space.
+        }
         double[] expected = erased ? [1, 3] : [1, 2, 3];
         Assert.Equal(expected, doc.Entities.Select(e => e.Geometry![0]));
         Assert.Equal(list is "listed by the second sheet" or "unreadable second sheet" or "unreadable second layout"
@@ -295,7 +308,8 @@ public class ErasedEntityTests
         var lines = dxf.Entities.Concat(dxf.Blocks.Values.SelectMany(b => b.Entities))
             .Where(e => e.Type == "LINE").OrderBy(e => e.Handle).ToList();
         Assert.Equal(expected, lines.Select(e => e.Point(10).X));
-        if (list is "listed by the second sheet" or "second sheet not in the map" or "dictionary names unlisted layout")
+        if (list is "listed by the second sheet" or "second sheet not in the map" or "dictionary names unlisted layout"
+            or "Model layout names unlisted paper block")
         {
             Assert.Equal(0x43UL, doc.Entities.Single(e => e.Handle == 0x51).OwnerHandle);
             Assert.Equal(0x43UL, lines.Single(e => e.Handle == 0x51).Owner);
