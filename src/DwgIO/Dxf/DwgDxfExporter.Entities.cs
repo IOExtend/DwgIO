@@ -81,6 +81,12 @@ public static partial class DwgDxfExporter
         /// </summary>
         private string? Capture(Space space, DwgEntity entity, Action write)
         {
+            if (entity.HasUnreadableLayerReference)
+            {
+                Skip(entity, DwgDxfSkipReason.InvalidData, "The source layer reference could not be read.");
+                return null;
+            }
+
             var (output, placement) = (_dxf.Output, _dxf.Placement);
             // The first pass only checks entities and assigns handles. Nested captures
             // (such as INSERT attributes) need the same success/skip result, not their text.

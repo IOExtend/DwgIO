@@ -252,12 +252,15 @@ internal static partial class EntityDecoder
         // Until the owner can be read or is known to be absent, null is not a recoverable owner.
         ownerReadFailed = !commonHandles.IsOwnerKnown;
         ulong? layerHandle = null;
+        bool hasUnreadableLayerReference = false;
         if (legacySingleLineText && commonHandles.Layer is null)
         {
+            hasUnreadableLayerReference = true;
             report?.Invoke("The layer reference was not read completely.");
         }
         else if (legacySingleLineText && commonHandles.Layer is { IsInvalid: true } invalidLayer)
         {
+            hasUnreadableLayerReference = true;
             report?.Invoke($"The layer reference is invalid (code {invalidLayer.Code:X}).");
         }
         else
@@ -333,6 +336,7 @@ internal static partial class EntityDecoder
             Leader = leaderData,
             MultiLeader = multiLeaderData,
             LayerHandle = layerHandle,
+            HasUnreadableLayerReference = hasUnreadableLayerReference,
             Layer = layer,
             LayerName = layer?.Name,
             LayerColorIndex = layer?.ColorIndex,

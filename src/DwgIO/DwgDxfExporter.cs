@@ -345,6 +345,11 @@ public static partial class DwgDxfExporter
 
     private static string? LayerName(DwgEntity entity, Dictionary<ulong, string> layersByHandle)
     {
+        if (entity.HasUnreadableLayerReference)
+        {
+            return null;
+        }
+
         if (entity.LayerName is { } explicitName)
         {
             return IsLayerName(explicitName) ? explicitName : null;
