@@ -251,7 +251,19 @@ internal static partial class EntityDecoder
         });
         // Until the owner can be read or is known to be absent, null is not a recoverable owner.
         ownerReadFailed = !commonHandles.IsOwnerKnown;
-        ulong? layerHandle = commonHandles.Layer?.TargetOrNull;
+        ulong? layerHandle = null;
+        if (legacySingleLineText && commonHandles.Layer is null)
+        {
+            report?.Invoke("The layer reference was not read completely.");
+        }
+        else if (legacySingleLineText && commonHandles.Layer is { IsInvalid: true } invalidLayer)
+        {
+            report?.Invoke($"The layer reference is invalid (code {invalidLayer.Code:X}).");
+        }
+        else
+        {
+            layerHandle = commonHandles.Layer?.TargetOrNull;
+        }
         ulong? blockHeaderHandle = ReadTypeSpecificHandles(
             handles, commonHandles.IsComplete, info.TypeCode, year, viewportData, frozenViewportLayerCount,
             dimensionData, hatchData, leaderData, multiLeaderData, report, hasAttributes: insertData?.HasAttributes ?? false,
@@ -395,12 +407,17 @@ internal static partial class EntityDecoder
             ? new(null, 0, Failed: true)
             : default;
         ulong? blockHeaderHandle = null;
+        bool legacySingleLineText = year < 2000 && typeCode is 0x01 or 0x02 or 0x03;
         if (!commonHandlesComplete)
         {
             if (leader is not null || multiLeader is not null)
             {
                 report?.Invoke(
                     "The leader's references were not read completely: the common entity references were not read completely.");
+            }
+            else if (legacySingleLineText)
+            {
+                report?.Invoke("The text-style reference was not reached because the common entity references are incomplete.");
             }
 
             return null;
@@ -426,7 +443,15 @@ internal static partial class EntityDecoder
             }
             else if (typeCode is 0x01 or 0x02 or 0x03 or 0x2C)
             {
-                textStyleHandle = handles.Read(HandleReferenceKind.HardPointer).TargetOrNull;
+                var style = handles.Read(HandleReferenceKind.HardPointer);
+                if (legacySingleLineText && style.IsInvalid)
+                {
+                    report?.Invoke($"The text-style reference is invalid (code {style.Code:X}).");
+                }
+                else
+                {
+                    textStyleHandle = style.TargetOrNull;
+                }
             }
             else if (dimension is not null)
             {
@@ -455,6 +480,10 @@ internal static partial class EntityDecoder
             if (leader is not null || multiLeader is not null)
             {
                 report?.Invoke($"The leader's references were not read completely: {ex.Message}");
+            }
+            else if (legacySingleLineText)
+            {
+                report?.Invoke($"The text-style reference was not read completely: {ex.Message}");
             }
         }
 

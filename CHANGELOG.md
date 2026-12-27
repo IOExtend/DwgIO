@@ -117,6 +117,9 @@ API between minor releases.
   cause false `handle map:` diagnostics (which made `Strict` opening fail), add rows that are not in the map or
   make `DwgHandleMap.Find` throw on a duplicate handle. Block checksums are now verified, and a map without
   an end block is reported.
+- Reject R13–R2000 section-locator counts larger than the one-byte ID space, and report out-of-range
+  object-map rows even when reading only the catalog. Report invalid or unreadable layer and text-style
+  references on R13/R14 TEXT, ATTRIB and ATTDEF without treating stored nulls as errors (#30).
 - Preserve sharply folded noncoplanar polyface quads that have no consistent coordinate-plane projection;
   filter winding predicates for scaled and rotated INSERT placements without per-face exact allocations in well-conditioned cases.
 - Every record that the handle map lists and whose checksum is valid is now in `DwgDocument.Objects`. The only
