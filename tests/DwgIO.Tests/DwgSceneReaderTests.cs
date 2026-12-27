@@ -165,6 +165,90 @@ public class DwgSceneReaderTests
         Assert.Equal(expectedIndices, geometry.Indices);
     }
 
+    [Theory]
+    [InlineData(16, 6)]
+    [InlineData(17, 9)]
+    [InlineData(48, 8)]
+    [InlineData(49, 12)]
+    public void Read_PolygonMeshDrawsStoredGridWithIndependentClosure(int flags, int faceCount)
+    {
+        var points = new DwgPoint3D[12];
+        for (int m = 0; m < 3; m++)
+        {
+            double major = m * (2 * Math.PI / 3);
+            for (int n = 0; n < 4; n++)
+            {
+                double minor = n * (Math.PI / 2);
+                double radius = 5 + Math.Cos(minor) * (1 + m * 0.1);
+                points[m * 4 + n] = new(1000 * radius * Math.Cos(major), 1000 * radius * Math.Sin(major),
+                    1000 * Math.Sin(minor) * (1 + m * 0.1));
+            }
+        }
+        var mesh = Polygon(points, flags, 3, 4);
+        var result = DwgSceneReader.Read(CreateDocument(mesh), new DwgSceneOptions { ModelKey = "grid", LengthUnit = "mm" });
+        var geometry = Assert.Single(result.Document.Geometries);
+        Assert.Equal(SceneTopology.Triangles, geometry.Topology);
+        Assert.Equal(12, geometry.Vertices.Count);
+        Assert.Equal(faceCount * 6, geometry.Indices.Count);
+        Assert.Equal("52", Assert.Single(result.Document.Elements).SourceId);
+        Assert.Equal(new RgbaColor(255, 0, 0), Assert.Single(result.Document.Instances).Color);
+
+        // Map every triangle back to its stored grid vertex. Adjacent cells share
+        // corners even when one or both dimensions wrap.
+        int[] source = geometry.Vertices.Select(p => Array.FindIndex(points,
+            q => (new Vector3d(q.X, q.Y, q.Z) * 0.001 - p).Length < 1e-9)).ToArray();
+        Assert.Equal(Enumerable.Range(0, 12), source.Order());
+        int cell = 0;
+        for (int m = 0; m < ((flags & 1) != 0 ? 3 : 2); m++)
+        for (int n = 0; n < ((flags & 32) != 0 ? 4 : 3); n++)
+        {
+            int a = m * 4 + n, b = ((m + 1) % 3) * 4 + n;
+            int c = ((m + 1) % 3) * 4 + ((n + 1) % 4), d = m * 4 + ((n + 1) % 4);
+            int[] actual = geometry.Indices.Skip(cell++ * 6).Take(6).Select(i => source[i]).ToArray();
+            Assert.True(actual.SequenceEqual([a, b, c, a, c, d]) || actual.SequenceEqual([a, b, d, b, c, d]));
+        }
+    }
+
+    [Theory]
+    [InlineData(20, 0, 2, 2, 64, 4)] // smooth flag
+    [InlineData(16, 6, 2, 2, 64, 4)] // fitted curve type
+    [InlineData(16, 0, 2, 2, 72, 4)] // surface point role
+    [InlineData(16, 0, 2, 3, 64, 4)] // incomplete grid
+    [InlineData(16, 0, 1, 4, 64, 4)] // no cells
+    [InlineData(16, 0, 2, 2, 64, 3)] // incomplete roles
+    public void Read_PolygonMeshDoesNotInferSurfaceFromUnconfirmedGrid(int flags, int curve, int m, int n, byte role, int roleCount)
+    {
+        var points = new DwgPoint3D[] { new(0, 0, 0), new(0, 2, 0), new(3, 0, 0), new(3, 2, 0) };
+        var result = DwgSceneReader.Read(CreateDocument(Polygon(points, flags, m, n, curve, role, roleCount)), new DwgSceneOptions { ModelKey = "invalid-grid", LengthUnit = "m" });
+        Assert.Equal("52", Assert.Single(result.Document.Elements).SourceId);
+        Assert.Empty(result.Document.Geometries);
+        Assert.Empty(result.Document.Instances);
+        Assert.Equal(1, result.EntitiesWithoutGeometry);
+    }
+
+    [Fact]
+    public void Read_PolygonMeshIndicesCanExceedSignedShortRange()
+    {
+        // A rectangular grid is not subject to the signed-short limit on stored polyface face indices.
+        const int m = 2, n = 16_385;
+        var points = Enumerable.Range(0, m * n).Select(i => new DwgPoint3D(i / n, i % n, 0)).ToArray();
+        var geometry = Assert.Single(DwgSceneReader.Read(CreateDocument(Polygon(points, 16, m, n)),
+            new DwgSceneOptions { ModelKey = "large-grid", LengthUnit = "m" }).Document.Geometries);
+        Assert.Equal(m * n, geometry.Vertices.Count);
+        Assert.Equal((n - 1) * 6, geometry.Indices.Count);
+        Assert.Equal(m * n - 1, geometry.Indices.Max());
+    }
+
+    private static DwgEntity Polygon(DwgPoint3D[] points, int flags, int m, int n, int curve = 0, byte role = 64, int? roleCount = null) => new()
+    {
+        Handle = 0x52, TypeCode = 0x1E, TypeName = "POLYLINE_MESH", Kind = DwgEntityKind.PolygonMesh, ColorIndex = 1,
+        PolygonMesh = new()
+        {
+            Flags = flags, CurveType = curve, MVertexCount = m, NVertexCount = n,
+            Vertices = points, VertexFlags = Enumerable.Repeat(role, roleCount ?? points.Length).ToArray(),
+        },
+    };
+
     [Fact]
     public void Read_PolyfaceMeshPreservesSignedIndicesUnitsAndReferencedBounds()
     {
