@@ -1,4 +1,5 @@
 using System.Buffers.Binary;
+using System.Collections;
 using DwgIO.Internal.Parsing;
 using DwgIO.Model;
 
@@ -41,6 +42,7 @@ internal sealed class R13R15Container : ISectionContainer
     private SectionEntry? _handleMapSection;
     private byte[]? _handleMapBytes;
     private DwgHandleMap? _parsedHandleMap;
+    private BitArray? _outOfRangeMapRows;
     private int _objectsOffset;
     private long _bytesRead;
 
@@ -283,6 +285,7 @@ internal sealed class R13R15Container : ISectionContainer
     {
         _handleMapBytes = null;
         _parsedHandleMap = null;
+        _outOfRangeMapRows = null;
     }
 
     /// <summary>Parses the object map and converts its file offsets to positions in <c>AcDb:AcDbObjects</c>.
@@ -291,16 +294,16 @@ internal sealed class R13R15Container : ISectionContainer
     /// during catalog discovery.</summary>
     public DwgHandleMap ReadHandleMap(byte[] section, long fileLength, Action<string>? diagnostic, int maxEntries)
     {
-        var stored = _parsedHandleMap is { } parsed && ReferenceEquals(section, _handleMapBytes)
-            ? parsed
-            : DwgHandleMap.Parse(section, diagnostic, maxEntries);
+        bool fromDiscovery = _parsedHandleMap is not null && ReferenceEquals(section, _handleMapBytes);
+        var stored = fromDiscovery ? _parsedHandleMap! : DwgHandleMap.Parse(section, diagnostic, maxEntries);
         var entries = new List<DwgHandleMapEntry>(stored.Count);
         var offsetsByHandle = new Dictionary<ulong, ulong>(stored.Count);
         HashSet<ulong>? conflicts = null;
         DwgHandleMapEntry? firstInvalid = null;
         int invalidCount = 0;
-        foreach (var entry in stored.Entries)
+        for (int i = 0; i < stored.Count; i++)
         {
+            var entry = stored.Entries[i];
             if (_inSectionEntries.Contains(entry))
             {
                 continue;
@@ -312,10 +315,14 @@ internal sealed class R13R15Container : ISectionContainer
                 (conflicts ??= []).Add(entry.Handle);
             }
 
-            if (!IsInsideData(entry.Offset, fileLength))
+            bool outside = fromDiscovery ? _outOfRangeMapRows?[i] == true : !IsInsideData(entry.Offset, fileLength);
+            if (outside)
             {
-                firstInvalid ??= entry;
-                invalidCount++;
+                if (!fromDiscovery)
+                {
+                    firstInvalid ??= entry;
+                    invalidCount++;
+                }
             }
             else if (first)
             {
@@ -325,9 +332,7 @@ internal sealed class R13R15Container : ISectionContainer
 
         if (firstInvalid is not null)
         {
-            diagnostic?.Invoke(
-                $"handle map: {invalidCount} of {stored.Count} entries point outside the file data and are dropped; " +
-                $"first: handle {firstInvalid.Handle:X} at offset {firstInvalid.Offset}");
+            diagnostic?.Invoke(OutOfRangeMapDiagnostic(invalidCount, stored.Count, firstInvalid));
         }
         if (conflicts is not null)
         {
@@ -340,6 +345,10 @@ internal sealed class R13R15Container : ISectionContainer
 
     private bool IsInsideData(ulong offset, long fileLength) =>
         offset >= (ulong)_firstDataOffset && offset < (ulong)fileLength;
+
+    private static string OutOfRangeMapDiagnostic(int invalidCount, int totalCount, DwgHandleMapEntry firstInvalid) =>
+        $"handle map: {invalidCount} of {totalCount} entries point outside the file data and are dropped; " +
+        $"first: handle {firstInvalid.Handle:X} at offset {firstInvalid.Offset}";
 
     private bool IsInsideConfirmedSection(ulong offset) => IsInsideRange(_confirmedSectionRanges, offset);
 
@@ -540,8 +549,19 @@ internal sealed class R13R15Container : ISectionContainer
         var inside = new List<DwgHandleMapEntry>();
         DwgHandleMapEntry? firstInSection = null;
         int inSectionCount = 0;
-        foreach (var entry in map.Entries)
+        DwgHandleMapEntry? firstInvalid = null;
+        int invalidCount = 0;
+        for (int i = 0; i < map.Count; i++)
         {
+            var entry = map.Entries[i];
+            if (!IsInsideData(entry.Offset, fileLength))
+            {
+                (_outOfRangeMapRows ??= new BitArray(map.Count))[i] = true;
+                firstInvalid ??= entry;
+                invalidCount++;
+                continue;
+            }
+
             // Bounds confirmed without the map are authoritative. A section with no confirmed end can be
             // stretched over sound records by a damaged size, so a validated record with the mapped handle counts.
             if (IsInsideConfirmedSection(entry.Offset)
@@ -552,7 +572,7 @@ internal sealed class R13R15Container : ISectionContainer
                 firstInSection ??= entry;
                 inSectionCount++;
             }
-            else if (IsInsideData(entry.Offset, fileLength))
+            else
             {
                 inside.Add(entry);
             }
@@ -561,6 +581,10 @@ internal sealed class R13R15Container : ISectionContainer
         {
             _parseDiagnostics.Add($"handle map: {inSectionCount} of {map.Count} entries point inside a known section and are dropped; " +
                 $"first: handle {firstInSection.Handle:X} at offset {firstInSection.Offset}");
+        }
+        if (firstInvalid is not null)
+        {
+            _parseDiagnostics.Add(OutOfRangeMapDiagnostic(invalidCount, map.Count, firstInvalid));
         }
 
         if (inside.Count == 0)

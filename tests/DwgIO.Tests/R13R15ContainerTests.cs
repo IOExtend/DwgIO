@@ -405,6 +405,61 @@ public class R13R15ContainerTests
     }
 
     [Theory]
+    [InlineData(false, 0L)]
+    [InlineData(true, 0L)]
+    [InlineData(false, 0x7000_0000L)]
+    [InlineData(true, 0x7000_0000L)]
+    public void ObjectMap_OnlyOutOfRangeRow_IsNotAValidEmptyMap(bool readObjects, long offset)
+    {
+        var options = Verified;
+        options.ReadClasses = false;
+        options.ReadObjects = readObjects;
+
+        var valid = Open(Build(hasRecord: true, invalidOffset: null), options);
+        Assert.Empty(valid.Diagnostics);
+        Assert.Contains(valid.Sections, s => s.Name == "AcDb:AcDbObjects");
+        if (readObjects)
+        {
+            Assert.Equal(0x2Aul, Assert.Single(valid.Objects).Handle);
+        }
+
+        var empty = Open(Build(hasRecord: false, invalidOffset: null), options);
+        Assert.Empty(empty.Diagnostics);
+        Assert.DoesNotContain(empty.Sections, s => s.Name == "AcDb:AcDbObjects");
+        Assert.Empty(empty.Objects);
+        byte[] damaged = Build(hasRecord: false, invalidOffset: offset);
+        Assert.Contains("outside the file data", Assert.Throws<DwgException>(() => Open(damaged, options)).Message,
+            StringComparison.Ordinal);
+
+        options.Strict = false;
+        var recovered = Open(damaged, options);
+        Assert.Contains("1 of 1 entries point outside the file data", Assert.Single(recovered.Diagnostics), StringComparison.Ordinal);
+        Assert.DoesNotContain(recovered.Sections, s => s.Name == "AcDb:AcDbObjects");
+        Assert.Empty(recovered.Objects);
+        if (readObjects)
+        {
+            Assert.Equal(0, Assert.IsType<DwgHandleMap>(recovered.HandleMap).Count);
+        }
+
+        static byte[] Build(bool hasRecord, long? invalidOffset)
+        {
+            var builder = new FlatDrawingBuilder("AC1015", 3);
+            builder.AddSection(0, new byte[4]);
+            builder.AddSection(1, new byte[4]);
+            if (hasRecord)
+            {
+                builder.AddRecord(0x2A, 0x13);
+            }
+            if (invalidOffset is long bad)
+            {
+                builder.Map.Add((0x2A, bad));
+            }
+            builder.AddMap();
+            return builder.Build();
+        }
+    }
+
+    [Theory]
     [InlineData(false, true)]
     [InlineData(true, true)]
     [InlineData(true, false)]
