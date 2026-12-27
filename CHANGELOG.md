@@ -87,7 +87,8 @@ API between minor releases.
 - Leave an erased entity out of R2013 and R2018 drawing output only when a complete handle map with unique,
   resolved entries omits it and the verified member list of every block that can own it does not name it. An
   entity on a paper sheet that names no owner needs the lists of all sheets, including those named by layouts in
-  the handle map or the `ACAD_LAYOUT` dictionary. Entities of unlisted or unverifiable blocks and unlisted
+  the handle map or the `ACAD_LAYOUT` dictionary, and the active sheet named by the mapped block control.
+  Entities of unlisted or unverifiable blocks and unlisted
   sequence records of retained INSERTs and polylines are kept, as is every recovered entity of a damaged, missing
   or contradicted map. Owned records of an erased entity are left out with it, and the raw object inventory is
   unchanged. Report incomplete or contradicted maps of these releases rather than using them to infer erasure.

@@ -317,6 +317,57 @@ public class ErasedEntityTests
     }
 
     [Theory]
+    [InlineData(0x41UL, true)]
+    [InlineData(0x43UL, false)]
+    [InlineData(0x44UL, false)]
+    [InlineData(0UL, true)]
+    public void UnlistedPaperLine_RequiresTheMappedControlActiveSheetToBeSeen(ulong activeSheet, bool erased)
+    {
+        var stream = NewObjectStream();
+        int control = stream.BytesUsed;
+        byte[] payload = BlockTableTests.BuildControl(2018, 0, (3, 0x40), (3, activeSheet));
+        stream.WriteRecord(writer =>
+        {
+            foreach (byte value in payload)
+                writer.WriteRawByte(value);
+        }, handleSizeBytes: 2);
+        int model = AppendBlock(stream, 0x40, "*Model_Space", []);
+        int firstSheet = AppendBlock(stream, 0x41, "*Paper_Space", [(3, 0x50)]);
+        AppendBlock(stream, 0x43, "*Paper_Space0", [(3, 0x51)]);
+        int firstLayout = AppendLayout(stream, 2018, 0x61, 0x41, "Sheet1");
+        AppendLayout(stream, 2018, 0x62, 0x43, "Sheet2");
+        int firstLine = Line(stream, 2018, 0x50, 1, mode: 1);
+        Line(stream, 2018, 0x51, 2, mode: 1);
+        byte[] handles = Map((0x01, control), (0x40, model), (0x41, firstSheet), (0x50, firstLine), (0x61, firstLayout));
+
+        var doc = OpenSyntheticObjectStream(stream, strict: true, handles);
+
+        Assert.True(doc.HandleMap!.IsComplete);
+        Assert.True(doc.BlockTable.Control!.IsComplete);
+        Assert.Equal(activeSheet, doc.BlockTable.Control.PaperSpace!.Value.Target);
+        Assert.Equal(erased, doc.ErasedEntityHandles.Contains(0x51));
+        AssertPaperLines(doc, erased);
+    }
+
+    private static void AssertPaperLines(DwgDocument doc, bool erased)
+    {
+        double[] expected = erased ? [1] : [1, 2];
+        Assert.Equal(expected, doc.Entities.Select(e => e.Geometry![0]));
+        using var output = new MemoryStream();
+        Assert.Equal(expected.Length, DwgDxfExporter.WriteDrawing(doc, output).WrittenByType["LINE"]);
+        output.Position = 0;
+        var dxf = DxfReader.Read(output);
+        var lines = dxf.Entities.Concat(dxf.Blocks.Values.SelectMany(b => b.Entities))
+            .Where(e => e.Type == "LINE").OrderBy(e => e.Handle);
+        Assert.Equal(expected, lines.Select(e => e.Point(10).X));
+        if (!erased)
+        {
+            Assert.Equal(0x43UL, doc.Entities.Single(e => e.Handle == 0x51).OwnerHandle);
+            Assert.Equal(0x43UL, lines.Single(e => e.Handle == 0x51).Owner);
+        }
+    }
+
+    [Theory]
     [InlineData(2004, "AC1018", false)]
     [InlineData(2004, "AC1018", true)]
     [InlineData(2010, "AC1024", false)]

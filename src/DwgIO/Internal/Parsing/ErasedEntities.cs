@@ -78,7 +78,7 @@ internal static class ErasedEntities
             && blocks.Find(record.Handle) is null);
         BlockRecord[] sheets = [.. blocks.Records.Where(b => b.Info.Space == DwgSpace.Paper
             && current.TryGetValue(b.Info.Handle, out var sheet) && current.IsMapped(sheet))];
-        bool allSheetsKnown = allBlockRecordsRead && sheets.Length > 0 && AllLayoutSheetsSeen();
+        bool allSheetsKnown = allBlockRecordsRead && sheets.Length > 0 && ActivePaperSheetSeen() && AllLayoutSheetsSeen();
         var verified = new Dictionary<ulong, bool>();
         HashSet<ulong>? erased = null;
         foreach (ulong handle in unlisted)
@@ -103,6 +103,14 @@ internal static class ErasedEntities
         }
         return erased;
 
+        // Read the stored slot rather than the name fallback: a dangling active-sheet reference still counts.
+        bool ActivePaperSheetSeen() => current.Values.All(record =>
+            record.TypeCode != BlockControl.TypeCode || !current.IsMapped(record)
+            || (blocks.Control is { IsComplete: true, PaperSpace: { IsInvalid: false } paper } control
+                && control.Handle == record.Handle && (paper.IsNull || HasMappedSheet(paper.Target))));
+
+        bool HasMappedSheet(ulong handle) => sheets.Any(sheet => sheet.Info.Handle == handle);
+
         bool AllLayoutSheetsSeen()
         {
             // A layout can establish that a sheet is live through either the map or the current layout dictionary.
@@ -121,7 +129,7 @@ internal static class ErasedEntities
             bool HasSeenLayoutSheet(ulong handle) => byHandle.TryGetValue(handle, out var layout)
                 && layout.BlockHeaderHandle is ulong block
                 && (block == blocks.ModelSpaceHandle
-                    || (!layout.IsModelSpace && sheets.Any(sheet => sheet.Info.Handle == block)));
+                    || (!layout.IsModelSpace && HasMappedSheet(block)));
         }
 
         bool IsVerified(ulong? owner)

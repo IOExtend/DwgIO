@@ -669,7 +669,7 @@ public class BlockTableTests
         return BlockControl.Parse(Info(payload, BlockControl.TypeCode, Control), payload, year, codepage: 30);
     }
 
-    private static byte[] BuildControl(int year, byte count, params (byte, ulong)[] references) =>
+    internal static byte[] BuildControl(int year, byte count, params (byte, ulong)[] references) =>
         BuildObject(year, BlockControl.TypeCode, Control, hasExtensionDictionary: false, w =>
         {
             w.WriteTwoBits(1);
