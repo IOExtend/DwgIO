@@ -1867,7 +1867,7 @@ public static class DwgSceneReader
         var cofactorXSigns = MeshAxisSigns.From(cofactorX);
         var cofactorYSigns = MeshAxisSigns.From(cofactorY);
         var cofactorZSigns = MeshAxisSigns.From(cofactorZ);
-        MeshIntervalFrame? intervalFrame = translationOnly ? null : MeshIntervalFrame.From(transform);
+        var intervalFrame = translationOnly ? default : MeshIntervalFrame.From(transform);
         foreach (var face in mesh.Faces)
         {
             int a = Map(face.Vertex1), b = Map(face.Vertex2), c = Map(face.Vertex3);
@@ -1884,15 +1884,11 @@ public static class DwgSceneReader
                 fast = TryFastPolyfaceSplit(localVertices[a], localVertices[b], localVertices[c], localVertices[d],
                     vertices[a], vertices[b], vertices[c], vertices[d], triangle, unchanged, out alternate);
             else if (localAxis >= 0)
-            {
                 fast = TryAxisAlignedPolyfaceSplit(localAxis,
                     localAxis == 0 ? cofactorXSigns : localAxis == 1 ? cofactorYSigns : cofactorZSigns,
+                    localAxis == 0 ? intervalFrame.X : localAxis == 1 ? intervalFrame.Y : intervalFrame.Z,
                     localVertices[a], localVertices[b], localVertices[c], localVertices[d],
-                    vertices[a], vertices[b], vertices[c], vertices[d], triangle, out alternate, out bool inconclusive);
-                if (!fast && inconclusive)
-                    fast = TryFilteredSpatialSplit(localVertices[a], localVertices[b], localVertices[c], localVertices[d],
-                        vertices[a], vertices[b], vertices[c], vertices[d], triangle, unchanged, intervalFrame);
-            }
+                    vertices[a], vertices[b], vertices[c], vertices[d], triangle, out alternate);
             else
                 fast = TryFilteredSpatialSplit(localVertices[a], localVertices[b], localVertices[c], localVertices[d],
                     vertices[a], vertices[b], vertices[c], vertices[d], triangle, unchanged, intervalFrame);
@@ -2086,54 +2082,52 @@ public static class DwgSceneReader
     // one exact cofactor axis; matching every nonzero placed component sign certifies
     // the placed winding and excludes coplanar opposition without interval normals.
     private static bool TryAxisAlignedPolyfaceSplit(int axis, MeshAxisSigns cofactor,
+        MeshIntervalVector cofactorBounds,
         Vector3d a, Vector3d b, Vector3d c, Vector3d d,
-        Vector3d pa, Vector3d pb, Vector3d pc, Vector3d pd, bool triangle, out bool alternate,
-        out bool inconclusive)
+        Vector3d pa, Vector3d pb, Vector3d pc, Vector3d pd, bool triangle, out bool alternate)
     {
         alternate = false;
-        inconclusive = false;
         if (cofactor.IsZero)
             return false;
         int first = ProjectedOrient(axis, a, b, c);
         if (triangle)
-            return first != 0 && Certifies(pa, pb, pc, first, cofactor, ref inconclusive);
+            return first != 0 && Certifies(pa, pb, pc, first, cofactor, cofactorBounds);
         int second = ProjectedOrient(axis, a, c, d);
         if (first == 0 || second == 0)
             return false;
         if (first == second)
-            return Certifies(pa, pb, pc, first, cofactor, ref inconclusive)
-                && Certifies(pa, pc, pd, second, cofactor, ref inconclusive);
+            return Certifies(pa, pb, pc, first, cofactor, cofactorBounds)
+                && Certifies(pa, pc, pd, second, cofactor, cofactorBounds);
         int alternateFirst = ProjectedOrient(axis, a, b, d);
         int alternateSecond = ProjectedOrient(axis, b, c, d);
         if (alternateFirst == 0 || alternateFirst != alternateSecond
-            || !Certifies(pa, pb, pd, alternateFirst, cofactor, ref inconclusive)
-            || !Certifies(pb, pc, pd, alternateSecond, cofactor, ref inconclusive))
+            || !Certifies(pa, pb, pd, alternateFirst, cofactor, cofactorBounds)
+            || !Certifies(pb, pc, pd, alternateSecond, cofactor, cofactorBounds))
             return false;
         alternate = true;
         return true;
 
         static bool Certifies(Vector3d u, Vector3d v, Vector3d w, int localSign, MeshAxisSigns cofactor,
-            ref bool inconclusive)
+            MeshIntervalVector cofactorBounds)
         {
-            bool any = false;
             for (int component = 0; component < 3; component++)
             {
                 int sign = cofactor.Component(component);
                 if (sign == 0)
                     continue;
-                any = true;
                 int placed = ProjectedOrient(component, u, v, w);
-                // A negligible transformed component can be too small to certify; the
-                // spatial interval filter can still decide it before exact arithmetic.
                 if (placed == 0)
                 {
-                    inconclusive = true;
-                    return false;
+                    // A tiny component can round away while the dot product is clear.
+                    // The local magnitude is irrelevant; both triangles of the chosen
+                    // split face the same signed cofactor and so cannot oppose each other.
+                    var dot = MeshIntervalVector.Dot(cofactorBounds, MeshIntervalVector.Normal(u, v, w));
+                    return localSign > 0 ? dot.Positive : dot.Negative;
                 }
                 if (placed != localSign * sign)
                     return false;
             }
-            return any;
+            return true;
         }
     }
 
