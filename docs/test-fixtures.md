@@ -19,10 +19,12 @@ The checks in `DwgFixtureTests`, and the similar ones for annotation text and st
 release (AC1018, AC1021, AC1024, AC1027, AC1032). The `autocad-basics-ac10xx.dwg` drawing of that release must be present and
 have what the check looks at, such as a preview or a summary section.
 
-Entity data of R13 and R14 (AC1012 and AC1014) is not decoded reliably yet, so these releases take only the checks of
-what is read: the section map, header section, checksums, classes, object inventory, preview and stream input. R2000
-(AC1015) also takes the entity checks. None of the three takes the metadata tests, because their drawings have no
-summary or application information sections. Their required drawings are `usfs-bar-graph-ac1012.dwg`,
+Entity data of R13 and R14 (AC1012 and AC1014) is not decoded reliably yet. Both releases take the checks of
+the section map, header section, checksums, classes, object inventory, preview and stream input. The two committed
+legacy drawings also have focused LINE geometry checks (endpoints, thickness and extrusion in the native model),
+while the general per-release entity suite remains excluded for R13 and R14. R2000 (AC1015) also takes the entity
+checks. None of the three takes the metadata tests, because their drawings have no summary or application information
+sections. Their required drawings are `usfs-bar-graph-ac1012.dwg`,
 `inventory-ac1014.dwg` and `floor-plan-ac1015.dwg`, whose contents `LegacyFixtureTests` checks one by one; for R2000
 that includes the header variables and tables, and `R2000FixtureTests` checks the entities.
 
@@ -34,9 +36,9 @@ The same per-release checks also take drawings from these folders, in addition t
 - a folder `test_files` in the repository root (or in any parent of the test binary folder).
 
 Every `*.dwg` file directly in such a folder or in one level of subfolders is used, whatever its name, under the
-release its header names. R13 and R14 drawings are checked as far as described above; the tests of entity data
-leave them out, except the DXF round trip, which compares the exported file with what was decoded. A private drawing
-may lack an optional section; one that cannot be read, or a file that is not a drawing, fails the test and is named.
+release its header names. Optional R13 and R14 drawings are checked by the applicable non-entity tests; the
+general entity suite leaves them out, except the DXF round trip, which compares the exported file with what was decoded.
+A private drawing may lack an optional section; one that cannot be read, or a file that is not a drawing, fails the test and is named.
 Private drawings can only add failures: they do not stand in for a committed one.
 
 The AC1018 primitives, symbol table, block-reference, curve, leader, dimension, hatch and polyline fixtures contain a
