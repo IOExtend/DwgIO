@@ -1872,7 +1872,7 @@ public static class DwgSceneReader
         if ((long)cellsM * cellsN > int.MaxValue / 6)
             return null;
         return BuildMesh(mesh.Vertices, PolygonCells(mesh.Vertices, m, n, cellsM, cellsN),
-            transform, scale, edges, deduplicateEdges: true);
+            transform, scale, edges, polygonGrid: true);
     }
 
     private static IEnumerable<(int Vertex1, int Vertex2, int Vertex3, int Vertex4)> PolygonCells(
@@ -1936,7 +1936,7 @@ public static class DwgSceneReader
 
     private static (SceneTopology, Vector3d[], IReadOnlyList<int>)? BuildMesh(
         IReadOnlyList<DwgPoint3D> sourceVertices, IEnumerable<(int Vertex1, int Vertex2, int Vertex3, int Vertex4)> faces,
-        Affine3d transform, double scale, List<(int From, int To)>? edges, bool deduplicateEdges = false)
+        Affine3d transform, double scale, List<(int From, int To)>? edges, bool polygonGrid = false)
     {
         if (sourceVertices.Count == 0)
             return null;
@@ -1947,7 +1947,7 @@ public static class DwgSceneReader
         var localVertices = new List<Vector3d>();
         var indices = new List<int>();
         // Let each retained grid cell offer all its edges: a neighbour may have been skipped.
-        var drawnEdges = deduplicateEdges && edges is not null
+        var drawnEdges = polygonGrid && edges is not null
             ? new HashSet<(int From, int To)>(new MeshWireComparer(vertices))
             : null;
         if (!IsFinite(transform.XAxis) || !IsFinite(transform.YAxis) || !IsFinite(transform.ZAxis))
@@ -1976,6 +1976,7 @@ public static class DwgSceneReader
                 || !triangle && (d == a || d == b || d == c))
                 return null;
 
+            int cellA = a, cellB = b, cellC = c, cellD = d;
             int edge1 = face.Vertex1, edge2 = face.Vertex2, edge3 = face.Vertex3;
             if (!triangle)
             {
@@ -2087,23 +2088,36 @@ public static class DwgSceneReader
                     {
                         indices.AddRange([a, b, c, a, c, d]);
                     }
-                    else
+                    // Only a planar face can change a previously selected diagonal without
+                    // changing its source surface.
+                    else if ((!firstValid || ExactMeshVector.Dot(abc, local.D - local.A).IsZero)
+                        && SameWinding(abd, bcd, axis) && PreservesPair(abd, bcd,
+                            ExactMeshVector.Normal(placed.A, placed.B, placed.D),
+                            ExactMeshVector.Normal(placed.B, placed.C, placed.D)))
                     {
-                        // Only a planar face can change a previously selected diagonal without
-                        // changing its source surface.
-                        if (firstValid && !ExactMeshVector.Dot(abc, local.D - local.A).IsZero)
-                            return null;
-                        if (!SameWinding(abd, bcd, axis) || !PreservesPair(abd, bcd,
-                                ExactMeshVector.Normal(placed.A, placed.B, placed.D),
-                                ExactMeshVector.Normal(placed.B, placed.C, placed.D)))
-                            return null;
                         indices.AddRange([a, b, d, b, c, d]);
+                    }
+                    // Neither split survives. A grid cell with a valid stored boundary may
+                    // still have lost only a pole side to placement.
+                    else if (!polygonGrid || !(firstValid || SameWinding(abd, bcd, axis))
+                        || !TryAddPoleTriangle([a, b, c, d], local, placed))
+                    {
+                        return null;
                     }
                 }
             }
 
             // Signs control only the outgoing wire edges, not the filled surface.
-            if (triangle)
+            if (polygonGrid)
+            {
+                // Keep every original cell edge for paper viewports: a pole side is only
+                // negligible for the surface, not for wire output when it lies in view.
+                AddEdge(cellA, cellB, face.Vertex1);
+                AddEdge(cellB, cellC, face.Vertex2);
+                AddEdge(cellC, cellD, face.Vertex3);
+                AddEdge(cellD, cellA, face.Vertex4);
+            }
+            else if (triangle)
             {
                 AddEdge(a, b, edge1);
                 AddEdge(b, c, edge2);
@@ -2147,6 +2161,57 @@ public static class DwgSceneReader
             && localVertices[first].Y == localVertices[second].Y
             && localVertices[first].Z == localVertices[second].Z;
 
+        // Placement may round a pole side away on one axis and leave a remainder on another.
+        // Allow one interval at the ends' largest coordinate: each endpoint can round by
+        // half an interval in opposite directions when the side straddles a midpoint.
+        static bool PlacedTogether(Vector3d first, Vector3d second)
+        {
+            double largest = Math.Max(Extent(first), Extent(second));
+            return Extent(second - first) <= largest - Math.BitDecrement(largest);
+
+            static double Extent(Vector3d v) => Math.Max(Math.Abs(v.X), Math.Max(Math.Abs(v.Y), Math.Abs(v.Z)));
+        }
+
+        // Draws the triangle that remains when two adjacent corners are placed together,
+        // provided the triangles lost with that side held no material area after scaling.
+        bool TryAddPoleTriangle(int[] corners,
+            (ExactMeshVector A, ExactMeshVector B, ExactMeshVector C, ExactMeshVector D) local,
+            (ExactMeshVector A, ExactMeshVector B, ExactMeshVector C, ExactMeshVector D) placed)
+        {
+            ExactMeshVector[] source = [local.A, local.B, local.C, local.D];
+            ExactMeshVector[] target = [placed.A, placed.B, placed.C, placed.D];
+            for (int first = 0; first < 4; first++)
+            {
+                int second = (first + 1) % 4;
+                if (!PlacedTogether(vertices[corners[first]], vertices[corners[second]]))
+                    continue;
+
+                // Keep the same corners as for a side that coincides in the source.
+                int dropped = Math.Max(first, second);
+                int y = dropped == 1 ? 2 : 1, z = dropped == 3 ? 2 : 3;
+                var kept = TransformNormal(ExactMeshVector.Normal(source[0], source[y], source[z]));
+                if (ExactMeshVector.Dot(kept, ExactMeshVector.Normal(target[0], target[y], target[z])).Sign <= 0)
+                    continue;
+
+                // A source split puts the lost side in a triangle with either other corner.
+                // Compare unrounded placed areas; a nonuniform INSERT can enlarge a sliver.
+                var area = ExactMeshVector.Dot(kept, kept);
+                if (!Negligible((first + 2) % 4) || !Negligible((first + 3) % 4))
+                    continue;
+                indices.AddRange([corners[0], corners[y], corners[z]]);
+                return true;
+
+                bool Negligible(int third)
+                {
+                    var lost = TransformNormal(ExactMeshVector.Normal(source[first], source[second], source[third]));
+                    // Squared normals: an area ratio of at most 2^-40.
+                    return ExactMeshVector.Dot(lost, lost) << 80 <= area;
+                }
+            }
+
+            return false;
+        }
+
         static (ExactMeshVector A, ExactMeshVector B, ExactMeshVector C, ExactMeshVector D) ExactCorners(
             List<Vector3d> points, int a, int b, int c, int d)
         {
@@ -2161,13 +2226,13 @@ public static class DwgSceneReader
             return sign != 0 && sign == second.Component(axis).Sign;
         }
 
+        // Exact cofactor transform, without translation or rounding of placed vertices.
+        // Positive unit scaling does not alter the direction or relative area.
+        ExactMeshVector TransformNormal(ExactMeshVector local)
+            => cofactorX * local.X + cofactorY * local.Y + cofactorZ * local.Z;
+
         bool PreservesWinding(ExactMeshVector local, ExactMeshVector placed)
-        {
-            // Compare with the exact cofactor-transformed normal, not rounded transformed
-            // edge differences. Positive unit scaling does not alter the direction.
-            var expected = cofactorX * local.X + cofactorY * local.Y + cofactorZ * local.Z;
-            return ExactMeshVector.Dot(expected, placed).Sign > 0;
-        }
+            => ExactMeshVector.Dot(TransformNormal(local), placed).Sign > 0;
 
         bool PreservesPair(ExactMeshVector first, ExactMeshVector second,
             ExactMeshVector placedFirst, ExactMeshVector placedSecond)
