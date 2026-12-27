@@ -125,10 +125,12 @@ public class CliConvertTests : IDisposable
     [InlineData("dxf", 0x5100, "0", 7)]
     [InlineData("dxf", 0x7148, null, 0)]
     [InlineData("dxf", 0x5F48, null, 0)]
+    [InlineData("dxf", 0x5199, null, 0)]
     [InlineData("convert", 0x5148, "Notes", -3)]
     [InlineData("convert", 0x5100, "0", 7)]
     [InlineData("convert", 0x7148, null, 0)]
     [InlineData("convert", 0x5F48, null, 0)]
+    [InlineData("convert", 0x5199, null, 0)]
     public void LegacyTextDxf_UsesTheStoredLayerOrSkipsUnreadableReferences(
         string command, int layerReference, string? expectedLayer, int layerColor)
     {
@@ -140,7 +142,7 @@ public class CliConvertTests : IDisposable
         Assert.True(Assert.Single(drawing.Layers, layer => layer.Name == "Notes").IsOff);
         var text = Assert.Single(drawing.Entities, e => e.Kind == DwgEntityKind.Text);
         Assert.Equal(0x49ul, text.Handle);
-        Assert.Equal(layerReference == 0x5148 ? 0x48ul : (ulong?)null, text.LayerHandle);
+        Assert.Equal(layerReference switch { 0x5148 => 0x48ul, 0x5199 => 0x99ul, _ => null }, text.LayerHandle);
         Assert.Equal(layerReference == 0x5F48 ? null : (ulong?)0x2D, text.TextStyleHandle);
 
         using var jsonOutput = new StringWriter();
@@ -150,7 +152,7 @@ public class CliConvertTests : IDisposable
             e => e.GetProperty("handle").GetString() == "49");
         Assert.Equal("Legacy label", label.GetProperty("text").GetString());
         Assert.Equal(8.5, label.GetProperty("geometry")[0].GetDouble());
-        Assert.Equal(layerReference == 0x5148, label.TryGetProperty("layerHandle", out _));
+        Assert.Equal(layerReference is 0x5148 or 0x5199, label.TryGetProperty("layerHandle", out _));
 
         using var errors = new StringWriter();
         Assert.Equal(DwgExitCodes.Ok, Program.Run([command, source, target], TextWriter.Null, errors));
@@ -163,7 +165,8 @@ public class CliConvertTests : IDisposable
         {
             string warning = Assert.Single(layerWarnings);
             Assert.Contains("49", warning, StringComparison.Ordinal);
-            Assert.Contains(layerReference == 0x7148 ? "is invalid" : "was not read completely", warning, StringComparison.Ordinal);
+            Assert.Contains(layerReference switch { 0x7148 => "is invalid", 0x5199 => "does not resolve", _ => "was not read completely" },
+                warning, StringComparison.Ordinal);
             Assert.Empty(labels);
             Assert.Contains(command == "dxf" ? "skipped 1 entities with invalid geometry or invalid/unresolved layers"
                 : "skipped 1 TEXT entities (InvalidData)", errors.ToString(), StringComparison.Ordinal);

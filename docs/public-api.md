@@ -402,7 +402,7 @@ MULTILEADER keeps resolved per-line custom arrowheads, separately from its overa
 MTEXT converts Unicode escapes for non-ASCII characters to UTF-8 without changing formatting or literal backslashes.
 Escapes for ASCII or control characters that cannot be substituted safely are reported as unsupported.
 
-Both DXF exporters skip R13/R14 single-line text with an invalid or unreadable layer reference instead of putting it
+Both DXF exporters skip R13/R14 single-line text with an invalid, unreadable or unresolved layer reference instead of putting it
 on layer `0`. An explicitly stored null still falls back to layer `0`. The decoded text remains available in JSON.
 
 `DwgDxfDrawingResult` accounts for every entity record: `Written` (and `WrittenByType`), `Merged` for `BLOCK`, `ENDBLK`,

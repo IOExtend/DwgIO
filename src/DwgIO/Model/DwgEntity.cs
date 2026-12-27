@@ -278,7 +278,7 @@ public sealed class DwgEntity
     /// <summary>The common references of the record with their kinds. Null when the entity was not decoded from a record.</summary>
     internal Internal.Parsing.EntityHandles? CommonHandles { get; init; }
 
-    /// <summary>R13/R14 single-line text had a missing or invalid layer reference, not a stored null.</summary>
+    /// <summary>R13/R14 single-line text had a missing, invalid or unresolved layer reference, not a stored null.</summary>
     internal bool HasUnreadableLayerReference { get; init; }
 
     internal ulong[]? OwnedAttributeHandles { get; set; }

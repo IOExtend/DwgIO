@@ -277,6 +277,13 @@ internal static partial class EntityDecoder
         DwgLayerInfo? layer = layerHandle is ulong lh && layersByHandle is not null && layersByHandle.TryGetValue(lh, out var resolved)
             ? resolved
             : null;
+        // With a layer table, a readable nonzero target that is not a layer is a missing reference, not the stored null
+        // that defaults to layer 0. Without one, the reference cannot be judged here.
+        if (legacySingleLineText && layersByHandle is not null && layerHandle is not (null or 0) && layer is null)
+        {
+            hasUnreadableLayerReference = true;
+            report?.Invoke($"The layer reference {layerHandle:X} does not resolve to a layer.");
+        }
 
         return new DwgEntity
         {
