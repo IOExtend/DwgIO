@@ -131,6 +131,117 @@ public class BlocksAndSheetsTests
     }
 
     [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void PolygonMeshInsert_DoesNotReplaceMateriallyCollapsedCellWithATriangle(bool translate)
+    {
+        const ulong model = 0x1F, block = 0x50;
+        double u = Math.ScaleB(1, -7);
+        var mesh = new DwgEntity
+        {
+            Handle = 0x102, TypeCode = 0x1E, TypeName = "POLYLINE_MESH", Kind = DwgEntityKind.PolygonMesh,
+            IsModelSpace = false, OwnerHandle = block,
+            PolygonMesh = new()
+            {
+                Flags = 16, MVertexCount = 2, NVertexCount = 2,
+                Vertices = [new(0, 0, 0), new(0, 0.49 * u, 0), new(2, 0, 0), new(2, 2 * u, 0)],
+                VertexFlags = [64, 64, 64, 64],
+            },
+        };
+        var insert = new DwgEntity
+        {
+            Handle = 0x101, TypeCode = 0x07, TypeName = "INSERT", Kind = DwgEntityKind.Insert,
+            OwnerHandle = model, BlockHeaderHandle = block,
+            Geometry = [0, translate ? Math.ScaleB(1, 45) : 0, 0, 1, 1, 1, 0, 0, 0, 1, 1, 1, 0, 0],
+        };
+        var doc = new DwgDocument("mesh.dwg", TestHeader, [mesh, insert], blocks:
+        [
+            new() { Handle = model, Name = "*Model_Space", OwnedEntityHandles = [0x101] },
+            new() { Handle = block, Name = "Mesh", OwnedEntityHandles = [0x102] },
+        ]);
+        var scene = DwgSceneReader.Read(doc, new DwgSceneOptions { ModelKey = "mesh", LengthUnit = "m" }).Document;
+        if (translate)
+            Assert.Empty(scene.Geometries);
+        else
+            Assert.Equal(6, Assert.Single(scene.Geometries).Indices.Count);
+    }
+
+    [Fact]
+    public void PolygonMeshInsert_RoundsNearPointPolesWithoutDroppingTheGridOrPaperWire()
+    {
+        var atOrigin = ReadPoleGrid(0, 0, exact: false, paper: false);
+        Assert.Equal(96 * 3, Assert.Single(atOrigin.Document.Geometries).Indices.Count);
+        var exact = ReadPoleGrid(1000, 500, exact: true, paper: true);
+        var near = ReadPoleGrid(1000, 500, exact: false, paper: true);
+        var exactMesh = Assert.Single(exact.Document.Geometries, g => g.Topology == SceneTopology.Triangles);
+        var nearMesh = Assert.Single(near.Document.Geometries, g => g.Topology == SceneTopology.Triangles);
+        Assert.Equal(80 * 3, nearMesh.Indices.Count);
+        Assert.Equal(exactMesh.Vertices, nearMesh.Vertices);
+        Assert.Equal(exactMesh.Indices, nearMesh.Indices);
+        var exactPaper = Assert.Single(exact.Document.Geometries, g => g.Topology == SceneTopology.Lines);
+        var nearPaper = Assert.Single(near.Document.Geometries, g => g.Topology == SceneTopology.Lines);
+        Assert.NotEmpty(nearPaper.Vertices);
+        Assert.Equal(exactPaper.Vertices, nearPaper.Vertices);
+        Assert.Equal(exactPaper.Indices, nearPaper.Indices);
+
+        static DwgSceneResult ReadPoleGrid(double x, double y, bool exact, bool paper)
+        {
+            const ulong model = 0x1F, block = 0x50;
+            const int rows = 7, columns = 8;
+            var vertices = new DwgPoint3D[rows * columns];
+            for (int m = 0; m < rows; m++)
+            {
+                double latitude = -Math.PI / 2 + m * Math.PI / 6;
+                double ring = exact && (m == 0 || m == rows - 1) ? 0 : 5 * Math.Cos(latitude);
+                for (int n = 0; n < columns; n++)
+                {
+                    double angle = n * Math.Tau / columns;
+                    vertices[m * columns + n] = new(ring * Math.Cos(angle), ring * Math.Sin(angle), 5 * Math.Sin(latitude));
+                }
+            }
+
+            var mesh = new DwgEntity
+            {
+                Handle = 0x111, TypeCode = 0x1E, TypeName = "POLYLINE_MESH", Kind = DwgEntityKind.PolygonMesh,
+                IsModelSpace = false, OwnerHandle = block,
+                PolygonMesh = new()
+                {
+                    Flags = 48, MVertexCount = rows, NVertexCount = columns,
+                    Vertices = vertices, VertexFlags = Enumerable.Repeat((byte)64, vertices.Length).ToArray(),
+                },
+            };
+            var insert = new DwgEntity
+            {
+                Handle = 0x110, TypeCode = 0x07, TypeName = "INSERT", Kind = DwgEntityKind.Insert,
+                IsModelSpace = true, OwnerHandle = model, BlockHeaderHandle = block,
+                Geometry = [x, y, 0, 1, 1, 1, 0, 0, 0, 1, 1, 1, 0, 0],
+            };
+            var gridBlock = new DwgBlockInfo { Handle = block, Name = "Grid", OwnedEntityHandles = [0x111] };
+            if (!paper)
+                return DwgSceneReader.Read(new DwgDocument("grid.dwg", TestHeader, [mesh, insert], blocks:
+                    [new() { Handle = model, Name = "*Model_Space", OwnedEntityHandles = [0x110] }, gridBlock]),
+                    new DwgSceneOptions { ModelKey = "grid", LengthUnit = "m" });
+
+            var original = DrawingWithViewport(singleFace: [-1, -0.75, 1, 1, -0.75, 1, 1, 0, 1, -1, 0, 1]);
+            var viewport = new DwgEntity
+            {
+                Handle = 0x103, TypeCode = 0x22, TypeName = "VIEWPORT", Kind = DwgEntityKind.Viewport,
+                IsModelSpace = false, OwnerHandle = 0x20,
+                Viewport = new()
+                {
+                    Center = new(10, 5, 0), Width = 12, Height = 12, ViewHeight = 12,
+                    ViewTarget = new(x, y, 0), ViewDirection = new(0, 0, 1), ViewCenter = new(0, 0),
+                    StatusFlags = 0,
+                },
+            };
+            var drawing = new DwgDocument("grid.dwg", TestHeader,
+                [.. original.Entities.Where(e => e.Handle != 0x110 && e.Handle != 0x103), mesh, insert, viewport],
+                blocks: [.. original.Blocks, gridBlock], layouts: original.Layouts, layers: original.Layers);
+            return DwgSceneReader.Read(drawing, new DwgSceneOptions { ModelKey = "grid", LengthUnit = "m", IncludePaperSpace = true });
+        }
+    }
+
+    [Theory]
     [InlineData(false, false)]
     [InlineData(false, true)]
     [InlineData(true, false)]
