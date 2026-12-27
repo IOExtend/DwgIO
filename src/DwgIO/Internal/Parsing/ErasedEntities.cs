@@ -6,7 +6,7 @@ internal static class ErasedEntities
 {
     public static HashSet<ulong>? Find(
         int year, DwgHandleMap? map, bool hasUnreachedMapEntries, CurrentRecords current, BlockTable blocks,
-        IReadOnlyList<DwgLayoutInfo> layouts, byte[]? stream, Dictionary<ushort, DwgClassInfo>? classes,
+        IReadOnlyList<DwgLayoutInfo> layouts, SymbolTables symbols, byte[]? stream, Dictionary<ushort, DwgClassInfo>? classes,
         Action<string> diagnostic, out bool mapContradicted)
     {
         mapContradicted = false;
@@ -78,12 +78,7 @@ internal static class ErasedEntities
             && blocks.Find(record.Handle) is null);
         BlockRecord[] sheets = [.. blocks.Records.Where(b => b.Info.Space == DwgSpace.Paper
             && current.TryGetValue(b.Info.Handle, out var sheet) && current.IsMapped(sheet))];
-        // A mapped layout shows that its sheet is live even when the map leaves out that sheet's block record. A replaced
-        // or unlisted layout shows nothing; a mapped one that cannot be read may name any sheet.
-        bool allLayoutSheetsSeen = current.Values.Where(record => LayoutParser.IsLayout(record) && current.IsMapped(record))
-            .All(record => layouts.FirstOrDefault(l => l.Handle == record.Handle) is { } layout
-                && (layout.IsModelSpace || sheets.Any(sheet => sheet.Info.Handle == layout.BlockHeaderHandle)));
-        bool allSheetsKnown = allBlockRecordsRead && allLayoutSheetsSeen && sheets.Length > 0;
+        bool allSheetsKnown = allBlockRecordsRead && sheets.Length > 0 && AllLayoutSheetsSeen();
         var verified = new Dictionary<ulong, bool>();
         HashSet<ulong>? erased = null;
         foreach (ulong handle in unlisted)
@@ -107,6 +102,24 @@ internal static class ErasedEntities
                 (erased ??= []).Add(handle);
         }
         return erased;
+
+        bool AllLayoutSheetsSeen()
+        {
+            // A layout can establish that a sheet is live through either the map or the current layout dictionary.
+            // A reference that cannot be resolved may name a sheet whose member list we have not seen.
+            var byHandle = layouts.ToDictionary(layout => layout.Handle);
+            if (symbols.NamedObjects?.Find("ACAD_LAYOUT") is not null
+                && (symbols.FindNamedDictionary("ACAD_LAYOUT") is not { } dictionary
+                    || !dictionary.Entries.All(entry => HasSeenLayoutSheet(entry.Target.Target))))
+            {
+                return false;
+            }
+            return current.Values.Where(record => LayoutParser.IsLayout(record) && current.IsMapped(record))
+                .All(record => HasSeenLayoutSheet(record.Handle));
+
+            bool HasSeenLayoutSheet(ulong handle) => byHandle.TryGetValue(handle, out var layout)
+                && (layout.IsModelSpace || sheets.Any(sheet => sheet.Info.Handle == layout.BlockHeaderHandle));
+        }
 
         bool IsVerified(ulong? owner)
         {

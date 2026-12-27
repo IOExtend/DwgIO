@@ -412,8 +412,8 @@ entity, the handle map identifies the current copy when its offset matches; othe
 A recovered entity is classified as deleted only when a complete handle map and a verified owner list both omit it.
 In R2013 and R2018 drawings the reader already leaves such entities out of `Entities`, so the result does not count or list
 them. The reader is deliberately conservative there and keeps what it cannot prove: an entity of an unlisted or unverifiable
-block, an entity on a paper sheet while a current layout names a sheet whose list cannot be checked, and an unlisted
-`ATTRIB`, vertex or `SEQEND` of a retained `INSERT` or polyline.
+block, a paper entity when a layout in the handle map or `ACAD_LAYOUT` dictionary does not resolve to a sheet whose
+list can be checked (excluding model space), and an unlisted `ATTRIB`, vertex or `SEQEND` of a retained `INSERT` or polyline.
 Each slot must name a distinct member of that block or a distinct ATTRIB of that INSERT. A mapped record whose body
 could not be decoded can still count, unless its known type, space or explicit owner contradicts the list. An
 explicitly empty list is valid.
