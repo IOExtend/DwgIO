@@ -84,10 +84,10 @@ API between minor releases.
 
 ### Fixed
 
+- Apply stored nonunit TEXT and ATTRIB width factors in model-space SVG, including the projected label bounds.
+
 - Preserve sharply folded noncoplanar polyface quads that have no consistent coordinate-plane projection;
   filter winding predicates for scaled and rotated INSERT placements without per-face exact allocations in well-conditioned cases.
-
-- Apply stored nonunit TEXT and ATTRIB width factors in model-space SVG, including the projected label bounds.
 
 - The handle map now ends at its empty end block. Bytes that an earlier, longer map left behind it no longer
   cause false `handle map:` diagnostics (which made `Strict` opening fail), add rows that are not in the map or
