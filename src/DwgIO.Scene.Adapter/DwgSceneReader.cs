@@ -1980,12 +1980,10 @@ public static class DwgSceneReader
             int edge1 = face.Vertex1, edge2 = face.Vertex2, edge3 = face.Vertex3;
             if (!triangle)
             {
-                // A quad with adjacent coincident corners is a triangle: either quad
-                // split would contain a zero-area half. Polygon grids can acquire an
-                // exactly coincident corner when the block placement rounds a pole. Keep the cyclic order
+                // A quad with adjacent corners at the same source position is a triangle:
+                // either quad split would contain a zero-area half. Keep the cyclic order
                 // and outgoing edge signs of the remaining triangle.
-                bool ab = Coincident(a, b, c, d), bc = Coincident(b, c, d, a);
-                bool cd = Coincident(c, d, a, b), da = Coincident(d, a, b, c);
+                bool ab = Coincident(a, b), bc = Coincident(b, c), cd = Coincident(c, d), da = Coincident(d, a);
                 if (ab || bc || cd || da)
                 {
                     int x, y, z;
@@ -2090,17 +2088,21 @@ public static class DwgSceneReader
                     {
                         indices.AddRange([a, b, c, a, c, d]);
                     }
-                    else
+                    // Only a planar face can change a previously selected diagonal without
+                    // changing its source surface.
+                    else if ((!firstValid || ExactMeshVector.Dot(abc, local.D - local.A).IsZero)
+                        && SameWinding(abd, bcd, axis) && PreservesPair(abd, bcd,
+                            ExactMeshVector.Normal(placed.A, placed.B, placed.D),
+                            ExactMeshVector.Normal(placed.B, placed.C, placed.D)))
                     {
-                        // Only a planar face can change a previously selected diagonal without
-                        // changing its source surface.
-                        if (firstValid && !ExactMeshVector.Dot(abc, local.D - local.A).IsZero)
-                            return null;
-                        if (!SameWinding(abd, bcd, axis) || !PreservesPair(abd, bcd,
-                                ExactMeshVector.Normal(placed.A, placed.B, placed.D),
-                                ExactMeshVector.Normal(placed.B, placed.C, placed.D)))
-                            return null;
                         indices.AddRange([a, b, d, b, c, d]);
+                    }
+                    // Neither split survives. A grid cell with a valid stored boundary may
+                    // still have lost only a pole side to placement.
+                    else if (!polygonGrid || !(firstValid || SameWinding(abd, bcd, axis))
+                        || !TryAddPoleTriangle([a, b, c, d], local, placed))
+                    {
+                        return null;
                     }
                 }
             }
@@ -2154,56 +2156,59 @@ public static class DwgSceneReader
             return mapped;
         }
 
-        bool Coincident(int first, int second, int third, int fourth)
+        bool Coincident(int first, int second) =>
+            localVertices[first].X == localVertices[second].X
+            && localVertices[first].Y == localVertices[second].Y
+            && localVertices[first].Z == localVertices[second].Z;
+
+        // Placement may round a pole side away on one axis and leave a remainder on another,
+        // smaller one. Its ends are one position when no component differs by as much as
+        // neighbouring binary64 values do at the ends' largest coordinate.
+        static bool PlacedTogether(Vector3d first, Vector3d second)
         {
-            if (localVertices[first].Equals(localVertices[second]))
+            double largest = Math.Max(Extent(first), Extent(second));
+            return Extent(second - first) < largest - Math.BitDecrement(largest);
+
+            static double Extent(Vector3d v) => Math.Max(Math.Abs(v.X), Math.Max(Math.Abs(v.Y), Math.Abs(v.Z)));
+        }
+
+        // Draws the triangle that remains when two adjacent corners are placed together,
+        // provided the triangles lost with that side held no material source area.
+        bool TryAddPoleTriangle(int[] corners,
+            (ExactMeshVector A, ExactMeshVector B, ExactMeshVector C, ExactMeshVector D) local,
+            (ExactMeshVector A, ExactMeshVector B, ExactMeshVector C, ExactMeshVector D) placed)
+        {
+            ExactMeshVector[] source = [local.A, local.B, local.C, local.D];
+            ExactMeshVector[] target = [placed.A, placed.B, placed.C, placed.D];
+            for (int first = 0; first < 4; first++)
+            {
+                int second = (first + 1) % 4;
+                if (!PlacedTogether(vertices[corners[first]], vertices[corners[second]]))
+                    continue;
+
+                // Keep the same corners as for a side that coincides in the source.
+                int dropped = Math.Max(first, second);
+                int y = dropped == 1 ? 2 : 1, z = dropped == 3 ? 2 : 3;
+                var kept = ExactMeshVector.Normal(source[0], source[y], source[z]);
+                if (!PreservesWinding(kept, ExactMeshVector.Normal(target[0], target[y], target[z])))
+                    continue;
+
+                // A source split puts the lost side in a triangle with either other corner.
+                var area = ExactMeshVector.Dot(kept, kept);
+                if (!Negligible((first + 2) % 4) || !Negligible((first + 3) % 4))
+                    continue;
+                indices.AddRange([corners[0], corners[y], corners[z]]);
                 return true;
-            if (!polygonGrid)
-                return false;
-            // A rounded pole edge is negligible relative to the opposite cell edge, both
-            // before and after placement. A long strip has two short opposite sides, so
-            // neither is a pole. Also require a non-crossing stored cell boundary.
-            return NegligibleEdge(localVertices, first, second, third, fourth)
-                && NegligibleEdge(vertices, first, second, third, fourth)
-                && ValidBoundary(localVertices, first, second, third, fourth);
 
-            static bool NegligibleEdge(List<Vector3d> points, int first, int second, int third, int fourth)
-            {
-                double opposite = Extent(points[third] - points[fourth]);
-                double edge = Extent(points[second] - points[first]);
-                return opposite > 0 && double.IsFinite(opposite) && edge <= Math.ScaleB(opposite, -40);
-            }
-
-            static bool ValidBoundary(List<Vector3d> points, int first, int second, int third, int fourth)
-            {
-                int exponent = ExactMeshVector.CommonExponent(
-                    points[first], points[second], points[third], points[fourth]);
-                var a = ExactMeshVector.From(points[first], exponent);
-                var b = ExactMeshVector.From(points[second], exponent);
-                var c = ExactMeshVector.From(points[third], exponent);
-                var d = ExactMeshVector.From(points[fourth], exponent);
-                var abc = ExactMeshVector.Normal(a, b, c);
-                var acd = ExactMeshVector.Normal(a, c, d);
-                var abd = ExactMeshVector.Normal(a, b, d);
-                var bcd = ExactMeshVector.Normal(b, c, d);
-                int axis = (abc + acd).DominantAxis;
-                if (Consistent(abc, acd, axis) || Consistent(abd, bcd, axis))
-                    return true;
-                int secondAxis = (axis + 1) % 3, thirdAxis = (axis + 2) % 3;
-                if (Consistent(abc, acd, secondAxis) || Consistent(abd, bcd, secondAxis)
-                    || Consistent(abc, acd, thirdAxis) || Consistent(abd, bcd, thirdAxis))
-                    return true;
-                // Non-coplanar triangles are a valid folded cell; a crossed planar cell is not.
-                return !ExactMeshVector.Cross(abc, acd).IsZero;
-
-                static bool Consistent(ExactMeshVector first, ExactMeshVector second, int axis)
+                bool Negligible(int third)
                 {
-                    int sign = first.Component(axis).Sign;
-                    return sign != 0 && sign == second.Component(axis).Sign;
+                    var lost = ExactMeshVector.Normal(source[first], source[second], source[third]);
+                    // Squared normals: an area ratio of at most 2^-40.
+                    return ExactMeshVector.Dot(lost, lost) << 80 <= area;
                 }
             }
 
-            static double Extent(Vector3d v) => Math.Max(Math.Abs(v.X), Math.Max(Math.Abs(v.Y), Math.Abs(v.Z)));
+            return false;
         }
 
         static (ExactMeshVector A, ExactMeshVector B, ExactMeshVector C, ExactMeshVector D) ExactCorners(

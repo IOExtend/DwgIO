@@ -166,15 +166,116 @@ public class BlocksAndSheetsTests
             Assert.Equal(6, Assert.Single(scene.Geometries).Indices.Count);
     }
 
+    [Theory]
+    [InlineData(1.0, 0.0, 1.0, false, new[] { 0, 1, 2, 0, 2, 3 })]
+    [InlineData(0.49 / 128, 0.0, 2.0 / 128, true, new int[0])]
+    [InlineData(1.0 / 128, 1.0 / 2048, 1.0 / 512, true, new[] { 0, 1, 3, 1, 2, 3 })]
+    public void PolygonMeshInsert_TriesBothSplitsAndNeverDropsMaterialArea(
+        double width, double farBottom, double farTop, bool translate, int[] indices)
+    {
+        // The far side runs mostly along X, so the near side is relatively short without being a pole.
+        double length = Math.ScaleB(1, 41);
+        var scene = ReadPlacedCell(
+            [new(0, 0, 0), new(length, farBottom, 0), new(2 * length, farTop, 0), new(0, width, 0)],
+            y: translate ? Math.ScaleB(1, 45) : 0);
+
+        if (indices.Length == 0)
+            Assert.Empty(scene.Geometries);
+        else
+            Assert.Equal(indices, Assert.Single(scene.Geometries).Indices);
+        if (!translate)
+            Assert.Equal(1.5 * length, SurfaceArea(Assert.Single(scene.Geometries)));
+    }
+
+    [Theory]
+    [InlineData(1.0 / 2048, 3)]
+    [InlineData(1.0 / 128, 0)]
+    public void PolygonMeshInsert_DrawsOneTriangleOnlyWhenTheSideRoundsAway(double width, int indices)
+    {
+        // A folded cell keeps its stored diagonal. The sliver along it rounds flat, while the
+        // short side lies along X, where the placement does not move it.
+        double length = Math.ScaleB(1, 41), t = Math.ScaleB(1, -10), far = Math.ScaleB(1, 45);
+        var scene = ReadPlacedCell(
+            [new(0, 0, 0), new(length, -length, 0), new(length, -t, t), new(width, 0, 0)], y: far, z: far);
+
+        if (indices == 0)
+            Assert.Empty(scene.Geometries);
+        else
+            Assert.Equal(indices, Assert.Single(scene.Geometries).Indices.Count);
+    }
+
+    [Theory]
+    [InlineData(0)]
+    [InlineData(1)]
+    [InlineData(2)]
+    [InlineData(3)]
+    public void PolygonMeshInsert_DrawsTheTriangleLeftByAnyRoundedSide(int firstCorner)
+    {
+        DwgPoint3D[] cycle = [new(0, 0, 0), new(2, -1, 0), new(2, 1, 0), new(0, Math.ScaleB(1, -43), 0)];
+        var scene = ReadPlacedCell(
+            [.. Enumerable.Range(firstCorner, 4).Select(i => cycle[i % 4])], y: Math.ScaleB(1, 20));
+
+        var geometry = Assert.Single(scene.Geometries);
+        Assert.Equal(3, geometry.Indices.Count);
+        Assert.Equal(2, SurfaceArea(geometry));
+    }
+
+    // One polygon-grid cell with corners in boundary order, placed by a translating INSERT.
+    private static SceneDocument ReadPlacedCell(DwgPoint3D[] corners, double y = 0, double z = 0)
+    {
+        const ulong model = 0x1F, block = 0x50;
+        var mesh = new DwgEntity
+        {
+            Handle = 0x102, TypeCode = 0x1E, TypeName = "POLYLINE_MESH", Kind = DwgEntityKind.PolygonMesh,
+            IsModelSpace = false, OwnerHandle = block,
+            PolygonMesh = new()
+            {
+                Flags = 16, MVertexCount = 2, NVertexCount = 2,
+                Vertices = [corners[0], corners[3], corners[1], corners[2]],
+                VertexFlags = [64, 64, 64, 64],
+            },
+        };
+        var insert = new DwgEntity
+        {
+            Handle = 0x101, TypeCode = 0x07, TypeName = "INSERT", Kind = DwgEntityKind.Insert,
+            OwnerHandle = model, BlockHeaderHandle = block,
+            Geometry = [0, y, z, 1, 1, 1, 0, 0, 0, 1, 1, 1, 0, 0],
+        };
+        var doc = new DwgDocument("mesh.dwg", TestHeader, [mesh, insert], blocks:
+        [
+            new() { Handle = model, Name = "*Model_Space", OwnedEntityHandles = [0x101] },
+            new() { Handle = block, Name = "Mesh", OwnedEntityHandles = [0x102] },
+        ]);
+        return DwgSceneReader.Read(doc, new DwgSceneOptions { ModelKey = "mesh", LengthUnit = "m" }).Document;
+    }
+
+    private static double SurfaceArea(SceneGeometry geometry)
+    {
+        double area = 0;
+        for (int i = 0; i < geometry.Indices.Count; i += 3)
+        {
+            var a = geometry.Vertices[geometry.Indices[i]];
+            var b = geometry.Vertices[geometry.Indices[i + 1]];
+            var c = geometry.Vertices[geometry.Indices[i + 2]];
+            area += Vector3d.Cross(b - a, c - a).Length * 0.5;
+        }
+
+        return area;
+    }
+
     [Fact]
     public void PolygonMeshInsert_RoundsNearPointPolesWithoutDroppingTheGridOrPaperWire()
     {
+        // Nothing rounds at the origin, so the near poles keep both triangles of their cells.
         var atOrigin = ReadPoleGrid(0, 0, exact: false, paper: false);
-        Assert.Equal(80 * 3, Assert.Single(atOrigin.Document.Geometries).Indices.Count);
+        var whole = Assert.Single(atOrigin.Document.Geometries);
+        Assert.Equal(96 * 3, whole.Indices.Count);
         foreach (var (x, y) in new[] { (1000d, 0d), (0d, 500d), (-1000d, 0d), (10d, 0d) })
         {
             var rotated = ReadPoleGrid(x, y, exact: false, paper: false, rotation: Math.PI / 6);
-            Assert.Equal(80 * 3, Assert.Single(rotated.Document.Geometries).Indices.Count);
+            var geometry = Assert.Single(rotated.Document.Geometries);
+            Assert.InRange(geometry.Indices.Count, 80 * 3, 96 * 3);
+            Assert.Equal(SurfaceArea(whole), SurfaceArea(geometry), 1e-6);
         }
         var exact = ReadPoleGrid(1000, 500, exact: true, paper: true);
         var near = ReadPoleGrid(1000, 500, exact: false, paper: true);
@@ -331,42 +432,26 @@ public class BlocksAndSheetsTests
     }
 
     [Theory]
-    [InlineData(false)]
-    [InlineData(true)]
-    public void PolygonMesh_ApproximatePoleRequiresNonCrossingStoredBoundary(bool convexControl)
+    [InlineData(false, false, 0)]
+    [InlineData(false, true, 0)]
+    [InlineData(true, false, 6)]
+    [InlineData(true, true, 3)]
+    public void PolygonMesh_ApproximatePoleRequiresNonCrossingStoredBoundary(
+        bool convexControl, bool roundSide, int indices)
     {
-        const ulong model = 0x1F;
-        double shortSide = Math.ScaleB(1, -43);
-        var mesh = new DwgEntity
-        {
-            Handle = 0x102, TypeCode = 0x1E, TypeName = "POLYLINE_MESH", Kind = DwgEntityKind.PolygonMesh,
-            IsModelSpace = true, OwnerHandle = model,
-            PolygonMesh = new()
-            {
-                Flags = 16, MVertexCount = 2, NVertexCount = 2,
-                Vertices = convexControl
-                    ? [new(0, 0, 0), new(0, shortSide, 0), new(2, -1, 0), new(2, 1, 0)]
-                    : [new(0, 0, 0), new(0, shortSide, 0), new(2, 1, 0), new(2, -1, 0)],
-                VertexFlags = [64, 64, 64, 64],
-            },
-        };
-        var doc = new DwgDocument("mesh.dwg", TestHeader, [mesh], blocks:
-            [new() { Handle = model, Name = "*Model_Space", OwnedEntityHandles = [0x102] }]);
-        var scene = DwgSceneReader.Read(doc, new DwgSceneOptions { ModelKey = "mesh", LengthUnit = "m" }).Document;
-        if (convexControl)
-        {
-            var geometry = Assert.Single(scene.Geometries);
-            Assert.Equal(SceneTopology.Triangles, geometry.Topology);
-            Assert.Equal(3, geometry.Indices.Count);
-        }
-        else
-        {
+        double shortSide = Math.ScaleB(1, -43), far = convexControl ? 1 : -1;
+        var scene = ReadPlacedCell(
+            [new(0, 0, 0), new(2, -far, 0), new(2, far, 0), new(0, shortSide, 0)],
+            y: roundSide ? Math.ScaleB(1, 20) : 0);
+
+        if (indices == 0)
             Assert.Empty(scene.Geometries);
-        }
+        else
+            Assert.Equal(indices, Assert.Single(scene.Geometries).Indices.Count);
     }
 
     [Fact]
-    public void PaperSpaceViewport_PolygonMeshKeepsNegligiblePoleSideOutOfSurfaceTriangulation()
+    public void PaperSpaceViewport_PolygonMeshKeepsShortSideOfALargeCell()
     {
         const ulong model = 0x1F;
         double longSide = Math.ScaleB(1, 44);
@@ -402,7 +487,7 @@ public class BlocksAndSheetsTests
         });
         var modelSheet = Assert.Single(result.Sheets, s => s.IsModelSpace);
         var modelInstance = Assert.Single(result.Document.Instances, i => modelSheet.ElementIds.Contains(i.ElementId));
-        Assert.Equal(3, result.Document.Geometries.Single(g => g.Id == modelInstance.GeometryId).Indices.Count);
+        Assert.Equal(6, result.Document.Geometries.Single(g => g.Id == modelInstance.GeometryId).Indices.Count);
 
         var sheet = Assert.Single(result.Sheets, s => !s.IsModelSpace);
         var projected = Assert.Single(result.Document.Instances, i => sheet.ElementIds.Contains(i.ElementId));
