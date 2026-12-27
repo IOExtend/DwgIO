@@ -281,10 +281,9 @@ internal static partial class EntityDecoder
             ? resolved
             : null;
         // With a layer table, a readable nonzero target that is not a layer is a missing reference, not the stored null
-        // that defaults to layer 0. Without one, the reference cannot be judged here.
+        // that defaults to layer 0. Without one, the reader cannot judge it; DXF writers still require the layer.
         if (legacySingleLineText && layersByHandle is not null && layerHandle is not (null or 0) && layer is null)
         {
-            layerUnread = true;
             report?.Invoke($"The layer reference {layerHandle:X} does not resolve to a layer.");
         }
 
