@@ -17,8 +17,7 @@ public class LegacyFixtureTests
     private const string R14 = DwgFixtureTests.R14Drawing;
     private const string R2000 = DwgFixtureTests.R2000Drawing;
 
-    // Entity data and the R13 and R14 header variables are not supported yet (#30). R2000 block membership needs
-    // entity decoding.
+    // The entity data and header variables of R13 and R14 are not supported yet (#30).
     private static DwgDocument Open(string fileName) => DwgDocument.Open(TestFiles.PublicDrawing(fileName),
         new DwgReaderOptions { VerifyChecksums = true, ReadEntities = fileName == R2000, ReadHeader = fileName == R2000 });
 
@@ -176,8 +175,7 @@ public class LegacyFixtureTests
     {
         var doc = Open(R2000);
 
-        Assert.All(doc.Diagnostics, diagnostic => Assert.StartsWith(
-            "R13-R2000 entity decoding is incomplete", diagnostic, StringComparison.Ordinal));
+        Assert.Empty(doc.Diagnostics);
         var header = Assert.IsType<DwgHeaderVariables>(doc.HeaderVariables);
         Assert.Equal(DwgInsUnits.Millimeters, header.InsUnits);
         Assert.Equal(1, header.Measurement);

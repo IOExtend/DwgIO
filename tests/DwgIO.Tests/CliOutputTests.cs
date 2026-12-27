@@ -221,14 +221,14 @@ public class CliOutputTests
     }
 
     [Fact]
-    public void Run_R2000Exports_ReportIncompleteDecodingOnStandardError()
+    public void Run_R2000Exports_ReportDiagnosticsOnStandardError()
     {
         var builder = new FlatDrawingBuilder("AC1015", 3);
         builder.AddSection(0, new byte[4]);
         builder.AddSection(1, new byte[4]);
         builder.AddOwnedLineRecord(0x30, owner: 0x41, next: 0x31);
         builder.AddOwnedLineRecord(0x31, owner: 0x41, previous: 0x30);
-        builder.AddBlockRecord(0x41, "*Model_Space", firstEntity: 0x30, lastEntity: 0x31);
+        builder.AddBlockRecord(0x41, "*Model_Space", firstEntity: 0x30, lastEntity: 0x3F); // no such last entity
         builder.AddMap();
         string folder = Path.Combine(Path.GetTempPath(), "dwgio-r2000-cli-" + Guid.NewGuid().ToString("N"));
         Directory.CreateDirectory(folder);
@@ -236,7 +236,7 @@ public class CliOutputTests
         {
             string path = Path.Combine(folder, "lines.dwg");
             File.WriteAllBytes(path, builder.Build());
-            const string warning = "R13-R2000 entity decoding is incomplete";
+            const string warning = "block 41: the stored entity sequence";
 
             string dxf = Path.Combine(folder, "lines.dxf");
             using (var output = new StringWriter())
@@ -300,8 +300,7 @@ public class CliOutputTests
                 using var error = new StringWriter();
                 Assert.Equal(0, Program.Run(args, output, error));
                 Assert.Contains("block 46: the stored entity sequence", error.ToString(), StringComparison.Ordinal);
-                Assert.Contains("R13-R2000 entity decoding is incomplete", error.ToString(), StringComparison.Ordinal);
-                Assert.DoesNotContain("R13-R2000 entity decoding is incomplete", output.ToString(), StringComparison.Ordinal);
+                Assert.DoesNotContain("block 46: the stored entity sequence", output.ToString(), StringComparison.Ordinal);
                 if (args[0] == "inspect")
                 {
                     Assert.Contains("pages=n/a", output.ToString(), StringComparison.Ordinal);

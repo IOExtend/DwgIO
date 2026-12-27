@@ -228,8 +228,8 @@ public class DwgFixtureTests
     {
         var doc = DwgDocument.Open(path, new DwgReaderOptions { VerifyChecksums = true });
 
-        // The R2007 container throws on a header CRC mismatch when checksums are verified, and the R13 to R2000
-        // container on a locator table mismatch.
+        // The R2007 container throws on a header CRC mismatch when checksums are verified, and the R13 to R2000 one
+        // on a locator CRC mismatch.
         Assert.True(doc.Version.Family is DwgContainerFamily.R2007 or DwgContainerFamily.R13R15
             || doc.ContainerHeader!.HeaderCrcValid, "header CRC mismatch");
         doc.ReadSection("AcDb:Header");

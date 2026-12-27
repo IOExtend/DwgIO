@@ -8,18 +8,18 @@ API between minor releases.
 
 ### Added
 
-- Public test drawings and fixture tests for R13, R14 and R2000 (AC1012, AC1014, AC1015): a US Forest Service
-  drawing, a drawing written with ACadSharp and a cleaned copy of an AutoCAD-saved CC0 drawing (#33).
+- Public test drawings for R13 and R14 (AC1012, AC1014), a US Forest Service drawing and a drawing written with
+  ACadSharp, and fixture tests of the sections, inventory and classes of R13, R14 and R2000 drawings (#33).
 - Draw complete triangular and quadrilateral polyface meshes in IOScene, retaining source identity and units;
   paper-space viewports show only visible boundary edges.
 - R13, R14 and R2000 drawings (AC1012, AC1014, AC1015) open instead of failing with
   `DwgUnsupportedVersionException`: the section locators are checked and listed under the section names of
   later releases, and the object map gives the object inventory. R2000 header variables, layers, linetypes, text
-  styles and block records are read too; for R13 and R14 a diagnostic reports that the table records are not read.
+  styles, block records, layouts and entities are read too, checked against AutoCAD's DXF of the same drawings,
+  including attribute and vertex sequences, MULTILEADER colours and layout names. For R13 and R14 a diagnostic
+  reports that the table records are not read, and another that their entity data is not decoded reliably yet.
   A record that the object map lists and whose checksum is wrong is kept and reported unless another listed
-  record contradicts it; `VerifyChecksums` leaves it out.
-  Entity data of these releases is not decoded reliably yet, and opening one with
-  entity decoding reports a diagnostic in `DwgDocument.Diagnostics` (#30).
+  record contradicts it; `VerifyChecksums` leaves it out (#30).
 - Decode polyface meshes and polygon meshes (`POLYLINE_PFACE`, `POLYLINE_MESH`) with their vertices and faces.
   `DwgEntity.PolyfaceMesh` and `DwgEntity.PolygonMesh` hold the data; the JSON export writes it to `polyfaceMesh`
   and `polygonMesh`. Polygon meshes are not drawn yet.
@@ -85,6 +85,9 @@ API between minor releases.
   be closed right after `Open`. Streams that cannot seek and `OpenAsync` still buffer the input (#37).
 
 ### Fixed
+
+- Read the layout names of R2004 (AC1018) drawings. Layouts appeared as `Layout_<handle>` in
+  `DwgDocument.Layouts`, scenes, the HTML viewer and DXF export.
 
 - Apply stored nonunit TEXT and ATTRIB width factors in model-space SVG, including the projected label bounds.
 

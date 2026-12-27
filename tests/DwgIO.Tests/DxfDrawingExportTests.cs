@@ -953,7 +953,9 @@ public class DxfDrawingExportTests
     [InlineData(0x41, true, true)] // the fixed reference is not repeated in the list
     [InlineData(0x41, false)] // the layout does not list its viewports
     [InlineData(0, true)] // no viewport was active
-    public void WriteDrawing_TellsTheSheetViewportFromTheLastActiveOne(int active, bool hasList, bool sheetOnly = false)
+    [InlineData(0x41, true, false, true)] // the explicit sheet reference wins over viewport order
+    public void WriteDrawing_TellsTheSheetViewportFromTheLastActiveOne(int active, bool hasList, bool sheetOnly = false,
+        bool explicitSheet = false)
     {
         const ulong sheet = 0x40, floating = 0x41, secondFloating = 0x42;
         ulong[] order = hasList ? [floating, sheet, secondFloating] : [sheet, floating, secondFloating];
@@ -966,7 +968,8 @@ public class DxfDrawingExportTests
         }).ToArray(), blocks: [Block(Paper, "*Paper_Space", DwgSpace.Paper, order)],
             layouts: [new() { Handle = 0x44, Name = "Sheet", BlockHeaderHandle = Paper,
                 OverallViewportHandle = active == 0 ? sheet : (ulong)active, // the reader leaves out an empty reference
-                ViewportHandles = !hasList ? [] : sheetOnly ? [sheet] : active == 0 ? list[1..] : list,
+                SheetViewportHandle = explicitSheet ? sheet : null,
+                ViewportHandles = !hasList ? [] : sheetOnly ? [sheet] : explicitSheet || active == 0 ? list[1..] : list,
                 HasActiveViewport = active != 0 }]));
 
         AssertStructure(dxf);

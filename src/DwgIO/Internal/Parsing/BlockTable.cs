@@ -41,6 +41,12 @@ internal sealed class BlockRecord
 
     /// <summary>Whether every reference was read.</summary>
     public bool IsComplete { get; init; }
+
+    /// <summary>
+    /// The first VIEWPORT reached along the stored entity links of a release before R2004; null when they broke
+    /// before one.
+    /// </summary>
+    public ulong? FirstViewport { get; set; }
 }
 
 /// <summary>The decoded <c>BLOCK_CONTROL</c> object, which lists the block records.</summary>
@@ -216,65 +222,27 @@ internal sealed class BlockTable
             return false;
         }
 
-        var resolved = new List<ulong>();
-        var seen = new HashSet<ulong>();
-        ulong current = first.Target;
-        while (seen.Add(current))
-        {
-            resolved.Add(current);
-            if (!byHandle.TryGetValue(current, out var entity))
-            {
-                return false;
-            }
+        // Only mode 0 stores an owner. Modes 1 and 2 state the space instead, without naming the paper sheet, and
+        // the owner is assigned after this walk. Mode 3 is reserved: it states neither, so it proves no membership.
+        return EntitySequence.TryFollow(first.Target, last.Target, byHandle, Belongs, out handles);
 
-            // Only mode 0 stores an owner. Modes 1 and 2 state the space instead, without naming the paper sheet, and
-            // the owner is assigned after this walk. Mode 3 is reserved: it states neither, so it proves no membership.
+        bool Belongs(DwgEntity entity)
+        {
             bool belongs = entity.CommonHandles?.Flags.EntityMode switch
             {
-                0 => entity.OwnerHandle is ulong owner
-                    ? owner == record.Info.Handle
-                    : entity.CommonHandles is { IsOwnerKnown: true },
+                0 => EntitySequence.IsOwnedBy(entity, record.Info.Handle),
                 1 => record.Info.Space == DwgSpace.Paper,
                 2 => record.Info.Space == DwgSpace.Model,
                 _ => false,
             };
-            if (!belongs)
+            // Only the links give the stored order, and it holds as far as they can be followed.
+            if (belongs && entity.Kind == DwgEntityKind.Viewport)
             {
-                return false;
+                record.FirstViewport ??= entity.Handle;
             }
 
-            if (current == last.Target)
-            {
-                handles = resolved;
-                return true;
-            }
-
-            if (entity.CommonHandles is not { } common)
-            {
-                return false;
-            }
-
-            if (common.NextEntity is { } next)
-            {
-                if (next.IsNull)
-                {
-                    return false;
-                }
-
-                current = next.Target;
-                continue;
-            }
-
-            // Earlier releases omit the links only when the next entity has the handle right after this one.
-            if (common.Flags.Links != EntityLinkPlacement.None || current == ulong.MaxValue)
-            {
-                return false;
-            }
-
-            current++;
+            return belongs;
         }
-
-        return false;
     }
 
     /// <summary><see cref="DwgSpace.Unknown"/> when there is no such record.</summary>

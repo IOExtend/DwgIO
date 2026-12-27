@@ -338,7 +338,7 @@ The documentation site with the API reference is at <https://ioextend.github.io/
 | IOScene scene conversion (`DwgIO.Scene`): geometry, annotations, blocks, colours and layouts | partial |
 | OBJ, GLB, SVG and standalone 2D/3D HTML viewer export (`DwgIO.Cli`) | done (partial) |
 | AutoCAD 2007 container (AC1021): file header, page map, section map, data pages, Reed–Solomon error correction, CRC checks | done |
-| R13 to R2000 container (AC1012 to AC1015): section locators, plain sections, object map, object inventory | done; entity decoding incomplete |
+| R13 to R2000 container (AC1012 to AC1015): section locators, plain sections, object map, object inventory | done; R13 and R14 entity decoding incomplete |
 
 ## Supported versions
 
@@ -346,7 +346,7 @@ The documentation site with the API reference is at <https://ioextend.github.io/
 | --- | --- | --- | --- |
 | AC1012 | R13 | flat section locators | sections, classes and object inventory; header variables and table records (layers, linetypes, text styles, blocks) not read; entity decoding incomplete |
 | AC1014 | R14 | flat section locators | sections, classes and object inventory; header variables and table records (layers, linetypes, text styles, blocks) not read; entity decoding incomplete |
-| AC1015 | R2000 | flat section locators | sections, header variables, classes, layers, linetypes, text styles, blocks and object inventory; entity decoding incomplete |
+| AC1015 | R2000 | flat section locators | sections, header variables, classes, layers, linetypes, text styles, blocks, layouts, entities and object inventory; entity support as listed under Limitations |
 | AC1018 | R2004 | paged, compressed sections | partial; container opens real drawings, entity parity incomplete |
 | AC1021 | R2007 | Reed-Solomon coded pages | done |
 | AC1024 | R2010 | paged, compressed sections | done |
@@ -356,7 +356,9 @@ The documentation site with the API reference is at <https://ioextend.github.io/
 ## Limitations
 
 - The library is pre-1.0. The API can change before 1.0.
-- Drawings saved as R13 to R2000 open with their section catalog and object inventory, but their entity data is not decoded reliably yet: layers, block references and geometry can be missing or wrong. Opening one with entity decoding reports this in `DwgDocument.Diagnostics`. R13 and R14 header variables and table records (layers, linetypes, text styles and blocks) are not read; a diagnostic reports the table records. In R2000 drawings, a block's entity list is resolved from the stored first and last entity links; without entity decoding that list is not read and a diagnostic reports it.
+- Drawings saved as R13 and R14 open with their section catalog and object inventory, but their entity data is not decoded reliably yet: layers, block references and geometry can be missing or wrong. Opening one with entity decoding reports this in `DwgDocument.Diagnostics`. Their header variables and table records (layers, linetypes, text styles and blocks) are not read; a diagnostic reports the table records.
+- In R2000 drawings, the entity list of a block is resolved from the stored first and last entity links, and so are the attributes of an INSERT and the vertices of a POLYLINE; without entity decoding the block lists are not read and a diagnostic reports it.
+  A valid POLYLINE or INSERT sequence takes precedence over record order. Incomplete sequences do not claim ownerless children, and conflicting complete sequences produce diagnostics instead of assigning their shared children by record order.
   If the handle map exceeds the section-size or object-count limit, the object section is omitted from the catalog and a diagnostic is reported even with `ReadObjects = false`.
   In R2000, when the stored entity sequences of more than one block or sheet claim the same entity without a stored owner, no block lists it and it has no owner (an entity marked as paper space stays in paper space); a diagnostic reports the ambiguity.
 - In AutoCAD 2007 (AC1021) drawings, bytes damaged within the limits of the Reed–Solomon code (8 per 255 in the header and maps, 2 per 255 in section data) are repaired when the stored CRC confirms the result, and each repair is listed in `DwgDocument.Diagnostics`. Larger damage to the header or maps is an error; in a section it is reported and that section is skipped. The backup copies of the header and maps are not used. `ReadRawSection`, `ReadStoredHeaderVariables`, `ReadClassTable` and the commands `extract`, `inspect --header-only` and `classes` repair without reporting it. Encrypted sections are not supported. A file with more than 1024 sections or more than one unnamed section is rejected, as is one whose sections together declare more than 16 MiB that no stored page covers, or more than 16 MiB plus 64 times the file length in total. `ContainerHeader` is null for these drawings.
