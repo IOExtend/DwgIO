@@ -74,6 +74,51 @@ public class LayersTests
         Assert.Equal(expected, handle.ResolveTarget(ownerHandle));
     }
 
+    [Theory]
+    [InlineData(1994)]
+    [InlineData(1997)]
+    public void LegacyLayer_UsesSignedColorAndBoundsTheTypeSpecificData(int year)
+    {
+        var body = new RecordBitWriter();
+        body.WritePackedShortRaw(LayerParser.LayerTypeCode);
+        body.WriteHandle(0, 1, 0x40);
+        body.WriteTwoBits(2); // no EED
+        int sizeBit = body.BitsUsed;
+        body.WriteRawUInt32(0);
+        body.WriteTwoBits(2); // no reactors
+        body.WritePackedShortRaw(2);
+        body.WriteRawByte((byte)'X');
+        body.WriteRawByte(0); // trailing NUL
+        body.WriteBit(false);
+        body.WriteTwoBits(2); // xref index
+        body.WriteBit(false);
+        body.WriteBits(0, 4); // no flags
+        body.WritePackedShortRaw(unchecked((ushort)-12));
+        int dataEnd = body.BitsUsed;
+        body.PatchRawUInt32(sizeBit, (uint)dataEnd);
+        ulong[] references = [2, 0, 0, 0x15];
+        foreach (ulong reference in references)
+            body.WriteHandle(4, 1, reference);
+
+        byte[] stream = body.ToArray();
+        var info = new DwgObjectInfo
+        {
+            StreamOffset = 0, SizeBytes = (uint)stream.Length, TypeCode = LayerParser.LayerTypeCode,
+            Handle = 0x40, StreamHandle = new DwgHandle(0, 1, 0x40), BitsStart = 0, BitsLength = stream.Length,
+        };
+
+        var layer = LayerParser.Parse(info, stream, year, 30);
+        Assert.Equal("X", layer.Name);
+        Assert.Equal(12, layer.ColorIndex);
+        Assert.True(layer.IsOff);
+        Assert.Equal(0x15ul, layer.References!.Linetype!.Value.Target);
+
+        body.PatchRawUInt32(sizeBit, (uint)(dataEnd - 1));
+        Assert.Throws<DwgException>(() => LayerParser.Parse(info, body.ToArray(), year, 30));
+        body.PatchRawUInt32(sizeBit, uint.MaxValue);
+        Assert.Throws<DwgException>(() => LayerParser.Parse(info, body.ToArray(), year, 30));
+    }
+
     [Fact]
     public void SyntheticR2018AndR2004Layers_DecodeFlagsColorsAndByLayerResolution()
     {
