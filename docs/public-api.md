@@ -618,7 +618,8 @@ four-slot face or a face without a consistent, nondegenerate triangulation leave
 Triangles use a zero fourth index. The scene adapter also draws complete unsmoothed polygon grids (stored mesh vertices only),
 joining adjacent M/N vertices and closing each direction when its flag is set. The same triangulation and placement validation applies.
 When neither split of a grid cell survives placement, but placement has rounded the ends of one side to the same position at
-the resolution of their coordinates, as at a pole, the cell draws the remaining triangle if the lost source area is negligible.
+the resolution of their coordinates, as at a pole, the cell draws the remaining triangle only if the lost area is negligible
+after applying the linear part of placement, before coordinate rounding.
 Paper viewports show each grid edge without a triangulation diagonal. Smoothed or incomplete grids and standalone SVG are not drawn.
 Full DXF export supports both mesh types; the partial DXF command does not.
 The vertex records are listed with the kind `Vertex` and without geometry of their own.

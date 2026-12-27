@@ -220,8 +220,25 @@ public class BlocksAndSheetsTests
         Assert.Equal(2, SurfaceArea(geometry));
     }
 
-    // One polygon-grid cell with corners in boundary order, placed by a translating INSERT.
-    private static SceneDocument ReadPlacedCell(DwgPoint3D[] corners, double y = 0, double z = 0)
+    [Fact]
+    public void PolygonMeshInsert_RejectsRoundedSideWithMaterialAreaAfterScaling()
+    {
+        DwgPoint3D[] corners = [new(0, 0, 0), new(0, 1, 0), new(1, 0, 0), new(0, 0, Math.ScaleB(1, -43))];
+        double stretch = Math.ScaleB(1, 43), offset = Math.ScaleB(1, 54);
+
+        var scaled = Assert.Single(ReadPlacedCell(corners, zScale: stretch).Geometries);
+        Assert.Equal(6, scaled.Indices.Count);
+        Assert.Equal(1, SurfaceArea(scaled));
+
+        var roundedSliver = Assert.Single(ReadPlacedCell(corners, z: offset).Geometries);
+        Assert.Equal(3, roundedSliver.Indices.Count);
+        Assert.Equal(0.5, SurfaceArea(roundedSliver));
+
+        Assert.Empty(ReadPlacedCell(corners, z: offset, zScale: stretch).Geometries);
+    }
+
+    // One polygon-grid cell with corners in boundary order.
+    private static SceneDocument ReadPlacedCell(DwgPoint3D[] corners, double y = 0, double z = 0, double zScale = 1)
     {
         const ulong model = 0x1F, block = 0x50;
         var mesh = new DwgEntity
@@ -239,7 +256,7 @@ public class BlocksAndSheetsTests
         {
             Handle = 0x101, TypeCode = 0x07, TypeName = "INSERT", Kind = DwgEntityKind.Insert,
             OwnerHandle = model, BlockHeaderHandle = block,
-            Geometry = [0, y, z, 1, 1, 1, 0, 0, 0, 1, 1, 1, 0, 0],
+            Geometry = [0, y, z, 1, 1, zScale, 0, 0, 0, 1, 1, 1, 0, 0],
         };
         var doc = new DwgDocument("mesh.dwg", TestHeader, [mesh, insert], blocks:
         [

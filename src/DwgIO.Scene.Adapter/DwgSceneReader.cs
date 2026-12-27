@@ -2173,7 +2173,7 @@ public static class DwgSceneReader
         }
 
         // Draws the triangle that remains when two adjacent corners are placed together,
-        // provided the triangles lost with that side held no material source area.
+        // provided the triangles lost with that side held no material area after scaling.
         bool TryAddPoleTriangle(int[] corners,
             (ExactMeshVector A, ExactMeshVector B, ExactMeshVector C, ExactMeshVector D) local,
             (ExactMeshVector A, ExactMeshVector B, ExactMeshVector C, ExactMeshVector D) placed)
@@ -2189,11 +2189,12 @@ public static class DwgSceneReader
                 // Keep the same corners as for a side that coincides in the source.
                 int dropped = Math.Max(first, second);
                 int y = dropped == 1 ? 2 : 1, z = dropped == 3 ? 2 : 3;
-                var kept = ExactMeshVector.Normal(source[0], source[y], source[z]);
-                if (!PreservesWinding(kept, ExactMeshVector.Normal(target[0], target[y], target[z])))
+                var kept = TransformNormal(ExactMeshVector.Normal(source[0], source[y], source[z]));
+                if (ExactMeshVector.Dot(kept, ExactMeshVector.Normal(target[0], target[y], target[z])).Sign <= 0)
                     continue;
 
                 // A source split puts the lost side in a triangle with either other corner.
+                // Compare unrounded placed areas; a nonuniform INSERT can enlarge a sliver.
                 var area = ExactMeshVector.Dot(kept, kept);
                 if (!Negligible((first + 2) % 4) || !Negligible((first + 3) % 4))
                     continue;
@@ -2202,7 +2203,7 @@ public static class DwgSceneReader
 
                 bool Negligible(int third)
                 {
-                    var lost = ExactMeshVector.Normal(source[first], source[second], source[third]);
+                    var lost = TransformNormal(ExactMeshVector.Normal(source[first], source[second], source[third]));
                     // Squared normals: an area ratio of at most 2^-40.
                     return ExactMeshVector.Dot(lost, lost) << 80 <= area;
                 }
@@ -2225,13 +2226,13 @@ public static class DwgSceneReader
             return sign != 0 && sign == second.Component(axis).Sign;
         }
 
+        // Exact cofactor transform, without translation or rounding of placed vertices.
+        // Positive unit scaling does not alter the direction or relative area.
+        ExactMeshVector TransformNormal(ExactMeshVector local)
+            => cofactorX * local.X + cofactorY * local.Y + cofactorZ * local.Z;
+
         bool PreservesWinding(ExactMeshVector local, ExactMeshVector placed)
-        {
-            // Compare with the exact cofactor-transformed normal, not rounded transformed
-            // edge differences. Positive unit scaling does not alter the direction.
-            var expected = cofactorX * local.X + cofactorY * local.Y + cofactorZ * local.Z;
-            return ExactMeshVector.Dot(expected, placed).Sign > 0;
-        }
+            => ExactMeshVector.Dot(TransformNormal(local), placed).Sign > 0;
 
         bool PreservesPair(ExactMeshVector first, ExactMeshVector second,
             ExactMeshVector placedFirst, ExactMeshVector placedSecond)
