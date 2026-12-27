@@ -1865,6 +1865,10 @@ public static class DwgSceneReader
         var cofactorX = ExactMeshVector.Cross(yAxis, zAxis);
         var cofactorY = ExactMeshVector.Cross(zAxis, xAxis);
         var cofactorZ = ExactMeshVector.Cross(xAxis, yAxis);
+        var cofactorXSigns = MeshAxisSigns.From(cofactorX);
+        var cofactorYSigns = MeshAxisSigns.From(cofactorY);
+        var cofactorZSigns = MeshAxisSigns.From(cofactorZ);
+        var intervalFrame = translationOnly ? default : MeshIntervalFrame.From(transform);
         foreach (var face in mesh.Faces)
         {
             int a = Map(face.Vertex1), b = Map(face.Vertex2), c = Map(face.Vertex3);
@@ -1874,10 +1878,24 @@ public static class DwgSceneReader
                 || !triangle && (d == a || d == b || d == c))
                 return null;
 
-            if (translationOnly && TryFastPolyfaceSplit(localVertices[a], localVertices[b], localVertices[c], localVertices[d],
-                    vertices[a], vertices[b], vertices[c], vertices[d], triangle, unchanged, out bool alternate))
+            bool alternate = false;
+            int localAxis = LocalPlaneAxis(localVertices[a], localVertices[b], localVertices[c], localVertices[d]);
+            bool fast;
+            if (translationOnly)
+                fast = TryFastPolyfaceSplit(localVertices[a], localVertices[b], localVertices[c], localVertices[d],
+                    vertices[a], vertices[b], vertices[c], vertices[d], triangle, unchanged, out alternate);
+            else if (localAxis >= 0)
+                fast = TryAxisAlignedPolyfaceSplit(localAxis,
+                    localAxis == 0 ? cofactorXSigns : localAxis == 1 ? cofactorYSigns : cofactorZSigns,
+                    localAxis == 0 ? intervalFrame.X : localAxis == 1 ? intervalFrame.Y : intervalFrame.Z,
+                    localVertices[a], localVertices[b], localVertices[c], localVertices[d],
+                    vertices[a], vertices[b], vertices[c], vertices[d], triangle, out alternate);
+            else
+                fast = TryFilteredSpatialSplit(localVertices[a], localVertices[b], localVertices[c], localVertices[d],
+                    vertices[a], vertices[b], vertices[c], vertices[d], triangle, unchanged, out alternate, intervalFrame);
+            if (fast)
             {
-                // Reliable projected signs also establish winding after positive unit scaling.
+                // The filters prove the local split and winding of the placed triangles.
                 if (triangle)
                     indices.AddRange([a, b, c]);
                 else if (alternate)
@@ -1915,7 +1933,12 @@ public static class DwgSceneReader
                         else if (SameWinding(abc, acd, thirdAxis) || SameWinding(abd, bcd, thirdAxis))
                             axis = thirdAxis;
                     }
-                    bool firstValid = SameWinding(abc, acd, axis);
+                    // Even if all coordinate projections fail, a sharply folded A-C
+                    // split is a surface when its triangles span different planes.
+                    // They meet only along their common edge. Coplanar crossing faces
+                    // still have no valid split, and placement must preserve the fold.
+                    bool firstValid = SameWinding(abc, acd, axis)
+                        || (!SameWinding(abd, bcd, axis) && !ExactMeshVector.Cross(abc, acd).IsZero);
                     if (firstValid && PreservesPair(abc, acd,
                             ExactMeshVector.Normal(placed.A, placed.B, placed.C),
                             ExactMeshVector.Normal(placed.A, placed.C, placed.D)))
@@ -2009,7 +2032,7 @@ public static class DwgSceneReader
 
     // For translation-only placement, ordinary well-conditioned faces can be decided
     // by conservative sign filters, including ordinary conversion to metres.
-    // All uncertain signs and changes to the linear transform use exact arithmetic.
+    // Other placements use the spatial interval filter. Uncertain signs use exact arithmetic.
     private static bool TryFastPolyfaceSplit(Vector3d a, Vector3d b, Vector3d c, Vector3d d,
         Vector3d pa, Vector3d pb, Vector3d pc, Vector3d pd, bool triangle, bool unchanged, out bool alternate)
     {
@@ -2019,82 +2042,201 @@ public static class DwgSceneReader
                 || Orient(a.Y, a.Z, b.Y, b.Z, c.Y, c.Z) != 0
                 || Orient(a.Z, a.X, b.Z, b.X, c.Z, c.X) != 0;
 
-        int axis;
-        if (a.X == b.X && a.X == c.X && a.X == d.X) axis = 0;
-        else if (a.Y == b.Y && a.Y == c.Y && a.Y == d.Y) axis = 1;
-        else if (a.Z == b.Z && a.Z == c.Z && a.Z == d.Z) axis = 2;
-        else return TryFilteredSpatialSplit(a, b, c, d, pa, pb, pc, pd, triangle, unchanged);
+        int axis = LocalPlaneAxis(a, b, c, d);
+        if (axis < 0)
+            return TryFilteredSpatialSplit(a, b, c, d, pa, pb, pc, pd, triangle, unchanged, out alternate);
 
-        int first = Project(a, b, c);
+        int first = ProjectedOrient(axis, a, b, c);
         if (triangle)
-            return first != 0 && first == Project(pa, pb, pc);
-        int second = Project(a, c, d);
+            return first != 0 && first == ProjectedOrient(axis, pa, pb, pc);
+        int second = ProjectedOrient(axis, a, c, d);
         // An uncertain preferred split must fall back even when the alternate is reliable:
         // the exact preferred split might be valid.
         if (first == 0 || second == 0)
             return false;
         if (first == second)
-            return unchanged || first == Project(pa, pb, pc) && second == Project(pa, pc, pd);
-        first = Project(a, b, d);
-        second = Project(b, c, d);
+            return unchanged || first == ProjectedOrient(axis, pa, pb, pc) && second == ProjectedOrient(axis, pa, pc, pd);
+        first = ProjectedOrient(axis, a, b, d);
+        second = ProjectedOrient(axis, b, c, d);
         alternate = first != 0 && first == second
-            && (unchanged || first == Project(pa, pb, pd) && second == Project(pb, pc, pd));
+            && (unchanged || first == ProjectedOrient(axis, pa, pb, pd) && second == ProjectedOrient(axis, pb, pc, pd));
         return alternate;
+    }
 
-        int Project(Vector3d u, Vector3d v, Vector3d w) => axis switch
+    private static int LocalPlaneAxis(Vector3d a, Vector3d b, Vector3d c, Vector3d d)
+    {
+        if (a.X == b.X && a.X == c.X && a.X == d.X) return 0;
+        if (a.Y == b.Y && a.Y == c.Y && a.Y == d.Y) return 1;
+        if (a.Z == b.Z && a.Z == c.Z && a.Z == d.Z) return 2;
+        return -1;
+    }
+
+    private static int ProjectedOrient(int axis, Vector3d u, Vector3d v, Vector3d w) => axis switch
+    {
+        0 => Orient(u.Y, u.Z, v.Y, v.Z, w.Y, w.Z),
+        1 => Orient(u.Z, u.X, v.Z, v.X, w.Z, w.X),
+        _ => Orient(u.X, u.Y, v.X, v.Y, w.X, w.Y),
+    };
+
+    // A face in a coordinate plane has a single local normal component, so its split
+    // orientation is decided by 2D projected signs. Placement maps that component along
+    // one exact cofactor axis; matching every nonzero placed component sign certifies
+    // the placed winding and excludes coplanar opposition without interval normals.
+    private static bool TryAxisAlignedPolyfaceSplit(int axis, MeshAxisSigns cofactor,
+        MeshIntervalVector cofactorBounds,
+        Vector3d a, Vector3d b, Vector3d c, Vector3d d,
+        Vector3d pa, Vector3d pb, Vector3d pc, Vector3d pd, bool triangle, out bool alternate)
+    {
+        alternate = false;
+        if (cofactor.IsZero)
+            return false;
+        int first = ProjectedOrient(axis, a, b, c);
+        if (triangle)
+            return first != 0 && Certifies(pa, pb, pc, first, cofactor, cofactorBounds);
+        int second = ProjectedOrient(axis, a, c, d);
+        if (first == 0 || second == 0)
+            return false;
+        if (first == second)
+            return Certifies(pa, pb, pc, first, cofactor, cofactorBounds)
+                && Certifies(pa, pc, pd, second, cofactor, cofactorBounds);
+        int alternateFirst = ProjectedOrient(axis, a, b, d);
+        int alternateSecond = ProjectedOrient(axis, b, c, d);
+        if (alternateFirst == 0 || alternateFirst != alternateSecond
+            || !Certifies(pa, pb, pd, alternateFirst, cofactor, cofactorBounds)
+            || !Certifies(pb, pc, pd, alternateSecond, cofactor, cofactorBounds))
+            return false;
+        alternate = true;
+        return true;
+
+        static bool Certifies(Vector3d u, Vector3d v, Vector3d w, int localSign, MeshAxisSigns cofactor,
+            MeshIntervalVector cofactorBounds)
         {
-            0 => Orient(u.Y, u.Z, v.Y, v.Z, w.Y, w.Z),
-            1 => Orient(u.Z, u.X, v.Z, v.X, w.Z, w.X),
-            _ => Orient(u.X, u.Y, v.X, v.Y, w.X, w.Y),
-        };
-
-        static int Orient(double ax, double ay, double bx, double by, double cx, double cy)
-        {
-            double ux = bx - ax, uy = by - ay, vx = cx - ax, vy = cy - ay;
-            double p = ux * vy, q = uy * vx, det = p - q;
-            // Exclude underflow/overflow before bounding the rounding error of two
-            // differences and a multiplication per product, then the final subtraction.
-            const double minNormal = 2.2250738585072014e-308;
-            if (!Safe(ux) || !Safe(uy) || !Safe(vx) || !Safe(vy) ||
-                !Safe(p) || !Safe(q) || !Safe(det) ||
-                p == 0 && ux != 0 && vy != 0 || q == 0 && uy != 0 && vx != 0)
-                return 0;
-            double sum = Math.Abs(p) + Math.Abs(q);
-            // 32 times binary64 unit roundoff is conservative for these operations.
-            return Math.Abs(det) > 3.552713678800501e-15 * sum ? Math.Sign(det) : 0;
-
-            static bool Safe(double value) =>
-                double.IsFinite(value) && (value == 0 || Math.Abs(value) >= minNormal);
+            for (int component = 0; component < 3; component++)
+            {
+                int sign = cofactor.Component(component);
+                if (sign == 0)
+                    continue;
+                int placed = ProjectedOrient(component, u, v, w);
+                if (placed == 0)
+                {
+                    // A tiny component can round away while the dot product is clear.
+                    // The local magnitude is irrelevant; both triangles of the chosen
+                    // split face the same signed cofactor and so cannot oppose each other.
+                    var dot = MeshIntervalVector.Dot(cofactorBounds, MeshIntervalVector.Normal(u, v, w));
+                    return localSign > 0 ? dot.Positive : dot.Negative;
+                }
+                if (placed != localSign * sign)
+                    return false;
+            }
+            return true;
         }
+    }
+
+    private static int Orient(double ax, double ay, double bx, double by, double cx, double cy)
+    {
+        double ux = bx - ax, uy = by - ay, vx = cx - ax, vy = cy - ay;
+        double p = ux * vy, q = uy * vx, det = p - q;
+        // Exclude underflow/overflow before bounding the rounding error of two
+        // differences and a multiplication per product, then the final subtraction.
+        const double minNormal = 2.2250738585072014e-308;
+        if (!Safe(ux) || !Safe(uy) || !Safe(vx) || !Safe(vy) ||
+            !Safe(p) || !Safe(q) || !Safe(det) ||
+            p == 0 && ux != 0 && vy != 0 || q == 0 && uy != 0 && vx != 0)
+            return 0;
+        double sum = Math.Abs(p) + Math.Abs(q);
+        // 32 times binary64 unit roundoff is conservative for these operations.
+        return Math.Abs(det) > 3.552713678800501e-15 * sum ? Math.Sign(det) : 0;
+
+        static bool Safe(double value) =>
+            double.IsFinite(value) && (value == 0 || Math.Abs(value) >= minNormal);
     }
 
     // Enclose cross products and dot products using outward-rounded intervals.
     // A tied dominant axis is harmless if every possible dominant axis agrees.
     // This admits tilted planar grids without accepting uncertain winding.
     private static bool TryFilteredSpatialSplit(Vector3d a, Vector3d b, Vector3d c, Vector3d d,
-        Vector3d pa, Vector3d pb, Vector3d pc, Vector3d pd, bool triangle, bool unchanged)
+        Vector3d pa, Vector3d pb, Vector3d pc, Vector3d pd, bool triangle, bool unchanged,
+        out bool alternate, MeshIntervalFrame? intervalFrame = null)
     {
+        alternate = false;
         var first = MeshIntervalVector.Normal(a, b, c);
-        var placedFirst = unchanged ? first : MeshIntervalVector.Normal(pa, pb, pc);
-        if (!MeshIntervalVector.Dot(first, placedFirst).Positive)
-            return false;
         if (triangle)
-            return true;
+        {
+            var placedTriangle = unchanged ? first : MeshIntervalVector.Normal(pa, pb, pc);
+            return MeshIntervalVector.Dot(intervalFrame?.ApplyNormal(first) ?? first, placedTriangle).Positive;
+        }
         var second = MeshIntervalVector.Normal(a, c, d);
+        // Certify the local preferred split before computing placed normals: an invalid
+        // diagonal such as a crossing concave quad needs exact arithmetic either way.
         var boundary = first + second;
-        double largest = Math.Max(boundary.X.MinAbs, Math.Max(boundary.Y.MinAbs, boundary.Z.MinAbs));
-        if (!(largest > 0)
-            || !Agrees(first.X, second.X, boundary.X)
-            || !Agrees(first.Y, second.Y, boundary.Y)
-            || !Agrees(first.Z, second.Z, boundary.Z))
+        double largest = LargestBoundary(boundary);
+        if (largest > 0 && Agrees(first, second, boundary, largest))
+        {
+            var placedFirst = unchanged ? first : MeshIntervalVector.Normal(pa, pb, pc);
+            var placedSecond = unchanged ? second : MeshIntervalVector.Normal(pa, pc, pd);
+            return CertifiesPlacedPair(first, second, placedFirst, placedSecond);
+        }
+        // A preferred diagonal crossing in every possible dominant projection cannot
+        // be the local split, so an alternate diagonal agreeing in those projections
+        // can use the placed checks without repeating the local work exactly.
+        if (!RulesOut(first, second, boundary, largest))
             return false;
-        var placedSecond = unchanged ? second : MeshIntervalVector.Normal(pa, pc, pd);
-        // A strictly positive dot product also excludes coplanar opposing triangles.
-        return MeshIntervalVector.Dot(second, placedSecond).Positive
-            && MeshIntervalVector.Dot(placedFirst, placedSecond).Positive;
+        var third = MeshIntervalVector.Normal(a, b, d);
+        var fourth = MeshIntervalVector.Normal(b, c, d);
+        if (!Agrees(third, fourth, boundary, largest))
+            return false;
+        var placedThird = unchanged ? third : MeshIntervalVector.Normal(pa, pb, pd);
+        var placedFourth = unchanged ? fourth : MeshIntervalVector.Normal(pb, pc, pd);
+        if (!CertifiesPlacedPair(third, fourth, placedThird, placedFourth))
+            return false;
+        alternate = true;
+        return true;
 
-        bool Agrees(MeshInterval u, MeshInterval v, MeshInterval sum) =>
-            sum.MaxAbs < largest || u.Positive && v.Positive || u.Negative && v.Negative;
+        bool CertifiesPlacedPair(MeshIntervalVector localFirst, MeshIntervalVector localSecond,
+            MeshIntervalVector placedFirst, MeshIntervalVector placedSecond)
+        {
+            // A common certified component sign, a positive dot product, or a certified
+            // nonzero cross product rules out coplanar opposing triangles. Inconclusive
+            // signs use exact arithmetic.
+            if (!NonOpposing(placedFirst, placedSecond))
+                return false;
+            if (!MeshIntervalVector.Dot(intervalFrame?.ApplyNormal(localFirst) ?? localFirst, placedFirst).Positive)
+                return false;
+            return MeshIntervalVector.Dot(intervalFrame?.ApplyNormal(localSecond) ?? localSecond, placedSecond).Positive;
+        }
+
+        static double LargestBoundary(MeshIntervalVector value) =>
+            Math.Max(value.X.MinAbs, Math.Max(value.Y.MinAbs, value.Z.MinAbs));
+
+        static bool NonOpposing(MeshIntervalVector u, MeshIntervalVector v)
+        {
+            if (CommonSign(u, v) || MeshIntervalVector.Dot(u, v).Positive)
+                return true;
+            var cross = MeshIntervalVector.Cross(u, v);
+            return cross.X.Positive || cross.X.Negative || cross.Y.Positive || cross.Y.Negative
+                || cross.Z.Positive || cross.Z.Negative;
+        }
+
+        static bool CommonSign(MeshIntervalVector u, MeshIntervalVector v) =>
+            u.X.Positive && v.X.Positive || u.X.Negative && v.X.Negative ||
+            u.Y.Positive && v.Y.Positive || u.Y.Negative && v.Y.Negative ||
+            u.Z.Positive && v.Z.Positive || u.Z.Negative && v.Z.Negative;
+
+        static bool Agrees(MeshIntervalVector u, MeshIntervalVector v, MeshIntervalVector boundary, double largest) =>
+            AgreesComponent(u.X, v.X, boundary.X, largest)
+            && AgreesComponent(u.Y, v.Y, boundary.Y, largest)
+            && AgreesComponent(u.Z, v.Z, boundary.Z, largest);
+
+        static bool AgreesComponent(MeshInterval u, MeshInterval v, MeshInterval boundary, double largest) =>
+            boundary.MaxAbs < largest || u.Positive && v.Positive || u.Negative && v.Negative;
+
+        static bool RulesOut(MeshIntervalVector u, MeshIntervalVector v, MeshIntervalVector boundary, double largest) =>
+            RulesOutComponent(u.X, v.X, boundary.X, largest)
+            && RulesOutComponent(u.Y, v.Y, boundary.Y, largest)
+            && RulesOutComponent(u.Z, v.Z, boundary.Z, largest);
+
+        static bool RulesOutComponent(MeshInterval u, MeshInterval v, MeshInterval boundary, double largest) =>
+            boundary.MaxAbs < largest || u.Positive && v.Negative || u.Negative && v.Positive;
     }
 
     private readonly record struct MeshInterval(double Low, double High)
@@ -2103,14 +2245,34 @@ public static class DwgSceneReader
         public bool Negative => double.IsFinite(Low) && double.IsFinite(High) && High < 0;
         public double MinAbs => Positive ? Low : Negative ? -High : 0;
         public double MaxAbs => Math.Max(Math.Abs(Low), Math.Abs(High));
+        private bool IsZero => Low == 0 && High == 0;
+        private bool IsFinite => double.IsFinite(Low) && double.IsFinite(High);
 
         private static MeshInterval Enclose(double low, double high) =>
             new(Math.BitDecrement(low), Math.BitIncrement(high));
 
-        public static MeshInterval operator +(MeshInterval a, MeshInterval b) => Enclose(a.Low + b.Low, a.High + b.High);
-        public static MeshInterval operator -(MeshInterval a, MeshInterval b) => Enclose(a.Low - b.High, a.High - b.Low);
+        // Outward rounding never yields a single point, so [0, 0] is always an exact zero.
+        // Most edge offsets and INSERT cofactors vanish exactly and need no widening.
+        // A product that only rounds to zero may have underflowed and is still widened.
+        public static MeshInterval operator +(MeshInterval a, MeshInterval b) =>
+            a.IsZero ? b : b.IsZero ? a : Enclose(a.Low + b.Low, a.High + b.High);
+
+        public static MeshInterval operator -(MeshInterval a, MeshInterval b)
+        {
+            if (b.IsZero)
+                return a;
+            if (a.IsZero)
+                return new(-b.High, -b.Low);
+            // Equal finite coordinates differ by exactly zero.
+            if (a.Low == a.High && b.Low == b.High && a.Low == b.Low && a.IsFinite)
+                return new(0, 0);
+            return Enclose(a.Low - b.High, a.High - b.Low);
+        }
+
         public static MeshInterval operator *(MeshInterval a, MeshInterval b)
         {
+            if (a.IsZero && b.IsFinite || b.IsZero && a.IsFinite)
+                return new(0, 0);
             double p = a.Low * b.Low, q = a.Low * b.High, r = a.High * b.Low, s = a.High * b.High;
             return Enclose(Math.Min(Math.Min(p, q), Math.Min(r, s)), Math.Max(Math.Max(p, q), Math.Max(r, s)));
         }
@@ -2118,18 +2280,42 @@ public static class DwgSceneReader
 
     private readonly record struct MeshIntervalVector(MeshInterval X, MeshInterval Y, MeshInterval Z)
     {
-        private static MeshIntervalVector Point(Vector3d p) => new(new(p.X, p.X), new(p.Y, p.Y), new(p.Z, p.Z));
+        public static MeshIntervalVector Point(Vector3d p) => new(new(p.X, p.X), new(p.Y, p.Y), new(p.Z, p.Z));
         public static MeshIntervalVector operator +(MeshIntervalVector a, MeshIntervalVector b) =>
             new(a.X + b.X, a.Y + b.Y, a.Z + b.Z);
         public static MeshIntervalVector operator -(MeshIntervalVector a, MeshIntervalVector b) =>
             new(a.X - b.X, a.Y - b.Y, a.Z - b.Z);
-        public static MeshIntervalVector Normal(Vector3d a, Vector3d b, Vector3d c)
-        {
-            var u = Point(b) - Point(a);
-            var v = Point(c) - Point(a);
-            return new(u.Y * v.Z - u.Z * v.Y, u.Z * v.X - u.X * v.Z, u.X * v.Y - u.Y * v.X);
-        }
+        public static MeshIntervalVector operator *(MeshIntervalVector a, MeshInterval b) =>
+            new(a.X * b, a.Y * b, a.Z * b);
+        public static MeshIntervalVector Cross(MeshIntervalVector u, MeshIntervalVector v) =>
+            new(u.Y * v.Z - u.Z * v.Y, u.Z * v.X - u.X * v.Z, u.X * v.Y - u.Y * v.X);
+        public static MeshIntervalVector Normal(Vector3d a, Vector3d b, Vector3d c) =>
+            Cross(Point(b) - Point(a), Point(c) - Point(a));
         public static MeshInterval Dot(MeshIntervalVector a, MeshIntervalVector b) => a.X * b.X + a.Y * b.Y + a.Z * b.Z;
+    }
+
+    // Form the same cofactor matrix as the exact normal comparison, once per mesh.
+    // Cofactors, rather than the linear map itself, also preserve reflected winding.
+    private readonly record struct MeshIntervalFrame(MeshIntervalVector X, MeshIntervalVector Y, MeshIntervalVector Z)
+    {
+        public static MeshIntervalFrame From(Affine3d frame)
+        {
+            var x = MeshIntervalVector.Point(frame.XAxis);
+            var y = MeshIntervalVector.Point(frame.YAxis);
+            var z = MeshIntervalVector.Point(frame.ZAxis);
+            return new(MeshIntervalVector.Cross(y, z), MeshIntervalVector.Cross(z, x), MeshIntervalVector.Cross(x, y));
+        }
+
+        public MeshIntervalVector ApplyNormal(MeshIntervalVector normal) => X * normal.X + Y * normal.Y + Z * normal.Z;
+    }
+
+    // Signs of the exact cofactor columns, enough to compare placed components of an
+    // axis-aligned face without exact products.
+    private readonly record struct MeshAxisSigns(int X, int Y, int Z)
+    {
+        public static MeshAxisSigns From(ExactMeshVector value) => new(value.X.Sign, value.Y.Sign, value.Z.Sign);
+        public bool IsZero => X == 0 && Y == 0 && Z == 0;
+        public int Component(int component) => component == 0 ? X : component == 1 ? Y : Z;
     }
 
     // Binary64 coordinates are exact dyadic rationals. Express each group in a common

@@ -215,7 +215,240 @@ public class BlocksAndSheetsTests
         Assert.Equal(corners.Select(c => new Vector3d(c.X, c.Y + 16, c.Z)), geometry.Vertices);
     }
 
-    private static SceneDocument PlacePolyface(DwgPoint3D[] corners, DwgPolyfaceFace face, double y)
+    [Theory]
+    [InlineData(1, 1, 2, 0, false)]
+    [InlineData(2, 3, 4, 0.5235987755982988, false)]
+    [InlineData(-2, 3, 4, 0.5235987755982988, true)]
+    [InlineData(2, 3, 4, 0.5235987755982988, true)]
+    public void PolyfaceInsert_PreservesWindingUnderScaledRotations(double sx, double sy, double sz, double rotation, bool tilted)
+    {
+        DwgPoint3D Point(double x, double y) => new(x, y, tilted ? x : 0);
+        DwgPoint3D[] corners = [Point(.03, .07), Point(1.23, .07), Point(1.23, .89), Point(.03, .89)];
+        var scene = PlacePolyface(corners, new(1, 2, 3, 4), 16, sx, sy, sz, rotation);
+        var geometry = Assert.Single(scene.Geometries);
+        Assert.Equal([0, 1, 2, 0, 2, 3], geometry.Indices);
+        var (sin, cos) = Math.SinCos(rotation);
+        for (int i = 0; i < corners.Length; i++)
+        {
+            var p = corners[i];
+            var expected = new Vector3d(sx * p.X * cos - sy * p.Y * sin,
+                16 + sx * p.X * sin + sy * p.Y * cos, sz * p.Z);
+            Assert.True((expected - geometry.Vertices[i]).Length < 1e-12);
+        }
+        var normal = Vector3d.Cross(geometry.Vertices[1] - geometry.Vertices[0],
+            geometry.Vertices[2] - geometry.Vertices[0]);
+        Assert.Equal(Math.Sign(sx), Math.Sign(normal.Z));
+    }
+
+    [Fact]
+    public void PolyfaceInsert_PreservesObtuseNoncoplanarFoldUnderScale()
+    {
+        DwgPoint3D[] corners = [new(0, 0, 0), new(1, -1, 1), new(2, 0, 0), new(1, 1, 1)];
+        var scene = PlacePolyface(corners, new(1, 2, 3, 4), 0, 2, 3, 4);
+        var geometry = Assert.Single(scene.Geometries);
+        Assert.Equal([0, 1, 2, 0, 2, 3], geometry.Indices);
+        var first = Vector3d.Cross(geometry.Vertices[1] - geometry.Vertices[0],
+            geometry.Vertices[2] - geometry.Vertices[0]);
+        var second = Vector3d.Cross(geometry.Vertices[2] - geometry.Vertices[0],
+            geometry.Vertices[3] - geometry.Vertices[0]);
+        Assert.Equal(new Vector3d(0, 16, 12), first);
+        Assert.Equal(new Vector3d(0, -16, 12), second);
+        Assert.True(Vector3d.Dot(first, second) < 0);
+    }
+
+    [Fact]
+    public void PolyfaceInsert_PreservesObtuseNoncoplanarFoldUnderTiltedExtrusion()
+    {
+        DwgPoint3D[] corners = [new(0, 0, 0), new(1, -1, 1), new(2, 0, 0), new(1, 1, 1)];
+        var scene = PlacePolyface(corners, new(1, 2, 3, 4), 0, 2, 3, 4, 0, 0, 1, 1);
+        var geometry = Assert.Single(scene.Geometries);
+        Assert.Equal([0, 1, 2, 0, 2, 3], geometry.Indices);
+        var first = Vector3d.Cross(geometry.Vertices[1] - geometry.Vertices[0],
+            geometry.Vertices[2] - geometry.Vertices[0]);
+        var second = Vector3d.Cross(geometry.Vertices[2] - geometry.Vertices[0],
+            geometry.Vertices[3] - geometry.Vertices[0]);
+        Assert.True(Vector3d.Dot(first, second) < 0);
+        Assert.NotEqual(Vector3d.Zero, Vector3d.Cross(first, second));
+    }
+
+    [Fact]
+    public void PolyfaceInsert_UsesAlternateSplitForScaledConcaveQuad()
+    {
+        DwgPoint3D[] corners = [new(0, 0, 0), new(4, 0, 0), new(4, 4, 0), new(3, 1, 0)];
+        var scene = PlacePolyface(corners, new(1, 2, 3, 4), 0, 2, 3, 4);
+        var geometry = Assert.Single(scene.Geometries);
+        Assert.Equal([0, 1, 3, 1, 2, 3], geometry.Indices);
+        var first = Vector3d.Cross(geometry.Vertices[1] - geometry.Vertices[0],
+            geometry.Vertices[3] - geometry.Vertices[0]);
+        var second = Vector3d.Cross(geometry.Vertices[2] - geometry.Vertices[1],
+            geometry.Vertices[3] - geometry.Vertices[1]);
+        Assert.Equal(new Vector3d(0, 0, 24), first);
+        Assert.Equal(new Vector3d(0, 0, 24), second);
+    }
+
+    [Fact]
+    public void PolyfaceInsert_UsesAlternateSplitForInclinedConcaveQuad()
+    {
+        DwgPoint3D[] corners = [new(0, 0, 0), new(4, 0, 4), new(4, 4, 4), new(3, 1, 3)];
+        var scene = PlacePolyface(corners, new(1, 2, 3, 4), 0, 2, 3, 4);
+        var geometry = Assert.Single(scene.Geometries);
+        Assert.Equal([0, 1, 3, 1, 2, 3], geometry.Indices);
+        var first = Vector3d.Cross(geometry.Vertices[1] - geometry.Vertices[0],
+            geometry.Vertices[3] - geometry.Vertices[0]);
+        var second = Vector3d.Cross(geometry.Vertices[2] - geometry.Vertices[1],
+            geometry.Vertices[3] - geometry.Vertices[1]);
+        Assert.Equal(new Vector3d(-48, 0, 24), first);
+        Assert.Equal(new Vector3d(-48, 0, 24), second);
+    }
+
+    [Fact]
+    public void PolyfaceInsert_KeepsRotatedAxisAlignedGridOnFilteredPath()
+    {
+        const int Columns = 100, Rows = 80;
+        var vertices = new List<DwgPoint3D>((Columns + 1) * (Rows + 1));
+        for (int row = 0; row <= Rows; row++)
+            for (int column = 0; column <= Columns; column++)
+                vertices.Add(new DwgPoint3D(0, 0.125 + 4 * column, 0.375 + 4 * row));
+        var faces = new List<DwgPolyfaceFace>(Columns * Rows);
+        for (int row = 0; row < Rows; row++)
+            for (int column = 0; column < Columns; column++)
+            {
+                short a = (short)(row * (Columns + 1) + column + 1);
+                short b = (short)(a + 1);
+                short c = (short)(b + Columns + 1);
+                short d = (short)(a + Columns + 1);
+                faces.Add(new DwgPolyfaceFace(a, b, c, d));
+            }
+
+        var doc = RotatedPolyfaceDrawing(vertices, faces);
+        var options = new DwgSceneOptions { ModelKey = "mesh", LengthUnit = "m" };
+        _ = DwgSceneReader.Read(doc, options);
+        long before = GC.GetAllocatedBytesForCurrentThread();
+        var scene = DwgSceneReader.Read(doc, options).Document;
+        long allocated = GC.GetAllocatedBytesForCurrentThread() - before;
+
+        var geometry = Assert.Single(scene.Geometries);
+        Assert.Equal(Columns * Rows * 6, geometry.Indices.Count);
+        Assert.Equal(new Vector3d(0, 192, 0),
+            Vector3d.Cross(geometry.Vertices[1] - geometry.Vertices[0], geometry.Vertices[2] - geometry.Vertices[0]));
+        Assert.Equal(new Vector3d(0, 192, 0),
+            Vector3d.Cross(geometry.Vertices[2] - geometry.Vertices[0], geometry.Vertices[3] - geometry.Vertices[0]));
+        Assert.True(allocated < 12 * 1024 * 1024, $"Rotated axis-aligned grid allocated {allocated} bytes.");
+    }
+
+    [Theory]
+    [InlineData(20)]
+    [InlineData(80)]
+    public void PolyfaceInsert_KeepsRotatedConcaveGridOnFilteredPath(int rows)
+    {
+        const int Columns = 100;
+        int faceCount = Columns * rows;
+        var vertices = new List<DwgPoint3D>(4 * faceCount);
+        var faces = new List<DwgPolyfaceFace>(faceCount);
+        for (int row = 0; row < rows; row++)
+            for (int column = 0; column < Columns; column++)
+            {
+                double y = 0.125 + 5 * column, z = 0.375 + 5 * row;
+                short a = (short)(vertices.Count + 1);
+                vertices.Add(new(0, y, z));
+                vertices.Add(new(0, y + 4, z));
+                vertices.Add(new(0, y + 4, z + 4));
+                vertices.Add(new(0, y + 3, z + 1));
+                faces.Add(new(a, (short)(a + 1), (short)(a + 2), (short)(a + 3)));
+            }
+
+        var doc = RotatedPolyfaceDrawing(vertices, faces);
+        var options = new DwgSceneOptions { ModelKey = "mesh", LengthUnit = "m" };
+        _ = DwgSceneReader.Read(doc, options);
+        long before = GC.GetAllocatedBytesForCurrentThread();
+        var scene = DwgSceneReader.Read(doc, options).Document;
+        long allocated = GC.GetAllocatedBytesForCurrentThread() - before;
+
+        var geometry = Assert.Single(scene.Geometries);
+        Assert.Equal(4 * faceCount, geometry.Vertices.Count);
+        Assert.Equal(6 * faceCount, geometry.Indices.Count);
+        for (int i = 0; i < faceCount; i++)
+        {
+            int a = 4 * i, j = 6 * i;
+            Assert.Equal([a, a + 1, a + 3, a + 1, a + 2, a + 3], geometry.Indices.Skip(j).Take(6));
+        }
+        Assert.Equal(new Vector3d(0, 48, 0),
+            Vector3d.Cross(geometry.Vertices[1] - geometry.Vertices[0], geometry.Vertices[3] - geometry.Vertices[0]));
+        Assert.Equal(new Vector3d(0, 48, 0),
+            Vector3d.Cross(geometry.Vertices[2] - geometry.Vertices[1], geometry.Vertices[3] - geometry.Vertices[1]));
+        Assert.True(allocated < 1600L * faceCount, $"Rotated concave grid allocated {allocated} bytes.");
+    }
+
+    [Theory]
+    [InlineData(0.0, 0.0)]
+    [InlineData(0.1, 0.3)]
+    public void PolyfaceInsert_KeepsInclinedConcaveGridOnFilteredPath(double offsetX, double offsetZ)
+    {
+        const int Columns = 100, Rows = 80;
+        int faceCount = Columns * Rows;
+        var vertices = new List<DwgPoint3D>(4 * faceCount);
+        var faces = new List<DwgPolyfaceFace>(faceCount);
+        for (int row = 0; row < Rows; row++)
+            for (int column = 0; column < Columns; column++)
+            {
+                double x = offsetX + 6 * column, z = offsetZ + 6 * row;
+                short a = (short)(vertices.Count + 1);
+                vertices.Add(new(x, 0, z));
+                vertices.Add(new(x + 4, 0, z + 4));
+                vertices.Add(new(x + 4, 4, z + 4));
+                vertices.Add(new(x + 3, 1, z + 3));
+                faces.Add(new(a, (short)(a + 1), (short)(a + 2), (short)(a + 3)));
+            }
+
+        var doc = RotatedPolyfaceDrawing(vertices, faces, 0);
+        var options = new DwgSceneOptions { ModelKey = "mesh", LengthUnit = "m" };
+        _ = DwgSceneReader.Read(doc, options);
+        long before = GC.GetAllocatedBytesForCurrentThread();
+        var scene = DwgSceneReader.Read(doc, options).Document;
+        long allocated = GC.GetAllocatedBytesForCurrentThread() - before;
+
+        var geometry = Assert.Single(scene.Geometries);
+        Assert.Equal(4 * faceCount, geometry.Vertices.Count);
+        Assert.Equal(6 * faceCount, geometry.Indices.Count);
+        for (int i = 0; i < faceCount; i++)
+        {
+            int a = 4 * i, j = 6 * i;
+            Assert.Equal([a, a + 1, a + 3, a + 1, a + 2, a + 3], geometry.Indices.Skip(j).Take(6));
+        }
+        var expected = new Vector3d(-48, 0, 24);
+        Assert.True((Vector3d.Cross(geometry.Vertices[1] - geometry.Vertices[0],
+            geometry.Vertices[3] - geometry.Vertices[0]) - expected).Length < 1e-9);
+        Assert.True((Vector3d.Cross(geometry.Vertices[2] - geometry.Vertices[1],
+            geometry.Vertices[3] - geometry.Vertices[1]) - expected).Length < 1e-9);
+        Assert.True(allocated < 1000L * faceCount, $"Inclined concave grid allocated {allocated} bytes.");
+    }
+
+    private static DwgDocument RotatedPolyfaceDrawing(List<DwgPoint3D> vertices, List<DwgPolyfaceFace> faces,
+        double rotation = Math.PI / 2)
+    {
+        const ulong model = 0x1F, block = 0x50;
+        var mesh = new DwgEntity
+        {
+            Handle = 0x102, TypeCode = 0x1D, TypeName = "POLYLINE_PFACE", Kind = DwgEntityKind.PolyfaceMesh,
+            IsModelSpace = false, OwnerHandle = block,
+            PolyfaceMesh = new() { Vertices = vertices, Faces = faces },
+        };
+        var insert = new DwgEntity
+        {
+            Handle = 0x101, TypeCode = 0x07, TypeName = "INSERT", Kind = DwgEntityKind.Insert,
+            OwnerHandle = model, BlockHeaderHandle = block,
+            Geometry = [16, 16, 0, 2, 3, 4, rotation, 0, 0, 1, 1, 1, 0, 0],
+        };
+        return new DwgDocument("mesh.dwg", TestHeader, [mesh, insert], blocks:
+        [
+            new() { Handle = model, Name = "*Model_Space", OwnedEntityHandles = [0x101] },
+            new() { Handle = block, Name = "Mesh", OwnedEntityHandles = [0x102] },
+        ]);
+    }
+
+    private static SceneDocument PlacePolyface(DwgPoint3D[] corners, DwgPolyfaceFace face, double y,
+        double sx = 1, double sy = 1, double sz = 1, double rotation = 0,
+        double ex = 0, double ey = 0, double ez = 1)
     {
         const ulong model = 0x1F, block = 0x50;
         var mesh = new DwgEntity
@@ -228,7 +461,7 @@ public class BlocksAndSheetsTests
         {
             Handle = 0x101, TypeCode = 0x07, TypeName = "INSERT", Kind = DwgEntityKind.Insert,
             OwnerHandle = model, BlockHeaderHandle = block,
-            Geometry = [0, y, 0, 1, 1, 1, 0, 0, 0, 1, 1, 1, 0, 0],
+            Geometry = [0, y, 0, sx, sy, sz, rotation, ex, ey, ez, 1, 1, 1, 0, 0],
         };
         var doc = new DwgDocument("mesh.dwg", TestHeader, [mesh, insert], blocks:
         [

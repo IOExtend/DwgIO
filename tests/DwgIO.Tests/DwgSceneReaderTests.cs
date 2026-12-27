@@ -257,6 +257,67 @@ public class DwgSceneReaderTests
     }
 
     [Theory]
+    [InlineData(false, "m")]
+    [InlineData(false, "mm")]
+    [InlineData(true, "m")]
+    [InlineData(true, "mm")]
+    public void Read_PolyfaceSharpFoldWithoutConsistentCoordinateProjection(bool reverse, string unit)
+    {
+        var mesh = new DwgEntity
+        {
+            Handle = 0x52, TypeCode = 0x1D, TypeName = "POLYLINE_PFACE", Kind = DwgEntityKind.PolyfaceMesh,
+            PolyfaceMesh = new()
+            {
+                Vertices = [new(0, 0, 0), new(0, 0, 1), new(0, 1, 0), new(1, 0, 0)],
+                Faces = reverse ? [new(1, 4, 3, 2)] : [new(1, 2, 3, 4)],
+            },
+        };
+        var scene = DwgSceneReader.Read(CreateDocument(mesh), new DwgSceneOptions { ModelKey = "sharp", LengthUnit = unit }).Document;
+        var geometry = Assert.Single(scene.Geometries);
+        Assert.Equal([0, 1, 2, 0, 2, 3], geometry.Indices);
+        double scale = unit == "mm" ? .001 : 1;
+        var first = Vector3d.Cross(geometry.Vertices[1] - geometry.Vertices[0], geometry.Vertices[2] - geometry.Vertices[0]);
+        var second = Vector3d.Cross(geometry.Vertices[2] - geometry.Vertices[0], geometry.Vertices[3] - geometry.Vertices[0]);
+        Assert.Equal(reverse ? Vector3d.UnitZ * (scale * scale) : Vector3d.UnitX * (-scale * scale), first);
+        Assert.Equal(reverse ? Vector3d.UnitX * (scale * scale) : Vector3d.UnitZ * (-scale * scale), second);
+    }
+
+    [Fact]
+    public void Read_PolyfaceFoldCrossingAMinorProjectionStaysOnFilteredPath()
+    {
+        // The first-to-third split agrees in the dominant XZ projection; only the other diagonal agrees in XY.
+        const int Columns = 100, Rows = 80;
+        DwgPoint3D[] fold = [new(0, 0, 0), new(4, 0, 0), new(-2, -2, -2), new(0, -1, 2)];
+        var vertices = new List<DwgPoint3D>(Columns * Rows * 4);
+        var faces = new List<DwgPolyfaceFace>(Columns * Rows);
+        var expected = new List<int>(Columns * Rows * 6);
+        for (int row = 0; row < Rows; row++)
+            for (int column = 0; column < Columns; column++)
+            {
+                int first = vertices.Count;
+                vertices.AddRange(fold.Select(p =>
+                    new DwgPoint3D(8.0 * column + .03 + p.X, 8.0 * row + .07 + p.Y, .19 + p.Z)));
+                faces.Add(new DwgPolyfaceFace((short)(first + 1), (short)(first + 2),
+                    (short)(first + 3), (short)(first + 4)));
+                expected.AddRange([first, first + 1, first + 2, first, first + 2, first + 3]);
+            }
+
+        var document = CreateDocument(new DwgEntity
+        {
+            Handle = 0x52, TypeCode = 0x1D, TypeName = "POLYLINE_PFACE", Kind = DwgEntityKind.PolyfaceMesh,
+            PolyfaceMesh = new() { Vertices = vertices, Faces = faces },
+        });
+        var options = new DwgSceneOptions { ModelKey = "fold-grid", LengthUnit = "m" };
+        _ = DwgSceneReader.Read(document, options);
+        long before = GC.GetAllocatedBytesForCurrentThread();
+        var scene = DwgSceneReader.Read(document, options).Document;
+        long allocated = GC.GetAllocatedBytesForCurrentThread() - before;
+
+        Assert.Equal(expected, Assert.Single(scene.Geometries).Indices);
+        Assert.True(allocated < 12 * 1024 * 1024, $"Folded grid allocated {allocated} bytes.");
+    }
+
+    [Theory]
     [InlineData(1, 1, 2, 3)]
     [InlineData(1, 2, 2, 3)]
     [InlineData(1, 2, 3, 3)]

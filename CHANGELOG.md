@@ -106,6 +106,8 @@ API between minor releases.
   cause false `handle map:` diagnostics (which made `Strict` opening fail), add rows that are not in the map or
   make `DwgHandleMap.Find` throw on a duplicate handle. Block checksums are now verified, and a map without
   an end block is reported.
+- Preserve sharply folded noncoplanar polyface quads that have no consistent coordinate-plane projection;
+  filter winding predicates for scaled and rotated INSERT placements without per-face exact allocations in well-conditioned cases.
 - Every record that the handle map lists and whose checksum is valid is now in `DwgDocument.Objects`. The only
   exception is a crafted file that exceeds the limit on checksum work, which is reported. Leftover
   bytes of earlier saves could look like a record, hide listed records behind them and appear as objects or
