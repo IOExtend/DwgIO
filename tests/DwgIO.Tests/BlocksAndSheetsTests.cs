@@ -918,24 +918,49 @@ public class BlocksAndSheetsTests
     }
 
     [Fact]
+    public void PaperSpaceViewport_PolygonMeshBoundsWireAllocationsOnALargeGrid()
+    {
+        const int Size = 512;
+        var vertices = new DwgPoint3D[Size * Size];
+        for (int row = 0; row < Size; row++)
+            for (int col = 0; col < Size; col++)
+                vertices[row * Size + col] = new((col - Size / 2 + 0.5) / 4, (row - Size / 2 + 0.5) / 4, 1);
+        var drawing = PolygonMeshViewportDrawing(16, Size, Size, vertices);
+        var modelOnly = new DwgSceneOptions { ModelKey = "grid", LengthUnit = "m", IncludePaperSpace = false };
+        var withPaper = new DwgSceneOptions { ModelKey = "grid", LengthUnit = "m", IncludePaperSpace = true };
+        _ = DwgSceneReader.Read(drawing, modelOnly);
+        _ = DwgSceneReader.Read(drawing, withPaper);
+
+        long start = GC.GetAllocatedBytesForCurrentThread();
+        var model = DwgSceneReader.Read(drawing, modelOnly);
+        long modelBytes = GC.GetAllocatedBytesForCurrentThread() - start;
+        start = GC.GetAllocatedBytesForCurrentThread();
+        var result = DwgSceneReader.Read(drawing, withPaper);
+        long paperBytes = GC.GetAllocatedBytesForCurrentThread() - start - modelBytes;
+
+        var mesh = Assert.Single(result.Document.Geometries, g => g.Topology == SceneTopology.Triangles);
+        Assert.Equal(Size * Size, mesh.Vertices.Count);
+        Assert.Equal(6 * (Size - 1) * (Size - 1), mesh.Indices.Count);
+        var control = Assert.Single(model.Document.Geometries, g => g.Topology == SceneTopology.Triangles);
+        Assert.True(mesh.Vertices.SequenceEqual(control.Vertices));
+        Assert.True(mesh.Indices.SequenceEqual(control.Indices));
+        var wires = Assert.Single(result.Document.Geometries, g => g.Topology == SceneTopology.Lines);
+        // The centred viewport cuts 8 horizontal wires into 17 segments each, and
+        // 16 vertical wires into 9 segments each, including the clipped end segments.
+        Assert.Equal(2 * (8 * 17 + 16 * 9), wires.Vertices.Count);
+        Assert.Contains(new Vector3d(8, 4.125, 0), wires.Vertices);
+        Assert.Contains(new Vector3d(8.125, 4, 0), wires.Vertices);
+        // Leave room for the viewport segment list, but not a second buffer of
+        // interior wires and a position-pair hash set for the whole grid.
+        Assert.True(paperBytes < 520L * vertices.Length, $"Paper viewport allocated {paperBytes} extra bytes.");
+    }
+
+    [Fact]
     public void PaperSpaceViewport_PolygonMeshProjectsGridEdgesWithoutTriangulationDiagonalsOrDuplicates()
     {
-        var original = DrawingWithViewport(singleFace: [-1, -0.75, 1, 1, -0.75, 1, 1, 0, 1, -1, 0, 1]);
-        var mesh = new DwgEntity
-        {
-            Handle = 0x110, TypeCode = 0x1E, TypeName = "POLYLINE_MESH", Kind = DwgEntityKind.PolygonMesh,
-            IsModelSpace = true, OwnerHandle = 0x1F, LayerName = "Face",
-            PolygonMesh = new()
-            {
-                Flags = 16, MVertexCount = 2, NVertexCount = 3,
-                Vertices = [new(-1, -0.75, 1), new(0, -0.75, 1), new(1, -0.75, 1),
-                    new(-1, 0, 1), new(0, 0, 1), new(1, 0, 1)],
-                VertexFlags = [64, 64, 64, 64, 64, 64],
-            },
-        };
-        var drawing = new DwgDocument("sheets.dwg", TestHeader,
-            [.. original.Entities.Where(e => e.Kind != DwgEntityKind.Face3d), mesh],
-            blocks: original.Blocks, layouts: original.Layouts, layers: original.Layers);
+        var drawing = PolygonMeshViewportDrawing(16, 2, 3,
+            [new(-1, -0.75, 1), new(0, -0.75, 1), new(1, -0.75, 1),
+                new(-1, 0, 1), new(0, 0, 1), new(1, 0, 1)]);
         var result = DwgSceneReader.Read(drawing, new DwgSceneOptions { ModelKey = "grid", LengthUnit = "m", IncludePaperSpace = true });
         var model = Assert.Single(result.Sheets, s => s.IsModelSpace);
         var modelInstance = Assert.Single(result.Document.Instances, i => model.ElementIds.Contains(i.ElementId));
@@ -1005,6 +1030,20 @@ public class BlocksAndSheetsTests
     private static void AssertPolygonMeshPaperSegments(int flags, int m, int n, DwgPoint3D[] vertices,
         params (Vector3d From, Vector3d To)[] expected)
     {
+        var drawing = PolygonMeshViewportDrawing(flags, m, n, vertices);
+        var result = DwgSceneReader.Read(drawing, new DwgSceneOptions { ModelKey = "grid", LengthUnit = "m", IncludePaperSpace = true });
+        var sheet = Assert.Single(result.Sheets, s => !s.IsModelSpace);
+        var projected = Assert.Single(result.Document.Instances, i => sheet.ElementIds.Contains(i.ElementId));
+        var edges = result.Document.Geometries.Single(g => g.Id == projected.GeometryId);
+        Assert.Equal(SceneTopology.Lines, edges.Topology);
+        Assert.Equal(expected.Length * 2, edges.Vertices.Count);
+        var drawn = edges.Vertices.Chunk(2).Select(pair => (pair[0], pair[1])).ToHashSet();
+        Assert.All(expected, segment => Assert.True(
+            drawn.Contains((segment.From, segment.To)) || drawn.Contains((segment.To, segment.From)), segment.ToString()));
+    }
+
+    private static DwgDocument PolygonMeshViewportDrawing(int flags, int m, int n, DwgPoint3D[] vertices)
+    {
         var original = DrawingWithViewport(singleFace: [-1, -0.75, 1, 1, -0.75, 1, 1, 0, 1, -1, 0, 1]);
         var mesh = new DwgEntity
         {
@@ -1016,18 +1055,9 @@ public class BlocksAndSheetsTests
                 Vertices = vertices, VertexFlags = Enumerable.Repeat((byte)64, vertices.Length).ToArray(),
             },
         };
-        var drawing = new DwgDocument("sheets.dwg", TestHeader,
+        return new DwgDocument("sheets.dwg", TestHeader,
             [.. original.Entities.Where(e => e.Kind != DwgEntityKind.Face3d), mesh],
             blocks: original.Blocks, layouts: original.Layouts, layers: original.Layers);
-        var result = DwgSceneReader.Read(drawing, new DwgSceneOptions { ModelKey = "grid", LengthUnit = "m", IncludePaperSpace = true });
-        var sheet = Assert.Single(result.Sheets, s => !s.IsModelSpace);
-        var projected = Assert.Single(result.Document.Instances, i => sheet.ElementIds.Contains(i.ElementId));
-        var edges = result.Document.Geometries.Single(g => g.Id == projected.GeometryId);
-        Assert.Equal(SceneTopology.Lines, edges.Topology);
-        Assert.Equal(expected.Length * 2, edges.Vertices.Count);
-        var drawn = edges.Vertices.Chunk(2).Select(pair => (pair[0], pair[1])).ToHashSet();
-        Assert.All(expected, segment => Assert.True(
-            drawn.Contains((segment.From, segment.To)) || drawn.Contains((segment.To, segment.From)), segment.ToString()));
     }
 
     [Fact]

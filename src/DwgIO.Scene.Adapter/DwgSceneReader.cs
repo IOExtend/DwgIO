@@ -1871,18 +1871,8 @@ public static class DwgSceneReader
         int cellsN = closedN ? (n == 2 ? 1 : n) : n - 1;
         if ((long)cellsM * cellsN > int.MaxValue / 6)
             return null;
-        var built = BuildMesh(mesh.Vertices, PolygonCells(mesh.Vertices, m, n, cellsM, cellsN),
-            transform, scale, edges);
-        if (edges is not null && built is (_, var points, _))
-        {
-            // Every retained cell offers all of its wires, as a neighbour may have been skipped.
-            // Draw a wire shared by two cells, or stored twice along a seam, only once.
-            var drawn = new HashSet<(Vector3d, Vector3d)>();
-            edges.RemoveAll(edge => drawn.Contains((points[edge.To], points[edge.From]))
-                || !drawn.Add((points[edge.From], points[edge.To])));
-        }
-
-        return built;
+        return BuildMesh(mesh.Vertices, PolygonCells(mesh.Vertices, m, n, cellsM, cellsN),
+            transform, scale, edges, deduplicateEdges: true);
     }
 
     private static IEnumerable<(int Vertex1, int Vertex2, int Vertex3, int Vertex4)> PolygonCells(
@@ -1946,7 +1936,7 @@ public static class DwgSceneReader
 
     private static (SceneTopology, Vector3d[], IReadOnlyList<int>)? BuildMesh(
         IReadOnlyList<DwgPoint3D> sourceVertices, IEnumerable<(int Vertex1, int Vertex2, int Vertex3, int Vertex4)> faces,
-        Affine3d transform, double scale, List<(int From, int To)>? edges)
+        Affine3d transform, double scale, List<(int From, int To)>? edges, bool deduplicateEdges = false)
     {
         if (sourceVertices.Count == 0)
             return null;
@@ -1956,6 +1946,10 @@ public static class DwgSceneReader
         var vertices = new List<Vector3d>();
         var localVertices = new List<Vector3d>();
         var indices = new List<int>();
+        // Let each retained grid cell offer all its edges: a neighbour may have been skipped.
+        var drawnEdges = deduplicateEdges && edges is not null
+            ? new HashSet<(int From, int To)>(new MeshWireComparer(vertices))
+            : null;
         if (!IsFinite(transform.XAxis) || !IsFinite(transform.YAxis) || !IsFinite(transform.ZAxis))
             return null;
         bool identity = transform == Affine3d.Identity;
@@ -2189,9 +2183,26 @@ public static class DwgSceneReader
 
         void AddEdge(int from, int to, int signed)
         {
-            if (signed > 0 && from != to)
-                edges?.Add((from, to));
+            if (edges is not null && signed > 0 && from != to && (drawnEdges?.Add((from, to)) ?? true))
+                edges.Add((from, to));
         }
+    }
+
+    // Store only vertex indices in the set. Compare placed positions so distinct
+    // records along a repeated seam still share a wire. Positions never change after insertion.
+    private sealed class MeshWireComparer(List<Vector3d> vertices) : IEqualityComparer<(int From, int To)>
+    {
+        public bool Equals((int From, int To) x, (int From, int To) y)
+            => (SamePosition(x.From, y.From) && SamePosition(x.To, y.To))
+                || (SamePosition(x.From, y.To) && SamePosition(x.To, y.From));
+
+        public int GetHashCode((int From, int To) edge)
+        {
+            int from = vertices[edge.From].GetHashCode(), to = vertices[edge.To].GetHashCode();
+            return from < to ? HashCode.Combine(from, to) : HashCode.Combine(to, from);
+        }
+
+        private bool SamePosition(int a, int b) => a == b || vertices[a].Equals(vertices[b]);
     }
 
     // For translation-only placement, ordinary well-conditioned faces can be decided
