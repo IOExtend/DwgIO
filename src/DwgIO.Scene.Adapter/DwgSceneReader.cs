@@ -1871,14 +1871,24 @@ public static class DwgSceneReader
         int cellsN = closedN ? (n == 2 ? 1 : n) : n - 1;
         if ((long)cellsM * cellsN > int.MaxValue / 6)
             return null;
-        return BuildMesh(mesh.Vertices, PolygonCells(mesh.Vertices, m, n, cellsM, cellsN, closedM, closedN),
+        var built = BuildMesh(mesh.Vertices, PolygonCells(mesh.Vertices, m, n, cellsM, cellsN),
             transform, scale, edges);
+        if (edges is not null && built is (_, var points, _))
+        {
+            // Every retained cell offers all of its wires, as a neighbour may have been skipped.
+            // Draw a wire shared by two cells, or stored twice along a seam, only once.
+            var drawn = new HashSet<(Vector3d, Vector3d)>();
+            edges.RemoveAll(edge => drawn.Contains((points[edge.To], points[edge.From]))
+                || !drawn.Add((points[edge.From], points[edge.To])));
+        }
+
+        return built;
     }
 
     private static IEnumerable<(int Vertex1, int Vertex2, int Vertex3, int Vertex4)> PolygonCells(
-        IReadOnlyList<DwgPoint3D> vertices, int mCount, int nCount, int cellsM, int cellsN, bool closedM, bool closedN)
+        IReadOnlyList<DwgPoint3D> vertices, int mCount, int nCount, int cellsM, int cellsN)
     {
-        foreach (var face in PolygonFaces(mCount, nCount, cellsM, cellsN, closedM, closedN))
+        foreach (var face in PolygonFaces(mCount, nCount, cellsM, cellsN))
         {
             if (!CollapsesToLineOrPoint(vertices, face))
                 yield return face;
@@ -1909,7 +1919,7 @@ public static class DwgSceneReader
 
         Vector3d Source(int index)
         {
-            var p = vertices[Math.Abs(index) - 1];
+            var p = vertices[index - 1];
             return new Vector3d(p.X, p.Y, p.Z);
         }
 
@@ -1925,7 +1935,7 @@ public static class DwgSceneReader
     // The implicit grid uses int indices: unlike DWG polyface indices it need not
     // fit in signed 16 bits. Compute one cell on demand, without a face array.
     private static IEnumerable<(int Vertex1, int Vertex2, int Vertex3, int Vertex4)> PolygonFaces(
-        int mCount, int nCount, int cellsM, int cellsN, bool closedM, bool closedN)
+        int mCount, int nCount, int cellsM, int cellsN)
     {
         for (int m = 0; m < cellsM; m++)
         {
@@ -1935,13 +1945,7 @@ public static class DwgSceneReader
                 int nextN = (n + 1) % nCount;
                 int a = m * nCount + n + 1, b = nextM * nCount + n + 1;
                 int c = nextM * nCount + nextN + 1, d = m * nCount + nextN + 1;
-                // Signs only suppress repeated shared wire edges. The triangle
-                // builder uses the same absolute indices for all surface cells.
-                // A closed two-row axis keeps one cell, so its far boundary edge
-                // is not supplied by another cell and stays positive.
-                bool lastM = m == cellsM - 1 && (!closedM || mCount == 2);
-                bool lastN = n == cellsN - 1 && (!closedN || nCount == 2);
-                yield return (a, lastM ? b : -b, lastN ? c : -c, d);
+                yield return (a, b, c, d);
             }
         }
     }

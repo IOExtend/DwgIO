@@ -955,6 +955,81 @@ public class BlocksAndSheetsTests
         Assert.Contains((new Vector3d(10, 4.25, 0), new Vector3d(10, 5, 0)), lines);
     }
 
+    [Theory]
+    [InlineData(false, false)]
+    [InlineData(true, false)]
+    [InlineData(false, true)]
+    [InlineData(true, true)]
+    public void PaperSpaceViewport_PolygonMeshKeepsTheEdgeSharedWithACollapsedCell(bool collapsedFirst, bool transposed)
+    {
+        // Three rows of two: one rectangular cell, and one whose corners all lie on the line of its X = 0 side.
+        DwgPoint3D[][] rows =
+        [
+            [new(-1, -0.75, 1), new(-1, 0, 1)],
+            [new(0, -0.75, 1), new(0, 0, 1)],
+            [new(0, -0.5, 1), new(0, -0.25, 1)],
+        ];
+        if (collapsedFirst)
+            Array.Reverse(rows);
+        DwgPoint3D[] vertices = transposed
+            ? [.. Enumerable.Range(0, 2).SelectMany(column => rows.Select(row => row[column]))]
+            : [.. rows.SelectMany(row => row)];
+
+        AssertPolygonMeshPaperSegments(16, transposed ? 2 : 3, transposed ? 3 : 2, vertices,
+            (new(9, 4.25, 0), new(10, 4.25, 0)), (new(10, 4.25, 0), new(10, 5, 0)),
+            (new(10, 5, 0), new(9, 5, 0)), (new(9, 5, 0), new(9, 4.25, 0)));
+    }
+
+    [Theory]
+    [InlineData(16)]
+    [InlineData(48)]
+    public void PaperSpaceViewport_PolygonMeshDrawsARepeatedSeamWireOnce(int flags)
+    {
+        // Two rings store the first column twice; with N closure the wrapping cell spans only a line.
+        DwgPoint3D[] vertices =
+        [
+            new(-1, -0.75, 1), new(1, -0.75, 1), new(1, 0, 1), new(-1, 0, 1), new(-1, -0.75, 1),
+            new(-0.5, -0.5, 1), new(0.5, -0.5, 1), new(0.5, -0.25, 1), new(-0.5, -0.25, 1), new(-0.5, -0.5, 1),
+        ];
+
+        AssertPolygonMeshPaperSegments(flags, 2, 5, vertices,
+            (new(9, 4.25, 0), new(11, 4.25, 0)), (new(11, 4.25, 0), new(11, 5, 0)),
+            (new(11, 5, 0), new(9, 5, 0)), (new(9, 5, 0), new(9, 4.25, 0)),
+            (new(9.5, 4.5, 0), new(10.5, 4.5, 0)), (new(10.5, 4.5, 0), new(10.5, 4.75, 0)),
+            (new(10.5, 4.75, 0), new(9.5, 4.75, 0)), (new(9.5, 4.75, 0), new(9.5, 4.5, 0)),
+            (new(9, 4.25, 0), new(9.5, 4.5, 0)), (new(11, 4.25, 0), new(10.5, 4.5, 0)),
+            (new(11, 5, 0), new(10.5, 4.75, 0)), (new(9, 5, 0), new(9.5, 4.75, 0)));
+    }
+
+    // Each expected segment appears exactly once, in either direction, in the sheet of DrawingWithViewport.
+    private static void AssertPolygonMeshPaperSegments(int flags, int m, int n, DwgPoint3D[] vertices,
+        params (Vector3d From, Vector3d To)[] expected)
+    {
+        var original = DrawingWithViewport(singleFace: [-1, -0.75, 1, 1, -0.75, 1, 1, 0, 1, -1, 0, 1]);
+        var mesh = new DwgEntity
+        {
+            Handle = 0x110, TypeCode = 0x1E, TypeName = "POLYLINE_MESH", Kind = DwgEntityKind.PolygonMesh,
+            IsModelSpace = true, OwnerHandle = 0x1F, LayerName = "Face",
+            PolygonMesh = new()
+            {
+                Flags = flags, MVertexCount = m, NVertexCount = n,
+                Vertices = vertices, VertexFlags = Enumerable.Repeat((byte)64, vertices.Length).ToArray(),
+            },
+        };
+        var drawing = new DwgDocument("sheets.dwg", TestHeader,
+            [.. original.Entities.Where(e => e.Kind != DwgEntityKind.Face3d), mesh],
+            blocks: original.Blocks, layouts: original.Layouts, layers: original.Layers);
+        var result = DwgSceneReader.Read(drawing, new DwgSceneOptions { ModelKey = "grid", LengthUnit = "m", IncludePaperSpace = true });
+        var sheet = Assert.Single(result.Sheets, s => !s.IsModelSpace);
+        var projected = Assert.Single(result.Document.Instances, i => sheet.ElementIds.Contains(i.ElementId));
+        var edges = result.Document.Geometries.Single(g => g.Id == projected.GeometryId);
+        Assert.Equal(SceneTopology.Lines, edges.Topology);
+        Assert.Equal(expected.Length * 2, edges.Vertices.Count);
+        var drawn = edges.Vertices.Chunk(2).Select(pair => (pair[0], pair[1])).ToHashSet();
+        Assert.All(expected, segment => Assert.True(
+            drawn.Contains((segment.From, segment.To)) || drawn.Contains((segment.To, segment.From)), segment.ToString()));
+    }
+
     [Fact]
     public void PaperSpaceViewport_PolyfaceUsesOnlyVisibleBoundaryEdges()
     {
