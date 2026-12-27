@@ -247,6 +247,179 @@ public class BlocksAndSheetsTests
     }
 
     [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void PolygonMesh_KeepsBothTrianglesOfLongThinStrip(bool identityInsert)
+    {
+        const ulong model = 0x1F, block = 0x50;
+        double longSide = Math.ScaleB(1, 41);
+        var mesh = new DwgEntity
+        {
+            Handle = 0x102, TypeCode = 0x1E, TypeName = "POLYLINE_MESH", Kind = DwgEntityKind.PolygonMesh,
+            IsModelSpace = !identityInsert, OwnerHandle = identityInsert ? block : model,
+            PolygonMesh = new()
+            {
+                Flags = 16, MVertexCount = 2, NVertexCount = 2,
+                Vertices = [new(0, 0, 0), new(0, 1, 0), new(longSide, 0, 0), new(longSide, 1, 0)],
+                VertexFlags = [64, 64, 64, 64],
+            },
+        };
+        var entities = new List<DwgEntity> { mesh };
+        var blocks = new List<DwgBlockInfo>
+        {
+            new() { Handle = model, Name = "*Model_Space", OwnedEntityHandles = identityInsert ? [0x101] : [0x102] },
+        };
+        if (identityInsert)
+        {
+            entities.Add(new DwgEntity
+            {
+                Handle = 0x101, TypeCode = 0x07, TypeName = "INSERT", Kind = DwgEntityKind.Insert,
+                IsModelSpace = true, OwnerHandle = model, BlockHeaderHandle = block,
+                Geometry = [0, 0, 0, 1, 1, 1, 0, 0, 0, 1, 1, 1, 0, 0],
+            });
+            blocks.Add(new() { Handle = block, Name = "Mesh", OwnedEntityHandles = [0x102] });
+        }
+        var scene = DwgSceneReader.Read(new DwgDocument("mesh.dwg", TestHeader, entities, blocks: blocks),
+            new DwgSceneOptions { ModelKey = "mesh", LengthUnit = "m" }).Document;
+        var geometry = Assert.Single(scene.Geometries);
+        Assert.Equal(SceneTopology.Triangles, geometry.Topology);
+        Assert.Equal(6, geometry.Indices.Count);
+        double area = 0;
+        for (int i = 0; i < geometry.Indices.Count; i += 3)
+        {
+            var a = geometry.Vertices[geometry.Indices[i]];
+            var b = geometry.Vertices[geometry.Indices[i + 1]];
+            var c = geometry.Vertices[geometry.Indices[i + 2]];
+            area += Math.Abs(Vector3d.Cross(b - a, c - a).Z) * 0.5;
+        }
+        Assert.Equal(longSide, area);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void PolygonMeshInsert_DoesNotTreatTrapezoidRowsAsPoles(bool narrowRowFirst)
+    {
+        const ulong model = 0x1F, block = 0x50;
+        double longSide = Math.ScaleB(1, 42);
+        double wide = 2.0 / 128, narrow = 0.49 / 128;
+        double first = narrowRowFirst ? narrow : wide, second = narrowRowFirst ? wide : narrow;
+        var mesh = new DwgEntity
+        {
+            Handle = 0x102, TypeCode = 0x1E, TypeName = "POLYLINE_MESH", Kind = DwgEntityKind.PolygonMesh,
+            IsModelSpace = false, OwnerHandle = block,
+            PolygonMesh = new()
+            {
+                Flags = 16, MVertexCount = 2, NVertexCount = 2,
+                Vertices = [new(0, 0, 0), new(0, first, 0), new(longSide, 0, 0), new(longSide, second, 0)],
+                VertexFlags = [64, 64, 64, 64],
+            },
+        };
+        var insert = new DwgEntity
+        {
+            Handle = 0x101, TypeCode = 0x07, TypeName = "INSERT", Kind = DwgEntityKind.Insert,
+            OwnerHandle = model, BlockHeaderHandle = block,
+            Geometry = [0, Math.ScaleB(1, 45), 0, 1, 1, 1, 0, 0, 0, 1, 1, 1, 0, 0],
+        };
+        var doc = new DwgDocument("mesh.dwg", TestHeader, [mesh, insert], blocks:
+        [
+            new() { Handle = model, Name = "*Model_Space", OwnedEntityHandles = [0x101] },
+            new() { Handle = block, Name = "Mesh", OwnedEntityHandles = [0x102] },
+        ]);
+        var scene = DwgSceneReader.Read(doc, new DwgSceneOptions { ModelKey = "mesh", LengthUnit = "m" }).Document;
+        Assert.Empty(scene.Geometries);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void PolygonMesh_ApproximatePoleRequiresNonCrossingStoredBoundary(bool convexControl)
+    {
+        const ulong model = 0x1F;
+        double shortSide = Math.ScaleB(1, -43);
+        var mesh = new DwgEntity
+        {
+            Handle = 0x102, TypeCode = 0x1E, TypeName = "POLYLINE_MESH", Kind = DwgEntityKind.PolygonMesh,
+            IsModelSpace = true, OwnerHandle = model,
+            PolygonMesh = new()
+            {
+                Flags = 16, MVertexCount = 2, NVertexCount = 2,
+                Vertices = convexControl
+                    ? [new(0, 0, 0), new(0, shortSide, 0), new(2, -1, 0), new(2, 1, 0)]
+                    : [new(0, 0, 0), new(0, shortSide, 0), new(2, 1, 0), new(2, -1, 0)],
+                VertexFlags = [64, 64, 64, 64],
+            },
+        };
+        var doc = new DwgDocument("mesh.dwg", TestHeader, [mesh], blocks:
+            [new() { Handle = model, Name = "*Model_Space", OwnedEntityHandles = [0x102] }]);
+        var scene = DwgSceneReader.Read(doc, new DwgSceneOptions { ModelKey = "mesh", LengthUnit = "m" }).Document;
+        if (convexControl)
+        {
+            var geometry = Assert.Single(scene.Geometries);
+            Assert.Equal(SceneTopology.Triangles, geometry.Topology);
+            Assert.Equal(3, geometry.Indices.Count);
+        }
+        else
+        {
+            Assert.Empty(scene.Geometries);
+        }
+    }
+
+    [Fact]
+    public void PaperSpaceViewport_PolygonMeshKeepsNegligiblePoleSideOutOfSurfaceTriangulation()
+    {
+        const ulong model = 0x1F;
+        double longSide = Math.ScaleB(1, 44);
+        var original = DrawingWithViewport(singleFace: [-1, -0.75, 1, 1, -0.75, 1, 1, 0, 1, -1, 0, 1]);
+        var mesh = new DwgEntity
+        {
+            Handle = 0x110, TypeCode = 0x1E, TypeName = "POLYLINE_MESH", Kind = DwgEntityKind.PolygonMesh,
+            IsModelSpace = true, OwnerHandle = model, LayerName = "Face",
+            PolygonMesh = new()
+            {
+                Flags = 16, MVertexCount = 2, NVertexCount = 2,
+                Vertices = [new(0, 0, 0), new(0, 1, 0), new(longSide, 0, 0), new(longSide, longSide, 0)],
+                VertexFlags = [64, 64, 64, 64],
+            },
+        };
+        var viewport = new DwgEntity
+        {
+            Handle = 0x103, TypeCode = 0x22, TypeName = "VIEWPORT", Kind = DwgEntityKind.Viewport,
+            IsModelSpace = false, OwnerHandle = 0x20,
+            Viewport = new()
+            {
+                Center = new(10, 5, 0), Width = 4, Height = 4, ViewHeight = 4,
+                ViewTarget = new(0, 0, 0), ViewDirection = new(0, 0, 1), ViewCenter = new(0, 0),
+                StatusFlags = 0,
+            },
+        };
+        var drawing = new DwgDocument("sheets.dwg", TestHeader,
+            [.. original.Entities.Where(e => e.Kind != DwgEntityKind.Face3d && e.Handle != 0x103), mesh, viewport],
+            blocks: original.Blocks, layouts: original.Layouts, layers: original.Layers);
+        var result = DwgSceneReader.Read(drawing, new DwgSceneOptions
+        {
+            ModelKey = "sheets", LengthUnit = "m", IncludePaperSpace = true,
+        });
+        var modelSheet = Assert.Single(result.Sheets, s => s.IsModelSpace);
+        var modelInstance = Assert.Single(result.Document.Instances, i => modelSheet.ElementIds.Contains(i.ElementId));
+        Assert.Equal(3, result.Document.Geometries.Single(g => g.Id == modelInstance.GeometryId).Indices.Count);
+
+        var sheet = Assert.Single(result.Sheets, s => !s.IsModelSpace);
+        var projected = Assert.Single(result.Document.Instances, i => sheet.ElementIds.Contains(i.ElementId));
+        var edges = result.Document.Geometries.Single(g => g.Id == projected.GeometryId);
+        Assert.Equal(SceneTopology.Lines, edges.Topology);
+        var segments = edges.Vertices.Chunk(2).ToArray();
+        Assert.Equal(3, segments.Length);
+        Assert.True(HasSegment(new(10, 5, 0), new(10, 6, 0)));
+        Assert.True(HasSegment(new(10, 5, 0), new(12, 5, 0)));
+        Assert.True(HasSegment(new(10, 6, 0), new(11, 7, 0)));
+
+        bool HasSegment(Vector3d from, Vector3d to) => segments.Any(segment =>
+            ((segment[0] - from).Length < 1e-9 && (segment[1] - to).Length < 1e-9)
+            || ((segment[0] - to).Length < 1e-9 && (segment[1] - from).Length < 1e-9));
+    }
+
+    [Theory]
     [InlineData(false, false)]
     [InlineData(false, true)]
     [InlineData(true, false)]

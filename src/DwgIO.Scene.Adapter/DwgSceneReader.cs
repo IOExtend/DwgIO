@@ -1976,6 +1976,7 @@ public static class DwgSceneReader
                 || !triangle && (d == a || d == b || d == c))
                 return null;
 
+            int cellA = a, cellB = b, cellC = c, cellD = d;
             int edge1 = face.Vertex1, edge2 = face.Vertex2, edge3 = face.Vertex3;
             if (!triangle)
             {
@@ -2105,7 +2106,16 @@ public static class DwgSceneReader
             }
 
             // Signs control only the outgoing wire edges, not the filled surface.
-            if (triangle)
+            if (polygonGrid)
+            {
+                // Keep every original cell edge for paper viewports: a pole side is only
+                // negligible for the surface, not for wire output when it lies in view.
+                AddEdge(cellA, cellB, face.Vertex1);
+                AddEdge(cellB, cellC, face.Vertex2);
+                AddEdge(cellC, cellD, face.Vertex3);
+                AddEdge(cellD, cellA, face.Vertex4);
+            }
+            else if (triangle)
             {
                 AddEdge(a, b, edge1);
                 AddEdge(b, c, edge2);
@@ -2150,17 +2160,47 @@ public static class DwgSceneReader
                 return true;
             if (!polygonGrid)
                 return false;
-            // A rounded pole edge is negligible relative to the cell itself, both before and
-            // after placement. Do not replace a materially distorted quadrilateral with a triangle.
+            // A rounded pole edge is negligible relative to the opposite cell edge, both
+            // before and after placement. A long strip has two short opposite sides, so
+            // neither is a pole. Also require a non-crossing stored cell boundary.
             return NegligibleEdge(localVertices, first, second, third, fourth)
-                && NegligibleEdge(vertices, first, second, third, fourth);
+                && NegligibleEdge(vertices, first, second, third, fourth)
+                && ValidBoundary(localVertices, first, second, third, fourth);
 
             static bool NegligibleEdge(List<Vector3d> points, int first, int second, int third, int fourth)
             {
-                var origin = points[first];
-                double edge = Extent(points[second] - origin);
-                double extent = Math.Max(Extent(points[third] - origin), Extent(points[fourth] - origin));
-                return double.IsFinite(extent) && edge <= Math.ScaleB(extent, -40);
+                double opposite = Extent(points[third] - points[fourth]);
+                double edge = Extent(points[second] - points[first]);
+                return opposite > 0 && double.IsFinite(opposite) && edge <= Math.ScaleB(opposite, -40);
+            }
+
+            static bool ValidBoundary(List<Vector3d> points, int first, int second, int third, int fourth)
+            {
+                int exponent = ExactMeshVector.CommonExponent(
+                    points[first], points[second], points[third], points[fourth]);
+                var a = ExactMeshVector.From(points[first], exponent);
+                var b = ExactMeshVector.From(points[second], exponent);
+                var c = ExactMeshVector.From(points[third], exponent);
+                var d = ExactMeshVector.From(points[fourth], exponent);
+                var abc = ExactMeshVector.Normal(a, b, c);
+                var acd = ExactMeshVector.Normal(a, c, d);
+                var abd = ExactMeshVector.Normal(a, b, d);
+                var bcd = ExactMeshVector.Normal(b, c, d);
+                int axis = (abc + acd).DominantAxis;
+                if (Consistent(abc, acd, axis) || Consistent(abd, bcd, axis))
+                    return true;
+                int secondAxis = (axis + 1) % 3, thirdAxis = (axis + 2) % 3;
+                if (Consistent(abc, acd, secondAxis) || Consistent(abd, bcd, secondAxis)
+                    || Consistent(abc, acd, thirdAxis) || Consistent(abd, bcd, thirdAxis))
+                    return true;
+                // Non-coplanar triangles are a valid folded cell; a crossed planar cell is not.
+                return !ExactMeshVector.Cross(abc, acd).IsZero;
+
+                static bool Consistent(ExactMeshVector first, ExactMeshVector second, int axis)
+                {
+                    int sign = first.Component(axis).Sign;
+                    return sign != 0 && sign == second.Component(axis).Sign;
+                }
             }
 
             static double Extent(Vector3d v) => Math.Max(Math.Abs(v.X), Math.Max(Math.Abs(v.Y), Math.Abs(v.Z)));
