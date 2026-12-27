@@ -127,7 +127,15 @@ public static class DwgSvgExporter
         writer.WriteAttributeString("y", Num(minY - margin));
         writer.WriteAttributeString("width", Num(width + 2 * margin));
         writer.WriteAttributeString("height", Num(height + 2 * margin));
-        writer.WriteAttributeString("fill", options.Background);
+        string? background = options.Background;
+        if (background is not null)
+        {
+            string sanitized = XmlOutputText.ReplaceInvalidCharacters(background);
+            if (!ReferenceEquals(background, sanitized))
+                options.ReportDiagnostic?.Invoke("svg: replaced invalid XML characters in the background option");
+            background = sanitized;
+        }
+        writer.WriteAttributeString("fill", background);
         writer.WriteEndElement();
 
         writer.WriteStartElement("g");
@@ -639,11 +647,16 @@ public static class DwgSvgExporter
                             break;
                         }
 
+                        // Sanitize after DWG formatting is decoded and before measuring or splitting the label.
+                        string sanitized = XmlOutputText.ReplaceInvalidCharacters(plain);
+                        if (!ReferenceEquals(plain, sanitized))
+                            options.ReportDiagnostic?.Invoke($"svg: entity {entity.Handle:X} ({entity.TypeName}): replaced invalid XML characters in text");
+
                         var label = new SvgText(
                             new(x, y, scale),
                             g[3] * scale,
                             g[4],
-                            plain,
+                            sanitized,
                             column,
                             row,
                             colorIndex,
@@ -663,7 +676,7 @@ public static class DwgSvgExporter
                         if (entity.Kind is DwgEntityKind.Text or DwgEntityKind.Attrib && g.Length >= 6 &&
                             (g.Length < 8 || g[7] is not (3 or 5)) &&
                             g[5] > 0 && g[5] != 1 && double.IsFinite(g[5]) &&
-                            double.IsFinite(g[3] * scale * Math.Max(1, plain.Length) * g[5]))
+                            double.IsFinite(g[3] * scale * Math.Max(1, sanitized.Length) * g[5]))
                         {
                             var (a, b, c, d) = projection ??
                                 (Math.Cos(g[4]), -Math.Sin(g[4]), Math.Sin(g[4]), Math.Cos(g[4]));
