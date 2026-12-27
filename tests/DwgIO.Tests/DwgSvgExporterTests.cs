@@ -3187,6 +3187,32 @@ public class DwgSvgExporterTests
     }
 
     [Fact]
+    public void Write_OneArcDoesNotAllocateAnotherSetOfLineCoordinates()
+    {
+        const int count = 50_000;
+        var lines = Enumerable.Range(0, count).Select(i => Entity((ulong)i + 100,
+            DwgEntityKind.Line, "LINE", [i * .125 + .12345678, i * .03125 + .23456789, 0,
+                i * .125 + 4.23456789, i * .03125 + 1.34567891, 0])).ToArray();
+        var drawing = CreateDocument(lines);
+        var mixed = CreateDocument([.. lines,
+            Entity(1, DwgEntityKind.Arc, "ARC", [100, 100, 0, 1, 0, Math.PI / 2])]);
+        DwgSvgExporter.Write(drawing, Stream.Null);
+        DwgSvgExporter.Write(mixed, Stream.Null);
+        long plainBytes = Allocated(drawing), mixedBytes = Allocated(mixed);
+        // Permit the ARC and differences in viewport bookkeeping, but not a
+        // second string allocation for each ordinary line coordinate.
+        Assert.True(mixedBytes < plainBytes + 1024 * 1024,
+            $"Plain SVG allocated {plainBytes}; with one arc it allocated {mixedBytes}.");
+
+        static long Allocated(DwgDocument document)
+        {
+            long before = GC.GetAllocatedBytesForCurrentThread();
+            DwgSvgExporter.Write(document, Stream.Null);
+            return GC.GetAllocatedBytesForCurrentThread() - before;
+        }
+    }
+
+    [Fact]
     public void Write_LocalFrameKeepsBothShortLinesAndArcs()
     {
         var svg = System.Xml.Linq.XDocument.Parse(WriteToString(CreateDocument(
