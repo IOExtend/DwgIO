@@ -80,7 +80,9 @@ internal sealed class SymbolTables
     /// give the names of layer plot styles and materials. Null when it is missing, dangling or unreadable.
     /// </summary>
     public DictionaryRecord? FindNamedDictionary(string name) =>
-        NamedObjects?.Find(name) is { IsNull: false } target ? _dictionaries.GetValueOrDefault(target.Target) : null;
+        NamedObjects?.Find(name) is { IsNull: false } target ? FindDictionary(target.Target) : null;
+
+    public DictionaryRecord? FindDictionary(ulong handle) => _dictionaries.GetValueOrDefault(handle);
 
     /// <summary>Decodes the tables. A record that cannot be decoded is reported and left out.</summary>
     /// <param name="source">The object stream and the records in it.</param>
@@ -107,12 +109,12 @@ internal sealed class SymbolTables
         var visited = new HashSet<ulong>();
         foreach (var entry in root?.Entries ?? [])
         {
-            if (visited.Add(entry.Target.Target)
-                && Locate(entry.Target.Target, SymbolTableParser.IsDictionary) is { } info
-                && ParseDictionary(info) is { } dictionary)
-            {
-                named.Add(info.Handle, dictionary);
-            }
+            ReadDictionary(entry.Target.Target);
+        }
+        // For paper erasure, the header names the layout dictionary independently of the root.
+        if (source.Year is 2013 or 2018 && roots is { LayoutsDictionary: not 0 })
+        {
+            ReadDictionary(roots.LayoutsDictionary);
         }
 
         return new SymbolTables(
@@ -131,6 +133,15 @@ internal sealed class SymbolTables
             current.TryGetValue(handle, out var info) && isExpected(info) ? info : null;
 
         DictionaryRecord? ParseDictionary(DwgObjectInfo info) => TryParse(info, SymbolTableParser.ParseDictionary);
+
+        void ReadDictionary(ulong handle)
+        {
+            if (visited.Add(handle) && Locate(handle, SymbolTableParser.IsDictionary) is { } info
+                && ParseDictionary(info) is { } dictionary)
+            {
+                named.Add(handle, dictionary);
+            }
+        }
 
         T? TryParse<T>(DwgObjectInfo info, Func<ObjectRecord, T> parse)
             where T : class

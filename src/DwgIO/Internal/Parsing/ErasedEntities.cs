@@ -6,7 +6,8 @@ internal static class ErasedEntities
 {
     public static HashSet<ulong>? Find(
         int year, DwgHandleMap? map, bool hasUnreachedMapEntries, CurrentRecords current, BlockTable blocks,
-        IReadOnlyList<DwgLayoutInfo> layouts, SymbolTables symbols, byte[]? stream, Dictionary<ushort, DwgClassInfo>? classes,
+        IReadOnlyList<DwgLayoutInfo> layouts, SymbolTables symbols, ulong headerLayoutDictionary,
+        byte[]? stream, Dictionary<ushort, DwgClassInfo>? classes,
         Action<string> diagnostic, out bool mapContradicted)
     {
         mapContradicted = false;
@@ -113,17 +114,23 @@ internal static class ErasedEntities
 
         bool AllLayoutSheetsSeen()
         {
-            // A layout can establish that a sheet is live through either the map or the current layout dictionary.
-            // A reference that cannot be resolved may name a sheet whose member list we have not seen.
+            // The root and header may name different dictionaries. Neither can prove the other's sheets absent.
             var byHandle = layouts.ToDictionary(layout => layout.Handle);
-            if (symbols.NamedObjects?.Find("ACAD_LAYOUT") is not null
-                && (symbols.FindNamedDictionary("ACAD_LAYOUT") is not { } dictionary
-                    || !dictionary.Entries.All(entry => HasSeenLayoutSheet(entry.Target.Target))))
+            var rootLayoutDictionary = symbols.NamedObjects?.Find("ACAD_LAYOUT");
+            if (rootLayoutDictionary is { } root && (root.IsNull || root.IsInvalid || !HasSeenDictionary(root.Target)))
+            {
+                return false;
+            }
+            if (headerLayoutDictionary != 0 && headerLayoutDictionary != rootLayoutDictionary?.Target
+                && !HasSeenDictionary(headerLayoutDictionary))
             {
                 return false;
             }
             return current.Values.Where(record => LayoutParser.IsLayout(record) && current.IsMapped(record))
                 .All(record => HasSeenLayoutSheet(record.Handle));
+
+            bool HasSeenDictionary(ulong handle) => symbols.FindDictionary(handle) is { } dictionary
+                && dictionary.Entries.All(entry => !entry.Target.IsInvalid && HasSeenLayoutSheet(entry.Target.Target));
 
             // Only a resolved model block exempts a layout. A model name pointing elsewhere is conflicting evidence.
             bool HasSeenLayoutSheet(ulong handle) => byHandle.TryGetValue(handle, out var layout)

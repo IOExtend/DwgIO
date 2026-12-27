@@ -127,7 +127,8 @@ public sealed partial class DwgDocument
                     options.Progress?.Report(new DwgReadProgress("entities", 0, Objects.Count));
                     HasReadBlockErasure = Version.Year is 2013 or 2018;
                     var erased = ErasedEntities.Find(Version.Year, HandleMap, hasUnreachedMapEntries, current, BlockTable,
-                        Layouts, SymbolTables, _objectStreamBytes, classesByCode, AddDiagnostic, out bool mapContradicted);
+                        Layouts, SymbolTables, HeaderVariables?.Handles.LayoutsDictionary ?? 0, _objectStreamBytes,
+                        classesByCode, AddDiagnostic, out bool mapContradicted);
                     IsHandleMapContradicted = mapContradicted;
                     Entities = ReadOptionalEntities(current.Values, classesByCode, layersByHandle, erased);
                     if (fileHeader.Version.Year is >= 2000 and < 2004)

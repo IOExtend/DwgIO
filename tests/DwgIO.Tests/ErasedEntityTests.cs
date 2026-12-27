@@ -349,6 +349,48 @@ public class ErasedEntityTests
         AssertPaperLines(doc, erased);
     }
 
+    [Theory]
+    [InlineData(2013, "AC1027", "readable root", false)]
+    [InlineData(2018, "AC1032", "readable root", false)]
+    [InlineData(2013, "AC1027", "unreadable root", false)]
+    [InlineData(2018, "AC1032", "unreadable root", false)]
+    [InlineData(2018, "AC1032", "missing dictionary", false)]
+    [InlineData(2018, "AC1032", "unreadable dictionary", false)]
+    [InlineData(2018, "AC1032", "dictionary omits second sheet", true)]
+    public void UnlistedPaperLine_RequiresTheHeaderLayoutDictionaryToBeChecked(
+        int year, string magic, string scenario, bool erased)
+    {
+        var stream = NewObjectStream();
+        int root = AppendDictionary(stream, year, 0x0C, 0, [("ACAD_LAYOUT", 0x1A)],
+            unreadable: scenario != "readable root");
+        var rows = new List<(ulong, int)> { (0x0C, root) };
+        if (scenario != "missing dictionary")
+        {
+            (string, ulong)[] entries = erased ? [("Sheet1", 0x61)] : [("Sheet1", 0x61), ("Sheet2", 0x62)];
+            rows.Add((0x1A, AppendDictionary(stream, year, 0x1A, 0x0C, entries, scenario == "unreadable dictionary")));
+        }
+        rows.Add((0x40, AppendBlock(stream, 0x40, "*Model_Space", [], year)));
+        rows.Add((0x41, AppendBlock(stream, 0x41, "*Paper_Space", [(3, 0x50)], year)));
+        AppendBlock(stream, 0x43, "*Paper_Space0", [(3, 0x51)], year);
+        rows.Add((0x61, AppendLayout(stream, year, 0x61, 0x41, "Sheet1")));
+        AppendLayout(stream, year, 0x62, 0x43, "Sheet2");
+        rows.Add((0x50, Line(stream, year, 0x50, 1, mode: 1)));
+        Line(stream, year, 0x51, 2, mode: 1);
+
+        var doc = OpenSyntheticObjectStream(stream, strict: scenario == "readable root", handles: Map([.. rows]),
+            magic: magic, header: HeaderLayoutTests.BuildHeader(year, new()));
+
+        Assert.True(doc.HandleMap!.IsComplete);
+        Assert.Equal(0x1AUL, doc.HeaderVariables!.Handles.LayoutsDictionary);
+        if (scenario != "readable root")
+        {
+            Assert.Null(doc.SymbolTables.NamedObjects);
+            Assert.Contains(doc.Diagnostics, diagnostic => diagnostic.StartsWith("DICTIONARY C @", StringComparison.Ordinal));
+        }
+        Assert.Equal(erased, doc.ErasedEntityHandles.Contains(0x51));
+        AssertPaperLines(doc, erased);
+    }
+
     private static void AssertPaperLines(DwgDocument doc, bool erased)
     {
         double[] expected = erased ? [1] : [1, 2];
@@ -678,14 +720,14 @@ public class ErasedEntityTests
     }
 
     private static int AppendDictionary(RecordBitWriter stream, int year, ulong handle, ulong owner,
-        (string Name, ulong Target)[] entries)
+        (string Name, ulong Target)[] entries, bool unreadable = false)
     {
         int offset = stream.BytesUsed;
         byte[] payload = BlockTableTests.BuildObject(year, SymbolTableParser.DictionaryTypeCode, handle,
             hasExtensionDictionary: false, w =>
             {
                 w.WriteTwoBits(1); // packed count with a one-byte value
-                w.WriteRawByte((byte)entries.Length);
+                w.WriteRawByte(unreadable ? byte.MaxValue : (byte)entries.Length);
                 w.WritePackedShortRaw(0); // cloning flag
                 w.WriteRawByte(0); // soft-owner entries
             }, [.. entries.Select(e => e.Name)], [(4, owner), .. entries.Select(e => ((byte)2, e.Target))]);
