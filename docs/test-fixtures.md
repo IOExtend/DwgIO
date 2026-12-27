@@ -21,13 +21,15 @@ have what the check looks at, such as a preview or a summary section.
 
 Entity data of R13 and R14 (AC1012 and AC1014) is not decoded reliably yet. Both releases take the checks of
 the section map, header section, checksums, classes, object inventory, preview and stream input. The committed
-legacy drawings also have focused checks for LINE geometry, TEXT placement and content, and common entity fields
-such as layer, colour, visibility and linetype scale. The general per-release entity suite remains excluded for
-R13 and R14. R2000 (AC1015) takes the entity checks. None of the three takes the metadata tests because their
-drawings have no summary or application information sections. Their required drawings are `usfs-bar-graph-ac1012.dwg`,
-`inventory-ac1014.dwg` (plus `text-ac1014.dwg` for TEXT), and `floor-plan-ac1015.dwg`. `LegacyFixtureTests` checks
-the contents of the legacy fixtures, including header variables and tables for R2000. `R2000FixtureTests` checks
-R2000 entities in greater depth.
+legacy drawings also have focused checks for LINE geometry (endpoints, thickness and extrusion in the native model),
+TEXT placement and content, and common entity fields such as layer, colour, visibility and linetype scale;
+R14 additionally checks the stored CIRCLE centre, radius, thickness and extrusion.
+The general per-release entity suite remains excluded for R13 and R14. R2000 (AC1015) also takes the entity
+checks. None of the three takes the metadata tests, because their drawings have no summary or application information
+sections. Their required drawings are `usfs-bar-graph-ac1012.dwg`,
+`inventory-ac1014.dwg` (plus `text-ac1014.dwg` for TEXT) and `floor-plan-ac1015.dwg`, whose contents
+`LegacyFixtureTests` checks one by one; for R2000 that includes the header variables and tables, and
+`R2000FixtureTests` checks the entities.
 
 ## Private drawings
 

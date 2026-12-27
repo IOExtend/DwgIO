@@ -81,12 +81,6 @@ public static partial class DwgDxfExporter
         /// </summary>
         private string? Capture(Space space, DwgEntity entity, Action write)
         {
-            if (entity.HasUnreadableLayerReference)
-            {
-                Skip(entity, DwgDxfSkipReason.InvalidData, "The source layer reference could not be read.");
-                return null;
-            }
-
             var (output, placement) = (_dxf.Output, _dxf.Placement);
             // The first pass only checks entities and assigns handles. Nested captures
             // (such as INSERT attributes) need the same success/skip result, not their text.
@@ -97,6 +91,8 @@ public static partial class DwgDxfExporter
             _dxf.ReservedHandle = _entityHandles[entity];
             try
             {
+                // Here rather than in WriteEntity, so that nested captures such as INSERT attributes are checked too.
+                RequireKnownLayer(entity);
                 write();
                 return buffer?.ToString() ?? string.Empty;
             }
@@ -116,6 +112,22 @@ public static partial class DwgDxfExporter
 
         private static T Require<T>(T? value, string what)
             where T : class => value ?? throw Invalid($"The entity has no decoded {what}.");
+
+        private void RequireKnownLayer(DwgEntity entity)
+        {
+            if (entity.LayerUnread)
+            {
+                throw new DxfSkipException(DwgDxfSkipReason.DecodingFailed,
+                    "The layer reference was not read, so the entity is not written on a guessed layer.");
+            }
+            if (_document.Version.Year < 2000
+                && entity.Kind is DwgEntityKind.Line or DwgEntityKind.Arc or DwgEntityKind.Circle or DwgEntityKind.Point
+                && entity.LayerHandle is ulong layer && layer != 0 && !_layersByHandle.ContainsKey(layer))
+            {
+                throw new DxfSkipException(DwgDxfSkipReason.MissingReference,
+                    "The referenced layer is not in the drawing, so the entity is not written on a guessed layer.");
+            }
+        }
 
         private void WriteEntity(Space space, DwgEntity entity)
         {

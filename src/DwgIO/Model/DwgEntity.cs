@@ -278,9 +278,6 @@ public sealed class DwgEntity
     /// <summary>The common references of the record with their kinds. Null when the entity was not decoded from a record.</summary>
     internal Internal.Parsing.EntityHandles? CommonHandles { get; init; }
 
-    /// <summary>R13/R14 single-line text had a missing, invalid or unresolved layer reference, not a stored null.</summary>
-    internal bool HasUnreadableLayerReference { get; init; }
-
     internal ulong[]? OwnedAttributeHandles { get; set; }
     /// <summary>Whether every stored attribute reference and the trailing SEQEND reference were read as non-null handles.</summary>
     internal bool HasCompleteAttributeList { get; set; }
@@ -396,6 +393,14 @@ public sealed class DwgEntity
 
     /// <summary>Name of the entity's layer, resolved from <see cref="DwgDocument.Layers"/> when decoded.</summary>
     public string? LayerName { get; init; }
+
+    /// <summary>
+    /// True when the layer of a legacy (R13/R14) primitive or single-line text (TEXT, ATTRIB, ATTDEF) is unknown: its
+    /// layer reference was not read, because its stored size did not match its body, or was not reached, or its code is
+    /// unassigned. A null <see cref="LayerHandle"/> then means the layer is unknown, not the default layer 0, so DXF
+    /// writers do not place such an entity on a layer. A stored null reference is not unread.
+    /// </summary>
+    public bool LayerUnread { get; init; }
 
     /// <summary>ACI colour index inherited from the entity's layer, when <see cref="LayerHandle"/> resolved.</summary>
     public int? LayerColorIndex { get; init; }

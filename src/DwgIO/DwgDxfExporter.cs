@@ -345,7 +345,8 @@ public static partial class DwgDxfExporter
 
     private static string? LayerName(DwgEntity entity, Dictionary<ulong, string> layersByHandle)
     {
-        if (entity.HasUnreadableLayerReference)
+        // An unread layer reference is not the default layer: the entity has no layer to be written on.
+        if (entity.LayerUnread)
         {
             return null;
         }

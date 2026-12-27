@@ -169,7 +169,7 @@ public class CliConvertTests : IDisposable
                 warning, StringComparison.Ordinal);
             Assert.Empty(labels);
             Assert.Contains(command == "dxf" ? "skipped 1 entities with invalid geometry or invalid/unresolved layers"
-                : "skipped 1 TEXT entities (InvalidData)", errors.ToString(), StringComparison.Ordinal);
+                : "skipped 1 TEXT entities (DecodingFailed)", errors.ToString(), StringComparison.Ordinal);
         }
         else
         {
