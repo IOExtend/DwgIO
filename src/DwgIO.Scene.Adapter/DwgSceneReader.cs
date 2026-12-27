@@ -1934,6 +1934,50 @@ public static class DwgSceneReader
                 || !triangle && (d == a || d == b || d == c))
                 return null;
 
+            int edge1 = face.Vertex1, edge2 = face.Vertex2, edge3 = face.Vertex3;
+            if (!triangle)
+            {
+                // A quad with adjacent corners at the same source position is a triangle:
+                // either quad split would contain a zero-area half. Keep the cyclic order
+                // and outgoing edge signs of the remaining triangle.
+                bool ab = Coincident(a, b), bc = Coincident(b, c), cd = Coincident(c, d), da = Coincident(d, a);
+                if (ab || bc || cd || da)
+                {
+                    int x, y, z;
+                    if (ab)
+                    {
+                        (x, y, z) = (a, c, d);
+                        (edge1, edge2, edge3) = (face.Vertex2, face.Vertex3, face.Vertex4);
+                    }
+                    else if (bc)
+                    {
+                        (x, y, z) = (a, b, d);
+                        (edge1, edge2, edge3) = (face.Vertex1, face.Vertex3, face.Vertex4);
+                    }
+                    else if (cd)
+                    {
+                        (x, y, z) = (a, b, c);
+                        (edge1, edge2, edge3) = (face.Vertex1, face.Vertex2, face.Vertex4);
+                    }
+                    else
+                    {
+                        (x, y, z) = (a, b, c);
+                        (edge1, edge2, edge3) = (face.Vertex1, face.Vertex2, face.Vertex3);
+                    }
+
+                    int exponent = ExactMeshVector.CommonExponent(
+                        localVertices[x], localVertices[y], localVertices[z]);
+                    if (!ExactMeshVector.Normal(
+                            ExactMeshVector.From(localVertices[x], exponent),
+                            ExactMeshVector.From(localVertices[y], exponent),
+                            ExactMeshVector.From(localVertices[z], exponent)).IsZero)
+                    {
+                        triangle = true;
+                        (a, b, c, d) = (x, y, z, z);
+                    }
+                }
+            }
+
             bool alternate = false;
             int localAxis = LocalPlaneAxis(localVertices[a], localVertices[b], localVertices[c], localVertices[d]);
             bool fast;
@@ -2017,11 +2061,19 @@ public static class DwgSceneReader
             }
 
             // Signs control only the outgoing wire edges, not the filled surface.
-            AddEdge(a, b, face.Vertex1);
-            AddEdge(b, c, face.Vertex2);
-            if (!triangle)
+            if (triangle)
+            {
+                AddEdge(a, b, edge1);
+                AddEdge(b, c, edge2);
+                AddEdge(c, a, edge3);
+            }
+            else
+            {
+                AddEdge(a, b, face.Vertex1);
+                AddEdge(b, c, face.Vertex2);
                 AddEdge(c, d, face.Vertex3);
-            AddEdge(d, a, face.Vertex4 == 0 ? face.Vertex3 : face.Vertex4);
+                AddEdge(d, a, face.Vertex4);
+            }
         }
 
         return (SceneTopology.Triangles, vertices.ToArray(), indices);
@@ -2044,6 +2096,11 @@ public static class DwgSceneReader
             localVertices.Add(local);
             return mapped;
         }
+
+        bool Coincident(int first, int second) =>
+            localVertices[first].X == localVertices[second].X
+            && localVertices[first].Y == localVertices[second].Y
+            && localVertices[first].Z == localVertices[second].Z;
 
         static (ExactMeshVector A, ExactMeshVector B, ExactMeshVector C, ExactMeshVector D) ExactCorners(
             List<Vector3d> points, int a, int b, int c, int d)

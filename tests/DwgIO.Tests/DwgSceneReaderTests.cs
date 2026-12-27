@@ -210,6 +210,62 @@ public class DwgSceneReaderTests
     }
 
     [Theory]
+    [InlineData("m")]
+    [InlineData("mm")]
+    public void Read_PolygonMeshDrawsCoincidentApexAsTrianglesWithoutDroppingLowerBand(string unit)
+    {
+        // Two square rings and four distinct vertex records at the same apex, closed in N.
+        double[] x = [2, 0, -2, 0], y = [0, 2, 0, -2];
+        var points = new DwgPoint3D[12];
+        for (int n = 0; n < 4; n++)
+        {
+            points[n] = new(x[n], y[n], 0);
+            points[4 + n] = new(x[n] / 2, y[n] / 2, 1);
+            points[8 + n] = new(0, 0, 2);
+        }
+
+        var geometry = Assert.Single(DwgSceneReader.Read(CreateDocument(Polygon(points, 48, 3, 4)),
+            new DwgSceneOptions { ModelKey = "apex", LengthUnit = unit }).Document.Geometries);
+        Assert.Equal(SceneTopology.Triangles, geometry.Topology);
+        Assert.Equal(12, geometry.Vertices.Count);
+        Assert.Equal(36, geometry.Indices.Count);
+        Assert.Equal(12, geometry.Indices.Distinct().Count());
+
+        double scale = unit == "mm" ? .001 : 1;
+        var apex = new Vector3d(0, 0, 2 * scale);
+        Assert.Equal(4, geometry.Vertices.Count(p => p == apex));
+        int tip = 0, lower = 0;
+        for (int i = 0; i < geometry.Indices.Count; i += 3)
+        {
+            Vector3d a = geometry.Vertices[geometry.Indices[i]];
+            Vector3d b = geometry.Vertices[geometry.Indices[i + 1]];
+            Vector3d c = geometry.Vertices[geometry.Indices[i + 2]];
+            Assert.True(Vector3d.Cross(b - a, c - a).Length > 0);
+            Vector3d[] corners = [a, b, c];
+            int apexCount = corners.Count(p => p == apex);
+            if (apexCount == 1)
+            {
+                // Each pole cell contributes one triangle from the second ring to the apex.
+                Vector3d[] others = [.. corners.Where(p => p != apex)];
+                Assert.All(others, p => Assert.Equal(scale, p.Z));
+                Assert.NotEqual(others[0], others[1]);
+                tip++;
+            }
+            else
+            {
+                // The lower band keeps both triangles of every quad between the two rings.
+                Assert.Equal(0, apexCount);
+                Assert.Contains(corners, p => p.Z == 0);
+                Assert.Contains(corners, p => p.Z == scale);
+                lower++;
+            }
+        }
+
+        Assert.Equal(4, tip);
+        Assert.Equal(8, lower);
+    }
+
+    [Theory]
     [InlineData(20, 0, 2, 2, 64, 4)] // smooth flag
     [InlineData(16, 6, 2, 2, 64, 4)] // fitted curve type
     [InlineData(16, 0, 2, 2, 72, 4)] // surface point role
