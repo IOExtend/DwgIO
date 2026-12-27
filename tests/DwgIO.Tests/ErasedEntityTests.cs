@@ -216,6 +216,7 @@ public class ErasedEntityTests
     [InlineData(2018, "AC1032", "intact", true)]
     [InlineData(2018, "AC1032", "listed by the second sheet", false)]
     [InlineData(2018, "AC1032", "incomplete second list", false)]
+    [InlineData(2018, "AC1032", "unreadable second sheet", false)]
     public void UnlistedPaperLine_IsErasedOnlyWhenTheListsOfAllSheetsOmitIt(int year, string magic, string list, bool erased)
     {
         var stream = NewObjectStream();
@@ -224,8 +225,9 @@ public class ErasedEntityTests
         {
             "listed by the second sheet" => [(3, 0x52), (3, 0x51)],
             "incomplete second list" => [(3, 0x52), (3, 0x99)],
+            "unreadable second sheet" => [(3, 0x52), (3, 0x51)],
             _ => [(3, 0x52)],
-        }, year);
+        }, year, unreadable: list == "unreadable second sheet");
         int live = Line(stream, year, 0x50, 1, mode: 1);
         Line(stream, year, 0x51, 2, mode: 1);
         int other = Line(stream, year, 0x52, 3, mode: 1);
@@ -500,11 +502,13 @@ public class ErasedEntityTests
     }
 
     private static int AppendBlock(RecordBitWriter stream, ulong handle, string name, (byte Code, ulong Handle)[] owned, int year = 2018,
-        ulong endBlock = 0)
+        ulong endBlock = 0, bool unreadable = false)
     {
         int offset = stream.BytesUsed;
         byte[] payload = BlockTableTests.BuildBlock(year, [(5, 0), (3, 0), .. owned, (3, endBlock), (5, 0)],
             ownedCount: (byte)owned.Length, insertCount: 0, name: name, handle: handle);
+        if (unreadable)
+            payload = payload[..6];
         stream.WriteRecord(writer =>
         {
             foreach (byte value in payload)

@@ -71,6 +71,10 @@ internal static class ErasedEntities
         }
 
         // Mode 1 does not say which sheet holds the entity, so the lists of all current sheets together prove its absence.
+        // A current block record that failed to parse leaves its name, and so its space, unknown: its list is unseen.
+        bool allBlockRecordsRead = !current.Values.Any(record =>
+            record.TypeCode == BlockRecordParser.BlockRecordTypeCode && current.IsMapped(record)
+            && blocks.Find(record.Handle) is null);
         BlockRecord[] sheets = [.. blocks.Records.Where(b => b.Info.Space == DwgSpace.Paper
             && current.TryGetValue(b.Info.Handle, out var sheet) && current.IsMapped(sheet))];
         var verified = new Dictionary<ulong, bool>();
@@ -88,7 +92,7 @@ internal static class ErasedEntities
             bool complete = stored.EntityMode switch
             {
                 0 => IsVerified(stored.Owner),
-                1 => sheets.Length > 0 && sheets.All(sheet => IsVerified(sheet.Info.Handle)),
+                1 => allBlockRecordsRead && sheets.Length > 0 && sheets.All(sheet => IsVerified(sheet.Info.Handle)),
                 2 => IsVerified(blocks.ModelSpaceHandle),
                 _ => false,
             };
