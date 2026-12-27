@@ -1629,7 +1629,8 @@ public static class DwgSvgExporter
         if (!large) factor = -factor;
         float centerX = (u1x + u2x) * 0.5f - dy * factor;
         float centerY = (u1y + u2y) * 0.5f + dx * factor;
-        return double.Hypot((double)centerX * rx - cx, (double)centerY * ry - cy);
+        double error = double.Hypot((double)centerX * rx - cx, (double)centerY * ry - cy);
+        return double.IsFinite(error) ? error : double.PositiveInfinity;
     }
 
     private static SvgArc InViewport(SvgArc arc, SvgPosition frame)
@@ -2029,9 +2030,14 @@ public static class DwgSvgExporter
 
         (double Chord, double Center) Errors(double ax, double ay, double bx, double by)
         {
-            var drawn = ReconstructedArc(ax, ay, bx, by, Rounded(arc.Radius), large);
+            double radius = Rounded(arc.Radius);
+            var drawn = ReconstructedArc(ax, ay, bx, by, radius, large);
+            double centerX = actual.CenterX - exact.X1, centerY = actual.CenterY - exact.Y1;
+            // Renderers rebuild the center in single precision, where a distant chord can
+            // lose the center direction even though the rounded chord itself looks intact.
+            double renderer = RendererArcCenterError(ax, ay, bx, by, radius, large, ax + centerX, ay + centerY);
             return (double.Hypot(bx - ax - (exact.X2 - exact.X1), by - ay - (exact.Y2 - exact.Y1)),
-                double.Hypot(drawn.CenterX - ax - (actual.CenterX - exact.X1), drawn.CenterY - ay - (actual.CenterY - exact.Y1)));
+                Math.Max(double.Hypot(drawn.CenterX - ax - centerX, drawn.CenterY - ay - centerY), renderer));
         }
     }
 

@@ -3239,6 +3239,29 @@ public class DwgSvgExporterTests
             - (float)Parse(lines[2].Attribute("y1")!.Value)));
     }
 
+    [Fact]
+    public void Write_ConstructionGapRescueKeepsArcReadbackWhenRadiusRebuildLosesPrecision()
+    {
+        DwgEntity[] fixedShapes =
+        [
+            AxisLine(1, false, 33554434.625, 33554435.5, 16777219),
+            AxisLine(2, true, 1048569.5, 1048676.5, 33554429.875),
+            Entity(3, DwgEntityKind.Arc, "ARC", [33554432.75, 1048574.75, 0, 0.4375, 7 * Math.PI / 6, 3 * Math.PI / 2]),
+            Entity(4, DwgEntityKind.XLine, "XLINE", [33554432, 16777214, 0, 1, 0, 0]),
+        ];
+        var svg = System.Xml.Linq.XDocument.Parse(WriteToString(CreateDocument(
+            [.. fixedShapes, Entity(5, DwgEntityKind.XLine, "XLINE", [33554432, 16777214.0625, 0, 1, 0, 0])])));
+        var baseline = System.Xml.Linq.XDocument.Parse(WriteToString(CreateDocument(fixedShapes)));
+        var lines = svg.Descendants(XName("line")).ToArray();
+        Assert.Equal(0, Math.Abs((double)(float)Parse(lines[3].Attribute("y1")!.Value)
+            - (float)Parse(lines[2].Attribute("y1")!.Value)));
+        // A renderer rebuilding the center in single precision would distort this arc.
+        // Keep the curve exactly as the frame without the constructed gap renders it.
+        Assert.Equal(
+            Assert.Single(baseline.Descendants(XName("path"))).Attribute("d")!.Value,
+            Assert.Single(svg.Descendants(XName("path"))).Attribute("d")!.Value);
+    }
+
     private static double RenderedArcLength(string[] arc)
     {
         if (!PathChordVisible(arc)) return 0;
