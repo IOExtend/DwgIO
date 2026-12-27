@@ -84,10 +84,10 @@ API between minor releases.
 
 ### Fixed
 
+- Apply stored nonunit TEXT and ATTRIB width factors in model-space SVG, including the projected label bounds.
+
 - Preserve subpixel gaps between clipped construction lines and avoid collapsing ARC paths when a
   renderer rounds the integer and fractional parts of path coordinates separately.
-
-- Apply stored nonunit TEXT and ATTRIB width factors in model-space SVG, including the projected label bounds.
 
 - The handle map now ends at its empty end block. Bytes that an earlier, longer map left behind it no longer
   cause false `handle map:` diagnostics (which made `Strict` opening fail), add rows that are not in the map or
