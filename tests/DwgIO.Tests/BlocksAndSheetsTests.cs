@@ -237,8 +237,36 @@ public class BlocksAndSheetsTests
         Assert.Empty(ReadPlacedCell(corners, z: offset, zScale: stretch).Geometries);
     }
 
+    [Fact]
+    public void PolygonMeshInsert_KeepsGridWhenNearPoleStraddlesRoundingMidpoint()
+    {
+        const double shift = 1.25;
+        double midpoint = Math.ScaleB(1, -53);
+        DwgPoint3D[] points =
+        [
+            new(midpoint, 0, 0), new(Math.BitIncrement(midpoint), Math.ScaleB(1, -60), 0),
+            new(2, 0.25, 0), new(2, 0.375, 0),
+            new(4, 0.25, 0), new(4, 0.375, 0),
+        ];
+
+        var coincident = Assert.Single(ReadPlacedGrid(points, x: Math.BitIncrement(shift), y: shift).Geometries);
+        Assert.Equal(coincident.Vertices[0], coincident.Vertices[3]);
+        Assert.Equal(9, coincident.Indices.Count);
+        Assert.Equal(0.375, SurfaceArea(coincident), 1e-15);
+
+        var adjacent = Assert.Single(ReadPlacedGrid(points, x: shift, y: shift).Geometries);
+        Assert.Equal(Math.BitIncrement(adjacent.Vertices[0].X), adjacent.Vertices[3].X);
+        Assert.Equal(adjacent.Vertices[0].Y, adjacent.Vertices[3].Y);
+        Assert.Equal(coincident.Indices, adjacent.Indices);
+        Assert.Equal(0.375, SurfaceArea(adjacent), 1e-15);
+    }
+
     // One polygon-grid cell with corners in boundary order.
     private static SceneDocument ReadPlacedCell(DwgPoint3D[] corners, double y = 0, double z = 0, double zScale = 1)
+        => ReadPlacedGrid([corners[0], corners[3], corners[1], corners[2]], y: y, z: z, zScale: zScale);
+
+    // An open two-column grid, stored row by row.
+    private static SceneDocument ReadPlacedGrid(DwgPoint3D[] points, double x = 0, double y = 0, double z = 0, double zScale = 1)
     {
         const ulong model = 0x1F, block = 0x50;
         var mesh = new DwgEntity
@@ -247,16 +275,15 @@ public class BlocksAndSheetsTests
             IsModelSpace = false, OwnerHandle = block,
             PolygonMesh = new()
             {
-                Flags = 16, MVertexCount = 2, NVertexCount = 2,
-                Vertices = [corners[0], corners[3], corners[1], corners[2]],
-                VertexFlags = [64, 64, 64, 64],
+                Flags = 16, MVertexCount = points.Length / 2, NVertexCount = 2,
+                Vertices = points, VertexFlags = Enumerable.Repeat((byte)64, points.Length).ToArray(),
             },
         };
         var insert = new DwgEntity
         {
             Handle = 0x101, TypeCode = 0x07, TypeName = "INSERT", Kind = DwgEntityKind.Insert,
             OwnerHandle = model, BlockHeaderHandle = block,
-            Geometry = [0, y, z, 1, 1, zScale, 0, 0, 0, 1, 1, 1, 0, 0],
+            Geometry = [x, y, z, 1, 1, zScale, 0, 0, 0, 1, 1, 1, 0, 0],
         };
         var doc = new DwgDocument("mesh.dwg", TestHeader, [mesh, insert], blocks:
         [

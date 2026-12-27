@@ -2161,13 +2161,13 @@ public static class DwgSceneReader
             && localVertices[first].Y == localVertices[second].Y
             && localVertices[first].Z == localVertices[second].Z;
 
-        // Placement may round a pole side away on one axis and leave a remainder on another,
-        // smaller one. Its ends are one position when no component differs by as much as
-        // neighbouring binary64 values do at the ends' largest coordinate.
+        // Placement may round a pole side away on one axis and leave a remainder on another.
+        // Allow one interval at the ends' largest coordinate: each endpoint can round by
+        // half an interval in opposite directions when the side straddles a midpoint.
         static bool PlacedTogether(Vector3d first, Vector3d second)
         {
             double largest = Math.Max(Extent(first), Extent(second));
-            return Extent(second - first) < largest - Math.BitDecrement(largest);
+            return Extent(second - first) <= largest - Math.BitDecrement(largest);
 
             static double Extent(Vector3d v) => Math.Max(Math.Abs(v.X), Math.Max(Math.Abs(v.Y), Math.Abs(v.Z)));
         }
