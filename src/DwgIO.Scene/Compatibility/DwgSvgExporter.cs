@@ -156,18 +156,21 @@ public static class DwgSvgExporter
                     var end = line.End.RelativeTo(frame);
                     // The legacy shared frame can lose a short distant line in a mixed
                     // drawing. Keep its original position but serialize its extent locally.
-                    if (hasArcs && SvgDelta(start.X, end.X) is 0 && SvgDelta(start.Y, end.Y) is 0
+                    var lineTokens = FormatEndpoints((start.X, start.Y, end.X, end.Y));
+                    if (hasArcs && !ClearlySeparated(start.X, end.X) && !ClearlySeparated(start.Y, end.Y)
+                        && (double)ParseSvgFloat(lineTokens.X2) - ParseSvgFloat(lineTokens.X1) is 0
+                        && (double)ParseSvgFloat(lineTokens.Y2) - ParseSvgFloat(lineTokens.Y1) is 0
                         && line.End.RelativeTo(line.Start) is var delta
                         && IsUsable(delta.X, delta.Y) && (SvgDelta(0, delta.X) is not 0 || SvgDelta(0, delta.Y) is not 0))
-                        WriteLine(0, 0, delta.X, delta.Y, stroke, start);
+                        WriteLine(FormatEndpoints((0, 0, delta.X, delta.Y)), stroke, start);
                     else
-                        WriteLine(start.X, start.Y, end.X, end.Y, stroke);
+                        WriteLine(lineTokens, stroke);
                     break;
                 case SvgConstructionLine construction:
                     if (ClipConstructionLine(construction, frame, minX - margin, minY - margin,
                         minX + width + margin, minY + height + margin) is { } clipped)
                     {
-                        WriteLine(clipped.X1, clipped.Y1, clipped.X2, clipped.Y2, stroke);
+                        WriteLine(FormatEndpoints(clipped), stroke);
                     }
 
                     break;
@@ -340,14 +343,14 @@ public static class DwgSvgExporter
                 writer.WriteAttributeString("transform", FormattableString.Invariant($"matrix(1 0 0 1 {shift.X:R} {shift.Y:R})"));
         }
 
-        void WriteLine(double x1, double y1, double x2, double y2, string stroke,
+        void WriteLine((string X1, string Y1, string X2, string Y2) endpoints, string stroke,
             (double X, double Y) shift = default)
         {
             writer.WriteStartElement("line");
-            writer.WriteAttributeString("x1", Num(x1));
-            writer.WriteAttributeString("y1", Num(y1));
-            writer.WriteAttributeString("x2", Num(x2));
-            writer.WriteAttributeString("y2", Num(y2));
+            writer.WriteAttributeString("x1", endpoints.X1);
+            writer.WriteAttributeString("y1", endpoints.Y1);
+            writer.WriteAttributeString("x2", endpoints.X2);
+            writer.WriteAttributeString("y2", endpoints.Y2);
             WriteTranslation(shift);
             writer.WriteAttributeString("stroke", stroke);
             writer.WriteEndElement();
@@ -1802,13 +1805,13 @@ public static class DwgSvgExporter
         var (x1, y1, x2, y2) = tokens ??= FormatEndpoints(ends);
         return (ParseSvgFloat(x1) == ParseSvgFloat(x2) && ParseSvgFloat(y1) == ParseSvgFloat(y2))
             || (ReadPathCoordinate(x1) == ReadPathCoordinate(x2) && ReadPathCoordinate(y1) == ReadPathCoordinate(y2));
+    }
 
-        static bool ClearlySeparated(double a, double b)
-        {
-            float magnitude = (float)Math.Max(Math.Abs(a), Math.Abs(b));
-            double spacing = (double)MathF.BitIncrement(magnitude) - magnitude;
-            return Math.Abs(b - a) > 2 * spacing + 2e-6;
-        }
+    private static bool ClearlySeparated(double a, double b)
+    {
+        float magnitude = (float)Math.Max(Math.Abs(a), Math.Abs(b));
+        double spacing = (double)MathF.BitIncrement(magnitude) - magnitude;
+        return Math.Abs(b - a) > 2 * spacing + 2e-6;
     }
 
     // A path number as a renderer reads it when it rounds the integer and the fraction separately.

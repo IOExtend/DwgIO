@@ -66,6 +66,7 @@ API between minor releases.
 
 ### Changed
 
+- Avoid formatting ordinary SVG line coordinates twice when a drawing also contains arcs.
 - Whole-drawing DXF export avoids formatting and capturing entity text during the handle and validation pass.
 - Avoid allocating a separate string for every unchanged character after an escape in full DXF export (#31).
 
