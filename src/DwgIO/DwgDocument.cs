@@ -96,7 +96,7 @@ public sealed partial class DwgDocument
                 options.Progress?.Report(new DwgReadProgress("handles"));
                 HandleMap = ReadOptionalHandleMap(options.MaxObjectCount);
                 options.Progress?.Report(new DwgReadProgress("objects"));
-                Objects = ReadOptionalObjects(options.MaxObjectCount, classesByCode);
+                Objects = ReadOptionalObjects(options.MaxObjectCount, classesByCode, out bool hasUnreachedMapEntries);
                 var current = new CurrentRecords(Objects, HandleMap); // without replaced copies
                 if (fileHeader.Version.Year >= 2000)
                 {
@@ -125,7 +125,11 @@ public sealed partial class DwgDocument
                 if (options.ReadEntities)
                 {
                     options.Progress?.Report(new DwgReadProgress("entities", 0, Objects.Count));
-                    Entities = ReadOptionalEntities(current.Values, classesByCode, layersByHandle);
+                    HasReadBlockErasure = Version.Year is 2013 or 2018;
+                    var erased = ErasedEntities.Find(Version.Year, HandleMap, hasUnreachedMapEntries, current, BlockTable,
+                        _objectStreamBytes, classesByCode, AddDiagnostic, out bool mapContradicted);
+                    IsHandleMapContradicted = mapContradicted;
+                    Entities = ReadOptionalEntities(current.Values, classesByCode, layersByHandle, erased);
                     if (fileHeader.Version.Year is >= 2000 and < 2004)
                     {
                         Layouts = ListBlockViewports(Layouts);
@@ -282,9 +286,13 @@ public sealed partial class DwgDocument
 
     /// <summary>
     /// Decoded entities with geometry — requires ReadObjects. There is one per handle, in the order of the object
-    /// stream; copies that an incremental save has replaced are left out.
+    /// stream. Replaced copies and, in R2013 and R2018 with a trusted handle map, erased entities are left out.
     /// </summary>
     public IReadOnlyList<DwgEntity> Entities { get; } = [];
+
+    internal IReadOnlySet<ulong> ErasedEntityHandles { get; private set; } = System.Collections.Frozen.FrozenSet<ulong>.Empty;
+    internal bool IsHandleMapContradicted { get; }
+    internal bool HasReadBlockErasure { get; }
 
     /// <summary>Read diagnostics from opening the document and from explicit calls to <see cref="ReadSection(string)"/>.</summary>
     public IReadOnlyList<string> Diagnostics { get; } = [];
@@ -963,8 +971,10 @@ public sealed partial class DwgDocument
         }
     }
 
-    private IReadOnlyList<DwgObjectInfo> ReadOptionalObjects(int maxObjectCount, Dictionary<ushort, DwgClassInfo>? classesByCode)
+    private IReadOnlyList<DwgObjectInfo> ReadOptionalObjects(int maxObjectCount, Dictionary<ushort, DwgClassInfo>? classesByCode,
+        out bool hasUnreachedMapEntries)
     {
+        hasUnreachedMapEntries = false;
         if (!TryGetReadableSection("AcDb:AcDbObjects", out var entry))
         {
             return [];
@@ -1000,6 +1010,7 @@ public sealed partial class DwgDocument
                 var missing = FindUnreachedEntries(objects, map);
                 if (missing.Count > 0)
                 {
+                    hasUnreachedMapEntries = true;
                     AddDiagnostic($"AcDb:AcDbObjects: inventory holds {objects.Count} records; {missing.Count} of {map.Count} handle-map entries were unreached; first: handle {missing[0].Handle:X} at {missing[0].Offset}");
                 }
             }
@@ -1245,7 +1256,8 @@ public sealed partial class DwgDocument
     private List<DwgEntity> ReadOptionalEntities(
         IReadOnlyList<DwgObjectInfo> objects,
         Dictionary<ushort, DwgClassInfo>? classesByCode,
-        Dictionary<ulong, DwgLayerInfo>? layersByHandle)
+        Dictionary<ulong, DwgLayerInfo>? layersByHandle,
+        HashSet<ulong>? erased)
     {
         if (_objectStreamBytes is null)
         {
@@ -1265,6 +1277,11 @@ public sealed partial class DwgDocument
         ulong? activePolylineHandle = null;
         bool hasPolylines = false;
 
+        // Keep the directly unlisted owners separate: the rule follows stored ownership one level only.
+        HashSet<ulong>? erasedChildren = null;
+        HashSet<ulong>? erasedInsertReferences = null;
+        var pendingDiagnostics = erased is null ? null : new List<string>();
+
         foreach (var info in objects)
         {
             bool isEntity = DwgObjectTypes.IsEntityInDrawing(info.TypeCode, classesByCode);
@@ -1272,11 +1289,25 @@ public sealed partial class DwgDocument
             {
                 continue;
             }
+            if (erased?.Contains(info.Handle) == true)
+            {
+                if (info.TypeCode is 0x07 or 0x08)
+                    AddErasedInsertReferences(info);
+                ResetPolylineAt(info);
+                continue;
+            }
 
+            pendingDiagnostics?.Clear();
             try
             {
-                if (EntityDecoder.Decode(info, _objectStreamBytes, year, out var ownedVertexList, out bool ownerReadFailed,
-                    isEntity, layersByHandle, FileHeader.Codepage, message => AddEntityDiagnostic(info, message)) is { } entity)
+                var entity = EntityDecoder.Decode(info, _objectStreamBytes, year, out var ownedVertexList, out bool ownerReadFailed,
+                    isEntity, layersByHandle, FileHeader.Codepage, Report);
+                if (IsErasedChild(entity?.OwnerHandle))
+                {
+                    continue;
+                }
+                ReportPending();
+                if (entity is not null)
                 {
                     hasPolylines |= entity.TypeCode is 0x0F or 0x10 or 0x1D or 0x1E;
                     if (entity.TypeCode is 0x0F or 0x10)
@@ -1351,16 +1382,94 @@ public sealed partial class DwgDocument
             }
             catch (Exception ex) when (IsParseFailure(ex))
             {
-                AddEntityDiagnostic(info, ex.Message);
                 try
                 {
-                    (_undecodedEntityOwners ??= [])[info.Handle] = EntityDecoder.ReadOwner(info, _objectStreamBytes, year);
+                    var owner = EntityDecoder.ReadOwner(info, _objectStreamBytes, year);
+                    if (IsErasedChild(owner.Owner))
+                    {
+                        continue;
+                    }
+                    (_undecodedEntityOwners ??= [])[info.Handle] = owner;
                 }
                 catch (Exception ownerError) when (IsParseFailure(ownerError))
                 {
-                    // The common fields can also be damaged. The original decode failure was already reported.
+                    // The common fields can also be damaged. Report the original decode failure below.
                 }
+                ReportPending();
+                AddEntityDiagnostic(info, ex.Message);
             }
+
+            void Report(string message)
+            {
+                if (pendingDiagnostics is null)
+                    AddEntityDiagnostic(info, message);
+                else
+                    pendingDiagnostics.Add(message);
+            }
+
+            void ReportPending()
+            {
+                if (pendingDiagnostics is null)
+                    return;
+                foreach (string message in pendingDiagnostics)
+                    AddEntityDiagnostic(info, message);
+                pendingDiagnostics.Clear();
+            }
+
+            bool IsErasedChild(ulong? owner)
+            {
+                if (owner is not ulong handle || erased?.Contains(handle) != true)
+                    return false;
+                (erasedChildren ??= []).Add(info.Handle);
+                ResetPolylineAt(info);
+                return true;
+            }
+        }
+
+        if (erased is not null)
+        {
+            DropOwnerlessErasedChildren();
+            if (erasedChildren is not null)
+                erased.UnionWith(erasedChildren);
+            ErasedEntityHandles = erased;
+        }
+
+        void AddErasedInsertReferences(DwgObjectInfo info)
+        {
+            try
+            {
+                if (EntityDecoder.Decode(info, _objectStreamBytes, year) is { } insert)
+                    (erasedInsertReferences ??= []).UnionWith(InsertReferences(insert));
+            }
+            catch (Exception ex) when (IsParseFailure(ex))
+            {
+                // An erased record that cannot be read names no children, and its damage is not reported.
+            }
+        }
+
+        // An ATTRIB or SEQEND that stores no owner belongs to the erased INSERT that names it, unless a retained one does too.
+        void DropOwnerlessErasedChildren()
+        {
+            if (erasedInsertReferences is null)
+                return;
+            erasedInsertReferences.ExceptWith(entities.Where(e => e.TypeCode is 0x07 or 0x08).SelectMany(InsertReferences));
+            entities.RemoveAll(e =>
+            {
+                bool drop = e is { TypeCode: 0x02 or 0x06, OwnerHandle: null, CommonHandles.IsOwnerKnown: true }
+                    && erasedInsertReferences.Contains(e.Handle);
+                if (drop)
+                    (erasedChildren ??= []).Add(e.Handle);
+                return drop;
+            });
+        }
+
+        static IEnumerable<ulong> InsertReferences(DwgEntity insert) =>
+            insert.SeqEndHandle is ulong seqEnd ? [.. insert.OwnedAttributeHandles ?? [], seqEnd] : insert.OwnedAttributeHandles ?? [];
+
+        void ResetPolylineAt(DwgObjectInfo info)
+        {
+            if (info.TypeCode is 0x0F or 0x10)
+                activePolylineHandle = null;
         }
 
         if (legacyVertices2d is not null)

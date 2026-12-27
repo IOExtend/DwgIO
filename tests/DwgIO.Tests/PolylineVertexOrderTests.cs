@@ -1021,7 +1021,7 @@ public class PolylineVertexOrderTests
             handles.Select(h => $"entity {h:X}: incomplete or inconsistent 2D polyline vertices, using record order"),
             doc.Diagnostics);
 
-    private static void WriteLegacyPolyline2d(RecordBitWriter stream, ulong handle, byte lineWeight,
+    internal static void WriteLegacyPolyline2d(RecordBitWriter stream, ulong handle, byte lineWeight,
         ulong[]? childHandles = null, ulong owner = 0, bool omitOwner = true,
         ushort storedFlags = 1, ushort curveType = 0, byte declaredCount = 3,
         (double Start, double End)? defaultWidths = null, double? thickness = null, ulong layer = 0x22)
@@ -1058,7 +1058,7 @@ public class PolylineVertexOrderTests
         }, childHandles, omitOwner: omitOwner, lineWeight: lineWeight);
     }
 
-    private static void WriteLegacyVertex2d(RecordBitWriter stream, ulong handle, ulong owner,
+    internal static void WriteLegacyVertex2d(RecordBitWriter stream, ulong handle, ulong owner,
         double x, double y, double bulge, byte flags = 0, double startWidth = 0, double endWidth = 0,
         bool badOwnerLength = false, bool omitOwner = false, bool shortBulge = false)
     {
@@ -1405,23 +1405,29 @@ public class PolylineVertexOrderTests
         }, [], zeroHandleStream, badOwnerLength, omitOwner, ownerCode: ownerCode);
     }
 
-    private static void WriteSeqEnd(RecordBitWriter stream, ulong handle, ulong owner) =>
+    internal static void WriteSeqEnd(RecordBitWriter stream, ulong handle, ulong owner) =>
         WriteEntityRecord(stream, 0x06, handle, owner, 0x22, _ => { }, []);
 
     /// <summary>Opens a drawing that holds only the object stream and, if given, an AcDb:Handles section.</summary>
     internal static DwgDocument OpenSyntheticObjectStream(
-        RecordBitWriter stream, bool strict = false, byte[]? handles = null, string magic = "AC1032")
+        RecordBitWriter stream, bool strict = false, byte[]? handles = null, string magic = "AC1032",
+        bool readEntities = true, bool encryptedHandles = false, int maxObjectCount = DwgReaderOptions.DefaultMaxObjectCount) =>
+        OpenSyntheticObjectStream(stream.ToArray(), strict, handles, magic, readEntities, encryptedHandles, maxObjectCount);
+
+    internal static DwgDocument OpenSyntheticObjectStream(
+        byte[] stream, bool strict = false, byte[]? handles = null, string magic = "AC1032",
+        bool readEntities = true, bool encryptedHandles = false, int maxObjectCount = DwgReaderOptions.DefaultMaxObjectCount)
     {
         var file = new List<byte>();
         var pages = new List<PageMapEntry>();
         var sections = new List<SectionEntry>();
-        AddSection("AcDb:AcDbObjects", stream.ToArray());
+        AddSection("AcDb:AcDbObjects", stream);
         if (handles is not null)
         {
-            AddSection("AcDb:Handles", handles);
+            AddSection("AcDb:Handles", handles, encryptedHandles);
         }
 
-        void AddSection(string name, byte[] content)
+        void AddSection(string name, byte[] content, bool encrypted = false)
         {
             int number = pages.Count + 1;
             var page = new byte[0x20 + content.Length];
@@ -1439,7 +1445,7 @@ public class PolylineVertexOrderTests
                 MaxPageSize = (uint)content.Length,
                 Compression = 1,
                 SectionId = (uint)number,
-                Encryption = 0,
+                Encryption = encrypted ? 1U : 0U,
                 Pages = [new PageRef { PageNumber = (uint)number, DataSize = (uint)content.Length, StartOffset = 0 }],
             });
             file.AddRange(page);
@@ -1493,6 +1499,8 @@ public class PolylineVertexOrderTests
                 ReadMetadata = false,
                 ReadHeader = false,
                 ReadClasses = false,
+                ReadEntities = readEntities,
+                MaxObjectCount = maxObjectCount,
                 Strict = strict,
             },
             [.. file]);

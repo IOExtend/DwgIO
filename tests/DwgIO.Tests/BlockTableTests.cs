@@ -96,9 +96,11 @@ public class BlockTableTests
     [InlineData((byte)2, false, true)]
     public void ModelOwnerList_RejectsForeignOwnerEvenWhenLineBodyIsTruncated(byte entityMode, bool foreign, bool truncated)
     {
+        // R2010 leaves unlisted records to the DXF writer's independent owner-list check.
+        const int year = 2010;
         var stream = PolylineVertexOrderTests.NewObjectStream();
         int blockOffset = stream.BytesUsed;
-        byte[] payload = BuildBlock(2018, [(5, 0), (3, 0), (3, 0x44), (3, 0x45), (3, 0x46), (5, 0)],
+        byte[] payload = BuildBlock(year, [(5, 0), (3, 0), (3, 0x44), (3, 0x45), (3, 0x46), (5, 0)],
             insertCount: 0, name: "*Model_Space");
         stream.WriteRecord(w =>
         {
@@ -106,11 +108,11 @@ public class BlockTableTests
         }, handleSizeBytes: 2);
         int first = AppendLine(0x44, Block, 1, false);
         int second = AppendLine(0x45, foreign ? 0x41UL : Block, 2, truncated, entityMode);
-        new EntityRecordBuilder(2018, 0x05, 0x46, Block).Build().AppendTo(stream);
+        new EntityRecordBuilder(year, 0x05, 0x46, Block).Build().AppendTo(stream);
         AppendLine(0x47, Block, 3, false);
         var document = PolylineVertexOrderTests.OpenSyntheticObjectStream(stream, handles:
             [.. HandleMapTests.CheckedBlock((Block, blockOffset), (4, first - blockOffset), (1, second - first)),
-                .. HandleMapTests.CheckedBlock()]);
+                .. HandleMapTests.CheckedBlock()], magic: "AC1024");
         Assert.True(document.HandleMap!.IsComplete);
         Assert.Contains(document.Objects, o => o.Handle == 0x45);
         Assert.Equal(!truncated, document.Entities.Any(e => e.Handle == 0x45));
@@ -127,7 +129,7 @@ public class BlockTableTests
         int AppendLine(ulong handle, ulong owner, double x, bool noBody, byte mode = 0)
         {
             int offset = stream.BytesUsed;
-            var line = new EntityRecordBuilder(2018, 0x13, handle, owner, entityMode: mode);
+            var line = new EntityRecordBuilder(year, 0x13, handle, owner, entityMode: mode);
             if (!noBody)
             {
                 line.Body.WriteBit(true); // zero Z
@@ -155,9 +157,10 @@ public class BlockTableTests
     public void ModelOwnerList_OnlyProvesAbsenceWhenConsistent(byte secondCode, ulong secondTarget, byte ownedCount,
         bool complete, int written)
     {
+        const int year = 2010;
         const ulong mapped = 0x44, recovered = 0x45, end = 0x46;
         (byte, ulong)[] owned = ownedCount == 0 ? [] : [(3, mapped), (secondCode, secondTarget)];
-        byte[] payload = BuildBlock(2018, [(5, 0), (3, 0), .. owned, (3, end), (5, 0)],
+        byte[] payload = BuildBlock(year, [(5, 0), (3, 0), .. owned, (3, end), (5, 0)],
             ownedCount: ownedCount, insertCount: 0, name: "*Model_Space");
         var stream = PolylineVertexOrderTests.NewObjectStream();
         int blockOffset = stream.BytesUsed;
@@ -169,10 +172,10 @@ public class BlockTableTests
         WriteLine(recovered, 2);
         int lineOffset = stream.BytesUsed;
         WriteLine(mapped, 1);
-        new EntityRecordBuilder(2018, 0x05, end, Block).Build().AppendTo(stream);
+        new EntityRecordBuilder(year, 0x05, end, Block).Build().AppendTo(stream);
         byte[] handles = [.. HandleMapTests.CheckedBlock((Block, blockOffset), (mapped - Block, lineOffset - blockOffset)),
             .. HandleMapTests.CheckedBlock()];
-        var document = PolylineVertexOrderTests.OpenSyntheticObjectStream(stream, handles: handles);
+        var document = PolylineVertexOrderTests.OpenSyntheticObjectStream(stream, handles: handles, magic: "AC1024");
         Assert.True(document.HandleMap!.IsComplete);
         Assert.Equal([Block, mapped], document.HandleMap.Entries.Select(e => e.Handle));
         Assert.Equal([recovered, mapped], document.Entities.Where(e => e.Kind == DwgEntityKind.Line).Select(e => e.Handle));
@@ -206,7 +209,7 @@ public class BlockTableTests
 
         void WriteLine(ulong handle, double x)
         {
-            var line = new EntityRecordBuilder(2018, 0x13, handle, Block);
+            var line = new EntityRecordBuilder(year, 0x13, handle, Block);
             line.Body.WriteBit(true); // Z coordinates are zero
             line.Body.WriteRawDouble(x);
             line.Body.WriteTwoBits(0); // end X equals start X

@@ -265,8 +265,10 @@ public static partial class DwgDxfExporter
                     order.TryAdd(handle, order.Count);
                 }
 
-                // Trust absence only if every slot names a member of this block, or one that could not be decoded.
-                if (space.Info is { HasOwnedEntityList: true } info && _mapped.Contains(info.Handle)
+                // The R2013/R2018 reader already checked block erasure against the raw records.
+                // For other drawings, trust absence only if every slot names a member (possibly undecoded).
+                if (!_document.HasReadBlockErasure
+                    && space.Info is { HasOwnedEntityList: true } info && _mapped.Contains(info.Handle)
                     && (order.Count == 0 || space.Entities.Count(e => order.ContainsKey(e.Handle)
                         && (e.OwnerHandle is null || e.OwnerHandle == info.Handle))
                         + order.Keys.Count(h => IsUndecodedMember(h, info.Handle, isAttribute: false)) == order.Count))
