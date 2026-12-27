@@ -1887,13 +1887,7 @@ public static class DwgSceneReader
 
     private static IEnumerable<(int Vertex1, int Vertex2, int Vertex3, int Vertex4)> PolygonCells(
         IReadOnlyList<DwgPoint3D> vertices, int mCount, int nCount, int cellsM, int cellsN)
-    {
-        foreach (var face in PolygonFaces(mCount, nCount, cellsM, cellsN))
-        {
-            if (!CollapsesToLineOrPoint(vertices, face))
-                yield return face;
-        }
-    }
+        => PolygonFaces(mCount, nCount, cellsM, cellsN).Where(face => !CollapsesToLineOrPoint(vertices, face));
 
     // A repeated seam vertex can make a stored cell span only one line or point.
     // It has no surface and must not reject the rest of the grid.
