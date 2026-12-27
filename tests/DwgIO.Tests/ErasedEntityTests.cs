@@ -242,6 +242,24 @@ public class ErasedEntityTests
     }
 
     [Theory]
+    [InlineData(2004, "AC1018", false)]
+    [InlineData(2004, "AC1018", true)]
+    [InlineData(2010, "AC1024", false)]
+    [InlineData(2010, "AC1024", true)]
+    public void IncompleteMap_IsNotSummarizedOutsideR2013AndR2018(int year, string magic, bool zeroSizeBlock)
+    {
+        var stream = NewObjectStream();
+        Line(stream, year, 0x50, 1);
+        Line(stream, year, 0x51, 2);
+        byte[] handles = zeroSizeBlock ? [0, 0] : HandleMapTests.Block();
+
+        var doc = OpenSyntheticObjectStream(stream, strict: true, handles, magic);
+
+        Assert.False(doc.HandleMap!.IsComplete);
+        Assert.Equal([0x50UL, 0x51UL], doc.Entities.Select(e => e.Handle));
+    }
+
+    [Theory]
     [InlineData(0x40UL, (byte)0, true)]
     [InlineData(0x40UL, (byte)2, true)]
     [InlineData(0x60UL, (byte)0, false)] // the ENDBLK of another block

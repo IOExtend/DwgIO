@@ -9,7 +9,7 @@ internal static class ErasedEntities
         byte[]? stream, Dictionary<ushort, DwgClassInfo>? classes, Action<string> diagnostic, out bool mapContradicted)
     {
         mapContradicted = false;
-        if (stream is null || map is null || (map.IsComplete && year is not (2013 or 2018)))
+        if (stream is null || map is null || year is not (2013 or 2018))
         {
             return null;
         }

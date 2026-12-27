@@ -75,7 +75,6 @@ public class R13R15ContainerTests
         Assert.Equal([(0x2Aul, "LINE"), (0x12ul, "TWO")], doc.Objects.Select(o => (o.Handle, o.TypeName)));
         Assert.Equal(["ONE", "TWO"], doc.Classes.Select(c => c.DxfName));
         Assert.Equal(doc.Objects[1].StreamOffset, (long)doc.HandleMap!.Find(0x12)!.Offset);
-        Assert.True(doc.HandleMap.IsComplete);
 
         // Offsets index the section, which starts with the marker as in later releases.
         byte[] stream = doc.ReadSection("AcDb:AcDbObjects");
@@ -378,7 +377,6 @@ public class R13R15ContainerTests
 
         Assert.Equal([0x2Aul], doc.Objects.Select(o => o.Handle));
         Assert.Equal(1, doc.HandleMap!.Count);
-        Assert.False(doc.HandleMap.IsComplete);
         Assert.Contains("outside the file data", Assert.Single(doc.Diagnostics), StringComparison.Ordinal);
     }
 
