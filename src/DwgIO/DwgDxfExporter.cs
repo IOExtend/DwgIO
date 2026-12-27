@@ -2155,7 +2155,10 @@ public static partial class DwgDxfExporter
         public void Raw(string groups) => Output.Write(groups);
 
         /// <summary>Writes stored text; see <see cref="EncodeString"/>.</summary>
-        public void Text(int code, string value) => Pair(code, EncodeString(value, EscapeSupplementaryCharacters));
+        public void Text(int code, string value)
+        {
+            if (!ReferenceEquals(Output, TextWriter.Null)) Pair(code, EncodeString(value, EscapeSupplementaryCharacters));
+        }
 
         public void Flag(int code, bool value) => Pair(code, value ? 1 : 0);
         public void Point(int code, DwgPoint3D value) => Vector(code, value.X, value.Y, value.Z);
