@@ -266,6 +266,26 @@ public class DwgSceneReaderTests
     }
 
     [Theory]
+    [InlineData(1)]
+    [InlineData(32)]
+    public void Read_PolygonMeshDeduplicatesClosedTwoRowGridWithoutReversedSurface(int closure)
+    {
+        // Warped patch: a reversed duplicate would triangulate the opposite diagonal and close a tetrahedron.
+        var points = new DwgPoint3D[] { new(0, 0, 0), new(0, 1, 0), new(1, 0, 0), new(1, 1, 1) };
+        var open = Assert.Single(DwgSceneReader.Read(CreateDocument(Polygon(points, 16, 2, 2)),
+            new DwgSceneOptions { ModelKey = "patch", LengthUnit = "m" }).Document.Geometries);
+        Assert.NotEqual(0, Vector3d.Dot(Vector3d.Cross(open.Vertices[1] - open.Vertices[0],
+            open.Vertices[2] - open.Vertices[0]), open.Vertices[3] - open.Vertices[0]));
+
+        var closed = Assert.Single(DwgSceneReader.Read(CreateDocument(Polygon(points, 16 | closure, 2, 2)),
+            new DwgSceneOptions { ModelKey = "patch", LengthUnit = "m" }).Document.Geometries);
+        Assert.Equal(SceneTopology.Triangles, closed.Topology);
+        Assert.Equal(open.Vertices, closed.Vertices);
+        Assert.Equal(open.Indices, closed.Indices);
+        Assert.Equal(6, closed.Indices.Count);
+    }
+
+    [Theory]
     [InlineData(20, 0, 2, 2, 64, 4)] // smooth flag
     [InlineData(16, 6, 2, 2, 64, 4)] // fitted curve type
     [InlineData(16, 0, 2, 2, 72, 4)] // surface point role

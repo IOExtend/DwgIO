@@ -1865,16 +1865,19 @@ public static class DwgSceneReader
             || mesh.VertexFlags.Count != mesh.Vertices.Count || mesh.VertexFlags.Any(flag => flag != 64))
             return null;
         bool closedM = (mesh.Flags & 1) != 0, closedN = (mesh.Flags & 32) != 0;
-        int cellsM = closedM ? m : m - 1, cellsN = closedN ? n : n - 1;
+        // A closed axis with two stored rows visits the same cell in both windings.
+        // Draw that cell once; the reverse wrap would add a second, opposing surface.
+        int cellsM = closedM ? (m == 2 ? 1 : m) : m - 1;
+        int cellsN = closedN ? (n == 2 ? 1 : n) : n - 1;
         if ((long)cellsM * cellsN > int.MaxValue / 6)
             return null;
-        return BuildMesh(mesh.Vertices, PolygonFaces(m, n, cellsM, cellsN), transform, scale, edges);
+        return BuildMesh(mesh.Vertices, PolygonFaces(m, n, cellsM, cellsN, closedM, closedN), transform, scale, edges);
     }
 
     // The implicit grid uses int indices: unlike DWG polyface indices it need not
     // fit in signed 16 bits. Compute one cell on demand, without a face array.
     private static IEnumerable<(int Vertex1, int Vertex2, int Vertex3, int Vertex4)> PolygonFaces(
-        int mCount, int nCount, int cellsM, int cellsN)
+        int mCount, int nCount, int cellsM, int cellsN, bool closedM, bool closedN)
     {
         for (int m = 0; m < cellsM; m++)
         {
@@ -1886,12 +1889,11 @@ public static class DwgSceneReader
                 int c = nextM * nCount + nextN + 1, d = m * nCount + nextN + 1;
                 // Signs only suppress repeated shared wire edges. The triangle
                 // builder uses the same absolute indices for all surface cells.
-                bool lastOpenM = cellsM < mCount && m == cellsM - 1;
-                bool lastOpenN = cellsN < nCount && n == cellsN - 1;
-                bool duplicateM = cellsM == mCount && mCount == 2 && m == 1;
-                bool duplicateN = cellsN == nCount && nCount == 2 && n == 1;
-                yield return (duplicateM ? -a : a, lastOpenM && !duplicateN ? b : -b,
-                    lastOpenN && !duplicateM ? c : -c, duplicateN ? -d : d);
+                // A closed two-row axis keeps one cell, so its far boundary edge
+                // is not supplied by another cell and stays positive.
+                bool lastM = m == cellsM - 1 && (!closedM || mCount == 2);
+                bool lastN = n == cellsN - 1 && (!closedN || nCount == 2);
+                yield return (a, lastM ? b : -b, lastN ? c : -c, d);
             }
         }
     }
