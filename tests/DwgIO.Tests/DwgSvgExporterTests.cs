@@ -3148,16 +3148,73 @@ public class DwgSvgExporterTests
             - (float)Parse(lines[4].Attribute("y1")!.Value)));
     }
 
-    private static bool PathChordVisible(string[] arc)
+    [Fact]
+    public void Write_LocalFrameKeepsBothShortLinesAndArcs()
     {
-        static float Read(string token)
-        {
-            double value = Parse(token);
-            double integer = Math.Truncate(value);
-            return (float)integer + (float)(value - integer);
-        }
+        var svg = System.Xml.Linq.XDocument.Parse(WriteToString(CreateDocument(
+            AxisLine(1, false, 33554437.25, 33554439.125, 16777218.625),
+            AxisLine(2, false, 1048567.5, 1048568, 1048564.375),
+            Entity(3, DwgEntityKind.Arc, "ARC", [33554428.25, 16777216.75, 0, .5, Math.PI / 2, 3 * Math.PI / 2]),
+            Entity(4, DwgEntityKind.Arc, "ARC", [33554445.75, 1048578.75, 0, .125, -3.485204350076177, 1.129009859883832]))));
+        var lines = svg.Descendants(XName("line")).ToArray();
+        Assert.Equal(1.875, RenderedLength(lines[0], "x"));
+        Assert.Equal(.5, RenderedLength(lines[1], "x"));
+        var arcs = svg.Descendants(XName("path")).Select(p => p.Attribute("d")!.Value.Split(' ')).ToArray();
+        Assert.Equal(2, arcs.Length);
+        Assert.InRange(RenderedArcLength(arcs[0]), 1.56, 1.58);
+        Assert.InRange(RenderedArcLength(arcs[1]), .20, .79);
+    }
 
-        return Read(arc[^2]) != Read(arc[1]) || Read(arc[^1]) != Read(arc[2]);
+    [Fact]
+    public void Write_LocalArcDoesNotDoubleAnotherLine()
+    {
+        var svg = System.Xml.Linq.XDocument.Parse(WriteToString(CreateDocument(
+            AxisLine(1, false, 33554434.125, 33554434.875, 16777221.25),
+            AxisLine(2, false, 1048583.125, 1048584.125, 1048571.125),
+            Entity(3, DwgEntityKind.Arc, "ARC", [33554431.375, 16777220.875, 0, .75, Math.PI / 2, 3 * Math.PI / 2]),
+            Entity(4, DwgEntityKind.Arc, "ARC", [33554439.875, 1048576.75, 0, .375, -3.485204350076177, 1.129009859883832]))));
+        var lines = svg.Descendants(XName("line")).ToArray();
+        Assert.Equal(1, RenderedLength(lines[1], "x"));
+        var paths = svg.Descendants(XName("path")).ToArray();
+        Assert.InRange(RenderedArcLength(paths[0].Attribute("d")!.Value.Split(' ')), 2.35, 2.37);
+        Assert.NotNull(paths[0].Attribute("transform"));
+        Assert.True(PathChordVisible(paths[1].Attribute("d")!.Value.Split(' ')));
+    }
+
+    [Fact]
+    public void Write_ConstructionGapRescueDoesNotEraseAnotherArc()
+    {
+        var svg = System.Xml.Linq.XDocument.Parse(WriteToString(CreateDocument(
+            AxisLine(1, false, 33554426.125, 33554426.5, 16777219.5),
+            AxisLine(2, false, 1048583.625, 1048585.125, 1048573),
+            AxisLine(3, true, 1048580, 1048687.625, 33554432.625),
+            Entity(4, DwgEntityKind.XLine, "XLINE", [33554426.125, 16777219.5, 0, 1, 0, 0]),
+            Entity(5, DwgEntityKind.XLine, "XLINE", [33554426.125, 16777220.25, 0, 1, 0, 0]),
+            Entity(6, DwgEntityKind.Arc, "ARC", [33554418.625, 16777220.75, 0, .375, Math.PI / 2, 3 * Math.PI / 2]),
+            Entity(7, DwgEntityKind.Arc, "ARC", [33554434.125, 1048576.625, 0, .125, -Math.PI / 6, Math.PI / 6]))));
+        var arcs = svg.Descendants(XName("path")).Select(p => p.Attribute("d")!.Value.Split(' ')).ToArray();
+        Assert.All(arcs, a => Assert.True(PathChordVisible(a)));
+        Assert.InRange(RenderedArcLength(arcs[1]), .12, .8);
+    }
+
+    private static double RenderedArcLength(string[] arc)
+    {
+        if (!PathChordVisible(arc)) return 0;
+        double chord = double.Hypot((double)ReadPathCoordinate(arc[^2]) - ReadPathCoordinate(arc[1]),
+            (double)ReadPathCoordinate(arc[^1]) - ReadPathCoordinate(arc[2]));
+        double r = Math.Max((float)Parse(arc[4]), chord / 2);
+        double span = 2 * Math.Asin(Math.Min(1, chord / (2 * r)));
+        return r * (arc[7] == "1" ? Math.Tau - span : span);
+    }
+
+    private static bool PathChordVisible(string[] arc) =>
+        ReadPathCoordinate(arc[^2]) != ReadPathCoordinate(arc[1]) || ReadPathCoordinate(arc[^1]) != ReadPathCoordinate(arc[2]);
+
+    private static float ReadPathCoordinate(string token)
+    {
+        double value = Parse(token);
+        double integer = Math.Truncate(value);
+        return (float)integer + (float)(value - integer);
     }
 
     [Theory]
