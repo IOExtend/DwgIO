@@ -523,6 +523,73 @@ public class DxfDrawingExportTests
     }
 
     [Fact]
+    public void WriteDrawing_DoesNotAllocateEntityTextTwice()
+    {
+        const int count = 10_000;
+        var document = Drawing(Enumerable.Range(0, count).Select(i => new DwgEntity
+        {
+            Handle = (ulong)i + 0x100, TypeCode = 0x13, TypeName = "LINE", Kind = DwgEntityKind.Line,
+            Geometry = [i * 0.125 + 0.012345678901, i * 0.03125 + 2.515625, 1,
+                i * 0.125 + 1.51234, i * 0.03125 + 4, 1],
+            ColorIndex = 256, IsModelSpace = true,
+        }).ToArray());
+        DwgDxfExporter.WriteDrawing(document, Stream.Null); // Warm the write path before measuring.
+
+        long before = GC.GetAllocatedBytesForCurrentThread();
+        var result = DwgDxfExporter.WriteDrawing(document, Stream.Null);
+        long allocated = GC.GetAllocatedBytesForCurrentThread() - before;
+
+        Assert.Equal(count, result.Written);
+        Assert.Empty(result.Skipped);
+        // The actual output pass still buffers one entity at a time; permit headroom
+        // above that pass and drawing bookkeeping, but not a second full set of strings.
+        Assert.True(allocated < 32 * 1024 * 1024, $"Full DXF export allocated {allocated} bytes.");
+    }
+
+    [Fact]
+    public void WriteDrawing_ValidationPassKeepsNestedCapturesAndRejectsLateNonFiniteNumbers()
+    {
+        var valid = Reference(0x100, 2);
+        var invalid = Reference(0x110, double.NaN);
+        var (dxf, result) = Export(Drawing(
+            [valid, Attribute(0x101, valid.Handle), Entity(0x102, 6, "SEQEND", DwgEntityKind.SeqEnd, owner: valid.Handle),
+                invalid, Attribute(0x111, invalid.Handle), Entity(0x112, 6, "SEQEND", DwgEntityKind.SeqEnd, owner: invalid.Handle),
+                Line(0x120, 5, 6)],
+            blocks: [Block(Model, "*Model_Space", DwgSpace.Model, 0x100, 0x110, 0x120),
+                Block(Door, "Door", DwgSpace.BlockDefinition)]));
+
+        AssertStructure(dxf);
+        Assert.Equal(3, result.Written);
+        Assert.Equal(1, result.Merged);
+        Assert.Equal([(0x110UL, DwgDxfSkipReason.InvalidData), (0x111UL, DwgDxfSkipReason.MissingReference),
+            (0x112UL, DwgDxfSkipReason.MissingReference)], result.Skipped.Select(s => (s.Handle!.Value, s.Reason)));
+        var records = dxf.In("ENTITIES").ToList();
+        Assert.Equal(0x100UL, Assert.Single(records, r => r.Type == "INSERT").Handle);
+        var attribute = Assert.Single(records, r => r.Type == "ATTRIB");
+        Assert.Equal(0x101UL, attribute.Handle);
+        Assert.Equal("D-101", attribute[1]);
+        Assert.Equal("100", attribute[330]);
+        Assert.Equal("100", Assert.Single(records, r => r.Type == "SEQEND")[330]);
+        Assert.Equal(0x120UL, Assert.Single(records, r => r.Type == "LINE").Handle);
+
+        static DwgEntity Reference(ulong handle, double scale) => new()
+        {
+            Handle = handle, TypeCode = 7, TypeName = "INSERT", Kind = DwgEntityKind.Insert,
+            BlockHeaderHandle = Door, SeqEndHandle = handle + 2, ColorIndex = 256,
+            Insert = new() { InsertionPoint = new(1, 2, 3), Scale = new(1, scale, 1), Rotation = 0,
+                Extrusion = new(0, 0, 1), HasAttributes = true },
+        };
+
+        static DwgEntity Attribute(ulong handle, ulong owner) => new()
+        {
+            Handle = handle, TypeCode = 2, TypeName = "ATTRIB", Kind = DwgEntityKind.Attrib,
+            Geometry = [3, 4, 5, 2.5, 0, 1, 0, 0, 0],
+            TextPlacement = new(new DwgPoint3D(3, 4, 5), null, 0, 0),
+            Text = "D-101", Attrib = new() { Tag = "MARK" }, ColorIndex = 256, OwnerHandle = owner,
+        };
+    }
+
+    [Fact]
     public void WriteDrawing_WritesTheTextStyleOfTextAndMText()
     {
         var (dxf, _) = Export(Drawing(
