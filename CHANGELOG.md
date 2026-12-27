@@ -66,6 +66,7 @@ API between minor releases.
 
 ### Changed
 
+- Whole-drawing DXF export avoids formatting and capturing entity text during the handle and validation pass.
 - Avoid allocating a separate string for every unchanged character after an escape in full DXF export (#31).
 
 - `DwgEntity.OwnerHandle` is no longer null for entities directly in model or paper space; it gives the handle of
