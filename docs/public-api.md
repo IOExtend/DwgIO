@@ -616,8 +616,9 @@ and conversion to metres. Coplanar overlap after placement is rejected; a planar
 locally valid diagonal if rounding collapses or reverses the preferred split. A missing vertex, repeated index in a
 four-slot face or a face without a consistent, nondegenerate triangulation leaves the mesh without scene geometry.
 Triangles use a zero fourth index. The scene adapter also draws complete unsmoothed polygon grids (stored mesh vertices only),
-joining adjacent M/N vertices and closing each direction when its flag is set. The same triangulation and placement validation applies,
-and paper viewports show each grid edge without a triangulation diagonal. Smoothed or incomplete grids and standalone SVG are not drawn.
+joining adjacent M/N vertices and closing each direction when its flag is set. The same triangulation and placement validation applies;
+a pole cell whose negligible edge becomes exactly coincident during placement draws the remaining triangle.
+Paper viewports show each grid edge without a triangulation diagonal. Smoothed or incomplete grids and standalone SVG are not drawn.
 Full DXF export supports both mesh types; the partial DXF command does not.
 The vertex records are listed with the kind `Vertex` and without geometry of their own.
 
