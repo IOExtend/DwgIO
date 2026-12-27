@@ -98,11 +98,15 @@ public sealed partial class DwgDocument
                 options.Progress?.Report(new DwgReadProgress("objects"));
                 Objects = ReadOptionalObjects(options.MaxObjectCount, classesByCode, out bool hasUnreachedMapEntries);
                 var current = new CurrentRecords(Objects, HandleMap); // without replaced copies
-                if (fileHeader.Version.Year >= 2000)
+                if (options.ReadLayers || fileHeader.Version.Year >= 2000)
                 {
                     var layers = options.ReadLayers ? ReadOptionalLayers() : [];
                     SymbolTables = ReadSymbolTables(layers);
                     Layers = SymbolTables.Layers.All; // without the copies of a layer that an incremental save has replaced
+                }
+
+                if (fileHeader.Version.Year >= 2000)
+                {
                     Linetypes = SymbolTables.Linetypes.All;
                     TextStyles = SymbolTables.TextStyles.All;
                     BlockTable = ReadOptionalBlockTable(current);
@@ -114,11 +118,11 @@ public sealed partial class DwgDocument
 
                     Layouts = ReadOptionalLayouts(Blocks, current.Values);
                 }
-                else if (Objects.Any(o => o.TypeCode is LayerParser.LayerTypeCode or SymbolTableParser.LinetypeTypeCode
+                else if (Objects.Any(o => o.TypeCode is SymbolTableParser.LinetypeTypeCode
                     or SymbolTableParser.StyleTypeCode or BlockRecordParser.BlockRecordTypeCode))
                 {
-                    // R13 and R14 store the object size and the fields of these records in other places than R2000.
-                    AddDiagnostic("R13-R14 table records are not read: layers, linetypes, text styles and blocks are missing.");
+                    // The other legacy table bodies are not decoded yet.
+                    AddDiagnostic("R13-R14 table records are not read: linetypes, text styles and blocks are missing.");
                 }
 
                 var layersByHandle = BuildLayerLookup(Layers);
