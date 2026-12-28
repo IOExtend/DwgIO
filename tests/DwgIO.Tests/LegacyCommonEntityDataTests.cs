@@ -2,6 +2,8 @@ using DwgIO.Dxf;
 using DwgIO.Internal.Container;
 using DwgIO.Internal.Parsing;
 using DwgIO.Model;
+using DwgIO.Scene;
+using System.Xml.Linq;
 using Xunit;
 
 namespace DwgIO.Tests;
@@ -1023,18 +1025,132 @@ public class LegacyCommonEntityDataTests
         Assert.False(Decode(validNull, out _).LayerUnread);
     }
 
+    [Theory]
+    [InlineData(R13)]
+    [InlineData(R14)]
+    public void LegacyFace_TruncatedCornerCannotBorrowEdgeMaskFromDictionary(int year)
+    {
+        var layout = new Layout(year)
+        {
+            TypeCode = 0x1C, EntityMode = 2, Linetype = 0, ReactorCount = 0,
+            Dictionary = 0x31, LayerTarget = 0x40, OwnReference = null, Invisible = false,
+            WriteBody = w => WriteFace(w, false),
+        };
+        var intact = Write(layout);
+        var damaged = Write(layout with
+        {
+            ObjectSizeBits = (uint)intact.DataEndBit,
+            WriteBody = w => WriteFace(w, true),
+        });
+        var info = RecordHandleTests.Info(damaged.Payload, layout.TypeCode);
+        var unverified = Open(damaged);
+        Assert.Empty(unverified.Entities);
+        Assert.Contains(unverified.Diagnostics, message => message.Contains("3DFACE", StringComparison.Ordinal));
+        Assert.Throws<DwgException>(() => Decode(damaged, out _));
+        Assert.Throws<DwgException>(() => EntityDecoder.ReadOwner(info, damaged.Payload, year));
+        Assert.Equal(0, DwgDxfExporter.Write(unverified, Stream.Null).Written);
+        Assert.Equal(0, DwgDxfExporter.WriteDrawing(unverified, Stream.Null).Written);
+
+        CheckControl(intact, 0x40, "Off");
+        CheckControl(Write(layout with { LayerTarget = 0, LayerCounter = 0 }), null, "0");
+
+        DwgDocument Open(Record record)
+        {
+            using var input = new MemoryStream(BuildLegacyDrawing(year, record, 0x40));
+            return DwgDocument.Open(input, options: new DwgReaderOptions
+            {
+                ReadHeader = false, ReadMetadata = false, ReadClasses = false, VerifyChecksums = true,
+            });
+        }
+
+        void CheckControl(Record record, ulong? layer, string name)
+        {
+            var drawing = Open(record);
+            var face = Assert.Single(drawing.Entities);
+            Assert.Equal(layer, face.LayerHandle);
+            Assert.Equal(3.25, face.Geometry![11]);
+            Assert.Equal(5, face.FaceInvisibleEdges);
+            Assert.False(face.LayerUnread);
+            Assert.Equal((2u, (ulong?)null), EntityDecoder.ReadOwner(
+                RecordHandleTests.Info(record.Payload, layout.TypeCode), record.Payload, year));
+            using var partial = new MemoryStream();
+            Assert.Equal(1, DwgDxfExporter.Write(drawing, partial).Written);
+            using var whole = new MemoryStream();
+            Assert.Equal(1, DwgDxfExporter.WriteDrawing(drawing, whole).Written);
+            foreach (var output in new[] { partial, whole })
+            {
+                output.Position = 0;
+                var written = Assert.Single(DxfReader.Read(output).ModelSpace);
+                Assert.Equal(name, written.Layer);
+                Assert.Equal(3.25, written.Double(33));
+                Assert.Equal(5, written.Int(70));
+            }
+        }
+
+        static void WriteFace(RecordBitWriter w, bool truncated)
+        {
+            WritePackedValues(w, [1.25, 2.5, 3.25, 4.5, 2.5, 3.25, 4.5, 6.5, 3.25, 1.25, 6.5]);
+            w.WriteTwoBits(0);
+            byte[] z = BitConverter.GetBytes(3.25);
+            for (int i = 0; i < (truncated ? 7 : 8); i++) w.WriteRawByte(z[i]);
+            w.WriteTwoBits(1);
+            w.WriteRawByte(5);
+        }
+    }
+
+    [Fact]
+    public void LegacyFace_UnverifiedLayerDoesNotBecomeVisibleInSvg()
+    {
+        var layout = new Layout(R14)
+        {
+            TypeCode = 0x1C, EntityMode = 2, Linetype = 0, ReactorCount = 0,
+            Dictionary = 0, HasLinks = true, NullLinks = true, OwnReference = null, Invisible = false,
+            WriteBody = w =>
+            {
+                WritePackedValues(w, [1.25, 2.5, 3.25, 4.5, 2.5, 3.25,
+                    4.5, 6.5, 3.25, 1.25, 6.5, 3.25]);
+                w.WritePackedShortRaw(5);
+            },
+        };
+
+        Check(Write(layout with { ExtraLegacyLinetype = true }), true, false);
+        Check(Write(layout), false, false);
+        Check(Write(layout with { LayerTarget = 0, LayerCounter = 0 }), false, true);
+
+        void Check(Record record, bool unread, bool visible)
+        {
+            using var input = new MemoryStream(BuildLegacyDrawing(R14, record));
+            var drawing = DwgDocument.Open(input, options: new DwgReaderOptions
+            {
+                ReadHeader = false, ReadMetadata = false, ReadClasses = false, VerifyChecksums = true,
+            });
+            var face = Assert.Single(drawing.Entities);
+            Assert.Equal(unread, face.LayerUnread);
+            Assert.Equal(3.25, face.Geometry![11]);
+            Assert.False(face.IsInvisible);
+            using var svg = new MemoryStream();
+            var warnings = new List<string>();
+            DwgSvgExporter.Write(drawing, svg, new DwgSvgOptions { ReportDiagnostic = warnings.Add });
+            svg.Position = 0;
+            XNamespace ns = "http://www.w3.org/2000/svg";
+            Assert.Equal(visible, XDocument.Load(svg).Descendants(ns + "path").Any());
+            if (unread)
+                Assert.Contains(warnings, message => message.Contains("layer", StringComparison.Ordinal));
+        }
+    }
+
     private static byte[] BuildLegacyCircleDrawing(int year, ulong layerTarget) =>
         BuildLegacyDrawing(year, WriteLegacyCircle(year, layerCode: 5, layerTarget: layerTarget));
 
     private static byte[] BuildLegacySolidDrawing(int year, byte typeCode, ulong layerTarget) =>
         BuildLegacyDrawing(year, WriteLegacySolid(year, typeCode, layerTarget: layerTarget));
 
-    private static byte[] BuildLegacyDrawing(int year, Record entity)
+    private static byte[] BuildLegacyDrawing(int year, Record entity, ulong layerHandle = 0x22)
     {
         var builder = new FlatDrawingBuilder(year == R13 ? "AC1012" : "AC1014", 3);
         builder.AddSection(0, new byte[4]);
         builder.AddSection(1, new byte[4]);
-        builder.AddObjectRecord(0x22, LayerParser.LayerTypeCode, layer =>
+        builder.AddObjectRecord(layerHandle, LayerParser.LayerTypeCode, layer =>
         {
             layer.WritePackedShortRaw(3);
             layer.WriteRawByte((byte)'O');
@@ -1211,7 +1327,7 @@ public class LegacyCommonEntityDataTests
         }
 
         w.WriteTwoBits(1); // invisible
-        w.WriteRawByte(1);
+        w.WriteRawByte((byte)(layout.Invisible ? 1 : 0));
         if (isR2000)
         {
             w.WriteRawByte(9); // lineweight index of 0.35 mm
@@ -1243,7 +1359,7 @@ public class LegacyCommonEntityDataTests
         if (!layout.EndsBeforeLayer)
         {
             w.WriteHandle(layout.LayerCode, layout.LayerCounter, layout.LayerTarget); // layer
-            if (layout.Linetype == 3)
+            if (layout.Linetype == 3 || (!isR2000 && layout.ExtraLegacyLinetype))
             {
                 w.WriteHandle(5, 1, 0x33);
             }
@@ -1294,6 +1410,9 @@ public class LegacyCommonEntityDataTests
 
         /// <summary>Writes both links as stored null references instead of the relative previous and a target.</summary>
         public bool NullLinks { get; init; }
+
+        public bool Invisible { get; init; } = true;
+        public bool ExtraLegacyLinetype { get; init; }
 
         /// <summary>Stored reactor count; the default writes two reactor references.</summary>
         public uint ReactorCount { get; init; } = 2;
