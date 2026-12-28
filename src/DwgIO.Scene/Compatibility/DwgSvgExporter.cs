@@ -491,6 +491,14 @@ public static class DwgSvgExporter
 
         foreach (var entity in document.Entities)
         {
+            // An unread or unresolved legacy face layer is not equivalent to a stored null layer.
+            if (document.Version.Year < 2000 && entity.Kind == DwgEntityKind.Face3d
+                && (entity.LayerUnread || (entity.LayerHandle is not (null or 0) && entity.Layer is null)))
+            {
+                Skip(options.ReportDiagnostic, entity, "unverified layer reference");
+                continue;
+            }
+
             var insert = entity.Kind == DwgEntityKind.Attrib && entity.OwnerHandle is ulong owner
                 ? inserts.GetValueOrDefault(owner)
                 : null;

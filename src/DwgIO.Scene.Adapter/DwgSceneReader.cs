@@ -545,6 +545,15 @@ public static class DwgSceneReader
             ViewportLayer? viewportLayers = null,
             double[]? attributeArray = null)
         {
+            // A legacy face with an unread or unresolved layer is not known to be on the visible default layer.
+            // Keep its decoded geometry in unfiltered data exports, but do not show it in visibility-filtered views.
+            if (_options.HideInvisibleLayers && ownerDoc.Version.Year < 2000
+                && entity.Kind == DwgEntityKind.Face3d
+                && (entity.LayerUnread || (entity.LayerHandle is not (null or 0) && entity.Layer is null)))
+            {
+                return;
+            }
+
             var layers = recordForViewports ? AddViewportLayer(ownerDoc, entity, viewportLayers) : null;
             if (entity.Kind is DwgEntityKind.Block or DwgEntityKind.EndBlk or DwgEntityKind.SeqEnd or DwgEntityKind.Viewport
                 || entity.TypeCode is 0x04 or 0x05 or 0x06 or 0x0A or 0x0B or 0x22)
