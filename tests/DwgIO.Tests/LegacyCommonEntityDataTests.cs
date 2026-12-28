@@ -650,7 +650,80 @@ public class LegacyCommonEntityDataTests
         }
     }
 
-    private static byte[] BuildLegacyCircleDrawing(int year, ulong layerTarget)
+    [Theory]
+    [InlineData(R13, 0x1F, 0x22, "Off")]
+    [InlineData(R13, 0x1F, 0x23, null)]
+    [InlineData(R13, 0x1F, 0, "0")]
+    [InlineData(R13, 0x20, 0x22, "Off")]
+    [InlineData(R13, 0x20, 0x23, null)]
+    [InlineData(R13, 0x20, 0, "0")]
+    [InlineData(R14, 0x1F, 0x22, "Off")]
+    [InlineData(R14, 0x1F, 0x23, null)]
+    [InlineData(R14, 0x1F, 0, "0")]
+    [InlineData(R14, 0x20, 0x22, "Off")]
+    [InlineData(R14, 0x20, 0x23, null)]
+    [InlineData(R14, 0x20, 0, "0")]
+    public void LegacySolidOrTrace_DxfSkipsOnlyUnresolvedLayerTargets(int year, byte type, int target, string? expectedLayer)
+    {
+        using var input = new MemoryStream(BuildLegacySolidDrawing(year, type, (ulong)target));
+        var drawing = DwgDocument.Open(input, options: new DwgReaderOptions
+        {
+            ReadHeader = false, ReadMetadata = false, ReadClasses = false, VerifyChecksums = true,
+        });
+        Assert.Equal("Off", Assert.Single(drawing.Layers).Name);
+        var solid = Assert.Single(drawing.Entities);
+        Assert.Equal(DwgEntityKind.Solid, solid.Kind);
+        Assert.Equal(type == 0x20 ? "TRACE" : "SOLID", solid.TypeName);
+        Assert.False(solid.LayerUnread);
+        Assert.Equal(target == 0 ? (ulong?)null : (ulong)target, solid.LayerHandle);
+
+        using var partial = new MemoryStream();
+        var partialResult = DwgDxfExporter.Write(drawing, partial);
+        Assert.Equal(expectedLayer is null ? (0, 1) : (1, 0), (partialResult.Written, partialResult.Invalid));
+        CheckOutput(partial);
+
+        using var whole = new MemoryStream();
+        var wholeResult = DwgDxfExporter.WriteDrawing(drawing, whole);
+        if (expectedLayer is null)
+        {
+            Assert.Equal(0, wholeResult.Written);
+            var skipped = Assert.Single(wholeResult.Skipped);
+            Assert.Equal((solid.Handle, DwgDxfSkipReason.MissingReference), (skipped.Handle, skipped.Reason));
+        }
+        else
+        {
+            Assert.Equal(1, wholeResult.Written);
+            Assert.Empty(wholeResult.Skipped);
+        }
+        CheckOutput(whole);
+
+        void CheckOutput(MemoryStream output)
+        {
+            output.Position = 0;
+            var dxf = DxfReader.Read(output);
+            var offLayer = Assert.Single(dxf.Records("LAYER"), record => record.Name == "Off");
+            Assert.Equal(-12, offLayer.Int(62));
+            if (expectedLayer is null)
+            {
+                Assert.Empty(dxf.Entities);
+                return;
+            }
+            var written = Assert.Single(dxf.ModelSpace);
+            Assert.Equal(type == 0x20 ? "TRACE" : "SOLID", written.Type);
+            Assert.Equal(expectedLayer, written.Layer);
+            Assert.Equal(1.25, written.Double(10));
+            Assert.Equal(-2.5, written.Double(20));
+            Assert.Equal(3.25, written.Double(30));
+        }
+    }
+
+    private static byte[] BuildLegacyCircleDrawing(int year, ulong layerTarget) =>
+        BuildLegacyDrawing(year, WriteLegacyCircle(year, layerCode: 5, layerTarget: layerTarget));
+
+    private static byte[] BuildLegacySolidDrawing(int year, byte typeCode, ulong layerTarget) =>
+        BuildLegacyDrawing(year, WriteLegacySolid(year, typeCode, layerTarget: layerTarget));
+
+    private static byte[] BuildLegacyDrawing(int year, Record entity)
     {
         var builder = new FlatDrawingBuilder(year == R13 ? "AC1012" : "AC1014", 3);
         builder.AddSection(0, new byte[4]);
@@ -667,7 +740,7 @@ public class LegacyCommonEntityDataTests
             layer.WriteBits(0, 4); // layer flags
             layer.WritePackedShortRaw(unchecked((ushort)-12)); // signed colour: layer off
         }, 0, 0, 0, 0);
-        byte[] payload = WriteLegacyCircle(year, layerCode: 5, layerTarget: layerTarget).Payload;
+        byte[] payload = entity.Payload;
         byte[] record = [(byte)payload.Length, 0, .. payload];
         builder.Map.Add((EntityHandle, builder.Position));
         builder.AddBytes(record);
@@ -696,6 +769,21 @@ public class LegacyCommonEntityDataTests
         LayerCounter = layerCounter,
         EndsBeforeLayer = endsBeforeLayer,
         WriteBody = writer => WritePackedValues(writer, [2.25, -3.5, 4, 1.75, -0.125, 0, 1, 0]),
+    });
+
+    private static Record WriteLegacySolid(int year, byte typeCode, ulong layerTarget = 0x22) => Write(new Layout(year)
+    {
+        TypeCode = typeCode,
+        Linetype = 0,
+        EntityMode = 2,
+        LayerTarget = layerTarget,
+        WriteBody = writer =>
+        {
+            WritePackedValues(writer, [-0.5, 3.25]);
+            foreach (double value in new[] { 1.25, -2.5, 1.25, 4.5, 6.5, -2.5, 6.5, 4.5 })
+                writer.WriteRawDouble(value);
+            WritePackedValues(writer, [0, 0, 1]);
+        },
     });
 
     private static void WritePackedValues(RecordBitWriter writer, double[] values)
