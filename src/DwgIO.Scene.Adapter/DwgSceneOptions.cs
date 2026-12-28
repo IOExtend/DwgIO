@@ -44,7 +44,7 @@ public sealed class DwgSceneOptions
     public bool HideInvisibleEntities { get; set; }
 
     /// <summary>When true, skips entities on globally off or frozen layers. Frozen insertion layers also
-    /// suppress their block contents. Legacy 3DFACEs with unread layer references are skipped as well.
+    /// suppress their block contents. Legacy 3DFACEs with unread or unresolved nonzero layer references are skipped as well.
     /// Defaults to false for data exports; HTML previews enable it.</summary>
     public bool HideInvisibleLayers { get; set; }
 
