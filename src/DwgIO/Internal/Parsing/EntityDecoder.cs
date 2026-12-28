@@ -469,17 +469,12 @@ internal static partial class EntityDecoder
         && HaveExpectedKind(references.Owner, HandleReferenceKind.SoftPointer)
         && references.Reactors.All(reference => HaveExpectedKind(reference, HandleReferenceKind.SoftPointer))
         && HaveExpectedKind(references.ExtensionDictionary, HandleReferenceKind.HardOwner)
-        && HaveExpectedKind(references.PreviousEntity, HandleReferenceKind.SoftPointer)
-        && HaveExpectedKind(references.NextEntity, HandleReferenceKind.SoftPointer)
         && references.Layer is { IsInvalid: false } layer
         && HaveExpectedKind(layer, HandleReferenceKind.HardPointer)
-        && HaveExpectedKind(references.Linetype, HandleReferenceKind.HardPointer)
-        && HaveExpectedKind(references.BookColor, HandleReferenceKind.HardPointer)
-        && HaveExpectedKind(references.Material, HandleReferenceKind.HardPointer)
-        && HaveExpectedKind(references.PlotStyle, HandleReferenceKind.HardPointer)
-        && HaveExpectedKind(references.FullVisualStyle, HandleReferenceKind.HardPointer)
-        && HaveExpectedKind(references.FaceVisualStyle, HandleReferenceKind.HardPointer)
-        && HaveExpectedKind(references.EdgeVisualStyle, HandleReferenceKind.HardPointer);
+        // Stored after the layer, so their kind says nothing about it: some R14 writers put an extra linetype pointer here.
+        && references.Linetype is not { IsInvalid: true }
+        && references.PreviousEntity is not { IsInvalid: true }
+        && references.NextEntity is not { IsInvalid: true };
 
     // A wrong code kind is still an assigned code: on a shifted or incomplete stream another field's reference
     // can land in a slot and pass the invalid-code checks. Absent optional fields have no reference to check.

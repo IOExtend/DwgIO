@@ -1271,14 +1271,17 @@ public class LegacyCommonEntityDataTests
     }
 
     [Theory]
-    [InlineData(R13)]
-    [InlineData(R14)]
-    public void LegacyPolyline_VisibleWithExtraLinetypePointerReachesConvertAndSvg(int year)
+    [InlineData(R13, false)]
+    [InlineData(R14, false)]
+    // With stored links the extra pointer takes the slot of the previous entity.
+    [InlineData(R13, true)]
+    [InlineData(R14, true)]
+    public void LegacyPolyline_VisibleWithExtraLinetypePointerReachesConvertAndSvg(int year, bool links)
     {
         var headerLayout = new Layout(year)
         {
             TypeCode = 0x0F, EntityMode = 2, ReactorCount = 0, Dictionary = 0, OwnReference = null,
-            Invisible = false, ExtraLegacyLinetype = true,
+            Invisible = false, ExtraLegacyLinetype = true, HasLinks = links, NullLinks = links,
             OwnReferences = [(4, 0x51), (4, 0x53), (3, 0x54)],
             WriteBody = w =>
             {
