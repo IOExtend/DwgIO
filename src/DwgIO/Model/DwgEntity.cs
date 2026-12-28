@@ -397,7 +397,7 @@ public sealed class DwgEntity
     /// <summary>
     /// True when the layer of a legacy (R13/R14) primitive or single-line text (TEXT, ATTRIB, ATTDEF) is unknown: its
     /// layer reference was not read, because its stored size did not match its body, or was not reached, or its code is
-    /// unassigned. This includes POLYLINE_2D when the common or vertex-sequence references are unverified.
+    /// unassigned. This includes POLYLINE_2D when its common references are unverified.
     /// For a legacy SOLID or TRACE the common references must also be read completely, because a truncated
     /// body can consume part of the handle stream and shift them. A null <see cref="LayerHandle"/> then means the layer
     /// is unknown, not the default layer 0, so DXF writers do not place such an entity on a layer. A stored null

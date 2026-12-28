@@ -261,11 +261,16 @@ internal static partial class EntityDecoder
         // references, including the layer, can be trusted.
         bool legacyFaceReferencesInvalid = legacyFace && !AreLegacyFaceReferencesValid(commonHandles, handles);
         bool legacySurfaceReferencesInvalid = legacySurface && (!commonHandles.IsComplete || legacyFaceReferencesInvalid);
+        bool legacyPolylineCommonInvalid = legacyPolyline && !HaveValidLegacyCommonReferences(commonHandles);
         StoredSequence? legacyPolylineSequence = null;
         ulong? legacyPolylineSeqEnd = null;
-        bool legacyPolylineReferencesInvalid = legacyPolyline
-            && !TryReadLegacyPolylineReferences(commonHandles, handles, out legacyPolylineSequence, out legacyPolylineSeqEnd);
-        if (legacySurfaceReferencesInvalid || legacyPolylineReferencesInvalid)
+        if (legacyPolyline && !legacyPolylineCommonInvalid)
+        {
+            // Complete common references fix the owner and layer; an unexpected or incomplete tail only withholds
+            // the stored sequence, so the vertices still assemble in record order.
+            _ = TryReadLegacyPolylineSequence(handles, out legacyPolylineSequence, out legacyPolylineSeqEnd);
+        }
+        if (legacySurfaceReferencesInvalid || legacyPolylineCommonInvalid)
         {
             layerHandle = null;
             if (legacyFace || legacyPolyline) ownerReadFailed = true;
@@ -275,7 +280,7 @@ internal static partial class EntityDecoder
         // every expected common reference read completely. Other entities keep their layer as before.
         bool layerReadFailed = (legacyPrimitive || legacySingleLineText)
             && (commonHandles.Layer is null or { IsInvalid: true } || legacySurfaceReferencesInvalid
-                || legacyPolylineReferencesInvalid);
+                || legacyPolylineCommonInvalid);
         bool layerUnread = legacyBoundaryUnverified || layerReadFailed;
         if (layerReadFailed && legacySingleLineText)
         {
@@ -283,9 +288,9 @@ internal static partial class EntityDecoder
                 ? $"The layer reference is invalid (code {invalidLayer.Code:X})."
                 : "The layer reference was not read completely.");
         }
-        else if (legacyPolylineReferencesInvalid && !legacyBoundaryUnverified)
+        else if (legacyPolylineCommonInvalid && !legacyBoundaryUnverified)
         {
-            report?.Invoke($"{info.TypeName} common or vertex-sequence references were not read completely or are invalid; its owner and layer are unknown.");
+            report?.Invoke($"{info.TypeName} common handle references were not read completely or are invalid; its owner and layer are unknown.");
         }
         else if (legacySurfaceReferencesInvalid && !legacyBoundaryUnverified)
         {
@@ -361,7 +366,7 @@ internal static partial class EntityDecoder
             IsInvisible = common.IsInvisible,
             IsModelSpace = common.EntityMode == 2,
             CommonHandles = commonHandles,
-            OwnerHandle = legacyFaceReferencesInvalid || legacyPolylineReferencesInvalid ? null : commonHandles.Owner?.TargetOrNull,
+            OwnerHandle = legacyFaceReferencesInvalid || legacyPolylineCommonInvalid ? null : commonHandles.Owner?.TargetOrNull,
             BlockHeaderHandle = blockHeaderHandle,
             OwnedAttributeHandles = ownedAttributeHandles,
             HasCompleteAttributeList = hasCompleteAttributeList,
@@ -437,11 +442,11 @@ internal static partial class EntityDecoder
                 });
             bool valid = info.TypeCode == 0x1C
                 ? AreLegacyFaceReferencesValid(references, legacyHandles)
-                : TryReadLegacyPolylineReferences(references, legacyHandles, out _, out _);
+                : HaveValidLegacyCommonReferences(references);
             if (!valid)
                 throw new DwgException(info.TypeCode == 0x1C
                     ? $"Entity {info.Handle:X}: incomplete or invalid legacy 3DFACE common handles."
-                    : $"Entity {info.Handle:X}: incomplete or invalid legacy {info.TypeName} common or vertex-sequence handles.");
+                    : $"Entity {info.Handle:X}: incomplete or invalid legacy {info.TypeName} common handles.");
             return (common.EntityMode, references.Owner?.TargetOrNull);
         }
 
@@ -468,13 +473,12 @@ internal static partial class EntityDecoder
         && !references.Reactors.Any(reference => reference.IsInvalid);
 
     // R13/R14 POLYLINE_2D adds the first vertex, last vertex, and SEQEND after the common handles.
-    // Require all three fields and the end of the stream so another reference layout cannot shift the layer.
-    private static bool TryReadLegacyPolylineReferences(EntityHandles common, HandleStreamReader handles,
+    // All three fields must consume the stream so another reference layout cannot be mistaken for the sequence.
+    private static bool TryReadLegacyPolylineSequence(HandleStreamReader handles,
         out StoredSequence? sequence, out ulong? seqEndHandle)
     {
         sequence = null;
         seqEndHandle = null;
-        if (!HaveValidLegacyCommonReferences(common)) return false;
         try
         {
             var first = handles.Read(HandleReferenceKind.SoftPointer);
