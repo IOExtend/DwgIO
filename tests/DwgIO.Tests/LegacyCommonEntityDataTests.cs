@@ -717,6 +717,107 @@ public class LegacyCommonEntityDataTests
         }
     }
 
+    [Theory]
+    [InlineData(R13, 0x1F)]
+    [InlineData(R13, 0x20)]
+    [InlineData(R14, 0x1F)]
+    [InlineData(R14, 0x20)]
+    public void LegacySolid_StaleBodySizeTruncationLeavesLayerUnknown(int year, byte type)
+    {
+        var layers = new[] { new DwgLayerInfo { Handle = 0x22, Name = "Off" } };
+        var offLayout = LegacySolidLayout(year, type, layerTarget: 0x22, layerCounter: 1);
+        var intactRecord = Write(offLayout);
+        var intact = Decode(intactRecord, out bool intactOwnerFailed);
+        Assert.False(intactOwnerFailed);
+        Assert.Equal(DwgEntityKind.Solid, intact.Kind);
+        Assert.Equal(-0.123456, intact.SolidThickness);
+        Assert.Equal(new DwgPoint3D(0, 0.6, 0.8), intact.SolidExtrusion);
+        Assert.False(intact.LayerUnread);
+        Assert.Equal(0x22ul, intact.LayerHandle);
+
+        var nullLayerRecord = Write(offLayout with { LayerTarget = 0, LayerCounter = 0 });
+        var nullLayer = Decode(nullLayerRecord, out _);
+        Assert.Equal(new DwgPoint3D(0, 0.6, 0.8), nullLayer.SolidExtrusion);
+        Assert.False(nullLayer.LayerUnread);
+        Assert.Null(nullLayer.LayerHandle);
+
+        // Removing the last byte of the raw extrusion Z leaves the stored body size pointing one byte into
+        // the handle stream, so the first handle completes Z and the common references shift by one byte.
+        var damagedRecord = Write(offLayout with
+        {
+            ObjectSizeBits = (uint)intactRecord.DataEndBit,
+            WriteBody = writer => WriteLegacySolidBody(writer, truncateNormalZ: true),
+        });
+        var messages = new List<string>();
+        var damaged = Assert.IsType<DwgEntity>(EntityDecoder.Decode(
+            RecordHandleTests.Info(damagedRecord.Payload, type), damagedRecord.Payload, year,
+            out _, out _, report: messages.Add));
+        Assert.True(damaged.LayerUnread);
+        Assert.Null(damaged.LayerHandle);
+        Assert.Contains(messages, message => message.Contains("layer", StringComparison.OrdinalIgnoreCase));
+
+        var intactDrawing = DxfDrawingExportTests.Drawing([intact], layers: layers);
+        Assert.Equal((1, 0), Written(DwgDxfExporter.Write(intactDrawing, Stream.Null)));
+        using (var stream = new MemoryStream())
+        {
+            Assert.Equal(1, DwgDxfExporter.WriteDrawing(intactDrawing, stream).Written);
+        }
+        var nullLayerDrawing = DxfDrawingExportTests.Drawing([nullLayer], layers: layers);
+        Assert.Equal((1, 0), Written(DwgDxfExporter.Write(nullLayerDrawing, Stream.Null)));
+        using (var stream = new MemoryStream())
+        {
+            Assert.Equal(1, DwgDxfExporter.WriteDrawing(nullLayerDrawing, stream).Written);
+        }
+
+        var damagedDrawing = DxfDrawingExportTests.Drawing([damaged], layers: layers);
+        Assert.Equal((0, 1), Written(DwgDxfExporter.Write(damagedDrawing, Stream.Null)));
+        using (var stream = new MemoryStream())
+        {
+            var result = DwgDxfExporter.WriteDrawing(damagedDrawing, stream);
+            Assert.Equal(0, result.Written);
+            var skipped = Assert.Single(result.Skipped);
+            Assert.Equal((damaged.Handle, DwgDxfSkipReason.DecodingFailed), (skipped.Handle, skipped.Reason));
+        }
+
+        using var input = new MemoryStream(BuildLegacyDrawing(year, damagedRecord));
+        var drawing = DwgDocument.Open(input, options: new DwgReaderOptions
+        {
+            ReadHeader = false, ReadMetadata = false, ReadClasses = false, VerifyChecksums = true,
+        });
+        var opened = Assert.Single(drawing.Entities);
+        Assert.True(opened.LayerUnread);
+        Assert.Contains(drawing.Diagnostics, message => message.Contains("layer", StringComparison.OrdinalIgnoreCase));
+
+        static (int Written, int Invalid) Written(DwgDxfExportResult result) => (result.Written, result.Invalid);
+    }
+
+    private static Layout LegacySolidLayout(int year, byte typeCode, ulong layerTarget, byte layerCounter) => new(year)
+    {
+        TypeCode = typeCode,
+        Linetype = 0,
+        EntityMode = 2,
+        ReactorCount = 0,
+        Dictionary = 0,
+        HasLinks = true,
+        NullLinks = true,
+        LayerTarget = layerTarget,
+        LayerCounter = layerCounter,
+        OwnReference = null,
+        WriteBody = writer => WriteLegacySolidBody(writer, truncateNormalZ: false),
+    };
+
+    private static void WriteLegacySolidBody(RecordBitWriter writer, bool truncateNormalZ)
+    {
+        WritePackedValues(writer, [-0.123456, 3.25]);
+        foreach (double value in new[] { 1.25, -2.5, 1.25, 4.5, 6.5, -2.5, 6.5, 4.5 })
+            writer.WriteRawDouble(value);
+        WritePackedValues(writer, [0, 0.6]);
+        writer.WriteTwoBits(0);
+        byte[] z = BitConverter.GetBytes(0.8);
+        for (int i = 0; i < (truncateNormalZ ? z.Length - 1 : z.Length); i++)
+            writer.WriteRawByte(z[i]);
+    }
+
     private static byte[] BuildLegacyCircleDrawing(int year, ulong layerTarget) =>
         BuildLegacyDrawing(year, WriteLegacyCircle(year, layerCode: 5, layerTarget: layerTarget));
 
@@ -880,8 +981,15 @@ public class LegacyCommonEntityDataTests
         }
 
         w.WriteTwoBits(layout.EntityMode); // entity mode: 0 stores an owner reference, 2 is model space
-        w.WriteTwoBits(1); // two reactors
-        w.WriteRawByte(2);
+        if (layout.ReactorCount == 0)
+        {
+            w.WriteTwoBits(2); // packed int 0
+        }
+        else
+        {
+            w.WriteTwoBits(1); // packed int one byte
+            w.WriteRawByte((byte)layout.ReactorCount);
+        }
         if (!isR2000)
         {
             w.WriteBit(layout.Linetype == 0); // linetype BYLAYER
@@ -917,8 +1025,10 @@ public class LegacyCommonEntityDataTests
             w.WriteHandle(4, 1, 0x20); // owner: stored only for entity mode 0
         }
 
-        w.WriteHandle(4, 1, 0x30); // reactors
-        w.WriteHandle(4, 1, 0x31);
+        for (int i = 0; i < layout.ReactorCount; i++)
+        {
+            w.WriteHandle(4, 1, (ulong)(0x30 + i)); // reactors
+        }
         w.WriteHandle(3, (byte)(layout.Dictionary == 0 ? 0 : 1), layout.Dictionary);
         if (isR2000)
         {
@@ -953,7 +1063,17 @@ public class LegacyCommonEntityDataTests
 
         void WriteLinks()
         {
-            if (layout.HasLinks)
+            if (!layout.HasLinks)
+            {
+                return;
+            }
+
+            if (layout.NullLinks)
+            {
+                w.WriteHandle(4, 0);
+                w.WriteHandle(4, 0);
+            }
+            else
             {
                 w.WriteHandle(8, 0); // previous: the handle before this one
                 w.WriteHandle(4, 1, 0x5A); // next
@@ -966,6 +1086,12 @@ public class LegacyCommonEntityDataTests
         public byte TypeCode { get; init; } = SeqEnd;
 
         public bool HasLinks { get; init; }
+
+        /// <summary>Writes both links as stored null references instead of the relative previous and a target.</summary>
+        public bool NullLinks { get; init; }
+
+        /// <summary>Stored reactor count; the default writes two reactor references.</summary>
+        public uint ReactorCount { get; init; } = 2;
 
         /// <summary>The R2000 flags; R13 and R14 store only whether they are 0 (BYLAYER).</summary>
         public uint Linetype { get; init; }

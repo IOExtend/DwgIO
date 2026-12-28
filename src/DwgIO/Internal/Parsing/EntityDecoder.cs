@@ -126,6 +126,7 @@ internal static partial class EntityDecoder
         // fit the record gives no body boundary, and bounding the body by the payload would read handles as geometry,
         // so such a record is undecodable.
         bool legacyPrimitive = year < 2000 && IsLegacyFixedPrimitive(info.TypeCode);
+        bool legacyFill = legacyPrimitive && info.TypeCode is (0x1F or 0x20);
         if (legacyPrimitive)
         {
             if (handleStreamUnreadable)
@@ -254,16 +255,27 @@ internal static partial class EntityDecoder
         // Until the owner can be read or is known to be absent, null is not a recoverable owner.
         ownerReadFailed = !commonHandles.IsOwnerKnown;
         ulong? layerHandle = commonHandles.Layer?.TargetOrNull;
+        // A legacy fill whose common references did not all read cleanly may have been shifted; none of its
+        // references, including the layer, can be trusted.
+        if (legacyFill && !commonHandles.IsComplete)
+        {
+            layerHandle = null;
+        }
         // For a legacy primitive or single-line text, a layer reference that was not reached or has an unassigned code
-        // leaves its layer unknown; a stored null is the default layer, not an unknown one. Other entities keep their
-        // layer as before.
-        bool layerReadFailed = (legacyPrimitive || legacySingleLineText) && commonHandles.Layer is null or { IsInvalid: true };
+        // leaves its layer unknown; a stored null is the default layer, not an unknown one. A legacy fill also needs
+        // every expected common reference read completely. Other entities keep their layer as before.
+        bool layerReadFailed = (legacyPrimitive || legacySingleLineText)
+            && (commonHandles.Layer is null or { IsInvalid: true } || (legacyFill && !commonHandles.IsComplete));
         bool layerUnread = legacyBoundaryUnverified || layerReadFailed;
         if (layerReadFailed && legacySingleLineText)
         {
             report?.Invoke(commonHandles.Layer is { } invalidLayer
                 ? $"The layer reference is invalid (code {invalidLayer.Code:X})."
                 : "The layer reference was not read completely.");
+        }
+        else if (legacyFill && !commonHandles.IsComplete && !legacyBoundaryUnverified)
+        {
+            report?.Invoke($"{info.TypeName} common handle references were not read completely; its layer is unknown.");
         }
         else if (layerReadFailed && !legacyBoundaryUnverified)
         {
