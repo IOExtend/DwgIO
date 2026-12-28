@@ -505,6 +505,12 @@ public static partial class DwgDxfExporter
                 throw Invalid("The block reference has a zero scale factor.");
             }
 
+            // An array must contain at least one row and one column.
+            if (HasInvalidArrayCounts(entity, insert))
+            {
+                throw Invalid("The block array has a nonpositive row or column count.");
+            }
+
             var normal = PlacementNormal(insert.Extrusion);
             var anchor = insert.InsertionPoint;
             if (!HasSafeWorldPlacement(normal, anchor.X, anchor.Y, anchor.Z))
