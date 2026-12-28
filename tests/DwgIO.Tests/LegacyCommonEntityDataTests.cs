@@ -971,6 +971,58 @@ public class LegacyCommonEntityDataTests
         Assert.Equal(DwgDxfSkipReason.DecodingFailed, Assert.Single(whole.Skipped).Reason);
     }
 
+    [Theory]
+    [InlineData(R13, true)]
+    [InlineData(R13, false)]
+    [InlineData(R14, true)]
+    [InlineData(R14, false)]
+    public void LegacyFace_InvalidOrUnexpectedCommonReferenceDoesNotBecomeDefaultLayer(int year, bool invalidDictionary)
+    {
+        var layout = new Layout(year)
+        {
+            TypeCode = 0x1C, EntityMode = 2, Linetype = 0, ReactorCount = 0,
+            Dictionary = 0, DictionaryCode = (byte)(invalidDictionary ? 7 : 3),
+            LayerTarget = 0, LayerCounter = 0,
+            OwnReference = invalidDictionary ? null : (5, 0x22),
+            WriteBody = w =>
+            {
+                WritePackedValues(w, [1.25, 2.5, 3.25, 4.5, 2.5, 3.25,
+                    4.5, 6.5, 3.25, 1.25, 6.5, 3.25]);
+                w.WritePackedShortRaw(5);
+            },
+        };
+
+        var invalid = Write(layout);
+        var info = RecordHandleTests.Info(invalid.Payload, layout.TypeCode);
+        Assert.Throws<DwgException>(() => EntityDecoder.ReadOwner(info, invalid.Payload, year));
+        var ownerRecord = Write(layout with { EntityMode = 0 });
+        var ownerInfo = RecordHandleTests.Info(ownerRecord.Payload, layout.TypeCode);
+        var decodedOwner = Decode(ownerRecord, out bool ownerUnknown);
+        Assert.True(ownerUnknown);
+        Assert.Null(decodedOwner.OwnerHandle);
+        Assert.Throws<DwgException>(() => EntityDecoder.ReadOwner(ownerInfo, ownerRecord.Payload, year));
+
+        using var input = new MemoryStream(BuildLegacyDrawing(year, invalid));
+        var drawing = DwgDocument.Open(input, options: new DwgReaderOptions
+        {
+            ReadHeader = false, ReadMetadata = false, ReadClasses = false, VerifyChecksums = true,
+        });
+        var face = Assert.Single(drawing.Entities);
+        Assert.True(face.LayerUnread);
+        Assert.Null(face.LayerHandle);
+        Assert.Contains(drawing.Diagnostics, message => message.Contains("3DFACE common handle references", StringComparison.Ordinal));
+        var partial = DwgDxfExporter.Write(drawing, Stream.Null);
+        Assert.Equal((0, 1), (partial.Written, partial.Invalid));
+        var whole = DwgDxfExporter.WriteDrawing(drawing, Stream.Null);
+        Assert.Equal(0, whole.Written);
+        Assert.Equal(DwgDxfSkipReason.DecodingFailed, Assert.Single(whole.Skipped).Reason);
+
+        var validNull = Write(layout with { DictionaryCode = 3, OwnReference = null });
+        var validInfo = RecordHandleTests.Info(validNull.Payload, layout.TypeCode);
+        Assert.Equal((2u, (ulong?)null), EntityDecoder.ReadOwner(validInfo, validNull.Payload, year));
+        Assert.False(Decode(validNull, out _).LayerUnread);
+    }
+
     private static byte[] BuildLegacyCircleDrawing(int year, ulong layerTarget) =>
         BuildLegacyDrawing(year, WriteLegacyCircle(year, layerCode: 5, layerTarget: layerTarget));
 
@@ -1182,7 +1234,7 @@ public class LegacyCommonEntityDataTests
         {
             w.WriteHandle(4, 1, (ulong)(0x30 + i)); // reactors
         }
-        w.WriteHandle(3, (byte)(layout.Dictionary == 0 ? 0 : 1), layout.Dictionary);
+        w.WriteHandle(layout.DictionaryCode, (byte)(layout.Dictionary == 0 ? 0 : 1), layout.Dictionary);
         if (isR2000)
         {
             WriteLinks();
@@ -1252,6 +1304,8 @@ public class LegacyCommonEntityDataTests
         public ushort Color { get; init; } = 5;
 
         public ulong Dictionary { get; init; } = 0x32;
+
+        public byte DictionaryCode { get; init; } = 3;
         public (byte Code, ulong Target)? OwnReference { get; init; } = (5, FirstOwnReference);
 
         public int BodyBits { get; init; }
