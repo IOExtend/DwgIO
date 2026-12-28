@@ -352,7 +352,8 @@ public static partial class DwgDxfExporter
         private static bool IsZeroScale(DwgPoint3D scale) => scale.X == 0 || scale.Y == 0 || scale.Z == 0;
 
         private static bool HasInvalidArrayCounts(DwgEntity entity, DwgInsertData insert) =>
-            entity.TypeCode == 0x08 && (insert.ColumnCount <= 0 || insert.RowCount <= 0);
+            entity.TypeCode == 0x08 &&
+            (insert.ColumnCount is < 1 or > short.MaxValue || insert.RowCount is < 1 or > short.MaxValue);
 
         /// <summary>Finds the references that make a damaged block contain itself. A reader would never finish drawing it.</summary>
         private void FindRecursiveReferences()

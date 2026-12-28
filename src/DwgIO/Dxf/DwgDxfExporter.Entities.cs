@@ -505,10 +505,10 @@ public static partial class DwgDxfExporter
                 throw Invalid("The block reference has a zero scale factor.");
             }
 
-            // An array must contain at least one row and one column.
+            // DXF groups 70 and 71 must hold positive signed 16-bit counts.
             if (HasInvalidArrayCounts(entity, insert))
             {
-                throw Invalid("The block array has a nonpositive row or column count.");
+                throw Invalid("The block array row or column count is outside 1 through 32767.");
             }
 
             var normal = PlacementNormal(insert.Extrusion);
