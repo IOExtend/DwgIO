@@ -258,7 +258,9 @@ internal static partial class EntityDecoder
         ulong? layerHandle = commonHandles.Layer?.TargetOrNull;
         // A legacy surface whose common references did not all read cleanly may have been shifted; none of its
         // references, including the layer, can be trusted.
-        if (legacySurface && !commonHandles.IsComplete)
+        bool legacyFaceReferencesInvalid = legacyFace && !AreLegacyFaceReferencesValid(commonHandles, handles);
+        bool legacySurfaceReferencesInvalid = legacySurface && (!commonHandles.IsComplete || legacyFaceReferencesInvalid);
+        if (legacySurfaceReferencesInvalid)
         {
             layerHandle = null;
             if (legacyFace) ownerReadFailed = true;
@@ -267,7 +269,7 @@ internal static partial class EntityDecoder
         // leaves its layer unknown; a stored null is the default layer, not an unknown one. A legacy surface also needs
         // every expected common reference read completely. Other entities keep their layer as before.
         bool layerReadFailed = (legacyPrimitive || legacySingleLineText)
-            && (commonHandles.Layer is null or { IsInvalid: true } || (legacySurface && !commonHandles.IsComplete));
+            && (commonHandles.Layer is null or { IsInvalid: true } || legacySurfaceReferencesInvalid);
         bool layerUnread = legacyBoundaryUnverified || layerReadFailed;
         if (layerReadFailed && legacySingleLineText)
         {
@@ -275,9 +277,10 @@ internal static partial class EntityDecoder
                 ? $"The layer reference is invalid (code {invalidLayer.Code:X})."
                 : "The layer reference was not read completely.");
         }
-        else if (legacySurface && !commonHandles.IsComplete && !legacyBoundaryUnverified)
+        else if (legacySurfaceReferencesInvalid && !legacyBoundaryUnverified)
         {
-            report?.Invoke($"{info.TypeName} common handle references were not read completely; its layer is unknown.");
+            report?.Invoke($"{info.TypeName} common handle references were not read completely"
+                + (legacyFace ? " or are invalid" : "") + "; its layer is unknown.");
         }
         else if (layerReadFailed && !legacyBoundaryUnverified)
         {
@@ -343,7 +346,7 @@ internal static partial class EntityDecoder
             IsInvisible = common.IsInvisible,
             IsModelSpace = common.EntityMode == 2,
             CommonHandles = commonHandles,
-            OwnerHandle = legacyFace && !commonHandles.IsComplete ? null : commonHandles.Owner?.TargetOrNull,
+            OwnerHandle = legacyFaceReferencesInvalid ? null : commonHandles.Owner?.TargetOrNull,
             BlockHeaderHandle = blockHeaderHandle,
             OwnedAttributeHandles = ownedAttributeHandles,
             HasCompleteAttributeList = hasCompleteAttributeList,
@@ -407,14 +410,15 @@ internal static partial class EntityDecoder
         if (year < 2000 && info.TypeCode == 0x1C)
         {
             // The geometry boundary alone does not prove that the following references are intact.
-            var references = EntityHandles.Read(HandleStreamReader.Open(record, info.Handle, handleStreamBits, reader.PositionBit),
+            var faceHandles = HandleStreamReader.Open(record, info.Handle, handleStreamBits, reader.PositionBit);
+            var references = EntityHandles.Read(faceHandles,
                 new EntityHandleFlags
                 {
                     EntityMode = (byte)common.EntityMode, ReactorCount = common.ReactorCount,
                     HasExtensionDictionary = !common.NoXDictionary, Links = common.Links,
                     Linetype = (EntityPropertySource)common.LineTypeFlags,
                 });
-            if (!references.IsComplete || !references.IsOwnerKnown || references.Layer is null or { IsInvalid: true })
+            if (!AreLegacyFaceReferencesValid(references, faceHandles))
                 throw new DwgException($"Entity {info.Handle:X}: incomplete or invalid legacy 3DFACE common handles.");
             return (common.EntityMode, references.Owner?.TargetOrNull);
         }
@@ -427,6 +431,17 @@ internal static partial class EntityDecoder
         var handles = HandleStreamReader.Open(record, info.Handle, handleStreamBits, reader.PositionBit);
         return (0, handles.IsAvailable ? handles.Read(HandleReferenceKind.SoftPointer).TargetOrNull : null);
     }
+
+    // R13/R14 3DFACE has no type-specific handles. A complete set of assigned common reference codes
+    // must consume the stream except for the final (less than one byte) alignment padding.
+    private static bool AreLegacyFaceReferencesValid(EntityHandles references, HandleStreamReader handles) =>
+        references.IsComplete && references.IsOwnerKnown && references.Layer is { IsInvalid: false }
+        && references.ExtensionDictionary is not { IsInvalid: true }
+        && references.PreviousEntity is not { IsInvalid: true }
+        && references.NextEntity is not { IsInvalid: true }
+        && references.Linetype is not { IsInvalid: true }
+        && !references.Reactors.Any(reference => reference.IsInvalid)
+        && handles.MaxRemaining == 0;
 
     private static (DwgEntityKind kind, double[]? geometry, string? text) WithNoText((DwgEntityKind kind, double[] geometry) item) =>
         (item.kind, item.geometry, null);
