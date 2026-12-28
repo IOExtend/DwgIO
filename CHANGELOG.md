@@ -97,6 +97,7 @@ API between minor releases.
 
 ### Fixed
 
+- Skip MINSERT arrays with row or column counts outside 1–32767 instead of exporting invalid arrays or suppressing valid references in the block graph.
 - Skip block references with a zero scale factor during full DXF export instead of emitting invalid INSERT or MINSERT records or guessing a replacement scale.
 
 - Full DXF export keeps the stored model and active paper-space insertion bases in their LAYOUT records as well as the HEADER. The paper-space base is written only to the sheet that the header names as active; a sheet the exporter picks as a fallback keeps an unknown anchor. Other sheet anchors remain unknown; entity coordinates are unchanged.

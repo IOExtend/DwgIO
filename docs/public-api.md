@@ -401,6 +401,7 @@ when a boundary curve has no size, or when a boundary path fills nothing: what i
 line. A HATCH boundary or an INSERT or MINSERT insertion point that would not be finite in world coordinates is invalid
 too. Control-point splines, including hatch edges, need a nonempty
 knot domain. HATCH, INSERT and MINSERT with an ambiguous object-coordinate basis are skipped rather than rotated.
+MINSERT requires row and column counts in the DXF signed 16-bit range 1–32767; an invalid array is skipped rather than corrected.
 MULTILEADER keeps resolved per-line custom arrowheads, separately from its overall arrowhead.
 MTEXT converts Unicode escapes for non-ASCII characters to UTF-8 without changing formatting or literal backslashes.
 Escapes for ASCII or control characters that cannot be substituted safely are reported as unsupported.
