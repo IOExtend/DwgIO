@@ -130,6 +130,7 @@ internal static partial class EntityDecoder
         bool legacyPrimitive = year < 2000 && IsLegacyFixedPrimitive(info.TypeCode);
         bool legacyFace = legacyPrimitive && info.TypeCode == 0x1C;
         bool legacyPolyline = legacyPrimitive && info.TypeCode == 0x0F;
+        bool legacyInsert = legacyPrimitive && info.TypeCode is 0x07 or 0x08;
         bool legacySurface = legacyPrimitive && info.TypeCode is (0x1C or 0x1F or 0x20);
         if (legacyPrimitive)
         {
@@ -265,6 +266,21 @@ internal static partial class EntityDecoder
         bool legacySurfaceReferencesInvalid = legacySurface && (!commonHandles.IsComplete || legacyFaceReferencesInvalid);
         bool legacyPolylineCommonInvalid = legacyPolyline
             && !HaveValidLegacyPolylineCommonReferences(commonHandles, info.Handle, stream, year, current);
+        bool legacyInsertCommonInvalid = legacyInsert
+            && !HaveValidLegacyPolylineCommonReferences(commonHandles, info.Handle, stream, year, current);
+        ulong? legacyInsertBlock = null;
+        StoredSequence? legacyInsertSequence = null;
+        ulong? legacyInsertEnd = null;
+        bool legacyInsertTailInvalid = false;
+        if (legacyInsert && !legacyInsertCommonInvalid)
+        {
+            legacyInsertTailInvalid = !TryReadLegacyInsertReferences(handles, insertData!.HasAttributes, current,
+                requireKnownBlock: commonHandles.Layer is { IsNull: true },
+                out legacyInsertBlock, out legacyInsertSequence, out legacyInsertEnd);
+            // An apparent null layer plus an unverified tail may be a shifted reference stream.
+            if (legacyInsertTailInvalid && commonHandles.Layer is { IsNull: true })
+                legacyInsertCommonInvalid = true;
+        }
         StoredSequence? legacyPolylineSequence = null;
         ulong? legacyPolylineSeqEnd = null;
         if (legacyPolyline && !legacyPolylineCommonInvalid)
@@ -273,17 +289,17 @@ internal static partial class EntityDecoder
             // the stored sequence, so the vertices still assemble in record order.
             _ = TryReadLegacyPolylineSequence(handles, out legacyPolylineSequence, out legacyPolylineSeqEnd);
         }
-        if (legacySurfaceReferencesInvalid || legacyPolylineCommonInvalid)
+        if (legacySurfaceReferencesInvalid || legacyPolylineCommonInvalid || legacyInsertCommonInvalid)
         {
             layerHandle = null;
-            if (legacyFace || legacyPolyline) ownerReadFailed = true;
+            if (legacyFace || legacyPolyline || legacyInsert) ownerReadFailed = true;
         }
         // For a legacy primitive or single-line text, a layer reference that was not reached or has an unassigned code
         // leaves its layer unknown; a stored null is the default layer, not an unknown one. A legacy surface also needs
         // every expected common reference read completely. Other entities keep their layer as before.
         bool layerReadFailed = (legacyPrimitive || legacySingleLineText)
             && (commonHandles.Layer is null or { IsInvalid: true } || legacySurfaceReferencesInvalid
-                || legacyPolylineCommonInvalid);
+                || legacyPolylineCommonInvalid || legacyInsertCommonInvalid);
         bool layerUnread = legacyBoundaryUnverified || layerReadFailed;
         if (layerReadFailed && legacySingleLineText)
         {
@@ -291,7 +307,7 @@ internal static partial class EntityDecoder
                 ? $"The layer reference is invalid (code {invalidLayer.Code:X})."
                 : "The layer reference was not read completely.");
         }
-        else if (legacyPolylineCommonInvalid && !legacyBoundaryUnverified)
+        else if ((legacyPolylineCommonInvalid || legacyInsertCommonInvalid) && !legacyBoundaryUnverified)
         {
             report?.Invoke($"{info.TypeName} common handle references were not read completely or are invalid; its owner and layer are unknown.");
         }
@@ -306,7 +322,7 @@ internal static partial class EntityDecoder
         }
 
         ulong? blockHeaderHandle = ReadTypeSpecificHandles(
-            handles, commonHandles.IsComplete && !legacyPolyline, info.TypeCode, year, viewportData, frozenViewportLayerCount,
+            handles, commonHandles.IsComplete && !legacyPolyline && !legacyInsert, info.TypeCode, year, viewportData, frozenViewportLayerCount,
             dimensionData, hatchData, leaderData, multiLeaderData, report, hasAttributes: insertData?.HasAttributes ?? false,
             ownedAttributeCount, ownedVertexCount, ownedVertexCountComplete,
             out var ownedAttributeHandles, out bool hasCompleteAttributeList, out var seqEndHandle, out ownedVertexList, out ulong? textStyleHandle,
@@ -315,6 +331,14 @@ internal static partial class EntityDecoder
         {
             storedSequence = legacyPolylineSequence;
             seqEndHandle = legacyPolylineSeqEnd;
+        }
+        if (legacyInsert)
+        {
+            blockHeaderHandle = legacyInsertBlock;
+            storedSequence = legacyInsertSequence;
+            seqEndHandle = legacyInsertEnd;
+            if (legacyInsertTailInvalid && !legacyInsertCommonInvalid)
+                report?.Invoke($"{info.TypeName} block and attribute references were not read completely or are invalid.");
         }
         ReportMissingBoundaryHandles(hatchData, report);
         DwgLayerInfo? layer = layerHandle is ulong lh && layersByHandle is not null && layersByHandle.TryGetValue(lh, out var resolved)
@@ -369,7 +393,8 @@ internal static partial class EntityDecoder
             IsInvisible = common.IsInvisible,
             IsModelSpace = common.EntityMode == 2,
             CommonHandles = commonHandles,
-            OwnerHandle = legacyFaceReferencesInvalid || legacyPolylineCommonInvalid ? null : commonHandles.Owner?.TargetOrNull,
+            OwnerHandle = legacyFaceReferencesInvalid || legacyPolylineCommonInvalid || legacyInsertCommonInvalid
+                ? null : commonHandles.Owner?.TargetOrNull,
             BlockHeaderHandle = blockHeaderHandle,
             OwnedAttributeHandles = ownedAttributeHandles,
             HasCompleteAttributeList = hasCompleteAttributeList,
@@ -412,6 +437,7 @@ internal static partial class EntityDecoder
         byte[] record = stream[info.BitsStart..(info.BitsStart + info.BitsLength)];
         var reader = new BitReaderMsb(record);
         var (common, handleStreamBits) = ReadEntityPreamble(reader, info, year);
+        DwgInsertData? legacyInsertData = null;
         if (year < 2000 && IsLegacyFixedPrimitive(info.TypeCode))
         {
             // Owner-only recovery must not trust the same shifted boundary
@@ -427,12 +453,14 @@ internal static partial class EntityDecoder
                 _ = DecodeFace3d(reader, year, out _);
             else if (info.TypeCode == 0x0F)
                 _ = DecodePolyline2d(reader, year, end, out _, out _, out _, out _, out _, out _, out _);
+            else if (info.TypeCode is 0x07 or 0x08)
+                _ = DecodeInsert(reader, year, info.TypeCode == 0x08, out legacyInsertData, out _);
             else
                 for (int i = 0; i < LegacyPrimitiveDoubleCount(info.TypeCode); i++) _ = reader.ReadPackedDouble();
             if (reader.PositionBit != end)
                 throw new DwgException($"Entity {info.Handle:X}: legacy {info.TypeName} object size does not match its body.");
         }
-        if (year < 2000 && info.TypeCode is 0x0F or 0x1C)
+        if (year < 2000 && info.TypeCode is 0x07 or 0x08 or 0x0F or 0x1C)
         {
             // The geometry boundary alone does not prove that the following references are intact.
             var legacyHandles = HandleStreamReader.Open(record, info.Handle, handleStreamBits, reader.PositionBit);
@@ -446,6 +474,9 @@ internal static partial class EntityDecoder
             bool valid = info.TypeCode == 0x1C
                 ? AreLegacyFaceReferencesValid(references, legacyHandles)
                 : HaveValidLegacyPolylineCommonReferences(references, info.Handle, stream, year, current);
+            if (valid && legacyInsertData is not null && references.Layer is { IsNull: true })
+                valid = TryReadLegacyInsertReferences(legacyHandles, legacyInsertData.HasAttributes, current,
+                    requireKnownBlock: true, out _, out _, out _);
             if (!valid)
                 throw new DwgException(info.TypeCode == 0x1C
                     ? $"Entity {info.Handle:X}: incomplete or invalid legacy 3DFACE common handles."
@@ -525,6 +556,57 @@ internal static partial class EntityDecoder
                 return false;
             sequence = new StoredSequence(first.TargetOrNull, last.TargetOrNull);
             seqEndHandle = end.Target;
+            return true;
+        }
+        catch (DwgException)
+        {
+            return false;
+        }
+    }
+
+    // The R13/R14 block reference is followed by three attribute references only if the attribute bit is set.
+    // A surplus linetype pointer or an incomplete sequence must not be mistaken for a block or an attribute.
+    private static bool TryReadLegacyInsertReferences(HandleStreamReader handles, bool hasAttributes,
+        CurrentRecords? current, bool requireKnownBlock, out ulong? blockHeaderHandle, out StoredSequence? sequence, out ulong? seqEndHandle)
+    {
+        blockHeaderHandle = null;
+        sequence = null;
+        seqEndHandle = null;
+        try
+        {
+            var block = handles.Read(HandleReferenceKind.HardPointer);
+            if (!HaveExpectedKind(block, HandleReferenceKind.HardPointer) || block.IsNull)
+                return false;
+            if (current is not null)
+            {
+                if (current.TryGetValue(block.Target, out var target))
+                {
+                    if (target.TypeCode != 0x31) return false;
+                }
+                else if (requireKnownBlock) return false;
+            }
+
+            StoredSequence? attributeSequence = null;
+            ulong? terminator = null;
+            if (hasAttributes)
+            {
+                var first = handles.Read(HandleReferenceKind.SoftPointer);
+                var last = handles.Read(HandleReferenceKind.SoftPointer);
+                var end = handles.Read(HandleReferenceKind.HardOwner);
+                if (!HaveExpectedKind(first, HandleReferenceKind.SoftPointer)
+                    || !HaveExpectedKind(last, HandleReferenceKind.SoftPointer)
+                    || !HaveExpectedKind(end, HandleReferenceKind.HardOwner) || end.IsNull)
+                    return false;
+                attributeSequence = new StoredSequence(first.TargetOrNull, last.TargetOrNull);
+                terminator = end.Target;
+            }
+
+            if (handles.MaxRemaining != 0)
+                return false;
+
+            blockHeaderHandle = block.Target;
+            sequence = attributeSequence;
+            seqEndHandle = terminator;
             return true;
         }
         catch (DwgException)
@@ -1020,7 +1102,7 @@ internal static partial class EntityDecoder
     }
 
     private static bool IsLegacyFixedPrimitive(ushort typeCode) =>
-        LegacyPrimitiveDoubleCount(typeCode) != 0 || typeCode is 0x0F or 0x1C or 0x1F or 0x20;
+        LegacyPrimitiveDoubleCount(typeCode) != 0 || typeCode is 0x07 or 0x08 or 0x0F or 0x1C or 0x1F or 0x20;
 
     // R13/R14 circular, line and point fields consist entirely of explicitly packed doubles.
     private static int LegacyPrimitiveDoubleCount(ushort typeCode) => typeCode switch
@@ -1199,25 +1281,34 @@ internal static partial class EntityDecoder
         double y = reader.ReadPackedDouble();
         double z = reader.ReadPackedDouble();
 
-        uint scaleFlag = reader.ReadTwoBits();
         double sx = 1.0, sy = 1.0, sz = 1.0;
-        switch (scaleFlag)
+        if (year < 2000)
         {
-            case 0:
-                sx = reader.ReadRawDouble();
-                sy = reader.ReadDoubleWithDefault(sx);
-                sz = reader.ReadDoubleWithDefault(sx);
-                break;
-            case 1:
-                sx = 1.0;
-                sy = reader.ReadDoubleWithDefault(1.0);
-                sz = reader.ReadDoubleWithDefault(1.0);
-                break;
-            case 2:
-                sx = reader.ReadRawDouble();
-                sy = sx;
-                sz = sx;
-                break;
+            sx = reader.ReadPackedDouble();
+            sy = reader.ReadPackedDouble();
+            sz = reader.ReadPackedDouble();
+        }
+        else
+        {
+            uint scaleFlag = reader.ReadTwoBits();
+            switch (scaleFlag)
+            {
+                case 0:
+                    sx = reader.ReadRawDouble();
+                    sy = reader.ReadDoubleWithDefault(sx);
+                    sz = reader.ReadDoubleWithDefault(sx);
+                    break;
+                case 1:
+                    sx = 1.0;
+                    sy = reader.ReadDoubleWithDefault(1.0);
+                    sz = reader.ReadDoubleWithDefault(1.0);
+                    break;
+                case 2:
+                    sx = reader.ReadRawDouble();
+                    sy = sx;
+                    sz = sx;
+                    break;
+            }
         }
 
         double rotation = reader.ReadPackedDouble();
