@@ -1544,9 +1544,9 @@ public class LegacyCommonEntityDataTests
             OwnReferences = [(4, 0x51), (4, 0x53), (3, 0x54)],
             WriteBody = w => WriteLegacyPolylineBody(w, truncateNormalZ: false),
         };
-        Record Vertex(ulong handle, double x, double y) => Write(new Layout(year)
+        Record Vertex(ulong handle, double x, double y, ulong owner) => Write(new Layout(year)
         {
-            RecordHandle = handle, OwnerTarget = EntityHandle, EntityMode = 0, TypeCode = 0x0A,
+            RecordHandle = handle, OwnerTarget = owner, EntityMode = 0, TypeCode = 0x0A,
             ReactorCount = 0, Dictionary = 0, OwnReference = null,
             WriteBody = w =>
             {
@@ -1554,10 +1554,10 @@ public class LegacyCommonEntityDataTests
                 WritePackedValues(w, [x, y, 0, 0, 0, 0, 0]);
             },
         });
-        Record[] children = [Vertex(0x51, 1, 2), Vertex(0x52, 4, 2), Vertex(0x53, 4, 6),
+        Record[] Children(ulong owner) => [Vertex(0x51, 1, 2, owner), Vertex(0x52, 4, 2, owner), Vertex(0x53, 4, 6, owner),
             Write(new Layout(year)
             {
-                RecordHandle = 0x54, OwnerTarget = EntityHandle, TypeCode = SeqEnd, EntityMode = 0,
+                RecordHandle = 0x54, OwnerTarget = owner, TypeCode = SeqEnd, EntityMode = 0,
                 ReactorCount = 0, Dictionary = 0, OwnReference = null,
             })];
 
@@ -1606,9 +1606,22 @@ public class LegacyCommonEntityDataTests
         Check(nullLayerRecord, unread: false, visible: true, layerHandle: null);
         Check(damagedRecord, unread: true, visible: false, layerHandle: null);
 
-        void Check(Record record, bool unread, bool visible, ulong? layerHandle)
+        // With no links, the same byte loss turns 31 31 51 50 into 31 51 50 at the stored boundary.
+        // The reference kinds and sequence tail still look valid, but 0x51 is a VERTEX_2D, not a dictionary.
+        var shiftedLayout = offLayout with { RecordHandle = 0x40, HasLinks = false, Dictionary = 0x31, LayerTarget = 0x50 };
+        var intactDictionaryRecord = Write(shiftedLayout);
+        Check(intactDictionaryRecord, unread: false, visible: false, layerHandle: 0x50, offLayer: 0x50);
+        Check(Write(shiftedLayout with { LayerTarget = 0, LayerCounter = 0 }),
+            unread: false, visible: true, layerHandle: null, offLayer: 0x50);
+        Check(Write(shiftedLayout with
         {
-            using var input = new MemoryStream(BuildLegacyDrawing(year, record, 0x22, children: children));
+            ObjectSizeBits = (uint)intactDictionaryRecord.DataEndBit,
+            WriteBody = w => WriteLegacyPolylineBody(w, truncateNormalZ: true),
+        }), unread: true, visible: false, layerHandle: null, offLayer: 0x50);
+
+        void Check(Record record, bool unread, bool visible, ulong? layerHandle, ulong offLayer = 0x22)
+        {
+            using var input = new MemoryStream(BuildLegacyDrawing(year, record, offLayer, children: Children(record.Layout.RecordHandle)));
             var drawing = DwgDocument.Open(input, options: new DwgReaderOptions
             {
                 ReadHeader = false, ReadMetadata = false, ReadClasses = false, VerifyChecksums = true,
@@ -1616,6 +1629,8 @@ public class LegacyCommonEntityDataTests
             var polyline = Assert.Single(drawing.Entities, e => e.TypeCode == 0x0F);
             Assert.Equal(unread, polyline.LayerUnread);
             Assert.Equal(layerHandle, polyline.LayerHandle);
+            if (unread)
+                Assert.Contains(drawing.Diagnostics, message => message.Contains("common handle references", StringComparison.Ordinal));
             using var svg = new MemoryStream();
             var warnings = new List<string>();
             DwgSvgExporter.Write(drawing, svg, new DwgSvgOptions { ReportDiagnostic = warnings.Add });
@@ -1631,10 +1646,12 @@ public class LegacyCommonEntityDataTests
             Assert.Equal(!unread, DxfReader.Read(partial).ModelSpace.Any(e => e.Type == "POLYLINE"));
             using var whole = new MemoryStream();
             var wholeResult = DwgDxfExporter.WriteDrawing(drawing, whole);
+            whole.Position = 0;
+            Assert.Equal(!unread, DxfReader.Read(whole).ModelSpace.Any(e => e.Type == "POLYLINE"));
             if (unread)
             {
                 Assert.Equal(0, wholeResult.Written);
-                Assert.Contains(wholeResult.Skipped, skipped => skipped.Handle == EntityHandle
+                Assert.Contains(wholeResult.Skipped, skipped => skipped.Handle == record.Layout.RecordHandle
                     && skipped.Reason == DwgDxfSkipReason.DecodingFailed);
             }
             else

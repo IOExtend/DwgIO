@@ -89,6 +89,7 @@ internal static partial class EntityDecoder
     /// Receives a message when optional data could not be read and the entity is returned without it.
     /// Unreadable required data throws <see cref="DwgException"/> instead.
     /// </param>
+    /// <param name="current">Current object records for checking legacy reference targets, when available.</param>
     internal static DwgEntity? Decode(
         DwgObjectInfo info,
         byte[] stream,
@@ -98,7 +99,8 @@ internal static partial class EntityDecoder
         bool forceEntity = false,
         IReadOnlyDictionary<ulong, DwgLayerInfo>? layersByHandle = null,
         ushort codepage = 30,
-        Action<string>? report = null)
+        Action<string>? report = null,
+        CurrentRecords? current = null)
     {
         ownedVertexList = default;
         ownerReadFailed = false;
@@ -261,7 +263,7 @@ internal static partial class EntityDecoder
         // references, including the layer, can be trusted.
         bool legacyFaceReferencesInvalid = legacyFace && !AreLegacyFaceReferencesValid(commonHandles, handles);
         bool legacySurfaceReferencesInvalid = legacySurface && (!commonHandles.IsComplete || legacyFaceReferencesInvalid);
-        bool legacyPolylineCommonInvalid = legacyPolyline && !HaveValidLegacyCommonReferences(commonHandles);
+        bool legacyPolylineCommonInvalid = legacyPolyline && !HaveValidLegacyPolylineCommonReferences(commonHandles, current);
         StoredSequence? legacyPolylineSequence = null;
         ulong? legacyPolylineSeqEnd = null;
         if (legacyPolyline && !legacyPolylineCommonInvalid)
@@ -404,7 +406,7 @@ internal static partial class EntityDecoder
     }
 
     /// <summary>Reads only the entity mode and the explicit owner of mode 0, without decoding the entity body.</summary>
-    internal static (uint EntityMode, ulong? Owner) ReadOwner(DwgObjectInfo info, byte[] stream, int year)
+    internal static (uint EntityMode, ulong? Owner) ReadOwner(DwgObjectInfo info, byte[] stream, int year, CurrentRecords? current = null)
     {
         byte[] record = stream[info.BitsStart..(info.BitsStart + info.BitsLength)];
         var reader = new BitReaderMsb(record);
@@ -442,7 +444,7 @@ internal static partial class EntityDecoder
                 });
             bool valid = info.TypeCode == 0x1C
                 ? AreLegacyFaceReferencesValid(references, legacyHandles)
-                : HaveValidLegacyCommonReferences(references);
+                : HaveValidLegacyPolylineCommonReferences(references, current);
             if (!valid)
                 throw new DwgException(info.TypeCode == 0x1C
                     ? $"Entity {info.Handle:X}: incomplete or invalid legacy 3DFACE common handles."
@@ -463,6 +465,13 @@ internal static partial class EntityDecoder
     // must consume the stream except for the final (less than one byte) alignment padding.
     private static bool AreLegacyFaceReferencesValid(EntityHandles references, HandleStreamReader handles) =>
         HaveValidLegacyCommonReferences(references) && handles.MaxRemaining == 0;
+
+    // A shifted stream can preserve the reference kinds and turn a real layer pointer into a stored null.
+    // Reject a resolved non-dictionary target, but do not infer damage from an incomplete inventory.
+    private static bool HaveValidLegacyPolylineCommonReferences(EntityHandles references, CurrentRecords? current) =>
+        HaveValidLegacyCommonReferences(references)
+        && (references.ExtensionDictionary?.TargetOrNull is not ulong target
+            || current is null || !current.TryGetValue(target, out var record) || SymbolTableParser.IsDictionary(record));
 
     private static bool HaveValidLegacyCommonReferences(EntityHandles references) =>
         references.IsComplete && references.IsOwnerKnown
