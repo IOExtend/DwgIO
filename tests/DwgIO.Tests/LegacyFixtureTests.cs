@@ -154,6 +154,29 @@ public class LegacyFixtureTests
         });
     }
 
+    [Theory]
+    [InlineData(0x67ul, 1.75, 3.0, 1.0, 1.1)]
+    [InlineData(0x69ul, 3.0, 5.0, 1.1, 1.2)]
+    [InlineData(0x6Aul, 5.0, 7.0, 1.0, 1.1)]
+    public void R13Traces_MatchStoredCorners(ulong handle, double left, double right, double bottom, double top)
+    {
+        // Expected corners read directly from the CRC-verified R13 records using
+        // the documented explicit thickness/elevation, raw XY pairs and extrusion.
+        var doc = DwgDocument.Open(TestFiles.PublicDrawing(R13),
+            new DwgReaderOptions { VerifyChecksums = true, ReadHeader = false });
+        var trace = Assert.Single(doc.Entities, e => e.Handle == handle);
+        Assert.Equal("TRACE", trace.TypeName);
+        Assert.Equal(DwgEntityKind.Solid, trace.Kind);
+        double[] expected = [left, top, 0, left, bottom, 0, right, top, 0, right, bottom, 0];
+        Assert.Equal(expected.Length, trace.Geometry!.Length);
+        for (int i = 0; i < expected.Length; i++)
+            Assert.Equal(expected[i], trace.Geometry[i], 12);
+        Assert.Equal(0, trace.SolidThickness);
+        Assert.Null(trace.SolidExtrusion);
+        Assert.Equal(0x1Eul, trace.LayerHandle);
+        Assert.False(trace.LayerUnread);
+    }
+
     [Fact]
     public void R13Text_MatchesIndependentReader()
     {

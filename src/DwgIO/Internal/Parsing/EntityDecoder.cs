@@ -125,7 +125,8 @@ internal static partial class EntityDecoder
         // Fixed-layout legacy primitives have an explicit end before their references. A stored size that does not
         // fit the record gives no body boundary, and bounding the body by the payload would read handles as geometry,
         // so such a record is undecodable.
-        bool legacyPrimitive = year < 2000 && LegacyPrimitiveDoubleCount(info.TypeCode) != 0;
+        bool legacyPrimitive = year < 2000 && IsLegacyFixedPrimitive(info.TypeCode);
+        bool legacyFill = legacyPrimitive && info.TypeCode is (0x1F or 0x20);
         if (legacyPrimitive)
         {
             if (handleStreamUnreadable)
@@ -206,7 +207,7 @@ internal static partial class EntityDecoder
             0x1C => WithNoText(DecodeFace3d(reader, out faceInvisibleEdges)),
             0x1D => DecodePolyfaceMesh(reader, year, GetStrings().BodyEndBit, out meshFields, out ownedVertexCount),
             0x1E => DecodePolygonMesh(reader, year, GetStrings().BodyEndBit, out meshFields, out ownedVertexCount),
-            0x1F or 0x20 => WithNoText(DecodeSolidOrTrace(reader, out solidExtrusion, out solidThickness)),
+            0x1F or 0x20 => WithNoText(DecodeSolidOrTrace(reader, year, out solidExtrusion, out solidThickness)),
             0x22 => DecodeViewport(reader, year, out viewportData, out frozenViewportLayerCount),
             0x23 => WithNoText(DecodeEllipse(reader, GetStrings().BodyEndBit)),
             0x24 => WithNoText(DecodeSpline(reader, year, GetStrings().BodyEndBit, out splineData)),
@@ -254,16 +255,27 @@ internal static partial class EntityDecoder
         // Until the owner can be read or is known to be absent, null is not a recoverable owner.
         ownerReadFailed = !commonHandles.IsOwnerKnown;
         ulong? layerHandle = commonHandles.Layer?.TargetOrNull;
+        // A legacy fill whose common references did not all read cleanly may have been shifted; none of its
+        // references, including the layer, can be trusted.
+        if (legacyFill && !commonHandles.IsComplete)
+        {
+            layerHandle = null;
+        }
         // For a legacy primitive or single-line text, a layer reference that was not reached or has an unassigned code
-        // leaves its layer unknown; a stored null is the default layer, not an unknown one. Other entities keep their
-        // layer as before.
-        bool layerReadFailed = (legacyPrimitive || legacySingleLineText) && commonHandles.Layer is null or { IsInvalid: true };
+        // leaves its layer unknown; a stored null is the default layer, not an unknown one. A legacy fill also needs
+        // every expected common reference read completely. Other entities keep their layer as before.
+        bool layerReadFailed = (legacyPrimitive || legacySingleLineText)
+            && (commonHandles.Layer is null or { IsInvalid: true } || (legacyFill && !commonHandles.IsComplete));
         bool layerUnread = legacyBoundaryUnverified || layerReadFailed;
         if (layerReadFailed && legacySingleLineText)
         {
             report?.Invoke(commonHandles.Layer is { } invalidLayer
                 ? $"The layer reference is invalid (code {invalidLayer.Code:X})."
                 : "The layer reference was not read completely.");
+        }
+        else if (legacyFill && !commonHandles.IsComplete && !legacyBoundaryUnverified)
+        {
+            report?.Invoke($"{info.TypeName} common handle references were not read completely; its layer is unknown.");
         }
         else if (layerReadFailed && !legacyBoundaryUnverified)
         {
@@ -372,8 +384,7 @@ internal static partial class EntityDecoder
         byte[] record = stream[info.BitsStart..(info.BitsStart + info.BitsLength)];
         var reader = new BitReaderMsb(record);
         var (common, handleStreamBits) = ReadEntityPreamble(reader, info, year);
-        int fields = year < 2000 ? LegacyPrimitiveDoubleCount(info.TypeCode) : 0;
-        if (fields != 0)
+        if (year < 2000 && IsLegacyFixedPrimitive(info.TypeCode))
         {
             // Owner-only recovery must not trust the same shifted boundary
             // that the full decoder rejects.
@@ -382,7 +393,10 @@ internal static partial class EntityDecoder
                 throw new DwgException($"Entity {info.Handle:X}: invalid legacy {info.TypeName} object size.");
             int end = recordBits - (int)handleStreamBits;
             reader.LimitTo(end);
-            for (int i = 0; i < fields; i++) _ = reader.ReadPackedDouble();
+            if (info.TypeCode is 0x1F or 0x20)
+                _ = DecodeSolidOrTrace(reader, year, out _, out _);
+            else
+                for (int i = 0; i < LegacyPrimitiveDoubleCount(info.TypeCode); i++) _ = reader.ReadPackedDouble();
             if (reader.PositionBit != end)
                 throw new DwgException($"Entity {info.Handle:X}: legacy {info.TypeName} object size does not match its body.");
         }
@@ -881,7 +895,10 @@ internal static partial class EntityDecoder
         return text;
     }
 
-    // R13/R14 primitive fields consist entirely of explicitly packed doubles.
+    private static bool IsLegacyFixedPrimitive(ushort typeCode) =>
+        LegacyPrimitiveDoubleCount(typeCode) != 0 || typeCode is 0x1F or 0x20;
+
+    // R13/R14 circular, line and point fields consist entirely of explicitly packed doubles.
     private static int LegacyPrimitiveDoubleCount(ushort typeCode) => typeCode switch
     {
         0x11 or 0x13 => 10, // ARC or LINE
@@ -991,9 +1008,9 @@ internal static partial class EntityDecoder
         return (kind, [x, y, z, dx, dy, dz]);
     }
 
-    private static (DwgEntityKind, double[]) DecodeSolidOrTrace(BitReaderMsb reader, out DwgPoint3D? extrusion, out double thickness)
+    private static (DwgEntityKind, double[]) DecodeSolidOrTrace(BitReaderMsb reader, int year, out DwgPoint3D? extrusion, out double thickness)
     {
-        thickness = ReadThickness(reader);
+        thickness = ReadThickness(reader, year);
         double elevation = reader.ReadPackedDouble();
         double x1 = reader.ReadRawDouble();
         double y1 = reader.ReadRawDouble();
@@ -1003,7 +1020,7 @@ internal static partial class EntityDecoder
         double y3 = reader.ReadRawDouble();
         double x4 = reader.ReadRawDouble();
         double y4 = reader.ReadRawDouble();
-        var normal = ReadExtrusion(reader);
+        var normal = ReadExtrusion(reader, year);
         extrusion = normal[0] == 0 && normal[1] == 0 && normal[2] == 1
             ? null : new DwgPoint3D(normal[0], normal[1], normal[2]);
         return (DwgEntityKind.Solid, [x1, y1, elevation, x2, y2, elevation, x3, y3, elevation, x4, y4, elevation]);
