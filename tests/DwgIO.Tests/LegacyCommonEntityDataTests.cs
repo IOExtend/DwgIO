@@ -2062,6 +2062,165 @@ public class LegacyCommonEntityDataTests
         Assert.Throws<DwgException>(() => EntityDecoder.ReadOwner(info, record.Payload, year, inventory));
     }
 
+    [Theory]
+    [InlineData(R13, false)]
+    [InlineData(R14, false)]
+    [InlineData(R13, true)]
+    [InlineData(R14, true)]
+    public void LegacyInsert_VerifiesDictionaryOwnerEvenWithNonNullLayer(int year, bool foreign)
+    {
+        var layout = LegacyInsertLayout(year, true, false) with { Dictionary = 0x31 };
+        var record = Write(layout);
+        using var input = new MemoryStream(BuildLegacyDrawing(year, record, addObjects: builder =>
+        {
+            builder.AddObjectRecord(0x31, SymbolTableParser.DictionaryTypeCode, body =>
+            {
+                body.WriteTwoBits(2);
+                body.WritePackedShortRaw(0);
+                body.WriteRawByte(0);
+            }, foreign ? 0x22 : layout.RecordHandle, 0);
+            builder.AddRecord(0x60, 0x31);
+        }));
+        var drawing = DwgDocument.Open(input, options: new DwgReaderOptions
+        {
+            ReadHeader = false, ReadMetadata = false, ReadClasses = false, VerifyChecksums = true,
+        });
+        var entity = Assert.Single(drawing.Entities, e => e.TypeCode == 0x08);
+        Assert.Equal(foreign, entity.LayerUnread);
+        Assert.Equal(foreign ? null : (ulong?)0x22, entity.LayerHandle);
+        Assert.Equal(foreign ? null : (ulong?)0x60, entity.BlockHeaderHandle);
+        Assert.Equal(-1.5, entity.Insert!.RowSpacing);
+        var info = Assert.Single(drawing.Objects, o => o.Handle == layout.RecordHandle);
+        var inventory = new CurrentRecords(drawing.Objects, drawing.HandleMap);
+        byte[] stream = drawing.ReadSection("AcDb:AcDbObjects");
+        if (foreign)
+        {
+            Assert.Contains(drawing.Diagnostics, message => message.Contains("common handle references", StringComparison.Ordinal));
+            Assert.Throws<DwgException>(() => EntityDecoder.ReadOwner(info, stream, year, inventory));
+        }
+        else Assert.Equal((0u, (ulong?)0x20), EntityDecoder.ReadOwner(info, stream, year, inventory));
+    }
+
+    [Theory]
+    [InlineData(R13)]
+    [InlineData(R14)]
+    public void LegacyMInsert_ShiftedDictionaryCannotEstablishDifferentLayer(int year)
+    {
+        var layout = LegacyInsertLayout(year, true, false) with
+        {
+            RecordHandle = 0x40, EntityMode = 2, ReactorCount = 0, Dictionary = 0x31,
+            LayerCounter = 2, LayerTarget = 0x5122,
+        };
+        var intact = Write(layout);
+        var shortened = layout with
+        {
+            WriteBody = w =>
+            {
+                WritePackedValues(w, [1.25, -2.5, 3.125, -2, 3.5, .75, .4, 0, .6, .8]);
+                w.WriteBit(false);
+                w.WritePackedShortRaw(3);
+                w.WritePackedShortRaw(2);
+                WritePackedValues(w, [4.25]);
+                w.WriteTwoBits(0);
+                foreach (byte b in BitConverter.GetBytes(-1.5).Take(7)) w.WriteRawByte(b);
+            },
+        };
+        foreach (var (record, damaged) in new[] { (intact, false), (Write(shortened with
+        {
+            ObjectSizeBits = (uint)intact.DataEndBit,
+        }), true) })
+        {
+            using var input = new MemoryStream(BuildLegacyDrawing(year, record, 0x5122, addObjects: builder =>
+            {
+                AddDictionary(builder, 0x31, 0x40);
+                AddDictionary(builder, 0x52, 0x22);
+                builder.AddRecord(0x60, 0x31);
+            }));
+            var drawing = DwgDocument.Open(input, options: new DwgReaderOptions
+            {
+                ReadHeader = false, ReadMetadata = false, ReadClasses = false, VerifyChecksums = true,
+            });
+            var entity = Assert.Single(drawing.Entities, e => e.TypeCode == 0x08);
+            Assert.Equal(damaged, entity.LayerUnread);
+            Assert.Equal(damaged ? null : (ulong?)0x5122, entity.LayerHandle);
+            Assert.Equal(damaged ? null : (ulong?)0x60, entity.BlockHeaderHandle);
+            var info = Assert.Single(drawing.Objects, o => o.Handle == 0x40);
+            var inventory = new CurrentRecords(drawing.Objects, drawing.HandleMap);
+            byte[] stream = drawing.ReadSection("AcDb:AcDbObjects");
+            if (damaged)
+            {
+                Assert.Contains(drawing.Diagnostics, message => message.Contains("common handle references", StringComparison.Ordinal));
+                Assert.Throws<DwgException>(() => EntityDecoder.ReadOwner(info, stream, year, inventory));
+            }
+            else
+            {
+                Assert.Equal(-1.5, entity.Insert!.RowSpacing);
+                Assert.Equal((2u, (ulong?)null), EntityDecoder.ReadOwner(info, stream, year, inventory));
+            }
+        }
+        var corrected = Write(shortened);
+        Assert.Throws<DwgException>(() => Decode(corrected, out _));
+        Assert.Throws<DwgException>(() => EntityDecoder.ReadOwner(
+            RecordHandleTests.Info(corrected.Payload, layout.TypeCode), corrected.Payload, year));
+
+        static void AddDictionary(FlatDrawingBuilder builder, ulong handle, ulong owner) =>
+            builder.AddObjectRecord(handle, SymbolTableParser.DictionaryTypeCode, body =>
+            {
+                body.WriteTwoBits(2);
+                body.WritePackedShortRaw(0);
+                body.WriteRawByte(0);
+            }, owner, 0);
+    }
+
+    [Theory]
+    [InlineData(R13)]
+    [InlineData(R14)]
+    public void LegacyInsert_MissingBlockTargetIsNotPublished(int year)
+    {
+        var layout = LegacyInsertLayout(year, true, false) with { Dictionary = 0, OwnReference = (5, 0x61) };
+        var record = Write(layout);
+        var info = RecordHandleTests.Info(record.Payload, layout.TypeCode);
+        var messages = new List<string>();
+        var block = RecordHandleTests.Info(record.Payload, 0x31) with { Handle = 0x60 };
+        var inventory = new CurrentRecords([info, block], null);
+        var entity = Assert.IsType<DwgEntity>(EntityDecoder.Decode(info, record.Payload, year,
+            out _, out bool ownerFailed, report: messages.Add, current: inventory));
+        Assert.False(ownerFailed);
+        Assert.False(entity.LayerUnread);
+        Assert.Equal(0x22ul, entity.LayerHandle);
+        Assert.Null(entity.BlockHeaderHandle);
+        Assert.Equal(-1.5, entity.Insert!.RowSpacing);
+        Assert.Contains(messages, message => message.Contains("block reference 61 does not resolve", StringComparison.Ordinal));
+    }
+
+    [Theory]
+    [InlineData(R13, 0x02, 0x06, true)]
+    [InlineData(R14, 0x02, 0x06, true)]
+    [InlineData(R13, 0x2A, 0x06, false)]
+    [InlineData(R14, 0x2A, 0x06, false)]
+    [InlineData(R13, 0x02, 0x2A, false)]
+    [InlineData(R14, 0x02, 0x2A, false)]
+    public void LegacyInsert_NullLayerRequiresCompatibleAttributeTypes(int year, ushort endpointType, ushort endType, bool valid)
+    {
+        var layout = LegacyInsertLayout(year, true, true) with { Dictionary = 0, LayerTarget = 0, LayerCounter = 0 };
+        var record = Write(layout);
+        var info = RecordHandleTests.Info(record.Payload, layout.TypeCode);
+        var block = RecordHandleTests.Info(record.Payload, 0x31) with { Handle = 0x60 };
+        var first = RecordHandleTests.Info(record.Payload, endpointType) with { Handle = 0x61 };
+        var last = RecordHandleTests.Info(record.Payload, endpointType) with { Handle = 0x62 };
+        var end = RecordHandleTests.Info(record.Payload, endType) with { Handle = 0x63 };
+        var inventory = new CurrentRecords([info, block, first, last, end], null);
+        var entity = Assert.IsType<DwgEntity>(EntityDecoder.Decode(info, record.Payload, year,
+            out _, out bool ownerFailed, current: inventory));
+        Assert.Equal(!valid, ownerFailed);
+        Assert.Equal(!valid, entity.LayerUnread);
+        Assert.Equal(valid ? (ulong?)0x60 : null, entity.BlockHeaderHandle);
+        Assert.Equal(valid ? new StoredSequence(0x61, 0x62) : null, entity.StoredSequence);
+        Assert.Equal(valid ? (ulong?)0x63 : null, entity.SeqEndHandle);
+        if (valid) Assert.Equal((0u, (ulong?)0x20), EntityDecoder.ReadOwner(info, record.Payload, year, inventory));
+        else Assert.Throws<DwgException>(() => EntityDecoder.ReadOwner(info, record.Payload, year, inventory));
+    }
+
     private static Layout LegacyInsertLayout(int year, bool array, bool attributes, bool unitScale = false) => new(year)
     {
         TypeCode = array ? (byte)0x08 : (byte)0x07,
