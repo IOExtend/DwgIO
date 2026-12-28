@@ -1066,7 +1066,12 @@ internal static partial class EntityDecoder
         {
             var corners = new double[12];
             for (int i = 0; i < corners.Length; i++) corners[i] = reader.ReadPackedDouble();
-            invisibleEdges = (byte)(reader.ReadPackedShort() & 0x0F);
+            // All four bits are defined. A larger value can indicate that a shortened body
+            // has consumed part of the common reference stream as its edge mask.
+            uint flags = reader.ReadPackedShort();
+            if (flags > 0x0F)
+                throw new DwgException("Invalid legacy 3DFACE invisible edge mask.");
+            invisibleEdges = (byte)flags;
             return (DwgEntityKind.Face3d, corners);
         }
 
