@@ -1405,6 +1405,7 @@ public sealed partial class DwgDocument
             }
             catch (Exception ex) when (IsParseFailure(ex))
             {
+                ResetPolylineAt(info);
                 try
                 {
                     var owner = EntityDecoder.ReadOwner(info, _objectStreamBytes, year);

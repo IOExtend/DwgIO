@@ -1645,6 +1645,47 @@ public class LegacyCommonEntityDataTests
         }
     }
 
+    [Theory]
+    [InlineData(R13)]
+    [InlineData(R14)]
+    public void LegacyPolyline_RejectedHeaderDoesNotAppendVerticesToPreviousPolyline(int year)
+    {
+        var layout = LegacyPolylineLayout(year) with
+        {
+            EntityMode = 2, Invisible = false, LayerTarget = 0, LayerCounter = 0, OwnReferences = [],
+        };
+        var first = Write(layout);
+        var second = Write(layout with { RecordHandle = 0x60, ObjectSizeBits = (uint)(first.DataEndBit - 1) });
+        Record Vertex(ulong handle, double x, double y) => Write(new Layout(year)
+        {
+            RecordHandle = handle, EntityMode = 2, TypeCode = 0x0A,
+            ReactorCount = 0, Dictionary = 0, OwnReference = null,
+            WriteBody = w =>
+            {
+                w.WriteRawByte(0);
+                WritePackedValues(w, [x, y, 0, 0, 0, 0, 0]);
+            },
+        });
+        using var input = new MemoryStream(BuildLegacyDrawing(year, first,
+            children: [Vertex(0x51, 1, 1), Vertex(0x52, 2, 1), second, Vertex(0x61, 20, 30), Vertex(0x62, 40, 50)]));
+        var drawing = DwgDocument.Open(input, options: new DwgReaderOptions
+        {
+            ReadHeader = false, ReadMetadata = false, ReadClasses = false, VerifyChecksums = true,
+        });
+        var polyline = Assert.Single(drawing.Entities, e => e.TypeCode == 0x0F);
+        Assert.Equal(EntityHandle, polyline.Handle);
+        Assert.Equal([1d, 3.25, 1, 1, 0, 2, 1, 0], polyline.Geometry!);
+        Assert.Contains(drawing.Diagnostics, message => message.Contains("60", StringComparison.Ordinal)
+            && message.Contains("POLYLINE", StringComparison.Ordinal));
+
+        using var dxf = new MemoryStream();
+        DwgDxfExporter.WriteDrawing(drawing, dxf);
+        dxf.Position = 0;
+        var written = Assert.Single(DxfReader.Read(dxf).ModelSpace, e => e.Type == "POLYLINE");
+        Assert.Equal(new[] { (1d, 1d), (2d, 1d) },
+            written.Children.Select(vertex => (vertex.Double(10), vertex.Double(20))));
+    }
+
     private static Layout LegacyPolylineLayout(int year) => new(year)
     {
         TypeCode = 0x0F, EntityMode = 0, ReactorCount = 0, Dictionary = 0, OwnReference = null,
