@@ -602,7 +602,7 @@ public static partial class DwgDxfExporter
             ulong? clipHandle = view.HasNonRectangularClip && space.Kind == DwgSpace.Paper
                 && view.ClipBoundaryHandle is ulong sourceHandle
                 && _entitiesByHandle.TryGetValue(sourceHandle, out var boundary)
-                && space.Entities.Contains(boundary)
+                && space.Contains(boundary)
                 ? WrittenHandle(sourceHandle) : null;
             bool isClipped = clipHandle.HasValue;
             _dxf.Pair(90, (int)(isClipped ? view.StatusFlags : view.StatusFlags & ~0x10000u));
