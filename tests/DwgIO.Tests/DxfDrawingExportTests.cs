@@ -1222,9 +1222,15 @@ public class DxfDrawingExportTests
     [InlineData(false, true, false)]
     public void WriteDrawing_OnlyReferencesWrittenClipBoundariesOnTheSameSheet(bool active, bool sameSheet, bool valid)
     {
-        const ulong viewportHandle = 0x130, boundaryHandle = 0x131, otherPaper = 0x43;
+        const ulong overallHandle = 0x132, viewportHandle = 0x130, boundaryHandle = 0x131, otherPaper = 0x43;
         ulong sheet = active ? Paper : otherPaper;
         ulong owner = sameSheet ? sheet : active ? otherPaper : Paper;
+        var overall = new DwgEntity
+        {
+            Handle = overallHandle, TypeCode = 0x22, TypeName = "VIEWPORT", Kind = DwgEntityKind.Viewport,
+            OwnerHandle = sheet, IsModelSpace = false,
+            Viewport = new() { Center = new(5, 6, 0), ViewCenter = new(5, 6), Width = 10, Height = 8, ViewHeight = 8 },
+        };
         var viewport = new DwgEntity
         {
             Handle = viewportHandle, TypeCode = 0x22, TypeName = "VIEWPORT", Kind = DwgEntityKind.Viewport,
@@ -1238,19 +1244,29 @@ public class DxfDrawingExportTests
             OwnerHandle = owner, IsModelSpace = false, ColorIndex = 256,
             Geometry = [5, 6, 0, valid ? 2 : 0],
         };
-        var (dxf, result) = Export(Drawing([viewport, boundary], blocks:
+        var (dxf, result) = Export(Drawing([overall, viewport, boundary], blocks:
         [
             Block(Paper, "*Paper_Space", DwgSpace.Paper, active
-                ? sameSheet ? [viewportHandle, boundaryHandle] : [viewportHandle]
+                ? sameSheet ? [overallHandle, viewportHandle, boundaryHandle] : [overallHandle, viewportHandle]
                 : sameSheet ? [] : [boundaryHandle]),
             Block(otherPaper, "*Paper_Space0", DwgSpace.Paper, active
                 ? sameSheet ? [] : [boundaryHandle]
-                : sameSheet ? [viewportHandle, boundaryHandle] : [viewportHandle]),
-        ], layouts: [new() { Handle = 0x44, Name = "Active", BlockHeaderHandle = Paper },
-            new() { Handle = 0x45, Name = "Other", BlockHeaderHandle = otherPaper }]));
+                : sameSheet ? [overallHandle, viewportHandle, boundaryHandle] : [overallHandle, viewportHandle]),
+        ], layouts:
+        [
+            new() { Handle = 0x44, Name = "Active", BlockHeaderHandle = Paper,
+                OverallViewportHandle = active ? overallHandle : null, SheetViewportHandle = active ? overallHandle : null },
+            new() { Handle = 0x45, Name = "Other", BlockHeaderHandle = otherPaper,
+                OverallViewportHandle = active ? null : overallHandle, SheetViewportHandle = active ? null : overallHandle },
+        ]));
 
         AssertStructure(dxf);
-        var view = dxf.Records.Single(r => r.Type == "VIEWPORT");
+        var overallView = dxf.Records.Single(r => r.Type == "VIEWPORT" && r.Handle == overallHandle);
+        Assert.Equal("1", overallView[69]);
+        Assert.Equal(0, (int)overallView.Number(90) & 0x10000);
+        Assert.Null(overallView.Values(340).SingleOrDefault());
+        var view = dxf.Records.Single(r => r.Type == "VIEWPORT" && r.Handle == viewportHandle);
+        Assert.Equal("2", view[69]);
         bool clipped = sameSheet && valid;
         Assert.Equal(clipped ? 0x14000 : 0x4000, view.Number(90));
         Assert.Equal(clipped ? boundaryHandle.ToString("X", CultureInfo.InvariantCulture) : null,
