@@ -1214,6 +1214,61 @@ public class DxfDrawingExportTests
     }
 
     [Theory]
+    [InlineData(true, true, true)]
+    [InlineData(false, true, true)]
+    [InlineData(true, false, true)]
+    [InlineData(false, false, true)]
+    [InlineData(true, true, false)]
+    [InlineData(false, true, false)]
+    public void WriteDrawing_OnlyReferencesWrittenClipBoundariesOnTheSameSheet(bool active, bool sameSheet, bool valid)
+    {
+        const ulong viewportHandle = 0x130, boundaryHandle = 0x131, otherPaper = 0x43;
+        ulong sheet = active ? Paper : otherPaper;
+        ulong owner = sameSheet ? sheet : active ? otherPaper : Paper;
+        var viewport = new DwgEntity
+        {
+            Handle = viewportHandle, TypeCode = 0x22, TypeName = "VIEWPORT", Kind = DwgEntityKind.Viewport,
+            OwnerHandle = sheet, IsModelSpace = false,
+            Viewport = new() { Center = new(5, 6, 0), Width = 10, Height = 8, ViewHeight = 20,
+                StatusFlags = 0x10000 | 0x4000, ClipBoundaryHandle = boundaryHandle },
+        };
+        var boundary = new DwgEntity
+        {
+            Handle = boundaryHandle, TypeCode = 0x12, TypeName = "CIRCLE", Kind = DwgEntityKind.Circle,
+            OwnerHandle = owner, IsModelSpace = false, ColorIndex = 256,
+            Geometry = [5, 6, 0, valid ? 2 : 0],
+        };
+        var (dxf, result) = Export(Drawing([viewport, boundary], blocks:
+        [
+            Block(Paper, "*Paper_Space", DwgSpace.Paper, active
+                ? sameSheet ? [viewportHandle, boundaryHandle] : [viewportHandle]
+                : sameSheet ? [] : [boundaryHandle]),
+            Block(otherPaper, "*Paper_Space0", DwgSpace.Paper, active
+                ? sameSheet ? [] : [boundaryHandle]
+                : sameSheet ? [viewportHandle, boundaryHandle] : [viewportHandle]),
+        ], layouts: [new() { Handle = 0x44, Name = "Active", BlockHeaderHandle = Paper },
+            new() { Handle = 0x45, Name = "Other", BlockHeaderHandle = otherPaper }]));
+
+        AssertStructure(dxf);
+        var view = dxf.Records.Single(r => r.Type == "VIEWPORT");
+        bool clipped = sameSheet && valid;
+        Assert.Equal(clipped ? 0x14000 : 0x4000, view.Number(90));
+        Assert.Equal(clipped ? boundaryHandle.ToString("X", CultureInfo.InvariantCulture) : null,
+            view.Values(340).SingleOrDefault());
+        if (valid)
+        {
+            var clip = dxf.Records.Single(r => r.Type == "CIRCLE");
+            Assert.Equal(boundaryHandle, clip.Handle);
+            Assert.Equal(sameSheet, clip[330] == view[330]);
+            Assert.Empty(result.Skipped);
+        }
+        else
+        {
+            Assert.Single(result.Skipped);
+        }
+    }
+
+    [Theory]
     [InlineData(true, true)]
     [InlineData(true, false)]
     [InlineData(false, true)]
