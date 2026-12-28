@@ -684,6 +684,51 @@ public class DxfDrawingExportTests
         };
     }
 
+    [Theory]
+    [InlineData(false, 0, 2, 3)]
+    [InlineData(false, 2, 0, 3)]
+    [InlineData(false, 2, 3, -0.0)]
+    [InlineData(true, 0, 2, 3)]
+    [InlineData(true, 2, 0, 3)]
+    [InlineData(true, 2, 3, -0.0)]
+    public void WriteDrawing_SkipsZeroScaleBlockReferencesWithoutWritingTheirAttributes(bool array, double x, double y, double z)
+    {
+        const ulong invalidHandle = 0x120, validHandle = 0x130, attributeHandle = 0x121, endHandle = 0x122;
+        DwgEntity Reference(ulong handle, DwgPoint3D scale, bool hasAttributes) => new()
+        {
+            Handle = handle, TypeCode = array ? (ushort)8 : (ushort)7, TypeName = array ? "MINSERT" : "INSERT",
+            Kind = DwgEntityKind.Insert, BlockHeaderHandle = Door, OwnerHandle = Model, ColorIndex = 256,
+            SeqEndHandle = hasAttributes ? endHandle : null,
+            Insert = new()
+            {
+                InsertionPoint = new(1, 2, 3), Scale = scale, Rotation = 0, Extrusion = new(0, 0, 1),
+                HasAttributes = hasAttributes, RowCount = array ? 2 : 1, ColumnCount = array ? 3 : 1,
+                RowSpacing = 10, ColumnSpacing = 20,
+            },
+        };
+        var attribute = new DwgEntity
+        {
+            Handle = attributeHandle, TypeCode = 2, TypeName = "ATTRIB", Kind = DwgEntityKind.Attrib,
+            Geometry = [3, 4, 5, 2.5, 0, 1, 0, 0, 0],
+            TextPlacement = new(new DwgPoint3D(3, 4, 5), null, 0, 0), Text = "Tag",
+            Attrib = new() { Tag = "MARK" }, ColorIndex = 256, OwnerHandle = invalidHandle,
+        };
+        var (dxf, result) = Export(Drawing(
+            [Reference(invalidHandle, new(x, y, z), true), attribute,
+                Entity(endHandle, 6, "SEQEND", DwgEntityKind.SeqEnd, owner: invalidHandle),
+                Reference(validHandle, new(-2, 0.125, 3), false)],
+            blocks: [Block(Model, "*Model_Space", DwgSpace.Model, invalidHandle, validHandle),
+                Block(Door, "Door", DwgSpace.BlockDefinition)]));
+        Assert.Equal(1, result.Written);
+        Assert.Equal([(invalidHandle, DwgDxfSkipReason.InvalidData), (attributeHandle, DwgDxfSkipReason.MissingReference),
+            (endHandle, DwgDxfSkipReason.MissingReference)], result.Skipped.Select(s => (s.Handle!.Value, s.Reason)));
+        var insert = dxf.Single("INSERT");
+        Assert.Equal(validHandle, insert.Handle);
+        Assert.Equal((-2, 0.125, 3), (insert.Number(41), insert.Number(42), insert.Number(43)));
+        Assert.DoesNotContain(dxf.Records, r => r.Type is "ATTRIB" or "SEQEND");
+        AssertStructure(dxf);
+    }
+
     [Fact]
     public void WriteDrawing_WritesTheTextStyleOfTextAndMText()
     {
