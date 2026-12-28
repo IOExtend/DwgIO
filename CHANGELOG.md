@@ -95,6 +95,8 @@ API between minor releases.
 
 ### Fixed
 
+- Skip block references with a zero scale factor during full DXF export instead of emitting invalid INSERT or MINSERT records or guessing a replacement scale.
+
 - Full DXF export keeps the stored model and active paper-space insertion bases in their LAYOUT records as well as the HEADER. The paper-space base is written only to the sheet that the header names as active; a sheet the exporter picks as a fallback keeps an unknown anchor. Other sheet anchors remain unknown; entity coordinates are unchanged.
 - Preserve polygon-grid pole cells when block placement rounds adjacent corners to the same position.
 
