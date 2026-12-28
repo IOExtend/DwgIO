@@ -776,6 +776,87 @@ public class DxfDrawingExportTests
     }
 
     [Theory]
+    [InlineData(0, 2)]
+    [InlineData(2, 0)]
+    [InlineData(-1, 2)]
+    [InlineData(2, -1)]
+    public void WriteDrawing_SkipsNonpositiveBlockArrayCountsWithoutWritingAttributes(int columns, int rows)
+    {
+        const ulong invalid = 0x120, valid = 0x130, attribute = 0x121, end = 0x122;
+        DwgEntity Array(ulong handle, int cols, int rowCount, bool hasAttributes) => new()
+        {
+            Handle = handle, TypeCode = 8, TypeName = "MINSERT", Kind = DwgEntityKind.Insert,
+            BlockHeaderHandle = Door, OwnerHandle = Model, ColorIndex = 256,
+            SeqEndHandle = hasAttributes ? end : null,
+            Insert = new()
+            {
+                InsertionPoint = new(1, 2, 3), Scale = new(-2, 0.125, 3), Rotation = 0, Extrusion = new(0, 0, 1),
+                HasAttributes = hasAttributes, ColumnCount = cols, RowCount = rowCount,
+                ColumnSpacing = -20, RowSpacing = 10,
+            },
+        };
+        var tag = new DwgEntity
+        {
+            Handle = attribute, TypeCode = 2, TypeName = "ATTRIB", Kind = DwgEntityKind.Attrib,
+            Geometry = [3, 4, 5, 2.5, 0, 1, 0, 0, 0],
+            TextPlacement = new(new DwgPoint3D(3, 4, 5), null, 0, 0), Text = "Tag",
+            Attrib = new() { Tag = "MARK" }, ColorIndex = 256, OwnerHandle = invalid,
+        };
+        var (dxf, result) = Export(Drawing(
+            [Array(invalid, columns, rows, true), tag,
+                Entity(end, 6, "SEQEND", DwgEntityKind.SeqEnd, owner: invalid),
+                Array(valid, 1, 3, false)],
+            blocks: [Block(Model, "*Model_Space", DwgSpace.Model, invalid, valid),
+                Block(Door, "Door", DwgSpace.BlockDefinition)]));
+
+        Assert.Equal(1, result.Written);
+        Assert.Equal([(invalid, DwgDxfSkipReason.InvalidData), (attribute, DwgDxfSkipReason.MissingReference),
+            (end, DwgDxfSkipReason.MissingReference)], result.Skipped.Select(s => (s.Handle!.Value, s.Reason)));
+        Assert.Contains("nonpositive", result.Skipped[0].Detail, StringComparison.Ordinal);
+        var insert = dxf.Single("INSERT");
+        Assert.Equal(valid, insert.Handle);
+        Assert.Equal((1.0, 3.0, -20.0, 10.0), (insert.Number(70), insert.Number(71), insert.Number(44), insert.Number(45)));
+        Assert.DoesNotContain(dxf.Records, r => r.Type is "ATTRIB" or "SEQEND");
+        AssertStructure(dxf);
+    }
+
+    [Theory]
+    [InlineData(0, 2, true)]
+    [InlineData(2, 0, true)]
+    [InlineData(2, 3, false)]
+    public void WriteDrawing_DoesNotTreatInvalidBlockArrayAsCycle(int columns, int rows, bool invalid)
+    {
+        const ulong blockA = 0x61, blockB = 0x62, intoB = 0x110, intoA = 0x120, line = 0x130;
+        DwgEntity Reference(ulong handle, ulong target, ulong owner, bool array) => new()
+        {
+            Handle = handle, TypeCode = array ? (ushort)8 : (ushort)7, TypeName = array ? "MINSERT" : "INSERT",
+            Kind = DwgEntityKind.Insert, BlockHeaderHandle = target, OwnerHandle = owner, ColorIndex = 256,
+            Insert = new()
+            {
+                InsertionPoint = new(1, 2, 3), Scale = new(1, 1, 1), Rotation = 0, Extrusion = new(0, 0, 1),
+                HasAttributes = false, ColumnCount = array ? columns : 1, RowCount = array ? rows : 1,
+                ColumnSpacing = 20, RowSpacing = 10,
+            },
+        };
+        var (dxf, result) = Export(Drawing(
+            [Reference(intoB, blockB, blockA, true), Reference(intoA, blockA, blockB, false),
+                Line(line, 7, 8, owner: blockA)],
+            blocks: [Block(Model, "*Model_Space", DwgSpace.Model),
+                Block(blockA, "A", DwgSpace.BlockDefinition, intoB, line),
+                Block(blockB, "B", DwgSpace.BlockDefinition, intoA)]));
+
+        AssertStructure(dxf);
+        Assert.Equal(2, result.Written);
+        var skipped = Assert.Single(result.Skipped);
+        Assert.Equal(invalid ? intoB : intoA, skipped.Handle);
+        Assert.Equal(DwgDxfSkipReason.InvalidData, skipped.Reason);
+        var insert = dxf.Single("INSERT");
+        Assert.Equal(invalid ? intoA : intoB, insert.Handle);
+        Assert.Equal(invalid ? "A" : "B", insert[2]);
+        Assert.Equal(line, dxf.Single("LINE").Handle);
+    }
+
+    [Theory]
     [InlineData(true)]
     [InlineData(false)]
     public void WriteDrawing_DoesNotTreatZeroScaleReferenceAsCycle(bool zeroScale)
