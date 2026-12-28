@@ -275,8 +275,8 @@ internal static partial class EntityDecoder
         if (legacyInsert && !legacyInsertCommonInvalid)
         {
             legacyInsertTailInvalid = !TryReadLegacyInsertReferences(handles, insertData!.HasAttributes, current,
-                requireKnownBlock: commonHandles.Layer is { IsNull: true },
-                out legacyInsertBlock, out legacyInsertSequence, out legacyInsertEnd);
+                requireKnownAttributeTargets: commonHandles.Layer is { IsNull: true },
+                out legacyInsertBlock, out legacyInsertSequence, out legacyInsertEnd, report);
             // An apparent null layer plus an unverified tail may be a shifted reference stream.
             if (legacyInsertTailInvalid && commonHandles.Layer is { IsNull: true })
                 legacyInsertCommonInvalid = true;
@@ -476,7 +476,7 @@ internal static partial class EntityDecoder
                 : HaveValidLegacyPolylineCommonReferences(references, info.Handle, stream, year, current);
             if (valid && legacyInsertData is not null && references.Layer is { IsNull: true })
                 valid = TryReadLegacyInsertReferences(legacyHandles, legacyInsertData.HasAttributes, current,
-                    requireKnownBlock: true, out _, out _, out _);
+                    requireKnownAttributeTargets: true, out _, out _, out _);
             if (!valid)
                 throw new DwgException(info.TypeCode == 0x1C
                     ? $"Entity {info.Handle:X}: incomplete or invalid legacy 3DFACE common handles."
@@ -504,22 +504,23 @@ internal static partial class EntityDecoder
         if (!HaveValidLegacyCommonReferences(references)) return false;
         if (references.ExtensionDictionary?.TargetOrNull is not ulong target) return true;
 
-        // A shifted stream can preserve the reference kinds and turn a layer pointer into a stored null.
-        // Only use layer 0 if the nonzero dictionary reference can be verified by its owner's backlink.
+        // A shifted stream can preserve the reference kinds and appear to name another dictionary and layer.
+        // A known foreign dictionary owner invalidates either kind of layer reference; a stored null additionally
+        // requires positive confirmation from the dictionary's backlink.
         bool layerIsNull = references.Layer is { IsNull: true };
         if (current is null || !current.TryGetValue(target, out var record)) return !layerIsNull;
         if (!SymbolTableParser.IsDictionary(record)) return false;
-        if (!layerIsNull) return true;
-
         try
         {
             var common = ObjectRecord.Open(record, stream, year, codepage: 0).CommonHandles;
-            return common.IsComplete && common.Owner is { IsInvalid: false, Target: var owner }
-                && owner == polylineHandle;
+            if (common.Owner is { IsInvalid: false, Target: var owner } && owner != polylineHandle)
+                return false;
+            return !layerIsNull || (common.IsComplete && common.Owner is { IsInvalid: false, Target: var verifiedOwner }
+                && verifiedOwner == polylineHandle);
         }
         catch (DwgException)
         {
-            return false;
+            return !layerIsNull;
         }
     }
 
@@ -567,7 +568,8 @@ internal static partial class EntityDecoder
     // The R13/R14 block reference is followed by three attribute references only if the attribute bit is set.
     // A surplus linetype pointer or an incomplete sequence must not be mistaken for a block or an attribute.
     private static bool TryReadLegacyInsertReferences(HandleStreamReader handles, bool hasAttributes,
-        CurrentRecords? current, bool requireKnownBlock, out ulong? blockHeaderHandle, out StoredSequence? sequence, out ulong? seqEndHandle)
+        CurrentRecords? current, bool requireKnownAttributeTargets, out ulong? blockHeaderHandle, out StoredSequence? sequence,
+        out ulong? seqEndHandle, Action<string>? report = null)
     {
         blockHeaderHandle = null;
         sequence = null;
@@ -577,13 +579,10 @@ internal static partial class EntityDecoder
             var block = handles.Read(HandleReferenceKind.HardPointer);
             if (!HaveExpectedKind(block, HandleReferenceKind.HardPointer) || block.IsNull)
                 return false;
-            if (current is not null)
+            if (current is not null && (!current.TryGetValue(block.Target, out var target) || target.TypeCode != 0x31))
             {
-                if (current.TryGetValue(block.Target, out var target))
-                {
-                    if (target.TypeCode != 0x31) return false;
-                }
-                else if (requireKnownBlock) return false;
+                report?.Invoke($"The block reference {block.Target:X} does not resolve to a BLOCK_RECORD.");
+                return false;
             }
 
             StoredSequence? attributeSequence = null;
@@ -595,7 +594,8 @@ internal static partial class EntityDecoder
                 var end = handles.Read(HandleReferenceKind.HardOwner);
                 if (!HaveExpectedKind(first, HandleReferenceKind.SoftPointer)
                     || !HaveExpectedKind(last, HandleReferenceKind.SoftPointer)
-                    || !HaveExpectedKind(end, HandleReferenceKind.HardOwner) || end.IsNull)
+                    || !HaveExpectedKind(end, HandleReferenceKind.HardOwner) || end.IsNull
+                    || !MatchesTarget(first, 0x02) || !MatchesTarget(last, 0x02) || !MatchesTarget(end, 0x06))
                     return false;
                 attributeSequence = new StoredSequence(first.TargetOrNull, last.TargetOrNull);
                 terminator = end.Target;
@@ -613,6 +613,11 @@ internal static partial class EntityDecoder
         {
             return false;
         }
+
+        bool MatchesTarget(HandleReference reference, ushort expectedType) =>
+            reference.IsNull || current is null
+            || (current.TryGetValue(reference.Target, out var record)
+                ? record.TypeCode == expectedType : !requireKnownAttributeTargets);
     }
 
     private static (DwgEntityKind kind, double[]? geometry, string? text) WithNoText((DwgEntityKind kind, double[] geometry) item) =>
