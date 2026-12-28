@@ -1436,17 +1436,137 @@ public class LegacyCommonEntityDataTests
         }
     }
 
+    [Theory]
+    [InlineData(R13)]
+    [InlineData(R14)]
+    public void LegacyPolyline_StaleBodySizeTruncationLeavesLayerUnknown(int year)
+    {
+        var offLayout = new Layout(year)
+        {
+            TypeCode = 0x0F, EntityMode = 2, ReactorCount = 0, Dictionary = 0, Invisible = false,
+            HasLinks = true, NullLinks = true, OwnReference = null,
+            LayerTarget = 0x22, LayerCounter = 1,
+            OwnReferences = [(4, 0x51), (4, 0x53), (3, 0x54)],
+            WriteBody = w => WriteLegacyPolylineBody(w, truncateNormalZ: false),
+        };
+        Record Vertex(ulong handle, double x, double y) => Write(new Layout(year)
+        {
+            RecordHandle = handle, OwnerTarget = EntityHandle, EntityMode = 0, TypeCode = 0x0A,
+            ReactorCount = 0, Dictionary = 0, OwnReference = null,
+            WriteBody = w =>
+            {
+                w.WriteRawByte(0);
+                WritePackedValues(w, [x, y, 0, 0, 0, 0, 0]);
+            },
+        });
+        Record[] children = [Vertex(0x51, 1, 2), Vertex(0x52, 4, 2), Vertex(0x53, 4, 6),
+            Write(new Layout(year)
+            {
+                RecordHandle = 0x54, OwnerTarget = EntityHandle, TypeCode = SeqEnd, EntityMode = 0,
+                ReactorCount = 0, Dictionary = 0, OwnReference = null,
+            })];
+
+        var intactRecord = Write(offLayout);
+        var intact = Decode(intactRecord, out bool intactOwnerFailed);
+        Assert.False(intactOwnerFailed);
+        Assert.Equal([1d, 3.25], intact.Geometry!);
+        Assert.Equal(new DwgPoint3D(0, 0.6, 0.8), intact.PolylineExtrusion);
+        Assert.False(intact.LayerUnread);
+        Assert.Equal(0x22ul, intact.LayerHandle);
+        Assert.Equal(new StoredSequence(0x51, 0x53), intact.StoredSequence);
+        Assert.Equal(0x54ul, intact.SeqEndHandle);
+
+        var nullLayerRecord = Write(offLayout with { LayerTarget = 0, LayerCounter = 0 });
+        var nullLayer = Decode(nullLayerRecord, out _);
+        Assert.Equal(new DwgPoint3D(0, 0.6, 0.8), nullLayer.PolylineExtrusion);
+        Assert.False(nullLayer.LayerUnread);
+        Assert.Null(nullLayer.LayerHandle);
+
+        // Removing the last byte of the packed extrusion Z while leaving the stored body size unchanged makes
+        // the extrusion consume the null dictionary byte, so the real layer reference lands in the dictionary
+        // slot and the first null link in the layer slot.
+        var damagedRecord = Write(offLayout with
+        {
+            ObjectSizeBits = (uint)intactRecord.DataEndBit,
+            WriteBody = w => WriteLegacyPolylineBody(w, truncateNormalZ: true),
+        });
+        var damagedInfo = RecordHandleTests.Info(damagedRecord.Payload, 0x0F);
+        var messages = new List<string>();
+        var damaged = Assert.IsType<DwgEntity>(EntityDecoder.Decode(
+            damagedInfo, damagedRecord.Payload, year, out _, out bool damagedOwnerFailed, report: messages.Add));
+        Assert.True(damagedOwnerFailed);
+        Assert.True(damaged.LayerUnread);
+        Assert.Null(damaged.LayerHandle);
+        Assert.Null(damaged.OwnerHandle);
+        Assert.NotEqual(new DwgPoint3D(0, 0.6, 0.8), damaged.PolylineExtrusion);
+        Assert.Contains(messages, message => message.Contains("common handle references", StringComparison.Ordinal));
+        Assert.Throws<DwgException>(() => EntityDecoder.ReadOwner(damagedInfo, damagedRecord.Payload, year));
+
+        var shortBody = Write(offLayout with { WriteBody = w => WriteLegacyPolylineBody(w, truncateNormalZ: true) });
+        Assert.Throws<DwgException>(() => Decode(shortBody, out _));
+        Assert.Throws<DwgException>(() => EntityDecoder.ReadOwner(
+            RecordHandleTests.Info(shortBody.Payload, 0x0F), shortBody.Payload, year));
+
+        Check(intactRecord, unread: false, visible: false, layerHandle: 0x22);
+        Check(nullLayerRecord, unread: false, visible: true, layerHandle: null);
+        Check(damagedRecord, unread: true, visible: false, layerHandle: null);
+
+        void Check(Record record, bool unread, bool visible, ulong? layerHandle)
+        {
+            using var input = new MemoryStream(BuildLegacyDrawing(year, record, 0x22, children: children));
+            var drawing = DwgDocument.Open(input, options: new DwgReaderOptions
+            {
+                ReadHeader = false, ReadMetadata = false, ReadClasses = false, VerifyChecksums = true,
+            });
+            var polyline = Assert.Single(drawing.Entities, e => e.TypeCode == 0x0F);
+            Assert.Equal(unread, polyline.LayerUnread);
+            Assert.Equal(layerHandle, polyline.LayerHandle);
+            using var svg = new MemoryStream();
+            var warnings = new List<string>();
+            DwgSvgExporter.Write(drawing, svg, new DwgSvgOptions { ReportDiagnostic = warnings.Add });
+            svg.Position = 0;
+            XNamespace ns = "http://www.w3.org/2000/svg";
+            Assert.Equal(visible, XDocument.Load(svg).Descendants(ns + "path").Any());
+            if (unread)
+                Assert.Contains(warnings, message => message.Contains("layer", StringComparison.OrdinalIgnoreCase));
+
+            using var partial = new MemoryStream();
+            DwgDxfExporter.Write(drawing, partial);
+            partial.Position = 0;
+            Assert.Equal(!unread, DxfReader.Read(partial).ModelSpace.Any(e => e.Type == "POLYLINE"));
+            using var whole = new MemoryStream();
+            var wholeResult = DwgDxfExporter.WriteDrawing(drawing, whole);
+            if (unread)
+            {
+                Assert.Equal(0, wholeResult.Written);
+                Assert.Contains(wholeResult.Skipped, skipped => skipped.Handle == EntityHandle
+                    && skipped.Reason == DwgDxfSkipReason.DecodingFailed);
+            }
+            else
+            {
+                Assert.Equal(1, wholeResult.Written);
+                Assert.Empty(wholeResult.Skipped);
+            }
+        }
+    }
+
     private static Layout LegacyPolylineLayout(int year) => new(year)
     {
         TypeCode = 0x0F, EntityMode = 0, ReactorCount = 0, Dictionary = 0, OwnReference = null,
         OwnReferences = [(4, 0x40), (4, 0x44), (3, 0x45)],
-        WriteBody = w =>
-        {
-            w.WritePackedShortRaw(129); // closed and continuous linetype
-            w.WritePackedShortRaw(0); // no curve fitting
-            WritePackedValues(w, [0.25, 0.75, -2.5, 3.25, 0, 0.6, 0.8]);
-        },
+        WriteBody = w => WriteLegacyPolylineBody(w, truncateNormalZ: false),
     };
+
+    private static void WriteLegacyPolylineBody(RecordBitWriter writer, bool truncateNormalZ)
+    {
+        writer.WritePackedShortRaw(129); // closed and continuous linetype
+        writer.WritePackedShortRaw(0); // no curve fitting
+        WritePackedValues(writer, [0.25, 0.75, -2.5, 3.25, 0, 0.6]);
+        writer.WriteTwoBits(0);
+        byte[] z = BitConverter.GetBytes(0.8);
+        for (int i = 0; i < (truncateNormalZ ? z.Length - 1 : z.Length); i++)
+            writer.WriteRawByte(z[i]);
+    }
 
     private static byte[] BuildLegacyCircleDrawing(int year, ulong layerTarget) =>
         BuildLegacyDrawing(year, WriteLegacyCircle(year, layerCode: 5, layerTarget: layerTarget));

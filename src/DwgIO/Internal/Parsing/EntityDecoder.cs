@@ -459,18 +459,32 @@ internal static partial class EntityDecoder
         return (0, handles.IsAvailable ? handles.Read(HandleReferenceKind.SoftPointer).TargetOrNull : null);
     }
 
-    // R13/R14 3DFACE has no type-specific handles. A complete set of assigned common reference codes
+    // R13/R14 3DFACE has no type-specific handles. A complete set of common references of the expected kinds
     // must consume the stream except for the final (less than one byte) alignment padding.
     private static bool AreLegacyFaceReferencesValid(EntityHandles references, HandleStreamReader handles) =>
         HaveValidLegacyCommonReferences(references) && handles.MaxRemaining == 0;
 
     private static bool HaveValidLegacyCommonReferences(EntityHandles references) =>
-        references.IsComplete && references.IsOwnerKnown && references.Layer is { IsInvalid: false }
-        && references.ExtensionDictionary is not { IsInvalid: true }
-        && references.PreviousEntity is not { IsInvalid: true }
-        && references.NextEntity is not { IsInvalid: true }
-        && references.Linetype is not { IsInvalid: true }
-        && !references.Reactors.Any(reference => reference.IsInvalid);
+        references.IsComplete && references.IsOwnerKnown
+        && HaveExpectedKind(references.Owner, HandleReferenceKind.SoftPointer)
+        && references.Reactors.All(reference => HaveExpectedKind(reference, HandleReferenceKind.SoftPointer))
+        && HaveExpectedKind(references.ExtensionDictionary, HandleReferenceKind.HardOwner)
+        && HaveExpectedKind(references.PreviousEntity, HandleReferenceKind.SoftPointer)
+        && HaveExpectedKind(references.NextEntity, HandleReferenceKind.SoftPointer)
+        && references.Layer is { IsInvalid: false } layer
+        && HaveExpectedKind(layer, HandleReferenceKind.HardPointer)
+        && HaveExpectedKind(references.Linetype, HandleReferenceKind.HardPointer)
+        && HaveExpectedKind(references.BookColor, HandleReferenceKind.HardPointer)
+        && HaveExpectedKind(references.Material, HandleReferenceKind.HardPointer)
+        && HaveExpectedKind(references.PlotStyle, HandleReferenceKind.HardPointer)
+        && HaveExpectedKind(references.FullVisualStyle, HandleReferenceKind.HardPointer)
+        && HaveExpectedKind(references.FaceVisualStyle, HandleReferenceKind.HardPointer)
+        && HaveExpectedKind(references.EdgeVisualStyle, HandleReferenceKind.HardPointer);
+
+    // A wrong code kind is still an assigned code: on a shifted or incomplete stream another field's reference
+    // can land in a slot and pass the invalid-code checks. Absent optional fields have no reference to check.
+    private static bool HaveExpectedKind(HandleReference? reference, HandleReferenceKind kind) =>
+        reference is null || (!reference.Value.IsInvalid && reference.Value.Kind == kind);
 
     // R13/R14 POLYLINE_2D adds the first vertex, last vertex, and SEQEND after the common handles.
     // All three fields must consume the stream so another reference layout cannot be mistaken for the sequence.
