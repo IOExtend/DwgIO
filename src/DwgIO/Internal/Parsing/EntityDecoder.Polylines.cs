@@ -149,9 +149,9 @@ internal static partial class EntityDecoder
         double startWidth = reader.ReadPackedDouble();
         double endWidth = reader.ReadPackedDouble();
         defaultWidths = startWidth == 0 && endWidth == 0 ? null : new DwgPoint2D(startWidth, endWidth);
-        thickness = ReadThickness(reader);
+        thickness = ReadThickness(reader, year);
         double elevation = reader.ReadPackedDouble();
-        var normal = ReadExtrusion(reader);
+        var normal = ReadExtrusion(reader, year);
         extrusion = normal[0] == 0 && normal[1] == 0 && normal[2] == 1
             ? null : new DwgPoint3D(normal[0], normal[1], normal[2]);
         ownedVertexCount = 0;
