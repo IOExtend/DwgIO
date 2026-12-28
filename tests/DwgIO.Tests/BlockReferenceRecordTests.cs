@@ -251,6 +251,19 @@ public class BlockReferenceRecordTests
         WritePackedInt(body, count);
     }, handles: handles);
 
+    internal static DwgEntity DecodeArrayCounts(ushort columns, ushort rows) => Decode(2018, 0x08, body =>
+    {
+        WriteInsertStart(body);
+        body.WriteTwoBits(3);
+        WritePackedDouble(body, 0);
+        WriteTriple(body, 0, 0, 1);
+        body.WriteBit(false);
+        body.WritePackedShortRaw(columns);
+        body.WritePackedShortRaw(rows);
+        WritePackedDouble(body, 7);
+        WritePackedDouble(body, -11);
+    }, handles: [BlockRecord]);
+
     private static void WriteInsertStart(RecordBitWriter body) => WriteTriple(body, 10, 20, 30);
 
     private static void WriteTriple(RecordBitWriter w, double x, double y, double z)
