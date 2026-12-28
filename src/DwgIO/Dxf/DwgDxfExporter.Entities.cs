@@ -492,6 +492,13 @@ public static partial class DwgDxfExporter
                 throw Invalid("The reference would make a block contain itself.");
             }
 
+            // A block reference requires nonzero scale factors. Do not replace a
+            // corrupt stored factor with a guessed scale.
+            if (insert.Scale.X == 0 || insert.Scale.Y == 0 || insert.Scale.Z == 0)
+            {
+                throw Invalid("The block reference has a zero scale factor.");
+            }
+
             var normal = PlacementNormal(insert.Extrusion);
             var anchor = insert.InsertionPoint;
             if (!HasSafeWorldPlacement(normal, anchor.X, anchor.Y, anchor.Z))
