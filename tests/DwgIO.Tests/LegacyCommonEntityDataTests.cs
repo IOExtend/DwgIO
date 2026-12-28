@@ -1183,13 +1183,182 @@ public class LegacyCommonEntityDataTests
         }
     }
 
+    [Theory]
+    [InlineData(R13)]
+    [InlineData(R14)]
+    public void LegacyPolyline_ReadsExplicitThicknessElevationNormalAndSequence(int year)
+    {
+        var record = Write(LegacyPolylineLayout(year));
+        var header = Decode(record, out bool ownerUnknown);
+        Assert.False(ownerUnknown);
+        Assert.Equal([1d, 3.25], header.Geometry!);
+        Assert.Equal(new DwgPoint2D(.25, .75), header.PolylineDefaultWidths);
+        Assert.Equal(-2.5, header.PolylineThickness);
+        Assert.Equal(new DwgPoint3D(0, .6, .8), header.PolylineExtrusion);
+        Assert.Equal(129u, header.Polyline2dFlags);
+        Assert.Equal(0u, header.Polyline2dCurveType);
+        Assert.Equal(0x20ul, header.OwnerHandle);
+        Assert.Equal(0x22ul, header.LayerHandle);
+        Assert.Equal(new StoredSequence(0x40, 0x44), header.StoredSequence);
+        Assert.Equal(0x45ul, header.SeqEndHandle);
+        var info = RecordHandleTests.Info(record.Payload, 0x0F);
+        Assert.Equal((0u, (ulong?)0x20), EntityDecoder.ReadOwner(info, record.Payload, year));
+    }
+
+    [Theory]
+    [InlineData(R13)]
+    [InlineData(R14)]
+    public void LegacyPolyline_RequiresExactBodyAndCompleteSequenceReferences(int year)
+    {
+        var layout = LegacyPolylineLayout(year);
+        var valid = Write(layout);
+        foreach (var shortBody in new[] { Write(layout with { ObjectSizeBits = (uint)(valid.DataEndBit - 1) }),
+            Write(layout with { ObjectSizeBits = 0xFFFF }) })
+        {
+            Assert.Throws<DwgException>(() => Decode(shortBody, out _));
+            Assert.Throws<DwgException>(() => EntityDecoder.ReadOwner(
+                RecordHandleTests.Info(shortBody.Payload, 0x0F), shortBody.Payload, year));
+        }
+        var records = new[]
+        {
+            Write(layout with { ObjectSizeBits = (uint)(valid.DataEndBit + 8) }),
+            Write(layout with { DictionaryCode = 7 }),
+            Write(layout with { ExtraLegacyLinetype = true }),
+            Write(layout with { OwnReferences = [(4, 0x40), (4, 0x44)] }),
+            Write(layout with { OwnReferences = [(4, 0x40), (4, 0x44), (7, 0x45)] }),
+            Write(layout with { OwnReferences = [(4, 0x40), (4, 0x44), (3, 0)] }),
+        };
+        foreach (var invalid in records)
+        {
+            var header = Decode(invalid, out bool ownerUnknown);
+            Assert.Equal([1d, 3.25], header.Geometry!);
+            Assert.True(ownerUnknown);
+            Assert.True(header.LayerUnread);
+            Assert.Null(header.OwnerHandle);
+            Assert.Null(header.LayerHandle);
+            Assert.Null(header.StoredSequence);
+            Assert.Null(header.SeqEndHandle);
+            Assert.Throws<DwgException>(() => EntityDecoder.ReadOwner(
+                RecordHandleTests.Info(invalid.Payload, 0x0F), invalid.Payload, year));
+        }
+
+        var empty = Write(layout with { OwnReferences = [(4, 0), (4, 0), (3, 0x45)], LayerTarget = 0, LayerCounter = 0 });
+        var emptyHeader = Decode(empty, out bool emptyOwnerUnknown);
+        Assert.False(emptyOwnerUnknown);
+        Assert.False(emptyHeader.LayerUnread);
+        Assert.Null(emptyHeader.LayerHandle);
+        Assert.Equal(new StoredSequence(null, null), emptyHeader.StoredSequence);
+        Assert.Equal(0x45ul, emptyHeader.SeqEndHandle);
+    }
+
+    [Theory]
+    [InlineData(R13)]
+    [InlineData(R14)]
+    public void LegacyPolyline_PreviewsAndDxfDistinguishUnknownFromStoredNullLayer(int year)
+    {
+        var layout = LegacyPolylineLayout(year) with
+        {
+            EntityMode = 2, Invisible = false, OwnReferences = [(4, 0x51), (4, 0x53), (3, 0x54)],
+        };
+        Record Vertex(ulong handle, double x, double y) => Write(new Layout(year)
+        {
+            RecordHandle = handle, OwnerTarget = EntityHandle, EntityMode = 0, TypeCode = 0x0A,
+            ReactorCount = 0, Dictionary = 0, OwnReference = null,
+            WriteBody = w =>
+            {
+                w.WriteRawByte(0);
+                WritePackedValues(w, [x, y, 0, 0, 0, 0, 0]);
+            },
+        });
+        Record[] children = [Vertex(0x51, 1, 2), Vertex(0x52, 4, 2), Vertex(0x53, 4, 6),
+            Write(new Layout(year)
+            {
+                RecordHandle = 0x54, OwnerTarget = EntityHandle, TypeCode = SeqEnd, EntityMode = 0,
+                ReactorCount = 0, Dictionary = 0, OwnReference = null,
+            })];
+        Check(layout, false, true, false, 0x22);
+        Check(layout with { LayerTarget = 0, LayerCounter = 0 }, true, true, false, null);
+        Check(layout with { LayerTarget = 0x71 }, false, false, false, 0x71);
+        Check(layout with { ExtraLegacyLinetype = true }, false, false, true, null);
+
+        void Check(Layout headerLayout, bool visible, bool written, bool unread, ulong? layerHandle)
+        {
+            using var input = new MemoryStream(BuildLegacyDrawing(year, Write(headerLayout), 0x22, children));
+            var drawing = DwgDocument.Open(input, options: new DwgReaderOptions
+            {
+                ReadHeader = false, ReadMetadata = false, ReadClasses = false, VerifyChecksums = true,
+            });
+            var polyline = Assert.Single(drawing.Entities, e => e.TypeCode == 0x0F);
+            Assert.Equal([1d, 3.25, 1, 2, 0, 4, 2, 0, 4, 6, 0], polyline.Geometry!);
+            Assert.Equal(unread, polyline.LayerUnread);
+            Assert.Equal(layerHandle, polyline.LayerHandle);
+            Assert.Equal(!unread, polyline.Polyline2dChildHandles is not null);
+            using var partial = new MemoryStream();
+            DwgDxfExporter.Write(drawing, partial);
+            using var whole = new MemoryStream();
+            DwgDxfExporter.WriteDrawing(drawing, whole);
+            foreach (var dxf in new[] { partial, whole })
+            {
+                dxf.Position = 0;
+                Assert.Equal(written, DxfReader.Read(dxf).ModelSpace.Any(e => e.Type == "POLYLINE"));
+            }
+            using var svg = new MemoryStream();
+            DwgSvgExporter.Write(drawing, svg, new DwgSvgOptions());
+            svg.Position = 0;
+            XNamespace ns = "http://www.w3.org/2000/svg";
+            Assert.Equal(visible, XDocument.Load(svg).Descendants(ns + "path").Any());
+            var options = new DwgSceneOptions { ModelKey = "legacy polyline", HideInvisibleLayers = false };
+            var data = DwgSceneReader.Read(drawing, options);
+            Assert.Single(data.Document.Instances);
+            options.HideInvisibleLayers = true;
+            Assert.Equal(visible ? 1 : 0, DwgSceneReader.Read(drawing, options).Document.Instances.Count);
+            var folder = Directory.CreateTempSubdirectory("dwgio-legacy-polyline-");
+            try
+            {
+                string source = Path.Combine(folder.FullName, "polyline.dwg");
+                File.WriteAllBytes(source, input.ToArray());
+                foreach (string mode in new[] { "2d", "3d" })
+                {
+                    string html = Path.Combine(folder.FullName, mode + ".html");
+                    using var error = new StringWriter();
+                    Assert.True(Program.Run([source, html, "--mode", mode], TextWriter.Null, error) == DwgExitCodes.Ok,
+                        error.ToString());
+                    string content = File.ReadAllText(html);
+                    const string marker = "id=\"ioviewer-meta\"";
+                    int start = content.IndexOf('>', content.IndexOf(marker, StringComparison.Ordinal)) + 1;
+                    int end = content.IndexOf("</script>", start, StringComparison.Ordinal);
+                    using var payload = JsonDocument.Parse(content[start..end]);
+                    Assert.Equal(visible ? 1 : 0, payload.RootElement.GetProperty("elements").GetArrayLength());
+                    Assert.Equal(visible, payload.RootElement.TryGetProperty("lines", out var lines)
+                        && lines.GetProperty("count").GetInt32() > 0);
+                }
+            }
+            finally
+            {
+                folder.Delete(recursive: true);
+            }
+        }
+    }
+
+    private static Layout LegacyPolylineLayout(int year) => new(year)
+    {
+        TypeCode = 0x0F, EntityMode = 0, ReactorCount = 0, Dictionary = 0, OwnReference = null,
+        OwnReferences = [(4, 0x40), (4, 0x44), (3, 0x45)],
+        WriteBody = w =>
+        {
+            w.WritePackedShortRaw(129); // closed and continuous linetype
+            w.WritePackedShortRaw(0); // no curve fitting
+            WritePackedValues(w, [0.25, 0.75, -2.5, 3.25, 0, 0.6, 0.8]);
+        },
+    };
+
     private static byte[] BuildLegacyCircleDrawing(int year, ulong layerTarget) =>
         BuildLegacyDrawing(year, WriteLegacyCircle(year, layerCode: 5, layerTarget: layerTarget));
 
     private static byte[] BuildLegacySolidDrawing(int year, byte typeCode, ulong layerTarget) =>
         BuildLegacyDrawing(year, WriteLegacySolid(year, typeCode, layerTarget: layerTarget));
 
-    private static byte[] BuildLegacyDrawing(int year, Record entity, ulong layerHandle = 0x22)
+    private static byte[] BuildLegacyDrawing(int year, Record entity, ulong layerHandle = 0x22, params Record[] children)
     {
         var builder = new FlatDrawingBuilder(year == R13 ? "AC1012" : "AC1014", 3);
         builder.AddSection(0, new byte[4]);
@@ -1206,11 +1375,18 @@ public class LegacyCommonEntityDataTests
             layer.WriteBits(0, 4); // layer flags
             layer.WritePackedShortRaw(unchecked((ushort)-12)); // signed colour: layer off
         }, 0, 0, 0, 0);
-        byte[] payload = entity.Payload;
-        byte[] record = [(byte)payload.Length, 0, .. payload];
-        builder.Map.Add((EntityHandle, builder.Position));
-        builder.AddBytes(record);
-        builder.AddBytes(BitConverter.GetBytes(DwgCrc.Crc16(0xC0C1, record)));
+        AddEntity(entity);
+        foreach (var child in children)
+            AddEntity(child);
+
+        void AddEntity(Record entry)
+        {
+            byte[] payload = entry.Payload;
+            byte[] record = [(byte)payload.Length, 0, .. payload];
+            builder.Map.Add((entry.Layout.RecordHandle, builder.Position));
+            builder.AddBytes(record);
+            builder.AddBytes(BitConverter.GetBytes(DwgCrc.Crc16(0xC0C1, record)));
+        }
         builder.AddMap();
         return builder.Build();
     }
@@ -1330,7 +1506,7 @@ public class LegacyCommonEntityDataTests
             w.WriteRawUInt32(0);
         }
 
-        w.WriteHandle(0, 1, EntityHandle);
+        w.WriteHandle(0, 1, layout.RecordHandle);
         w.WriteTwoBits(1); // extended data: one byte for application 0x09
         w.WriteRawByte(1);
         w.WriteHandle(5, 1, 0x09);
@@ -1387,7 +1563,7 @@ public class LegacyCommonEntityDataTests
         int dataEndBit = w.BitsUsed;
         if (layout.EntityMode == 0)
         {
-            w.WriteHandle(4, 1, 0x20); // owner: stored only for entity mode 0
+            w.WriteHandle(4, 1, layout.OwnerTarget); // owner: stored only for entity mode 0
         }
 
         for (int i = 0; i < layout.ReactorCount; i++)
@@ -1421,6 +1597,8 @@ public class LegacyCommonEntityDataTests
             {
                 w.WriteHandle(own.Code, (byte)(own.Target == 0 ? 0 : 1), own.Target);
             }
+            foreach (var extra in layout.OwnReferences)
+                w.WriteHandle(extra.Code, (byte)(extra.Target == 0 ? 0 : 1), extra.Target);
         }
 
         w.PatchRawUInt32(objectSizeBit, layout.ObjectSizeBits ?? (uint)dataEndBit);
@@ -1450,6 +1628,10 @@ public class LegacyCommonEntityDataTests
     {
         public byte TypeCode { get; init; } = SeqEnd;
 
+        public ulong RecordHandle { get; init; } = EntityHandle;
+
+        public ulong OwnerTarget { get; init; } = 0x20;
+
         public bool HasLinks { get; init; }
 
         /// <summary>Writes both links as stored null references instead of the relative previous and a target.</summary>
@@ -1470,6 +1652,8 @@ public class LegacyCommonEntityDataTests
 
         public byte DictionaryCode { get; init; } = 3;
         public (byte Code, ulong Target)? OwnReference { get; init; } = (5, FirstOwnReference);
+
+        public (byte Code, ulong Target)[] OwnReferences { get; init; } = [];
 
         public int BodyBits { get; init; }
         public Action<RecordBitWriter>? WriteBody { get; init; }

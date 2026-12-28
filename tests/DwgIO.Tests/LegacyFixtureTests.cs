@@ -1,3 +1,4 @@
+using DwgIO.Dxf;
 using DwgIO.Model;
 using Xunit;
 
@@ -175,6 +176,46 @@ public class LegacyFixtureTests
         Assert.Null(trace.SolidExtrusion);
         Assert.Equal(0x1Eul, trace.LayerHandle);
         Assert.False(trace.LayerUnread);
+    }
+
+    [Fact]
+    public void R13Polyline_MatchesStoredHeaderAndVertexSequence()
+    {
+        // The header and four linked vertices are read independently from the
+        // committed drawing's CRC-verified R13 records.
+        var doc = DwgDocument.Open(TestFiles.PublicDrawing(R13),
+            new DwgReaderOptions { VerifyChecksums = true, ReadHeader = false });
+        var polyline = Assert.Single(doc.Entities, e => e.Handle == 0x27);
+        Assert.Equal("POLYLINE_2D", polyline.TypeName);
+        Assert.Equal(DwgEntityKind.Polyline, polyline.Kind);
+        Assert.Equal([1, 0, 1.5, 10.5, 0, 16.5, 10.5, 0, 16.5, 0.5, 0, 1.5, 0.5, 0], polyline.Geometry!);
+        Assert.Equal(1u, polyline.Polyline2dFlags);
+        Assert.Equal(0u, polyline.Polyline2dCurveType);
+        Assert.Equal(0, polyline.PolylineThickness);
+        Assert.Null(polyline.PolylineDefaultWidths);
+        Assert.Null(polyline.PolylineExtrusion);
+        Assert.Equal(0x1Dul, polyline.LayerHandle);
+        Assert.Equal("BORDER", polyline.Layer?.Name);
+        Assert.False(polyline.LayerUnread);
+
+        using var partial = new MemoryStream();
+        DwgDxfExporter.Write(doc, partial);
+        CheckDxf(partial);
+        using var whole = new MemoryStream();
+        DwgDxfExporter.WriteDrawing(doc, whole);
+        CheckDxf(whole);
+
+        static void CheckDxf(MemoryStream stream)
+        {
+            stream.Position = 0;
+            var dxf = DxfReader.Read(stream);
+            var header = Assert.Single(dxf.ModelSpace, e => e.Type == "POLYLINE" && e.Layer == "BORDER");
+            Assert.Equal(0, header.Double(30));
+            Assert.Equal(1, header.Int(70) & 1);
+            Assert.Equal(new[] { (1.5, 10.5, 0d), (16.5, 10.5, 0d), (16.5, 0.5, 0d), (1.5, 0.5, 0d) },
+                header.Children.Select(vertex => (vertex.Double(10), vertex.Double(20), vertex.Double(30))));
+            Assert.NotNull(header.SequenceEnd);
+        }
     }
 
     [Fact]
