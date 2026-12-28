@@ -1,9 +1,11 @@
+using DwgIO.Cli;
 using DwgIO.Dxf;
 using DwgIO.Internal.Container;
 using DwgIO.Internal.Parsing;
 using DwgIO.Model;
 using DwgIO.Scene;
 using System.Xml.Linq;
+using System.Text.Json;
 using Xunit;
 
 namespace DwgIO.Tests;
@@ -1098,10 +1100,12 @@ public class LegacyCommonEntityDataTests
         }
     }
 
-    [Fact]
-    public void LegacyFace_UnverifiedLayerDoesNotBecomeVisibleInSvg()
+    [Theory]
+    [InlineData(R13)]
+    [InlineData(R14)]
+    public void LegacyFace_UnverifiedLayerDoesNotBecomeVisibleInSvgOrHtml(int year)
     {
-        var layout = new Layout(R14)
+        var layout = new Layout(year)
         {
             TypeCode = 0x1C, EntityMode = 2, Linetype = 0, ReactorCount = 0,
             Dictionary = 0, HasLinks = true, NullLinks = true, OwnReference = null, Invisible = false,
@@ -1119,7 +1123,7 @@ public class LegacyCommonEntityDataTests
 
         void Check(Record record, bool unread, bool visible)
         {
-            using var input = new MemoryStream(BuildLegacyDrawing(R14, record));
+            using var input = new MemoryStream(BuildLegacyDrawing(year, record));
             var drawing = DwgDocument.Open(input, options: new DwgReaderOptions
             {
                 ReadHeader = false, ReadMetadata = false, ReadClasses = false, VerifyChecksums = true,
@@ -1136,6 +1140,43 @@ public class LegacyCommonEntityDataTests
             Assert.Equal(visible, XDocument.Load(svg).Descendants(ns + "path").Any());
             if (unread)
                 Assert.Contains(warnings, message => message.Contains("layer", StringComparison.Ordinal));
+
+            // Data exports may deliberately include geometry on hidden or unverified layers. A visibility-filtered
+            // scene and either HTML mode must not interpret an unknown layer as the stored default layer.
+            var options = new DwgSceneOptions { ModelKey = "legacy face", HideInvisibleLayers = false };
+            var data = DwgSceneReader.Read(drawing, options);
+            Assert.Single(data.Document.Elements);
+            Assert.Single(data.Document.Instances);
+
+            options.HideInvisibleLayers = true;
+            var filtered = DwgSceneReader.Read(drawing, options);
+            Assert.Equal(visible ? 1 : 0, filtered.Document.Elements.Count);
+            Assert.Equal(visible ? 1 : 0, filtered.Document.Instances.Count);
+
+            var folder = Directory.CreateTempSubdirectory("dwgio-legacy-face-");
+            try
+            {
+                string source = Path.Combine(folder.FullName, "face.dwg");
+                File.WriteAllBytes(source, input.ToArray());
+                foreach (string mode in new[] { "2d", "3d" })
+                {
+                    string html = Path.Combine(folder.FullName, mode + ".html");
+                    using var error = new StringWriter();
+                    Assert.True(Program.Run([source, html, "--mode", mode], TextWriter.Null, error) == DwgExitCodes.Ok,
+                        error.ToString());
+                    string content = File.ReadAllText(html);
+                    const string marker = "id=\"ioviewer-meta\"";
+                    int start = content.IndexOf('>', content.IndexOf(marker, StringComparison.Ordinal)) + 1;
+                    int end = content.IndexOf("</script>", start, StringComparison.Ordinal);
+                    using var payload = JsonDocument.Parse(content[start..end]);
+                    Assert.Equal(visible ? 1 : 0, payload.RootElement.GetProperty("elements").GetArrayLength());
+                    Assert.Equal(visible ? 1 : 0, payload.RootElement.GetProperty("instances").GetProperty("count").GetInt32());
+                }
+            }
+            finally
+            {
+                folder.Delete(recursive: true);
+            }
         }
     }
 
