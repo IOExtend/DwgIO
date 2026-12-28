@@ -183,7 +183,7 @@ public static partial class DwgDxfExporter
                     WriteHatch(entity, Require(entity.Hatch, "boundary"));
                     break;
                 case DwgEntityKind.Viewport:
-                    WriteViewport(entity, Require(entity.Viewport, "view"), entity == space.SheetViewport);
+                    WriteViewport(space, entity, Require(entity.Viewport, "view"), entity == space.SheetViewport);
                     break;
                 default:
                     throw new DxfSkipException(DwgDxfSkipReason.NotDecoded, "This entity type is not decoded.");
@@ -567,7 +567,7 @@ public static partial class DwgDxfExporter
             }
         }
 
-        private void WriteViewport(DwgEntity entity, DwgViewportData view, bool isOverall)
+        private void WriteViewport(Space space, DwgEntity entity, DwgViewportData view, bool isOverall)
         {
             bool hasView = view.ViewHeight > 0 && double.IsFinite(view.ViewHeight);
             Begin(entity, "VIEWPORT", "AcDbViewport");
@@ -598,11 +598,17 @@ public static partial class DwgDxfExporter
                 }
             }
 
-            bool isClipped = view.HasNonRectangularClip && WrittenHandle(view.ClipBoundaryHandle) is not null;
+            // A viewport and its clip boundary must be owned by the same paper-space block.
+            ulong? clipHandle = view.HasNonRectangularClip && space.Kind == DwgSpace.Paper
+                && view.ClipBoundaryHandle is ulong sourceHandle
+                && _entitiesByHandle.TryGetValue(sourceHandle, out var boundary)
+                && space.Entities.Contains(boundary)
+                ? WrittenHandle(sourceHandle) : null;
+            bool isClipped = clipHandle.HasValue;
             _dxf.Pair(90, (int)(isClipped ? view.StatusFlags : view.StatusFlags & ~0x10000u));
             if (isClipped)
             {
-                _dxf.Handle(340, WrittenHandle(view.ClipBoundaryHandle)!.Value);
+                _dxf.Handle(340, clipHandle!.Value);
             }
 
             _dxf.Pair(1, "");
