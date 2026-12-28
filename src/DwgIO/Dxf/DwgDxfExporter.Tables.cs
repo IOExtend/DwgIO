@@ -349,6 +349,8 @@ public static partial class DwgDxfExporter
 
         private Space? Find(ulong? block) => _blocksByHandle.GetValueOrDefault(block ?? 0);
 
+        private static bool IsZeroScale(DwgPoint3D scale) => scale.X == 0 || scale.Y == 0 || scale.Z == 0;
+
         /// <summary>Finds the references that make a damaged block contain itself. A reader would never finish drawing it.</summary>
         private void FindRecursiveReferences()
         {
@@ -374,7 +376,9 @@ public static partial class DwgDxfExporter
 
                     path.Push((step.Block, step.Next + 1));
                     var entity = step.Block.Entities[step.Next];
-                    if (ShownBlock(entity) is not { } shown)
+                    // A zero-scale reference is skipped anyway, so it cannot make its block recurse.
+                    if (entity.Kind == DwgEntityKind.Insert && entity.Insert is { } insert && IsZeroScale(insert.Scale)
+                        || ShownBlock(entity) is not { } shown)
                     {
                         continue;
                     }

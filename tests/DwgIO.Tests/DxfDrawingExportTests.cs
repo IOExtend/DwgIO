@@ -729,6 +729,47 @@ public class DxfDrawingExportTests
         AssertStructure(dxf);
     }
 
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void WriteDrawing_DoesNotTreatZeroScaleReferenceAsCycle(bool zeroScale)
+    {
+        const ulong first = 0x100, second = 0x101, blockA = 0x61, blockB = 0x62;
+        const ulong intoB = 0x110, intoA = 0x120, lineInA = 0x130;
+        DwgEntity Reference(ulong handle, ulong block, ulong owner, DwgPoint3D scale) => new()
+        {
+            Handle = handle, TypeCode = 7, TypeName = "INSERT", Kind = DwgEntityKind.Insert,
+            BlockHeaderHandle = block, OwnerHandle = owner, ColorIndex = 256,
+            Insert = new()
+            {
+                InsertionPoint = new(1, 2, 3), Scale = scale, Rotation = 0, Extrusion = new(0, 0, 1), HasAttributes = false,
+            },
+        };
+        var (dxf, result) = Export(Drawing(
+            [
+                Reference(first, blockA, Model, new(1, 1, 1)),
+                Reference(second, blockB, Model, new(1, 1, 1)),
+                Reference(intoB, blockB, blockA, zeroScale ? new(0, 2, 3) : new(2, 3, 4)),
+                Reference(intoA, blockA, blockB, new(-1, 1, 1)),
+                Line(lineInA, 7, 8, owner: blockA),
+            ],
+            blocks:
+            [
+                Block(Model, "*Model_Space", DwgSpace.Model, first, second),
+                Block(blockA, "A", DwgSpace.BlockDefinition, intoB, lineInA),
+                Block(blockB, "B", DwgSpace.BlockDefinition, intoA),
+            ]));
+
+        AssertStructure(dxf);
+        Assert.Equal(4, result.Written);
+        Assert.Equal([(zeroScale ? intoB : intoA, DwgDxfSkipReason.InvalidData)],
+            result.Skipped.Select(s => (s.Handle!.Value, s.Reason)));
+        Assert.Equal([first, second, zeroScale ? intoA : intoB],
+            dxf.Records.Where(r => r.Type == "INSERT").Select(r => r.Handle).Order());
+        Assert.Equal(zeroScale ? "A" : "B", dxf.Records.Single(r => r.Type == "INSERT" && r.Handle == (zeroScale ? intoA : intoB))[2]);
+        Assert.Equal(lineInA, dxf.Single("LINE").Handle);
+    }
+
     [Fact]
     public void WriteDrawing_WritesTheTextStyleOfTextAndMText()
     {

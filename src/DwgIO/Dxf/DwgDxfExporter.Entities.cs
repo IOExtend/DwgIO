@@ -494,7 +494,7 @@ public static partial class DwgDxfExporter
 
             // A block reference requires nonzero scale factors. Do not replace a
             // corrupt stored factor with a guessed scale.
-            if (insert.Scale.X == 0 || insert.Scale.Y == 0 || insert.Scale.Z == 0)
+            if (IsZeroScale(insert.Scale))
             {
                 throw Invalid("The block reference has a zero scale factor.");
             }
