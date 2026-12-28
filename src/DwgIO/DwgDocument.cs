@@ -2103,6 +2103,7 @@ public sealed partial class DwgDocument
         LayerName = source.LayerName,
         LayerColorIndex = source.LayerColorIndex,
         LayerTrueColorRgb = source.LayerTrueColorRgb,
+        LayerUnread = source.LayerUnread,
     };
 
     private (ReadOnlyMemory<byte> Data, int CoveredLength) ReadAppInfoHistory()
