@@ -1117,11 +1117,12 @@ public class LegacyCommonEntityDataTests
             },
         };
 
-        Check(Write(layout with { ExtraLegacyLinetype = true }), true, false);
-        Check(Write(layout), false, false);
-        Check(Write(layout with { LayerTarget = 0, LayerCounter = 0 }), false, true);
+        Check(Write(layout with { ExtraLegacyLinetype = true }), true, false, null);
+        Check(Write(layout), false, false, 0x22);
+        Check(Write(layout with { LayerTarget = 0x71, LayerCounter = 1 }), false, false, 0x71);
+        Check(Write(layout with { LayerTarget = 0, LayerCounter = 0 }), false, true, null);
 
-        void Check(Record record, bool unread, bool visible)
+        void Check(Record record, bool unread, bool visible, ulong? layerHandle)
         {
             using var input = new MemoryStream(BuildLegacyDrawing(year, record));
             var drawing = DwgDocument.Open(input, options: new DwgReaderOptions
@@ -1130,6 +1131,8 @@ public class LegacyCommonEntityDataTests
             });
             var face = Assert.Single(drawing.Entities);
             Assert.Equal(unread, face.LayerUnread);
+            Assert.Equal(layerHandle, face.LayerHandle);
+            Assert.Equal(layerHandle == 0x22, face.Layer is not null);
             Assert.Equal(3.25, face.Geometry![11]);
             Assert.False(face.IsInvisible);
             using var svg = new MemoryStream();
@@ -1138,7 +1141,7 @@ public class LegacyCommonEntityDataTests
             svg.Position = 0;
             XNamespace ns = "http://www.w3.org/2000/svg";
             Assert.Equal(visible, XDocument.Load(svg).Descendants(ns + "path").Any());
-            if (unread)
+            if (unread || layerHandle == 0x71)
                 Assert.Contains(warnings, message => message.Contains("layer", StringComparison.Ordinal));
 
             // Data exports may deliberately include geometry on hidden or unverified layers. A visibility-filtered
