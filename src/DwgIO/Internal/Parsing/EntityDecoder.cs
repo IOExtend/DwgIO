@@ -263,7 +263,8 @@ internal static partial class EntityDecoder
         // references, including the layer, can be trusted.
         bool legacyFaceReferencesInvalid = legacyFace && !AreLegacyFaceReferencesValid(commonHandles, handles);
         bool legacySurfaceReferencesInvalid = legacySurface && (!commonHandles.IsComplete || legacyFaceReferencesInvalid);
-        bool legacyPolylineCommonInvalid = legacyPolyline && !HaveValidLegacyPolylineCommonReferences(commonHandles, current);
+        bool legacyPolylineCommonInvalid = legacyPolyline
+            && !HaveValidLegacyPolylineCommonReferences(commonHandles, info.Handle, stream, year, current);
         StoredSequence? legacyPolylineSequence = null;
         ulong? legacyPolylineSeqEnd = null;
         if (legacyPolyline && !legacyPolylineCommonInvalid)
@@ -444,7 +445,7 @@ internal static partial class EntityDecoder
                 });
             bool valid = info.TypeCode == 0x1C
                 ? AreLegacyFaceReferencesValid(references, legacyHandles)
-                : HaveValidLegacyPolylineCommonReferences(references, current);
+                : HaveValidLegacyPolylineCommonReferences(references, info.Handle, stream, year, current);
             if (!valid)
                 throw new DwgException(info.TypeCode == 0x1C
                     ? $"Entity {info.Handle:X}: incomplete or invalid legacy 3DFACE common handles."
@@ -466,12 +467,30 @@ internal static partial class EntityDecoder
     private static bool AreLegacyFaceReferencesValid(EntityHandles references, HandleStreamReader handles) =>
         HaveValidLegacyCommonReferences(references) && handles.MaxRemaining == 0;
 
-    // A shifted stream can preserve the reference kinds and turn a real layer pointer into a stored null.
-    // Reject a resolved non-dictionary target, but do not infer damage from an incomplete inventory.
-    private static bool HaveValidLegacyPolylineCommonReferences(EntityHandles references, CurrentRecords? current) =>
-        HaveValidLegacyCommonReferences(references)
-        && (references.ExtensionDictionary?.TargetOrNull is not ulong target
-            || current is null || !current.TryGetValue(target, out var record) || SymbolTableParser.IsDictionary(record));
+    private static bool HaveValidLegacyPolylineCommonReferences(EntityHandles references,
+        ulong polylineHandle, byte[] stream, int year, CurrentRecords? current)
+    {
+        if (!HaveValidLegacyCommonReferences(references)) return false;
+        if (references.ExtensionDictionary?.TargetOrNull is not ulong target) return true;
+
+        // A shifted stream can preserve the reference kinds and turn a layer pointer into a stored null.
+        // Only use layer 0 if the nonzero dictionary reference can be verified by its owner's backlink.
+        bool layerIsNull = references.Layer is { IsNull: true };
+        if (current is null || !current.TryGetValue(target, out var record)) return !layerIsNull;
+        if (!SymbolTableParser.IsDictionary(record)) return false;
+        if (!layerIsNull) return true;
+
+        try
+        {
+            var common = ObjectRecord.Open(record, stream, year, codepage: 0).CommonHandles;
+            return common.IsComplete && common.Owner is { IsInvalid: false, Target: var owner }
+                && owner == polylineHandle;
+        }
+        catch (DwgException)
+        {
+            return false;
+        }
+    }
 
     private static bool HaveValidLegacyCommonReferences(EntityHandles references) =>
         references.IsComplete && references.IsOwnerKnown
