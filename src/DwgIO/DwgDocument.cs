@@ -142,7 +142,7 @@ public sealed partial class DwgDocument
                         Layouts, SymbolTables, headerLayoutDictionary, _objectStreamBytes,
                         classesByCode, AddDiagnostic, out bool mapContradicted);
                     IsHandleMapContradicted = mapContradicted;
-                    Entities = ReadOptionalEntities(current.Values, classesByCode, layersByHandle, erased);
+                    Entities = ReadOptionalEntities(current, classesByCode, layersByHandle, erased);
                     if (fileHeader.Version.Year is >= 2000 and < 2004)
                     {
                         Layouts = ListBlockViewports(Layouts);
@@ -1277,7 +1277,7 @@ public sealed partial class DwgDocument
         bool OwnerReadFailed, DwgPoint2D? Widths, byte? Flags);
 
     private List<DwgEntity> ReadOptionalEntities(
-        IReadOnlyList<DwgObjectInfo> objects,
+        CurrentRecords current,
         Dictionary<ushort, DwgClassInfo>? classesByCode,
         Dictionary<ulong, DwgLayerInfo>? layersByHandle,
         HashSet<ulong>? erased)
@@ -1305,7 +1305,7 @@ public sealed partial class DwgDocument
         HashSet<ulong>? erasedInsertReferences = null;
         var pendingDiagnostics = erased is null ? null : new List<string>();
 
-        foreach (var info in objects)
+        foreach (var info in current.Values)
         {
             bool isEntity = DwgObjectTypes.IsEntityInDrawing(info.TypeCode, classesByCode);
             if (!isEntity)
@@ -1324,7 +1324,7 @@ public sealed partial class DwgDocument
             try
             {
                 var entity = EntityDecoder.Decode(info, _objectStreamBytes, year, out var ownedVertexList, out bool ownerReadFailed,
-                    isEntity, layersByHandle, FileHeader.Codepage, Report);
+                    isEntity, layersByHandle, FileHeader.Codepage, Report, current);
                 if (IsErasedChild(entity?.OwnerHandle))
                 {
                     continue;
@@ -1405,9 +1405,10 @@ public sealed partial class DwgDocument
             }
             catch (Exception ex) when (IsParseFailure(ex))
             {
+                ResetPolylineAt(info);
                 try
                 {
-                    var owner = EntityDecoder.ReadOwner(info, _objectStreamBytes, year);
+                    var owner = EntityDecoder.ReadOwner(info, _objectStreamBytes, year, current);
                     if (IsErasedChild(owner.Owner))
                     {
                         continue;
@@ -2103,6 +2104,7 @@ public sealed partial class DwgDocument
         LayerName = source.LayerName,
         LayerColorIndex = source.LayerColorIndex,
         LayerTrueColorRgb = source.LayerTrueColorRgb,
+        LayerUnread = source.LayerUnread,
     };
 
     private (ReadOnlyMemory<byte> Data, int CoveredLength) ReadAppInfoHistory()
