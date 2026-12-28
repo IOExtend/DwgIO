@@ -97,6 +97,8 @@ API between minor releases.
 
 ### Fixed
 
+- Decode R13/R14 SOLID and TRACE thickness and extrusion as explicit fields; verify the fixed body boundary before reading layer and owner references.
+
 - Skip MINSERT arrays with row or column counts outside 1–32767 instead of exporting invalid arrays or suppressing valid references in the block graph.
 - Skip block references with a zero scale factor during full DXF export instead of emitting invalid INSERT or MINSERT records or guessing a replacement scale.
 
