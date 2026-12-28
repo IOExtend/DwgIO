@@ -98,7 +98,7 @@ API between minor releases.
 ### Fixed
 
 - Decode R13/R14 2D POLYLINE elevation, signed thickness and extrusion explicitly; verify the common references for owner and layer, trust a complete stored vertex sequence when its tail matches the handle stream, and otherwise assemble the vertices in record order (#30).
-- Decode the four explicit R13/R14 3DFACE corners and invisible edge flags; retain only verified layer and owner references.
+- Decode the four explicit R13/R14 3DFACE corners and invisible edge flags; retain layer and owner references only when the common references have the expected kinds and no extra bytes follow.
 
 - Decode R13/R14 SOLID and TRACE thickness and extrusion as explicit fields; verify the fixed body boundary before reading layer and owner references.
 

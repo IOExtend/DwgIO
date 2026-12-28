@@ -26,6 +26,21 @@ public class LegacyCommonEntityDataTests
 
     public static TheoryData<int> Years => new() { R13, R14, R2000 };
 
+    public static TheoryData<int, string> LegacyReferenceKindSlots
+    {
+        get
+        {
+            var data = new TheoryData<int, string>();
+            foreach (int year in (int[])[R13, R14])
+            {
+                foreach (string slot in (string[])["owner", "reactor", "dictionary", "layer"])
+                    data.Add(year, slot);
+            }
+
+            return data;
+        }
+    }
+
     public static TheoryData<int, bool, uint> LinksAndLinetypes
     {
         get
@@ -1028,6 +1043,49 @@ public class LegacyCommonEntityDataTests
     }
 
     [Theory]
+    [MemberData(nameof(LegacyReferenceKindSlots))]
+    public void LegacyFace_UnexpectedCommonReferenceKindLeavesOwnerAndLayerUnknown(int year, string slot)
+    {
+        double[] corners = [1.25, 2.5, 3.25, 4.5, 2.5, 3.25, 4.5, 6.5, 3.25, 1.25, 6.5, 3.25];
+        Layout Build(bool wrong) => new(year)
+        {
+            TypeCode = 0x1C, EntityMode = 0, Linetype = 0, Invisible = false,
+            ReactorCount = (uint)(slot == "reactor" ? 1 : 0),
+            ReactorCode = (byte)(wrong && slot == "reactor" ? 5 : 4),
+            OwnerCode = (byte)(wrong && slot == "owner" ? 5 : 4),
+            Dictionary = 0x32,
+            DictionaryCode = (byte)(wrong && slot == "dictionary" ? 5 : 3),
+            LayerTarget = 0x22, LayerCounter = 1,
+            LayerCode = (byte)(wrong && slot == "layer" ? 4 : 5),
+            OwnReference = null,
+            WriteBody = w =>
+            {
+                WritePackedValues(w, corners);
+                w.WritePackedShortRaw(5);
+            },
+        };
+        var validRecord = Write(Build(false));
+        var valid = Decode(validRecord, out bool validOwnerFailed);
+        Assert.False(validOwnerFailed);
+        Assert.False(valid.LayerUnread);
+        Assert.Equal(0x20ul, valid.OwnerHandle);
+        Assert.Equal(0x22ul, valid.LayerHandle);
+        Assert.Equal(corners, valid.Geometry);
+        Assert.Equal((0u, (ulong?)0x20), EntityDecoder.ReadOwner(
+            RecordHandleTests.Info(validRecord.Payload, 0x1C), validRecord.Payload, year));
+
+        var record = Write(Build(true));
+        var info = RecordHandleTests.Info(record.Payload, 0x1C);
+        var entity = Decode(record, out bool ownerFailed);
+        Assert.True(ownerFailed);
+        Assert.True(entity.LayerUnread);
+        Assert.Null(entity.OwnerHandle);
+        Assert.Null(entity.LayerHandle);
+        Assert.Equal(corners, entity.Geometry);
+        Assert.Throws<DwgException>(() => EntityDecoder.ReadOwner(info, record.Payload, year));
+    }
+
+    [Theory]
     [InlineData(R13)]
     [InlineData(R14)]
     public void LegacyFace_TruncatedCornerCannotBorrowEdgeMaskFromDictionary(int year)
@@ -1268,6 +1326,40 @@ public class LegacyCommonEntityDataTests
         Assert.Null(emptyHeader.LayerHandle);
         Assert.Equal(new StoredSequence(null, null), emptyHeader.StoredSequence);
         Assert.Equal(0x45ul, emptyHeader.SeqEndHandle);
+    }
+
+    [Theory]
+    [MemberData(nameof(LegacyReferenceKindSlots))]
+    public void LegacyPolyline_UnexpectedCommonReferenceKindLeavesOwnerAndLayerUnknown(int year, string slot)
+    {
+        Layout Build(bool wrong) => LegacyPolylineLayout(year) with
+        {
+            EntityMode = 0,
+            OwnerCode = (byte)(wrong && slot == "owner" ? 5 : 4),
+            ReactorCount = (uint)(slot == "reactor" ? 1 : 0),
+            ReactorCode = (byte)(wrong && slot == "reactor" ? 5 : 4),
+            Dictionary = 0x32,
+            DictionaryCode = (byte)(wrong && slot == "dictionary" ? 5 : 3),
+            LayerCode = (byte)(wrong && slot == "layer" ? 4 : 5),
+        };
+        var validRecord = Write(Build(false));
+        var valid = Decode(validRecord, out bool validOwnerFailed);
+        Assert.False(validOwnerFailed);
+        Assert.False(valid.LayerUnread);
+        Assert.Equal(0x20ul, valid.OwnerHandle);
+        Assert.Equal(0x22ul, valid.LayerHandle);
+        Assert.Equal((0u, (ulong?)0x20), EntityDecoder.ReadOwner(
+            RecordHandleTests.Info(validRecord.Payload, 0x0F), validRecord.Payload, year));
+
+        var record = Write(Build(true));
+        var info = RecordHandleTests.Info(record.Payload, 0x0F);
+        var entity = Decode(record, out bool ownerFailed);
+        Assert.True(ownerFailed);
+        Assert.True(entity.LayerUnread);
+        Assert.Null(entity.OwnerHandle);
+        Assert.Null(entity.LayerHandle);
+        Assert.Equal([1d, 3.25], entity.Geometry!);
+        Assert.Throws<DwgException>(() => EntityDecoder.ReadOwner(info, record.Payload, year));
     }
 
     [Theory]
@@ -1782,12 +1874,12 @@ public class LegacyCommonEntityDataTests
         int dataEndBit = w.BitsUsed;
         if (layout.EntityMode == 0)
         {
-            w.WriteHandle(4, 1, layout.OwnerTarget); // owner: stored only for entity mode 0
+            w.WriteHandle(layout.OwnerCode, 1, layout.OwnerTarget); // owner: stored only for entity mode 0
         }
 
         for (int i = 0; i < layout.ReactorCount; i++)
         {
-            w.WriteHandle(4, 1, (ulong)(0x30 + i)); // reactors
+            w.WriteHandle(layout.ReactorCode, 1, (ulong)(0x30 + i)); // reactors
         }
         w.WriteHandle(layout.DictionaryCode, (byte)(layout.Dictionary == 0 ? 0 : 1), layout.Dictionary);
         if (isR2000)
@@ -1850,6 +1942,8 @@ public class LegacyCommonEntityDataTests
         public ulong RecordHandle { get; init; } = EntityHandle;
 
         public ulong OwnerTarget { get; init; } = 0x20;
+        public byte OwnerCode { get; init; } = 4;
+        public byte ReactorCode { get; init; } = 4;
 
         public bool HasLinks { get; init; }
 
