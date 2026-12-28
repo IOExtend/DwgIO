@@ -45,7 +45,23 @@ public static partial class DwgDxfExporter
 
             /// <summary>Source handle of the viewport that was active last: the sheet viewport or a floating one.</summary>
             public ulong? LastActiveViewport { get; set; }
-            public List<DwgEntity> Entities { get; set; } = [];
+
+            private List<DwgEntity> _entities = [];
+            private HashSet<DwgEntity>? _entitySet;
+
+            public List<DwgEntity> Entities
+            {
+                get => _entities;
+                set
+                {
+                    _entities = value;
+                    _entitySet = null;
+                }
+            }
+
+            /// <summary>The entities of the space as a set, built on first lookup so repeated membership checks do not scan the sheet.</summary>
+            public bool Contains(DwgEntity entity) =>
+                (_entitySet ??= new(_entities, ReferenceEqualityComparer.Instance)).Contains(entity);
         }
 
         private void PrepareTables()
