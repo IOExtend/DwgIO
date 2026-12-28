@@ -390,8 +390,8 @@ When an ELLIPSE parameter lies outside the first turn, a start and end stored a 
 are written as one whole ellipse with parameters from 0 to 2π, before reducing the endpoint phases.
 Names that are empty or used twice in a table are made unique, and all references follow. An entity without a known
 layer is normally written to layer `0`. Entities with unread layer references are skipped. In R13/R14 drawings, LINE,
-ARC, CIRCLE, POINT, SOLID and TRACE entities with unresolved nonzero layer references are skipped as
-`MissingReference`. A stored null still means layer `0`. A legacy SOLID or TRACE whose common handle
+ARC, CIRCLE, POINT, SOLID, TRACE and 3DFACE entities with unresolved nonzero layer references are skipped as
+`MissingReference`. A stored null still means layer `0`. A legacy SOLID, TRACE or 3DFACE whose common handle
 references cannot all be read is skipped too, because its layer cannot be trusted.
 `TEXT`, `ATTRIB` and `ATTDEF` use their resolved text style and the same Unicode escape and placement checks as `TEXT` in
 the partial export; an attribute can have an empty value. The sheet viewport has the number 1 also when another viewport
