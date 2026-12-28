@@ -209,6 +209,52 @@ public class DxfDrawingExportTests
     public static TheoryData<DwgEntityKind> KindsWithoutData { get; } = [.. Enum.GetValues<DwgEntityKind>()];
 
     [Fact]
+    public void WriteDrawing_LegacyAttDefOnAbsentLayerIsSkippedNotWrittenOnLayerZero()
+    {
+        const ulong absentLayer = 0x99, presentLayer = 0x10, attDef = 0x100;
+        DwgEntity Definition(ulong layer) => new()
+        {
+            Handle = attDef,
+            TypeCode = 0x03,
+            TypeName = "ATTDEF",
+            Kind = DwgEntityKind.AttDef,
+            Geometry = [0, 0, 0, 2.5, 0, 1, 0, 0, 0],
+            TextPlacement = new(new(0, 0, 0), null, 0, 0),
+            Text = "Mark",
+            Attrib = new DwgAttribData { Tag = "MARK", Prompt = "Mark?" },
+            ColorIndex = 256,
+            OwnerHandle = Model,
+            LayerHandle = layer,
+            IsModelSpace = true,
+        };
+        var blocks = new[] { Block(Model, "*Model_Space", DwgSpace.Model, attDef), Block(Paper, "*Paper_Space", DwgSpace.Paper) };
+
+        var (dxf, result) = Export(LegacyDrawing([Definition(absentLayer)], blocks, []));
+        AssertStructure(dxf);
+        Assert.Equal(0, result.Written);
+        var skipped = Assert.Single(result.Skipped);
+        Assert.Equal((attDef, "ATTDEF", DwgDxfSkipReason.MissingReference), (skipped.Handle!.Value, skipped.TypeName, skipped.Reason));
+        Assert.DoesNotContain(dxf.Records, r => r.Type == "ATTDEF");
+
+        // The same definition on a layer that is in the drawing is written.
+        var (present, presentResult) = Export(LegacyDrawing([Definition(presentLayer)], blocks,
+            [new DwgLayerInfo { Handle = presentLayer, Name = "Notes" }]));
+        AssertStructure(present);
+        Assert.Equal(1, presentResult.Written);
+        Assert.Empty(presentResult.Skipped);
+        Assert.Equal("Notes", Assert.Single(present.Records, r => r.Type == "ATTDEF")[8]);
+    }
+
+    private static DwgDocument LegacyDrawing(DwgEntity[] entities, DwgBlockInfo[] blocks, DwgLayerInfo[] layers) =>
+        new("synthetic.dwg", new DwgFileHeader
+        {
+            Version = new DwgVersionInfo { Magic = "AC1014", Release = "R14", Year = 1997, Family = DwgContainerFamily.R13R15 },
+            MaintenanceVersion = 0,
+            PreviewOffset = 0,
+            Codepage = 30,
+        }, entities, layers: layers, blocks: blocks);
+
+    [Fact]
     public void WriteDrawing_PlacesEntitiesByOwner()
     {
         var blocks = new[]

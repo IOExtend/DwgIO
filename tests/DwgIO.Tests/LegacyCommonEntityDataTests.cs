@@ -288,6 +288,7 @@ public class LegacyCommonEntityDataTests
     }
 
     [Theory]
+    [Trait("Category", "Fixtures")]
     [InlineData(DwgFixtureTests.R13Drawing, 63, 0x2Dul, 3, 8, 0, 5, 8, 0)]
     [InlineData(DwgFixtureTests.R14Drawing, 1, 0x4Eul, 1, 2, 3, 4, 6, 8)]
     public void PublicLegacyLines_MatchIndependentCoordinates(string file, int count, ulong handle,
@@ -300,6 +301,141 @@ public class LegacyCommonEntityDataTests
         Assert.Equal([x1, y1, z1, x2, y2, z2], line.Geometry!);
         Assert.Equal(0, line.LinePointThickness);
         Assert.Null(line.LinePointExtrusion);
+        Assert.Equal(handle == 0x2D ? 0x20ul : 0x48ul, line.LayerHandle);
+        Assert.Equal(handle == 0x2D ? "GRAPH" : "Walls", line.Layer?.Name);
+        Assert.Equal(256, line.ColorIndex);
+        Assert.Equal(1.0, line.LineTypeScale);
+        Assert.Equal(DwgLinetypeSource.ByLayer, line.LinetypeSource);
+        Assert.False(line.IsInvisible);
+        Assert.True(line.IsModelSpace);
+    }
+
+    [Theory]
+    [InlineData(R13, 1)]
+    [InlineData(R14, 1)]
+    [InlineData(R13, 2)]
+    [InlineData(R14, 3)]
+    public void LegacyText_ReadsExplicitPlacementAndStopsBeforeReferences(int year, byte typeCode)
+    {
+        var layout = new Layout(year) { TypeCode = typeCode, WriteBody = w => WriteTextBody(w, typeCode) };
+        var record = Write(layout);
+        var entity = Decode(record, out bool ownerFailed);
+        Assert.False(ownerFailed);
+        Assert.Equal("Legacy label", entity.Text);
+        Assert.Equal([8.5, -6.25, 3.25, 1.5, 0.4, 0.75, 0.2, 1, 3], entity.Geometry!);
+        Assert.Equal(new DwgPoint3D(0, 1, 0), entity.TextExtrusion);
+        Assert.Equal(new DwgTextPlacement(new(1.25, 2.5, 3.25), new(8.5, -6.25, 3.25), -0.5, 2), entity.TextPlacement);
+        Assert.Equal(0x22ul, entity.LayerHandle);
+        Assert.Equal(FirstOwnReference, entity.TextStyleHandle);
+        if (typeCode != 1)
+        {
+            var attribute = Assert.IsType<DwgAttribData>(entity.Attrib);
+            Assert.Equal("LABEL", attribute.Tag);
+            Assert.Equal(4, attribute.Flags);
+            Assert.Equal(typeCode == 3 ? "Label prompt" : null, attribute.Prompt);
+        }
+        Assert.Throws<DwgException>(() => Decode(Write(layout with { ObjectSizeBits = (uint)(record.DataEndBit - 1) }), out _));
+        Assert.Throws<DwgException>(() => Decode(Write(layout with { ObjectSizeBits = (uint)(record.DataEndBit + 1) }), out _));
+    }
+
+    [Theory]
+    [InlineData(R13, 1, "invalid layer")]
+    [InlineData(R14, 2, "invalid layer")]
+    [InlineData(R13, 3, "invalid style")]
+    [InlineData(R14, 1, "invalid style")]
+    [InlineData(R13, 2, "missing layer")]
+    [InlineData(R14, 3, "missing style")]
+    [InlineData(R13, 1, "stored nulls")]
+    [InlineData(R14, 3, "stored nulls")]
+    public void LegacyText_DistinguishesInvalidAndUnreadReferencesFromStoredNulls(int year, byte typeCode, string scenario)
+    {
+        var layout = new Layout(year) { TypeCode = typeCode, WriteBody = w => WriteTextBody(w, typeCode) };
+        layout = scenario switch
+        {
+            "invalid layer" => layout with { LayerCode = 7 },
+            "invalid style" => layout with { OwnReference = (7, FirstOwnReference) },
+            "missing layer" => layout with { EndsBeforeLayer = true },
+            "missing style" => layout with { OwnReference = null },
+            "stored nulls" => layout with { LayerCounter = 0, LayerTarget = 0, OwnReference = (5, 0) },
+            _ => throw new ArgumentOutOfRangeException(nameof(scenario)),
+        };
+        byte[] payload = Write(layout).Payload;
+        byte[] frame = [(byte)payload.Length, 0, .. payload];
+        var builder = new FlatDrawingBuilder(year == R13 ? "AC1012" : "AC1014", 3);
+        builder.AddSection(0, new byte[4]);
+        builder.AddSection(1, new byte[4]);
+        builder.Map.Add((EntityHandle, builder.Position));
+        builder.AddBytes(frame);
+        builder.AddBytes(BitConverter.GetBytes(DwgCrc.Crc16(0xC0C1, frame)));
+        builder.AddMap();
+        byte[] file = builder.Build();
+        var options = new DwgReaderOptions { ReadHeader = false, ReadMetadata = false, ReadClasses = false, VerifyChecksums = true };
+        var doc = Open();
+        var text = Assert.Single(doc.Entities);
+        Assert.Equal("Legacy label", text.Text);
+        Assert.Equal(scenario is "invalid style" or "missing style" ? 0x22ul : (ulong?)null, text.LayerHandle);
+        Assert.Equal(scenario == "invalid layer" ? FirstOwnReference : (ulong?)null, text.TextStyleHandle);
+        Assert.Equal(scenario is "invalid layer" or "missing layer", text.LayerUnread);
+
+        Assert.StartsWith("R13-R14 entity decoding is incomplete:", doc.Diagnostics[^1], StringComparison.Ordinal);
+        options.Strict = true;
+        string strictMessage = Assert.Throws<DwgException>(() => Open()).Message;
+        if (scenario == "stored nulls")
+        {
+            Assert.Single(doc.Diagnostics);
+            Assert.Contains("R13-R14 entity decoding is incomplete:", strictMessage, StringComparison.Ordinal);
+        }
+        else
+        {
+            string[] references = scenario switch
+            {
+                "missing layer" => ["layer reference", "text-style reference"],
+                "invalid layer" => ["layer reference"],
+                _ => ["text-style reference"],
+            };
+            Assert.Equal(references.Length + 1, doc.Diagnostics.Count);
+            Assert.Contains(references[0], strictMessage, StringComparison.Ordinal);
+            for (int i = 0; i < references.Length; i++)
+            {
+                string message = doc.Diagnostics[i];
+                Assert.Contains($"{EntityHandle:X}", message, StringComparison.Ordinal);
+                Assert.Contains(references[i], message, StringComparison.Ordinal);
+            }
+        }
+
+        DwgDocument Open() => DwgDocument.Open(new MemoryStream(file), "synthetic.dwg", options);
+    }
+
+    private static void WriteTextBody(RecordBitWriter writer, byte typeCode)
+    {
+        Packed(3.25); // elevation
+        foreach (double coordinate in new[] { 1.25, 2.5, 8.5, -6.25 })
+            writer.WriteRawDouble(coordinate);
+        foreach (double value in new[] { 0.0, 1, 0, -0.5, 0.2, 0.4, 1.5, 0.75 })
+            Packed(value);
+        String("Legacy label");
+        writer.WritePackedShortRaw(2); // generation
+        writer.WritePackedShortRaw(1); // center
+        writer.WritePackedShortRaw(3); // top
+        if (typeCode != 1)
+        {
+            String("LABEL");
+            writer.WritePackedShortRaw(6); // field length
+            writer.WriteRawByte(4); // flags
+            if (typeCode == 3) String("Label prompt");
+        }
+
+        void Packed(double value)
+        {
+            writer.WriteTwoBits(0);
+            writer.WriteRawDouble(value);
+        }
+
+        void String(string value)
+        {
+            writer.WritePackedShortRaw((ushort)value.Length);
+            foreach (char character in value) writer.WriteRawByte((byte)character);
+        }
     }
 
     [Fact]
@@ -681,7 +817,10 @@ public class LegacyCommonEntityDataTests
                 WriteLinks();
             }
 
-            w.WriteHandle(5, 1, FirstOwnReference);
+            if (layout.OwnReference is { } own)
+            {
+                w.WriteHandle(own.Code, (byte)(own.Target == 0 ? 0 : 1), own.Target);
+            }
         }
 
         w.PatchRawUInt32(objectSizeBit, layout.ObjectSizeBits ?? (uint)dataEndBit);
@@ -709,6 +848,7 @@ public class LegacyCommonEntityDataTests
         public ushort Color { get; init; } = 5;
 
         public ulong Dictionary { get; init; } = 0x32;
+        public (byte Code, ulong Target)? OwnReference { get; init; } = (5, FirstOwnReference);
 
         public int BodyBits { get; init; }
         public Action<RecordBitWriter>? WriteBody { get; init; }

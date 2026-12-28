@@ -136,6 +136,13 @@ internal static partial class EntityDecoder
         RecordStringStream? strings = null;
         RecordStringStream GetStrings() =>
             strings ??= RecordStringStream.Open(info, stream, year, codepage, handleStreamBits, reader.PositionBit, info.TypeName);
+        bool legacySingleLineText = year < 2000 && info.TypeCode is >= 0x01 and <= 0x03;
+        if (legacySingleLineText)
+        {
+            if (handleStreamUnreadable)
+                throw new DwgException($"Entity {info.Handle:X}: invalid legacy {info.TypeName} object size.");
+            reader.LimitTo(objectDataEndBit);
+        }
 
         DwgViewportData? viewportData = null;
         uint frozenViewportLayerCount = 0;
@@ -213,6 +220,10 @@ internal static partial class EntityDecoder
                 DecodeDimension(reader, GetStrings(), DimensionVariant.ArcLength, year, out dimensionData),
             _ => null,
         };
+        if (legacySingleLineText)
+        {
+            EnsureBodyEnd(reader, objectDataEndBit, info.TypeName);
+        }
 
         // A fixed legacy primitive must end exactly at its stored boundary. Geometry can survive an overstated
         // size, but then the handle stream position is unknown, so no reference (owner, layer) is read.
@@ -243,11 +254,18 @@ internal static partial class EntityDecoder
         // Until the owner can be read or is known to be absent, null is not a recoverable owner.
         ownerReadFailed = !commonHandles.IsOwnerKnown;
         ulong? layerHandle = commonHandles.Layer?.TargetOrNull;
-        // For a legacy primitive, a layer reference that was not reached or has an unassigned code leaves its layer
-        // unknown; a stored null is the default layer, not an unknown one. Other entities keep their layer as before.
-        bool layerReadFailed = legacyPrimitive && commonHandles.Layer is null or { IsInvalid: true };
+        // For a legacy primitive or single-line text, a layer reference that was not reached or has an unassigned code
+        // leaves its layer unknown; a stored null is the default layer, not an unknown one. Other entities keep their
+        // layer as before.
+        bool layerReadFailed = (legacyPrimitive || legacySingleLineText) && commonHandles.Layer is null or { IsInvalid: true };
         bool layerUnread = legacyBoundaryUnverified || layerReadFailed;
-        if (layerReadFailed && !legacyBoundaryUnverified)
+        if (layerReadFailed && legacySingleLineText)
+        {
+            report?.Invoke(commonHandles.Layer is { } invalidLayer
+                ? $"The layer reference is invalid (code {invalidLayer.Code:X})."
+                : "The layer reference was not read completely.");
+        }
+        else if (layerReadFailed && !legacyBoundaryUnverified)
         {
             report?.Invoke($"{info.TypeName} layer reference was not read or has an unassigned code; its layer is unknown.");
         }
@@ -262,6 +280,12 @@ internal static partial class EntityDecoder
         DwgLayerInfo? layer = layerHandle is ulong lh && layersByHandle is not null && layersByHandle.TryGetValue(lh, out var resolved)
             ? resolved
             : null;
+        // With a layer table, a readable nonzero target that is not a layer is a missing reference, not the stored null
+        // that defaults to layer 0. Without one, the reader cannot judge it; DXF writers still require the layer.
+        if (legacySingleLineText && layersByHandle is not null && layerHandle is not (null or 0) && layer is null)
+        {
+            report?.Invoke($"The layer reference {layerHandle:X} does not resolve to a layer.");
+        }
 
         return new DwgEntity
         {
@@ -410,12 +434,17 @@ internal static partial class EntityDecoder
             ? new(null, 0, Failed: true)
             : default;
         ulong? blockHeaderHandle = null;
+        bool legacySingleLineText = year < 2000 && typeCode is 0x01 or 0x02 or 0x03;
         if (!commonHandlesComplete)
         {
             if (leader is not null || multiLeader is not null)
             {
                 report?.Invoke(
                     "The leader's references were not read completely: the common entity references were not read completely.");
+            }
+            else if (legacySingleLineText)
+            {
+                report?.Invoke("The text-style reference was not reached because the common entity references are incomplete.");
             }
 
             return null;
@@ -441,7 +470,15 @@ internal static partial class EntityDecoder
             }
             else if (typeCode is 0x01 or 0x02 or 0x03 or 0x2C)
             {
-                textStyleHandle = handles.Read(HandleReferenceKind.HardPointer).TargetOrNull;
+                var style = handles.Read(HandleReferenceKind.HardPointer);
+                if (legacySingleLineText && style.IsInvalid)
+                {
+                    report?.Invoke($"The text-style reference is invalid (code {style.Code:X}).");
+                }
+                else
+                {
+                    textStyleHandle = style.TargetOrNull;
+                }
             }
             else if (dimension is not null)
             {
@@ -470,6 +507,10 @@ internal static partial class EntityDecoder
             if (leader is not null || multiLeader is not null)
             {
                 report?.Invoke($"The leader's references were not read completely: {ex.Message}");
+            }
+            else if (legacySingleLineText)
+            {
+                report?.Invoke($"The text-style reference was not read completely: {ex.Message}");
             }
         }
 
@@ -658,22 +699,32 @@ internal static partial class EntityDecoder
     private static (DwgEntityKind, double[], string) DecodeText(BitReaderMsb reader, RecordStringStream strings, int year,
         out DwgPoint3D? extrusion, out DwgTextPlacement? placement)
     {
-        byte dataFlags = reader.ReadRawByte();
-        double elevation = (dataFlags & 0x01) == 0 ? reader.ReadRawDouble() : 0.0;
+        // R13/R14 store every field explicitly. The omission flags and default-relative alignment are R2000+.
+        bool legacy = year < 2000;
+        byte dataFlags = legacy ? (byte)0 : reader.ReadRawByte();
+        double elevation = (dataFlags & 0x01) == 0 ? Scalar() : 0.0;
         double insX = reader.ReadRawDouble();
         double insY = reader.ReadRawDouble();
         bool hasAlign = (dataFlags & 0x02) == 0;
-        double alignX = hasAlign ? reader.ReadDoubleWithDefault(insX) : insX;
-        double alignY = hasAlign ? reader.ReadDoubleWithDefault(insY) : insY;
+        double alignX = legacy ? reader.ReadRawDouble() : hasAlign ? reader.ReadDoubleWithDefault(insX) : insX;
+        double alignY = legacy ? reader.ReadRawDouble() : hasAlign ? reader.ReadDoubleWithDefault(insY) : insY;
 
-        var normal = ReadExtrusion(reader);
-        extrusion = normal[0] == 0 && normal[1] == 0 && normal[2] == 1
-            ? null : new DwgPoint3D(normal[0], normal[1], normal[2]);
-        double thickness = ReadThickness(reader);
-        double oblique = (dataFlags & 0x04) == 0 ? reader.ReadRawDouble() : 0.0;
-        double rotation = (dataFlags & 0x08) == 0 ? reader.ReadRawDouble() : 0.0;
-        double height = reader.ReadRawDouble();
-        double widthFactor = (dataFlags & 0x10) == 0 ? reader.ReadRawDouble() : 1.0;
+        DwgPoint3D normal;
+        if (legacy)
+        {
+            normal = ReadPackedPoint3d(reader);
+        }
+        else
+        {
+            var direction = ReadExtrusion(reader);
+            normal = new DwgPoint3D(direction[0], direction[1], direction[2]);
+        }
+        extrusion = normal == new DwgPoint3D(0, 0, 1) ? null : normal;
+        double thickness = legacy ? reader.ReadPackedDouble() : ReadThickness(reader);
+        double oblique = (dataFlags & 0x04) == 0 ? Scalar() : 0.0;
+        double rotation = (dataFlags & 0x08) == 0 ? Scalar() : 0.0;
+        double height = Scalar();
+        double widthFactor = (dataFlags & 0x10) == 0 ? Scalar() : 1.0;
 
         string text = strings.Read(reader, "TEXT", year);
 
@@ -691,6 +742,8 @@ internal static partial class EntityDecoder
         double y = useAlign ? alignY : insY;
 
         return (DwgEntityKind.Text, [x, y, elevation, height, rotation, widthFactor, oblique, horizAlign, vertAlign], text);
+
+        double Scalar() => legacy ? reader.ReadPackedDouble() : reader.ReadRawDouble();
     }
 
     private static (DwgEntityKind, double[], string) DecodeMText(BitReaderMsb reader, RecordStringStream strings, int year,

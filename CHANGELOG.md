@@ -8,6 +8,8 @@ API between minor releases.
 
 ### Added
 
+- Read single-line TEXT, ATTRIB and ATTDEF in R13/R14, with fixture checks for text placement and common entity data (#30).
+
 - Read R13/R14 LINE endpoints, signed thickness and extrusion from their explicit packed-double fields (#30).
 - Decode legacy ARC, CIRCLE and POINT geometry, thickness, normal and angles; report invalid boundaries without reading displaced references (#30).
 - Keep the geometry of a legacy LINE, ARC, CIRCLE or POINT whose stored size stops inside its body; DXF writers skip entities whose layer was not read instead of writing them on layer 0 (#30). A legacy record whose stored size does not fit the record is undecodable, because no body boundary can be established from it.
@@ -118,6 +120,9 @@ API between minor releases.
   cause false `handle map:` diagnostics (which made `Strict` opening fail), add rows that are not in the map or
   make `DwgHandleMap.Find` throw on a duplicate handle. Block checksums are now verified, and a map without
   an end block is reported.
+- Reject R13–R2000 section-locator counts larger than the one-byte ID space, and report out-of-range
+  object-map rows even when reading only the catalog. Report invalid or unreadable layer and text-style
+  references on R13/R14 TEXT, ATTRIB and ATTDEF without treating stored nulls as errors (#30).
 - Preserve sharply folded noncoplanar polyface quads that have no consistent coordinate-plane projection;
   filter winding predicates for scaled and rotated INSERT placements without per-face exact allocations in well-conditioned cases.
 - Every record that the handle map lists and whose checksum is valid is now in `DwgDocument.Objects`. The only

@@ -17,7 +17,7 @@ public class LegacyFixtureTests
     private const string R14 = DwgFixtureTests.R14Drawing;
     private const string R2000 = DwgFixtureTests.R2000Drawing;
 
-    // The entity data and header variables of R13 and R14 are not supported yet (#30).
+    // Inventory-only for R13/R14; their header variables and some entity types are still unread.
     private static DwgDocument Open(string fileName) => DwgDocument.Open(TestFiles.PublicDrawing(fileName),
         new DwgReaderOptions { VerifyChecksums = true, ReadEntities = fileName == R2000, ReadHeader = fileName == R2000 });
 
@@ -152,6 +152,52 @@ public class LegacyFixtureTests
             Assert.Equal(fileName == R13 ? 0x14ul : 0x3Bul, l.References!.Linetype!.Value.Target);
             Assert.Null(l.References!.PlotStyle);
         });
+    }
+
+    [Fact]
+    public void R13Text_MatchesIndependentReader()
+    {
+        var doc = DwgDocument.Open(TestFiles.PublicDrawing(R13),
+            new DwgReaderOptions { VerifyChecksums = true, ReadHeader = false });
+        var texts = doc.Entities.Where(e => e.Kind == DwgEntityKind.Text).ToArray();
+        Assert.Equal(Handles("61-64 6C 6E 70-74"), texts.Select(e => e.Handle).Order());
+        var title = Assert.Single(texts, e => e.Handle == 0x61);
+        Assert.Equal("BAR GRAPH", title.Text);
+        Assert.Equal([9, 9.25, 0, 0.37, 0, 1, 0, 1, 0], title.Geometry!);
+        AssertPoint(7.3966666666666665, 9.25, 0, Assert.IsType<DwgPoint3D>(title.TextInsertionPoint));
+        Assert.Equal(new DwgPoint3D(9, 9.25, 0), title.TextAlignmentPoint);
+        Assert.Equal(0x1Cul, title.TextStyleHandle);
+        Assert.Equal(0x1Eul, title.LayerHandle);
+        Assert.Equal("TEXT", title.Layer?.Name);
+        Assert.Equal(256, title.ColorIndex);
+        Assert.True(title.IsModelSpace);
+        var label = Assert.Single(texts, e => e.Handle == 0x71);
+        Assert.Equal("PROJECT", label.Text);
+        Assert.Null(label.TextAlignmentPoint);
+        AssertPoint(14.081258915075269, 10.333285740043204, 0, Assert.IsType<DwgPoint3D>(label.TextInsertionPoint));
+    }
+
+    [Fact]
+    public void R14Text_MatchesStoredPlacementAndCommonData()
+    {
+        var doc = DwgDocument.Open(TestFiles.PublicDrawing("text-ac1014.dwg"),
+            new DwgReaderOptions { VerifyChecksums = true, ReadHeader = false });
+        Assert.Equal("AC1014", doc.Version.Magic);
+        var text = Assert.Single(doc.Entities, e => e.Kind == DwgEntityKind.Text);
+        Assert.Equal(0x49ul, text.Handle);
+        Assert.Equal("Legacy label", text.Text);
+        Assert.Equal([8.5, -6.25, 3.25, 1.5, 0.4, 0.75, 0.2, 1, 0], text.Geometry!);
+        Assert.Equal(new DwgTextPlacement(new(1.25, 2.5, 3.25), new(8.5, -6.25, 3.25), -0.5, 0), text.TextPlacement);
+        Assert.Null(text.TextExtrusion);
+        Assert.Equal(0x2Dul, text.TextStyleHandle);
+        Assert.Equal(0x48ul, text.LayerHandle);
+        Assert.Equal("Notes", text.Layer?.Name);
+        Assert.Equal(6, text.ColorIndex);
+        Assert.Equal(2.5, text.LineTypeScale);
+        // R14 does not yet read the LTYPE table, so check the stored BYLAYER record reference itself.
+        Assert.Equal(0x2Bul, text.CommonHandles?.Linetype?.TargetOrNull);
+        Assert.False(text.IsInvisible);
+        Assert.True(text.IsModelSpace);
     }
 
     [Fact]

@@ -1,5 +1,9 @@
+using System.Buffers.Binary;
 using System.Text;
+using System.Text.Json;
 using DwgIO.Cli;
+using DwgIO.Internal.Container;
+using DwgIO.Internal.Parsing;
 using DwgIO.Model;
 using Xunit;
 
@@ -113,6 +117,142 @@ public class CliConvertTests : IDisposable
             using var stream = File.OpenRead(path);
             return [.. DxfReader.Read(stream).Entities.Where(e => e.Type == "MTEXT")
                 .Select(e => string.Concat(e.Values(3)) + e.Value(1))];
+        }
+    }
+
+    [Theory]
+    [InlineData("dxf", 0x5148, "Notes", -3)]
+    [InlineData("dxf", 0x5100, "0", 7)]
+    [InlineData("dxf", 0x7148, null, 0)]
+    [InlineData("dxf", 0x5F48, null, 0)]
+    [InlineData("dxf", 0x5199, null, 0)]
+    [InlineData("convert", 0x5148, "Notes", -3)]
+    [InlineData("convert", 0x5100, "0", 7)]
+    [InlineData("convert", 0x7148, null, 0)]
+    [InlineData("convert", 0x5F48, null, 0)]
+    [InlineData("convert", 0x5199, null, 0)]
+    [InlineData("dxf", 0x5148, null, 0, true)]
+    [InlineData("dxf", 0x5100, "0", 7, true)]
+    [InlineData("convert", 0x5148, null, 0, true)]
+    [InlineData("convert", 0x5100, "0", 7, true)]
+    public void LegacyTextDxf_UsesTheStoredLayerOrSkipsUnreadableReferences(
+        string command, int layerReference, string? expectedLayer, int layerColor, bool damageLayers = false)
+    {
+        string source = Path.Combine(_directory, "legacy.dwg");
+        string target = Path.Combine(_directory, "legacy.dxf");
+        File.WriteAllBytes(source, R14TextWithOffLayer(layerReference, damageLayers));
+
+        var drawing = DwgDocument.Open(source, new DwgReaderOptions { VerifyChecksums = true });
+        if (damageLayers)
+        {
+            Assert.Empty(drawing.Layers);
+        }
+        else
+        {
+            Assert.True(Assert.Single(drawing.Layers, layer => layer.Name == "Notes").IsOff);
+        }
+        var text = Assert.Single(drawing.Entities, e => e.Kind == DwgEntityKind.Text);
+        Assert.Equal(0x49ul, text.Handle);
+        Assert.Equal(layerReference switch { 0x5148 => 0x48ul, 0x5199 => 0x99ul, _ => null }, text.LayerHandle);
+        Assert.Equal(layerReference == 0x5F48 ? null : (ulong?)0x2D, text.TextStyleHandle);
+
+        using var jsonOutput = new StringWriter();
+        Assert.Equal(DwgExitCodes.Ok, Program.Run([source, "-"], jsonOutput, TextWriter.Null));
+        using var json = JsonDocument.Parse(jsonOutput.ToString());
+        var label = Assert.Single(json.RootElement.GetProperty("entities").EnumerateArray(),
+            e => e.GetProperty("handle").GetString() == "49");
+        Assert.Equal("Legacy label", label.GetProperty("text").GetString());
+        Assert.Equal(8.5, label.GetProperty("geometry")[0].GetDouble());
+        Assert.Equal(layerReference is 0x5148 or 0x5199, label.TryGetProperty("layerHandle", out _));
+
+        using var errors = new StringWriter();
+        Assert.Equal(DwgExitCodes.Ok, Program.Run([command, source, target], TextWriter.Null, errors));
+        using var stream = File.OpenRead(target);
+        var dxf = DxfReader.Read(stream);
+        var labels = dxf.Entities.Concat(dxf.Blocks.Values.SelectMany(b => b.Entities))
+            .Where(e => e.Type == "TEXT" && e.Value(1) == "Legacy label");
+        string[] layerWarnings = Lines(errors).Where(l => l.Contains("The layer reference", StringComparison.Ordinal)).ToArray();
+        if (expectedLayer is null)
+        {
+            // Without a layer table the reader cannot judge a readable target; only the export rejects it.
+            if (damageLayers)
+            {
+                Assert.Empty(layerWarnings);
+            }
+            else
+            {
+                string warning = Assert.Single(layerWarnings);
+                Assert.Contains("49", warning, StringComparison.Ordinal);
+                Assert.Contains(layerReference switch { 0x7148 => "is invalid", 0x5199 => "does not resolve", _ => "was not read completely" },
+                    warning, StringComparison.Ordinal);
+            }
+            Assert.Empty(labels);
+            string reason = layerReference is 0x5148 or 0x5199 ? "MissingReference" : "DecodingFailed";
+            Assert.Contains(command == "dxf" ? "skipped 1 entities with invalid geometry or invalid/unresolved layers"
+                : $"skipped 1 TEXT entities ({reason})", errors.ToString(), StringComparison.Ordinal);
+        }
+        else
+        {
+            Assert.Empty(layerWarnings);
+            Assert.Equal(expectedLayer, Assert.Single(labels).Layer);
+            Assert.Equal(layerColor, Assert.Single(dxf.Records("LAYER"), l => l.Name == expectedLayer).Int(62));
+        }
+    }
+
+    private static byte[] R14TextWithOffLayer(int layerReference, bool damageLayers)
+    {
+        const ulong LayerHandle = 0x48, TextHandle = 0x49;
+        string fixture = TestFiles.PublicDrawing("text-ac1014.dwg");
+        var original = DwgDocument.Open(fixture, new DwgReaderOptions { VerifyChecksums = true });
+        int year = original.Version.Year;
+        byte[] file = File.ReadAllBytes(fixture);
+        byte[] objects = original.ReadSection("AcDb:AcDbObjects");
+        var diskMap = DwgHandleMap.Parse(original.ReadSection("AcDb:Handles"));
+
+        var layerInfo = Assert.Single(original.Objects, o => o.Handle == LayerHandle);
+        var layer = ObjectRecord.Open(layerInfo, objects, year, original.FileHeader.Codepage);
+        Assert.Equal("Notes", layer.ReadString());
+        _ = ObjectRecordPreamble.ReadTableEntryXrefFields(layer.Data, year);
+        Patch(layerInfo, layer.Data.PositionBit + 1, 1, 1); // second R14 layer flag is OFF
+
+        if (damageLayers)
+        {
+            // A name longer than the record leaves every LAYER undecodable, so the drawing has no layer table.
+            foreach (var info in original.Objects.Where(o => o.TypeCode == LayerParser.LayerTypeCode))
+            {
+                int nameBit = ObjectRecord.Open(info, objects, year, original.FileHeader.Codepage).Data.PositionBit;
+                Patch(info, nameBit, 10, 0x1FF); // one-byte length form, 255 characters
+            }
+        }
+
+        var text = Assert.Single(original.Objects, o => o.Handle == TextHandle);
+        var bits = new BitReaderMsb(objects.AsSpan(text.BitsStart, text.BitsLength).ToArray());
+        _ = ObjectRecordPreamble.ReadUpToHandle(bits, year, text.BitsLength * 8);
+        var common = EntityDecoder.ReadCommonEntityData(bits, year, TextHandle);
+        Assert.Equal(2u, common.EntityMode); // model space, no owner reference
+        Assert.Equal(0u, common.ReactorCount);
+        bits.SeekBit(checked((int)common.ObjectSizeBits!.Value));
+        _ = bits.ReadHandle(); // extension dictionary comes before the layer
+        int layerBit = bits.PositionBit;
+        Assert.Equal((byte)0x51, bits.ReadRawByte());
+        Assert.Equal((byte)LayerHandle, bits.ReadRawByte());
+        // Keep both bytes so the following fields stay in place, including for the stored zero target.
+        Patch(text, layerBit, 16, layerReference);
+        return file;
+
+        void Patch(DwgObjectInfo info, int bit, int width, int value)
+        {
+            int start = checked((int)diskMap.Find(info.Handle)!.Offset);
+            int payload = start + info.BitsStart - checked((int)info.StreamOffset);
+            for (int i = 0; i < width; i++)
+            {
+                int offset = bit + i;
+                int mask = 1 << (7 - offset % 8);
+                int index = payload + offset / 8;
+                file[index] = (byte)((file[index] & ~mask) | (((value >> (width - i - 1)) & 1) == 0 ? 0 : mask));
+            }
+            int crc = payload + info.BitsLength;
+            BinaryPrimitives.WriteUInt16LittleEndian(file.AsSpan(crc), DwgCrc.Crc16(0xC0C1, file.AsSpan(start, crc - start)));
         }
     }
 

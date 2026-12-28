@@ -91,6 +91,8 @@ public static partial class DwgDxfExporter
             _dxf.ReservedHandle = _entityHandles[entity];
             try
             {
+                // Here rather than in WriteEntity, so that nested captures such as INSERT attributes are checked too.
+                RequireKnownLayer(entity);
                 write();
                 return buffer?.ToString() ?? string.Empty;
             }
@@ -111,7 +113,7 @@ public static partial class DwgDxfExporter
         private static T Require<T>(T? value, string what)
             where T : class => value ?? throw Invalid($"The entity has no decoded {what}.");
 
-        private void WriteEntity(Space space, DwgEntity entity)
+        private void RequireKnownLayer(DwgEntity entity)
         {
             if (entity.LayerUnread)
             {
@@ -120,12 +122,16 @@ public static partial class DwgDxfExporter
             }
             if (_document.Version.Year < 2000
                 && entity.Kind is DwgEntityKind.Line or DwgEntityKind.Arc or DwgEntityKind.Circle or DwgEntityKind.Point
+                    or DwgEntityKind.Text or DwgEntityKind.Attrib or DwgEntityKind.AttDef
                 && entity.LayerHandle is ulong layer && layer != 0 && !_layersByHandle.ContainsKey(layer))
             {
                 throw new DxfSkipException(DwgDxfSkipReason.MissingReference,
                     "The referenced layer is not in the drawing, so the entity is not written on a guessed layer.");
             }
+        }
 
+        private void WriteEntity(Space space, DwgEntity entity)
+        {
             switch (entity.Kind)
             {
                 case DwgEntityKind.Line or DwgEntityKind.Point or DwgEntityKind.Circle or DwgEntityKind.Arc or DwgEntityKind.Ellipse

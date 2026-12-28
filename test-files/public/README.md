@@ -85,14 +85,14 @@ full handle list, classes, header variables and tables of `floor-plan-ac1015.dwg
 
 ## R13 and R14 drawings
 
-Entity data of these releases is not decoded reliably yet (#30), so they have their own drawings. The tests check
-what is read: the container, the object inventory and the classes (`LegacyFixtureTests` and the per-release checks in
-`DwgFixtureTests`).
+These releases have focused fixture checks for their container, object inventory, layers, classes, LINE and TEXT,
+including common entity fields. The broader entity suite still excludes them (#30).
 
 | Drawing | DWG release | SHA-256 of the committed file |
 | --- | --- | --- |
 | `usfs-bar-graph-ac1012.dwg` | AC1012 (R13) | `b2807babf7922b8dc66c0d3a010c225e2812180f0871bb3854ec3342dc7ee463` |
 | `inventory-ac1014.dwg` | AC1014 (R14) | `df9a0d4364998e371ecd0f1ec041af64bf5bf1b8c9d2ddc68f81d4ff6c9a02b3` |
+| `text-ac1014.dwg` | AC1014 (R14) | `42b544372e184a583307d5dd983dad65d38db3c4c134aeeb0680b3a421241d4d` |
 
 ### R13: US Forest Service drawing
 
@@ -114,7 +114,8 @@ block texts (title, drawing number, date and sheet fields). It names no person.
 
 **Where the expected values come from:** the section sizes and handles from the file's own locator table and object
 map, and the records by handle from ACadSharp 3.8.35 and the type codes stored in them. ACadSharp lists the TRACE
-records as `Solid`.
+records as `Solid`. LINE geometry and common fields and TEXT content, stored positions and alignment were checked
+against ACadSharp's readback of the same drawing.
 
 ### R14: written for DwgIO
 
@@ -144,6 +145,39 @@ drawing.BlockRecords.Add(mark);
 drawing.Entities.Add(new Line(new XYZ(1, 2, 3), new XYZ(4, 6, 8)) { Layer = walls });
 DwgWriter.Write("inventory-ac1014.dwg", drawing);
 ```
+
+`text-ac1014.dwg` was also created from scratch with ACadSharp 3.8.35 for DwgIO (#30), under the same MIT licence.
+It contains one centered model-space TEXT with separate insertion and alignment points, nondefault width, rotation,
+obliquing and thickness, and an explicit entity colour distinct from its layer colour. Expected placement and
+common data come from these inputs and ACadSharp's readback. It has not been opened in AutoCAD.
+
+```csharp
+using ACadSharp;
+using ACadSharp.Entities;
+using ACadSharp.IO;
+using ACadSharp.Tables;
+using CSMath;
+
+var drawing = new CadDocument(ACadVersion.AC1014);
+var layer = new Layer("Notes") { Color = new Color(3) };
+drawing.Layers.Add(layer);
+drawing.Entities.Add(new TextEntity
+{
+    Value = "Legacy label", Layer = layer, Color = new Color(6),
+    InsertPoint = new XYZ(1.25, 2.5, 3.25), AlignmentPoint = new XYZ(8.5, -6.25, 3.25),
+    HorizontalAlignment = TextHorizontalAlignment.Center,
+    Height = 1.5, Rotation = 0.4, WidthFactor = 0.75, ObliqueAngle = 0.2, Thickness = -0.5,
+    LineTypeScale = 2.5,
+});
+DwgWriter.Write("text-ac1014.dwg", drawing);
+```
+
+The writer emits a BYLAYER reference for `TEXT` handle `49` but sets the common flag that says the reference is
+omitted. The committed file clears that flag to match the stored handle. To reproduce the edit, clear bit 65
+(zero-based, most significant bit first) of the payload starting after the two-byte length prefix at file offset
+2448. Recompute the little-endian CRC-16 of the 127 bytes starting at offset 2448, including that prefix, with
+seed `0xC0C1` and reflected polynomial `0xA001`. Store it immediately after those bytes. The locators and object
+map do not change.
 
 ## Drawings written for DwgIO
 
