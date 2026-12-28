@@ -206,6 +206,43 @@ public class LegacyCommonEntityDataTests
     }
 
     [Theory]
+    [InlineData(R13, 0x1F)]
+    [InlineData(R13, 0x20)]
+    [InlineData(R14, 0x1F)]
+    [InlineData(R14, 0x20)]
+    public void LegacySolidAndTrace_ReadExplicitThicknessAndExtrusion(int year, byte type)
+    {
+        var layout = new Layout(year) { TypeCode = type, Linetype = 0, WriteBody = writer =>
+        {
+            WritePackedValues(writer, [-0.5, 3.25]);
+            foreach (double value in new[] { 1.25, -2.5, 1.25, 4.5, 6.5, -2.5, 6.5, 4.5 })
+                writer.WriteRawDouble(value);
+            WritePackedValues(writer, [0, 1, 0]);
+        } };
+        var record = Write(layout);
+        var info = RecordHandleTests.Info(record.Payload, type);
+        var entity = Decode(record, out bool ownerFailed);
+
+        Assert.False(ownerFailed);
+        Assert.Equal(DwgEntityKind.Solid, entity.Kind);
+        Assert.Equal([1.25, -2.5, 3.25, 1.25, 4.5, 3.25, 6.5, -2.5, 3.25, 6.5, 4.5, 3.25], entity.Geometry!);
+        Assert.Equal(-0.5, entity.SolidThickness);
+        Assert.Equal(new DwgPoint3D(0, 1, 0), entity.SolidExtrusion);
+        Assert.Equal(0x22ul, entity.LayerHandle);
+        Assert.Equal((0u, (ulong?)0x20), EntityDecoder.ReadOwner(info, record.Payload, year));
+
+        var truncated = Write(layout with { ObjectSizeBits = (uint)(record.DataEndBit - 1) });
+        Assert.Throws<DwgException>(() => Decode(truncated, out _));
+        var overstated = Write(layout with { ObjectSizeBits = (uint)(record.DataEndBit + 8) });
+        var unverified = Decode(overstated, out bool unverifiedOwner);
+        Assert.Equal(entity.Geometry, unverified.Geometry);
+        Assert.True(unverifiedOwner);
+        Assert.True(unverified.LayerUnread);
+        Assert.Throws<DwgException>(() => EntityDecoder.ReadOwner(
+            RecordHandleTests.Info(overstated.Payload, type), overstated.Payload, year));
+    }
+
+    [Theory]
     [InlineData(R13)]
     [InlineData(R14)]
     public void LegacyLine_OverstatedSizeKeepsGeometryAndDoesNotReadItsReferences(int year)
