@@ -1962,9 +1962,11 @@ public class LegacyCommonEntityDataTests
     }
 
     [Theory]
-    [InlineData(R13)]
-    [InlineData(R14)]
-    public void LegacyInsertResolvesNamedBlockAndExpandsItsGeometry(int year)
+    [InlineData(R13, true)]
+    [InlineData(R14, true)]
+    [InlineData(R13, false)]
+    [InlineData(R14, false)]
+    public void LegacyInsertResolvesNamedBlockAndExpandsItsGeometry(int year, bool modelBlock)
     {
         var insert = Write(LegacyInsertLayout(year, false, false) with
         {
@@ -1984,7 +1986,8 @@ public class LegacyCommonEntityDataTests
         using var input = new MemoryStream(BuildLegacyDrawing(year, insert, layerColor: 7, layerName: "Visible",
             children: [line], addObjects: builder =>
             {
-                AddLegacyBlockRecord(builder, year, 0x20, "*Model_Space", 0x24, 0x40, 0x40, 0x25, new(0, 0, 0));
+                if (modelBlock)
+                    AddLegacyBlockRecord(builder, year, 0x20, "*Model_Space", 0x24, 0x40, 0x40, 0x25, default);
                 AddLegacyBlockRecord(builder, year, 0x60, "Fixture", 0x62, 0x61, 0x61, 0x63, new(1, 1, 1));
             }));
         var drawing = DwgDocument.Open(input, options: new DwgReaderOptions
@@ -1996,7 +1999,7 @@ public class LegacyCommonEntityDataTests
         Assert.Equal([0x61ul], block.OwnedEntityHandles);
         var placed = Assert.Single(drawing.Entities, e => e.Handle == 0x40);
         Assert.Equal("Fixture", placed.ReferencedBlockName);
-        Assert.Equal(0x20ul, placed.SpaceOwnerHandle);
+        Assert.Equal(modelBlock ? 0x20ul : (ulong?)null, placed.SpaceOwnerHandle);
         Assert.Equal(DwgSpace.BlockDefinition, Assert.Single(drawing.Entities, e => e.Handle == 0x61).Space);
         var result = DwgSceneReader.Read(drawing, new DwgSceneOptions { ModelKey = "legacy block", LengthUnit = "m" });
         var geometry = Assert.Single(result.Document.Geometries);
@@ -2031,6 +2034,60 @@ public class LegacyCommonEntityDataTests
         Assert.Null(record.LastEntity);
         Assert.Empty(record.Info.OwnedEntityHandles);
         Assert.Contains(drawing.Diagnostics, m => m.Contains("block 60", StringComparison.Ordinal));
+    }
+
+    [Theory]
+    [InlineData(R13, true, true)]
+    [InlineData(R14, true, true)]
+    [InlineData(R13, true, false)]
+    [InlineData(R14, true, false)]
+    [InlineData(R13, false, false)]
+    [InlineData(R14, false, false)]
+    public void LegacyScenePreservesSpaceGeometryWithoutLayouts(int year, bool modelBlock, bool paperBlock)
+    {
+        using var input = new MemoryStream(BuildLegacySpaceDrawing(year, modelBlock, paperBlock));
+        var drawing = DwgDocument.Open(input, options: new DwgReaderOptions
+        {
+            ReadHeader = false, ReadMetadata = false, ReadClasses = false, VerifyChecksums = true,
+        });
+        Assert.Empty(drawing.Layouts);
+        Assert.Equal(modelBlock, drawing.Blocks.Any(b => b.Space == DwgSpace.Model));
+        Assert.Equal(paperBlock, drawing.Blocks.Any(b => b.Space == DwgSpace.Paper));
+
+        var scene = DwgSceneReader.Read(drawing, new DwgSceneOptions { ModelKey = "legacy spaces", LengthUnit = "mm" });
+        Assert.Empty(scene.Sheets);
+        Assert.Equal(["40", "50"], scene.Document.Elements.Select(e => e.SourceId).Order());
+        Assert.Equal([(1d, 2d), (3d, 4d)], scene.Document.Geometries
+            .Select(g => (g.Vertices[0].X, g.Vertices[1].X)).Order());
+
+        var model = DwgSceneReader.Read(drawing,
+            new DwgSceneOptions { ModelKey = "legacy spaces", LengthUnit = "mm", IncludePaperSpace = false });
+        Assert.Equal("40", Assert.Single(model.Document.Elements).SourceId);
+        Assert.Equal(2d, Assert.Single(model.Document.Geometries).Vertices[1].X);
+    }
+
+    private static byte[] BuildLegacySpaceDrawing(int year, bool modelBlock, bool paperBlock)
+    {
+        var model = new Layout(year)
+        {
+            TypeCode = 0x13, RecordHandle = 0x40, EntityMode = 2, Dictionary = 0, ReactorCount = 0,
+            Invisible = false, WriteBody = w => WritePackedValues(w, [1000, 0, 0, 2000, 0, 0, 0, 0, 0, 1]),
+        };
+        var paper = model with
+        {
+            RecordHandle = 0x50, EntityMode = 1,
+            WriteBody = w => WritePackedValues(w, [3000, 0, 0, 4000, 0, 0, 0, 0, 0, 1]),
+        };
+        var member = model with { RecordHandle = 0x61, EntityMode = 0, OwnerTarget = 0x60 };
+        return BuildLegacyDrawing(year, Write(model), layerColor: 7, layerName: "Visible",
+            children: [Write(paper), Write(member)], addObjects: builder =>
+            {
+                if (modelBlock)
+                    AddLegacyBlockRecord(builder, year, 0x20, "*Model_Space", 0x24, 0x40, 0x40, 0x25, default);
+                if (paperBlock)
+                    AddLegacyBlockRecord(builder, year, 0x70, "*Paper_Space", 0x72, 0x50, 0x50, 0x73, default);
+                AddLegacyBlockRecord(builder, year, 0x60, "Fixture", 0x62, 0x61, 0x61, 0x63, default);
+            });
     }
 
     [Theory]

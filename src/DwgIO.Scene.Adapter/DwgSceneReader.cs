@@ -257,6 +257,17 @@ public static class DwgSceneReader
                     visitedBlocks: [],
                     elementIds: modelElementIds);
             }
+            else if (_rootDoc.Version.Year < 2000)
+            {
+                // A missing model block does not erase entities stored directly in model space.
+                FlattenLegacySpace(DwgSpace.Model, modelElementIds);
+            }
+
+            if (_options.IncludePaperSpace && _rootDoc.Version.Year < 2000 && _rootDoc.Layouts.Count == 0)
+            {
+                // These releases have no named layouts. Keep their paper geometry in the unsheeted scene.
+                FlattenLegacySpace(DwgSpace.Paper, []);
+            }
 
             if (_options.IncludePaperSpace && docIndex.PaperLayouts.Count > 0)
             {
@@ -323,11 +334,19 @@ public static class DwgSceneReader
                     }
                 }
             }
+
+            void FlattenLegacySpace(DwgSpace space, List<long> elementIds)
+            {
+                var entities = _rootDoc.Entities.Where(e => (FindOwningInsert(e, docIndex.EntitiesByHandle) ?? e).Space == space);
+                FlattenBlock(docIndex, null, Affine3d.Identity, _rootScale, 256, null,
+                    sheetKey: null, recordForViewports: false, depth: 0, visitedBlocks: [], elementIds,
+                    rootEntities: entities);
+            }
         }
 
         private void FlattenBlock(
             DocIndex index,
-            ulong blockHandle,
+            ulong? blockHandle,
             Affine3d transform,
             double scaleToMetres,
             int byBlockAci,
@@ -339,32 +358,39 @@ public static class DwgSceneReader
             List<long> elementIds,
             (int Aci, uint? Rgb)? insertionLayer = null,
             ViewportLayer? viewportLayers = null,
-            DwgLayerInfo? insertionVisibility = null)
+            DwgLayerInfo? insertionVisibility = null,
+            IEnumerable<DwgEntity>? rootEntities = null)
         {
-            if (depth > MaxInsertDepth || !visitedBlocks.Add(blockHandle))
+            if (depth > MaxInsertDepth || (blockHandle is ulong handle && !visitedBlocks.Add(handle)))
             {
                 return;
             }
 
             try
             {
-                if (!index.Blocks.TryGetValue(blockHandle, out var block))
+                var entities = rootEntities;
+                if (blockHandle is ulong current)
                 {
-                    return;
-                }
-
-                if (block.IsXref)
-                {
-                    if (_options.ResolveXrefs && !string.IsNullOrWhiteSpace(block.XrefPath))
+                    if (!index.Blocks.TryGetValue(current, out var block))
                     {
-                        ResolveAndFlattenXref(block.XrefPath, index.Document.SourcePath ?? _rootPath, transform,
-                            scaleToMetres, byBlockAci, byBlockRgb, sheetKey, recordForViewports, depth + 1, elementIds, viewportLayers, insertionVisibility);
+                        return;
                     }
 
-                    return;
+                    if (block.IsXref)
+                    {
+                        if (_options.ResolveXrefs && !string.IsNullOrWhiteSpace(block.XrefPath))
+                        {
+                            ResolveAndFlattenXref(block.XrefPath, index.Document.SourcePath ?? _rootPath, transform,
+                                scaleToMetres, byBlockAci, byBlockRgb, sheetKey, recordForViewports, depth + 1, elementIds, viewportLayers, insertionVisibility);
+                        }
+
+                        return;
+                    }
+
+                    entities = index.EntitiesByBlock.GetValueOrDefault(current);
                 }
 
-                if (!index.EntitiesByBlock.TryGetValue(blockHandle, out var entities))
+                if (entities is null)
                 {
                     return;
                 }
@@ -454,7 +480,8 @@ public static class DwgSceneReader
             }
             finally
             {
-                visitedBlocks.Remove(blockHandle);
+                if (blockHandle is ulong current)
+                    visitedBlocks.Remove(current);
             }
         }
 
@@ -1239,7 +1266,7 @@ public static class DwgSceneReader
         foreach (var b in doc.Blocks)
         {
             blocks[b.Handle] = b;
-            if (b.Name.Equals("*Model_Space", StringComparison.OrdinalIgnoreCase))
+            if (doc.Version.Year < 2000 ? b.Space == DwgSpace.Model : b.Name.Equals("*Model_Space", StringComparison.OrdinalIgnoreCase))
             {
                 modelHandle = b.Handle;
             }
