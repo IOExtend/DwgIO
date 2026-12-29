@@ -1917,7 +1917,11 @@ public class R13R15ContainerTests
         Assert.Empty(doc.Linetypes);
         Assert.Empty(doc.TextStyles);
         Assert.Empty(doc.Blocks);
-        Assert.Contains("table records are not read", Assert.Single(doc.Diagnostics), StringComparison.Ordinal);
+        Assert.Contains("linetypes and", Assert.Single(doc.Diagnostics, d => d.StartsWith("R13-R14 table records are not read", StringComparison.Ordinal)), StringComparison.Ordinal);
+        // A deliberately truncated legacy block is now attempted and rejected, without
+        // affecting the independent layer inventory.
+        Assert.Contains(doc.Diagnostics, d => d.StartsWith("block 41 @", StringComparison.Ordinal));
+        Assert.Equal(2, doc.Diagnostics.Count);
         var withoutLayers = Open(file, new DwgReaderOptions { ReadLayers = false, ReadHeader = false, ReadMetadata = false, ReadClasses = false, ReadEntities = false });
         Assert.Empty(withoutLayers.Layers);
     }

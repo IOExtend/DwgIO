@@ -1962,6 +1962,111 @@ public class LegacyCommonEntityDataTests
     }
 
     [Theory]
+    [InlineData(R13)]
+    [InlineData(R14)]
+    public void LegacyInsertResolvesNamedBlockAndExpandsItsGeometry(int year)
+    {
+        var insert = Write(LegacyInsertLayout(year, false, false) with
+        {
+            RecordHandle = 0x40, EntityMode = 2, Dictionary = 0, ReactorCount = 0, Invisible = false,
+            WriteBody = w =>
+            {
+                WritePackedValues(w, [10, 20, 30, 2, 1, 1, 0, 0, 0, 1]);
+                w.WriteBit(false);
+            },
+        });
+        var line = Write(new Layout(year)
+        {
+            TypeCode = 0x13, RecordHandle = 0x61, OwnerTarget = 0x60, Dictionary = 0, ReactorCount = 0,
+            Invisible = false, WriteBody = w => WritePackedValues(w, [1, 1, 1, 2, 1, 1, 0, 0, 0, 1]),
+            OwnReference = null,
+        });
+        using var input = new MemoryStream(BuildLegacyDrawing(year, insert, layerColor: 7, layerName: "Visible",
+            children: [line], addObjects: builder =>
+            {
+                AddLegacyBlockRecord(builder, 0x20, "*Model_Space", 0x24, 0x40, 0x40, 0x25, new(0, 0, 0));
+                AddLegacyBlockRecord(builder, 0x60, "Fixture", 0x62, 0x61, 0x61, 0x63, new(1, 1, 1));
+            }));
+        var drawing = DwgDocument.Open(input, options: new DwgReaderOptions
+        {
+            ReadHeader = false, ReadMetadata = false, ReadClasses = false, VerifyChecksums = true,
+        });
+        var block = Assert.Single(drawing.Blocks, b => b.Name == "Fixture");
+        Assert.Equal(new DwgPoint3D(1, 1, 1), block.BasePoint);
+        Assert.Equal([0x61ul], block.OwnedEntityHandles);
+        var placed = Assert.Single(drawing.Entities, e => e.Handle == 0x40);
+        Assert.Equal("Fixture", placed.ReferencedBlockName);
+        Assert.Equal(0x20ul, placed.SpaceOwnerHandle);
+        Assert.Equal(DwgSpace.BlockDefinition, Assert.Single(drawing.Entities, e => e.Handle == 0x61).Space);
+        var result = DwgSceneReader.Read(drawing, new DwgSceneOptions { ModelKey = "legacy block", LengthUnit = "m" });
+        var geometry = Assert.Single(result.Document.Geometries);
+        Assert.Equal(2, geometry.Vertices.Count);
+        Assert.Equal((10d, 20d, 30d), (geometry.Vertices[0].X, geometry.Vertices[0].Y, geometry.Vertices[0].Z));
+        Assert.Equal((12d, 20d, 30d), (geometry.Vertices[1].X, geometry.Vertices[1].Y, geometry.Vertices[1].Z));
+    }
+
+    [Theory]
+    [InlineData(R13, false)]
+    [InlineData(R14, false)]
+    [InlineData(R13, true)]
+    [InlineData(R14, true)]
+    public void LegacyBlockHeaderWithContradictoryTailDoesNotClaimMembers(int year, bool surplus)
+    {
+        var line = Write(new Layout(year)
+        {
+            TypeCode = 0x13, RecordHandle = 0x61, OwnerTarget = 0x60, Dictionary = 0, ReactorCount = 0,
+            WriteBody = w => WritePackedValues(w, [1, 1, 1, 2, 1, 1, 0, 0, 0, 1]),
+        });
+        using var input = new MemoryStream(BuildLegacyDrawing(year, line, addObjects: builder =>
+            AddLegacyBlockRecord(builder, 0x60, "Fixture", 0x62, 0x61, 0x61, 0x63, new(1, 1, 1),
+                corruptKind: !surplus, surplus: surplus)));
+        var drawing = DwgDocument.Open(input, options: new DwgReaderOptions
+        {
+            ReadHeader = false, ReadMetadata = false, ReadClasses = false, VerifyChecksums = true,
+        });
+        var record = Assert.Single(drawing.BlockTable.Records);
+        Assert.Equal("Fixture", record.Info.Name);
+        Assert.False(record.IsComplete);
+        Assert.Null(record.FirstEntity);
+        Assert.Null(record.LastEntity);
+        Assert.Empty(record.Info.OwnedEntityHandles);
+        Assert.Contains(drawing.Diagnostics, m => m.Contains("block 60", StringComparison.Ordinal));
+    }
+
+    private static void AddLegacyBlockRecord(FlatDrawingBuilder builder, ulong handle, string name,
+        ulong begin, ulong first, ulong last, ulong end, DwgPoint3D basePoint, bool corruptKind = false, bool surplus = false)
+    {
+        var w = new RecordBitWriter();
+        w.WritePackedShortRaw(0x31);
+        w.WriteHandle(0, 1, handle);
+        w.WriteTwoBits(2); // no extended data
+        int sizeBit = w.BitsUsed;
+        w.WriteRawUInt32(0);
+        w.WriteTwoBits(2); // no reactors
+        w.WritePackedShortRaw((ushort)name.Length);
+        foreach (char c in name) w.WriteRawByte((byte)c);
+        w.WriteBit(false);
+        w.WriteTwoBits(2);
+        w.WriteBits(0, 5); // xref-dependent flag and four block flags
+        WritePackedValues(w, [basePoint.X, basePoint.Y, basePoint.Z]);
+        w.WriteTwoBits(2); // empty xref path, no later-version fields
+        w.PatchRawUInt32(sizeBit, (uint)w.BitsUsed);
+        w.WriteHandle(4, 1, 1);
+        w.WriteHandle(3, 0);
+        w.WriteHandle(5, 0);
+        w.WriteHandle(3, 1, begin);
+        w.WriteHandle((byte)(corruptKind ? 5 : 4), 1, first);
+        w.WriteHandle(4, 1, last);
+        w.WriteHandle(3, 1, end);
+        if (surplus) w.WriteHandle(4, 1, 0x10);
+        byte[] payload = w.ToArray();
+        byte[] framed = [(byte)payload.Length, 0, .. payload];
+        builder.Map.Add((handle, builder.Position));
+        builder.AddBytes(framed);
+        builder.AddBytes(BitConverter.GetBytes(DwgCrc.Crc16(0xC0C1, framed)));
+    }
+
+    [Theory]
     [InlineData(R13, false)]
     [InlineData(R14, true)]
     public void LegacyInsert_UnitScaleAndStoredNullLayer(int year, bool array)
