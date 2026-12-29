@@ -266,11 +266,14 @@ public sealed class DwgEntity
     /// </summary>
     public ulong? OwnerHandle
     {
-        get => LegacyNullLayerSequenceRejected ? null : _explicitOwnerHandle ?? AttributeOwnerHandle ?? SpaceOwnerHandle;
+        get => LegacyNullLayerSequenceRejected ? null : _explicitOwnerHandle ?? AttributeOwnerHandle ?? SpaceOwnerHandle ?? ResolvedOwnerHandle;
         init => _explicitOwnerHandle = value;
     }
 
     internal ulong? AttributeOwnerHandle { get; set; }
+
+    /// <summary>The block record resolved for a legacy entity whose stored owner is null.</summary>
+    internal ulong? ResolvedOwnerHandle { get; set; }
 
     /// <summary>The model or active paper space record of an entity that states its space instead of an owner.</summary>
     internal ulong? SpaceOwnerHandle { get; set; }

@@ -369,8 +369,9 @@ The documentation site with the API reference is at <https://ioextend.github.io/
   A legacy attribute sequence must end at a SEQEND that explicitly stores a matching or null owner, not a
   terminator marked directly in model or paper space.
   R13/R14 block records provide names, flags, base points and the stored first/last member references.
-  The reader checks the body and references before following that sequence; a malformed sequence cannot establish membership.
-  Decoded INSERTs can expand the supported geometry of their referenced blocks; unsupported entity bodies and layout details remain unresolved.
+  The reader checks the body, delimiter types and delimiter ownership before following that sequence; a malformed sequence cannot establish membership, while explicitly owned entities remain a fallback.
+  A unique member sequence assigns its block as the owner of an ownerless entity; multiply claimed entities keep no owner.
+  Decoded INSERTs can expand the supported geometry of their referenced blocks; a nonzero layer reference that does not resolve is not expanded in visibility-filtered scenes or written on layer 0, while a stored null layer remains on the default layer. Unsupported entity bodies and layout details remain unresolved.
 - In R2000 drawings, the entity list of a block is resolved from the stored first and last entity links, and so are the attributes of an INSERT and the vertices of a POLYLINE; without entity decoding the block lists are not read and a diagnostic reports it.
   A valid POLYLINE or INSERT sequence takes precedence over record order. Incomplete sequences do not claim ownerless children, and conflicting complete sequences produce diagnostics instead of assigning their shared children by record order.
   If the handle map exceeds the section-size or object-count limit, the object section is omitted from the catalog and a diagnostic is reported even with `ReadObjects = false`.

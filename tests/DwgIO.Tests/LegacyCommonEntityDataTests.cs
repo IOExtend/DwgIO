@@ -1984,8 +1984,8 @@ public class LegacyCommonEntityDataTests
         using var input = new MemoryStream(BuildLegacyDrawing(year, insert, layerColor: 7, layerName: "Visible",
             children: [line], addObjects: builder =>
             {
-                AddLegacyBlockRecord(builder, 0x20, "*Model_Space", 0x24, 0x40, 0x40, 0x25, new(0, 0, 0));
-                AddLegacyBlockRecord(builder, 0x60, "Fixture", 0x62, 0x61, 0x61, 0x63, new(1, 1, 1));
+                AddLegacyBlockRecord(builder, year, 0x20, "*Model_Space", 0x24, 0x40, 0x40, 0x25, new(0, 0, 0));
+                AddLegacyBlockRecord(builder, year, 0x60, "Fixture", 0x62, 0x61, 0x61, 0x63, new(1, 1, 1));
             }));
         var drawing = DwgDocument.Open(input, options: new DwgReaderOptions
         {
@@ -2018,7 +2018,7 @@ public class LegacyCommonEntityDataTests
             WriteBody = w => WritePackedValues(w, [1, 1, 1, 2, 1, 1, 0, 0, 0, 1]),
         });
         using var input = new MemoryStream(BuildLegacyDrawing(year, line, addObjects: builder =>
-            AddLegacyBlockRecord(builder, 0x60, "Fixture", 0x62, 0x61, 0x61, 0x63, new(1, 1, 1),
+            AddLegacyBlockRecord(builder, year, 0x60, "Fixture", 0x62, 0x61, 0x61, 0x63, new(1, 1, 1),
                 corruptKind: !surplus, surplus: surplus)));
         var drawing = DwgDocument.Open(input, options: new DwgReaderOptions
         {
@@ -2033,8 +2033,191 @@ public class LegacyCommonEntityDataTests
         Assert.Contains(drawing.Diagnostics, m => m.Contains("block 60", StringComparison.Ordinal));
     }
 
-    private static void AddLegacyBlockRecord(FlatDrawingBuilder builder, ulong handle, string name,
-        ulong begin, ulong first, ulong last, ulong end, DwgPoint3D basePoint, bool corruptKind = false, bool surplus = false)
+    [Theory]
+    [InlineData(R13, "missing")]
+    [InlineData(R14, "missing")]
+    [InlineData(R13, "off")]
+    [InlineData(R14, "off")]
+    [InlineData(R13, "null")]
+    [InlineData(R14, "null")]
+    public void LegacyInsert_UnresolvedLayerIsNotExpandedOrExportedOnAGuessedLayer(int year, string layer)
+    {
+        ulong layerTarget = layer switch { "missing" => 0x5122UL, "off" => 0x22UL, _ => 0UL };
+        byte layerCounter = layer switch { "missing" => (byte)2, "off" => (byte)1, _ => (byte)0 };
+        var insert = Write(LegacyInsertLayout(year, false, false) with
+        {
+            RecordHandle = 0x40, EntityMode = 2, Dictionary = 0, ReactorCount = 0, Invisible = false,
+            LayerTarget = layerTarget, LayerCounter = layerCounter,
+            WriteBody = w =>
+            {
+                WritePackedValues(w, [10, 20, 30, 2, 1, 1, 0, 0, 0, 1]);
+                w.WriteBit(false);
+            },
+        });
+        var line = Write(new Layout(year)
+        {
+            TypeCode = 0x13, RecordHandle = 0x61, OwnerTarget = 0x60, Dictionary = 0, ReactorCount = 0,
+            Invisible = false, LayerTarget = 0x10, LayerCounter = 1, OwnReference = null,
+            WriteBody = w => WritePackedValues(w, [1, 1, 1, 2, 1, 1, 0, 0, 0, 1]),
+        });
+        using var input = new MemoryStream(BuildLegacyDrawing(year, insert, layerColor: -12, layerName: "Off",
+            children: [line], addObjects: builder =>
+            {
+                AddLegacyLayer(builder, 0x10, 7, "0");
+                AddLegacyBlockRecord(builder, year, 0x20, "*Model_Space", 0x24, 0x40, 0x40, 0x25, new(0, 0, 0));
+                AddLegacyBlockRecord(builder, year, 0x60, "Fixture", 0x62, 0x61, 0x61, 0x63, new(1, 1, 1));
+            }));
+        var drawing = DwgDocument.Open(input, options: new DwgReaderOptions
+        {
+            ReadHeader = false, ReadMetadata = false, ReadClasses = false, VerifyChecksums = true,
+        });
+        var placed = Assert.Single(drawing.Entities, e => e.Handle == 0x40);
+        Assert.Equal(layer == "null" ? null : layerTarget, placed.LayerHandle);
+        Assert.False(placed.LayerUnread);
+        Assert.Equal((10d, 20d, 30d), (placed.Insert!.InsertionPoint.X, placed.Insert.InsertionPoint.Y, placed.Insert.InsertionPoint.Z));
+        Assert.Equal(new DwgPoint3D(2, 1, 1), placed.Insert.Scale);
+        Assert.Equal(layer == "off" ? "Off" : null, placed.LayerName);
+
+        var unfiltered = DwgSceneReader.Read(drawing, new DwgSceneOptions { ModelKey = "legacy insert", LengthUnit = "m" });
+        Assert.Single(unfiltered.Document.Geometries);
+        var filtered = DwgSceneReader.Read(drawing,
+            new DwgSceneOptions { ModelKey = "legacy insert", LengthUnit = "m", HideInvisibleLayers = true });
+        Assert.Equal(layer == "null" ? 1 : 0, filtered.Document.Geometries.Count);
+
+        using var whole = new MemoryStream();
+        var result = DwgDxfExporter.WriteDrawing(drawing, whole);
+        if (layer == "missing")
+        {
+            Assert.Contains(result.Skipped,
+                s => s.Handle == 0x40 && s.TypeName == "INSERT" && s.Reason == DwgDxfSkipReason.MissingReference);
+        }
+        else
+        {
+            Assert.DoesNotContain(result.Skipped, s => s.Handle == 0x40);
+            whole.Position = 0;
+            var dxf = DxfReader.Read(whole);
+            var written = Assert.Single(dxf.ModelSpace, e => e.Type == "INSERT");
+            Assert.Equal(layer == "null" ? "0" : "Off", written.Layer);
+        }
+    }
+
+    [Theory]
+    [InlineData(R13)]
+    [InlineData(R14)]
+    public void LegacyBlockSequenceResolvesAUniqueNullOwnerForLinking(int year)
+    {
+        var insert = Write(LegacyInsertLayout(year, false, false) with
+        {
+            RecordHandle = 0x40, EntityMode = 2, Dictionary = 0, ReactorCount = 0, Invisible = false,
+            WriteBody = w =>
+            {
+                WritePackedValues(w, [10, 20, 30, 2, 1, 1, 0, 0, 0, 1]);
+                w.WriteBit(false);
+            },
+        });
+        var line = Write(new Layout(year)
+        {
+            TypeCode = 0x13, RecordHandle = 0x61, OwnerTarget = 0, Dictionary = 0, ReactorCount = 0,
+            Invisible = false, OwnReference = null,
+            WriteBody = w => WritePackedValues(w, [1, 1, 1, 2, 1, 1, 0, 0, 0, 1]),
+        });
+        using var input = new MemoryStream(BuildLegacyDrawing(year, insert, layerColor: 7, layerName: "Visible",
+            children: [line], addObjects: builder =>
+            {
+                AddLegacyBlockRecord(builder, year, 0x20, "*Model_Space", 0x24, 0x40, 0x40, 0x25, new(0, 0, 0));
+                AddLegacyBlockRecord(builder, year, 0x60, "Fixture", 0x62, 0x61, 0x61, 0x63, new(1, 1, 1));
+            }));
+        var drawing = DwgDocument.Open(input, options: new DwgReaderOptions
+        {
+            ReadHeader = false, ReadMetadata = false, ReadClasses = false, VerifyChecksums = true,
+        });
+        var block = Assert.Single(drawing.Blocks, b => b.Name == "Fixture");
+        Assert.True(Assert.Single(drawing.BlockTable.Records, r => r.Info.Handle == 0x60).IsComplete);
+        Assert.Equal([0x61ul], block.OwnedEntityHandles);
+        var resolved = Assert.Single(drawing.Entities, e => e.Handle == 0x61);
+        Assert.True(resolved.CommonHandles!.Owner!.Value.IsNull);
+        Assert.Equal(0x60ul, resolved.OwnerHandle);
+        Assert.Equal(DwgSpace.BlockDefinition, resolved.Space);
+
+        var scene = DwgSceneReader.Read(drawing, new DwgSceneOptions { ModelKey = "legacy block", LengthUnit = "m" });
+        var geometry = Assert.Single(scene.Document.Geometries);
+        Assert.Equal((10d, 20d, 30d), (geometry.Vertices[0].X, geometry.Vertices[0].Y, geometry.Vertices[0].Z));
+        Assert.Equal((12d, 20d, 30d), (geometry.Vertices[1].X, geometry.Vertices[1].Y, geometry.Vertices[1].Z));
+
+        using var output = new MemoryStream();
+        var result = DwgDxfExporter.WriteDrawing(drawing, output);
+        Assert.DoesNotContain(result.Skipped, s => s.Handle == 0x61);
+        output.Position = 0;
+        var dxf = DxfReader.Read(output);
+        Assert.Single(dxf.Blocks["Fixture"].Entities, e => e.Type == "LINE");
+    }
+
+    [Theory]
+    [InlineData(R13)]
+    [InlineData(R14)]
+    public void LegacyBlockWithForeignEndBlkRejectsTheSequenceButKeepsExplicitlyOwnedGeometry(int year)
+    {
+        var insert = Write(LegacyInsertLayout(year, false, false) with
+        {
+            RecordHandle = 0x40, EntityMode = 2, Dictionary = 0, ReactorCount = 0, Invisible = false,
+            WriteBody = w =>
+            {
+                WritePackedValues(w, [10, 20, 30, 2, 1, 1, 0, 0, 0, 1]);
+                w.WriteBit(false);
+            },
+        });
+        var ownerless = Write(new Layout(year)
+        {
+            TypeCode = 0x13, RecordHandle = 0x61, OwnerTarget = 0, Dictionary = 0, ReactorCount = 0,
+            Invisible = false, OwnReference = null,
+            WriteBody = w => WritePackedValues(w, [1, 1, 1, 2, 1, 1, 0, 0, 0, 1]),
+        });
+        var owned = Write(new Layout(year)
+        {
+            TypeCode = 0x13, RecordHandle = 0x64, OwnerTarget = 0x60, Dictionary = 0, ReactorCount = 0,
+            Invisible = false, OwnReference = null,
+            WriteBody = w => WritePackedValues(w, [3, 1, 1, 4, 1, 1, 0, 0, 0, 1]),
+        });
+        using var input = new MemoryStream(BuildLegacyDrawing(year, insert, layerColor: 7, layerName: "Visible",
+            children: [ownerless, owned], addObjects: builder =>
+            {
+                AddLegacyBlockRecord(builder, year, 0x20, "*Model_Space", 0x24, 0x40, 0x40, 0x25, new(0, 0, 0));
+                AddLegacyBlockRecord(builder, year, 0x70, "*Paper_Space", 0x72, 0, 0, 0x73, new(0, 0, 0));
+                AddLegacyBlockRecord(builder, year, 0x60, "Fixture", 0x62, 0x61, 0x61, 0x73, new(1, 1, 1),
+                    addEndDelimiter: false);
+            }));
+        var drawing = DwgDocument.Open(input, options: new DwgReaderOptions
+        {
+            ReadHeader = false, ReadMetadata = false, ReadClasses = false, VerifyChecksums = true,
+        });
+        var fixture = Assert.Single(drawing.BlockTable.Records, r => r.Info.Handle == 0x60);
+        Assert.False(fixture.IsComplete);
+        Assert.True(fixture.SequenceRejected);
+        Assert.Equal([0x64ul], fixture.Info.OwnedEntityHandles);
+        Assert.Contains(drawing.Diagnostics, d => d.StartsWith("block 60", StringComparison.Ordinal));
+        var unowned = Assert.Single(drawing.Entities, e => e.Handle == 0x61);
+        Assert.Null(unowned.OwnerHandle);
+        Assert.Equal(DwgSpace.Unknown, unowned.Space);
+        var explicitOwner = Assert.Single(drawing.Entities, e => e.Handle == 0x64);
+        Assert.Equal(0x60ul, explicitOwner.OwnerHandle);
+        Assert.Equal(DwgSpace.BlockDefinition, explicitOwner.Space);
+
+        var scene = DwgSceneReader.Read(drawing, new DwgSceneOptions { ModelKey = "legacy block", LengthUnit = "m" });
+        var geometry = Assert.Single(scene.Document.Geometries);
+        Assert.Equal((14d, 20d, 30d), (geometry.Vertices[0].X, geometry.Vertices[0].Y, geometry.Vertices[0].Z));
+        Assert.Equal((16d, 20d, 30d), (geometry.Vertices[1].X, geometry.Vertices[1].Y, geometry.Vertices[1].Z));
+
+        using var output = new MemoryStream();
+        DwgDxfExporter.WriteDrawing(drawing, output);
+        output.Position = 0;
+        var dxf = DxfReader.Read(output);
+        var blockLine = Assert.Single(dxf.Blocks["Fixture"].Entities, e => e.Type == "LINE");
+        Assert.Equal(3d, blockLine.Point(10).X);
+    }
+
+    private static void AddLegacyBlockRecord(FlatDrawingBuilder builder, int year, ulong handle, string name,
+        ulong begin, ulong first, ulong last, ulong end, DwgPoint3D basePoint, bool corruptKind = false, bool surplus = false,
+        bool addBlockDelimiter = true, bool addEndDelimiter = true)
     {
         var w = new RecordBitWriter();
         w.WritePackedShortRaw(0x31);
@@ -2064,6 +2247,28 @@ public class LegacyCommonEntityDataTests
         builder.Map.Add((handle, builder.Position));
         builder.AddBytes(framed);
         builder.AddBytes(BitConverter.GetBytes(DwgCrc.Crc16(0xC0C1, framed)));
+
+        if (addBlockDelimiter) AddDelimiter(0x04, begin, handle, name);
+        if (addEndDelimiter) AddDelimiter(0x05, end, handle, null);
+
+        void AddDelimiter(ushort typeCode, ulong delimiterHandle, ulong owner, string? delimiterName)
+        {
+            var record = Write(new Layout(year)
+            {
+                TypeCode = (byte)typeCode, RecordHandle = delimiterHandle, OwnerTarget = owner, Dictionary = 0,
+                ReactorCount = 0, OwnReference = null,
+                WriteBody = delimiterName is null ? null : delimiter =>
+                {
+                    delimiter.WritePackedShortRaw((ushort)delimiterName.Length);
+                    foreach (char c in delimiterName) delimiter.WriteRawByte((byte)c);
+                },
+            });
+            byte[] delimiterPayload = record.Payload;
+            byte[] delimiterFramed = [(byte)delimiterPayload.Length, 0, .. delimiterPayload];
+            builder.Map.Add((delimiterHandle, builder.Position));
+            builder.AddBytes(delimiterFramed);
+            builder.AddBytes(BitConverter.GetBytes(DwgCrc.Crc16(0xC0C1, delimiterFramed)));
+        }
     }
 
     [Theory]

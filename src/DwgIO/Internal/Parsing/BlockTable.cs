@@ -33,6 +33,9 @@ internal sealed class BlockRecord
     /// <summary>The <c>ENDBLK</c> entity.</summary>
     public HandleReference? EndBlock { get; init; }
 
+    /// <summary>Whether the stored legacy sequence is rejected because its delimiters do not name this block.</summary>
+    public bool SequenceRejected { get; init; }
+
     /// <summary>The objects that insert the block. AutoCAD can leave references to erased ones here.</summary>
     public IReadOnlyList<HandleReference> Inserts { get; init; } = [];
 
@@ -125,8 +128,14 @@ internal sealed class BlockTable
         }
 
         // Names are only a fallback: AutoCAD stores "*Paper_Space" for every sheet, so that name must be unique to count.
-        ModelSpaceHandle = Existing(control?.ModelSpace) ?? FindByName(ModelSpaceName).FirstOrDefault()?.Info.Handle;
-        PaperSpaceHandle = Existing(control?.PaperSpace)
+        var controlModel = Existing(control?.ModelSpace);
+        var controlPaper = Existing(control?.PaperSpace);
+        bool controlSpacesValid = !(controlModel is ulong modelTarget && controlPaper is ulong paperTarget
+                && modelTarget == paperTarget)
+            && !(controlModel is ulong m && Find(m) is { } modelRecord && IsPaperSpaceName(modelRecord.Info.Name))
+            && !(controlPaper is ulong p && Find(p) is { } paperRecord && IsModelSpaceName(paperRecord.Info.Name));
+        ModelSpaceHandle = (controlSpacesValid ? controlModel : null) ?? FindByName(ModelSpaceName).FirstOrDefault()?.Info.Handle;
+        PaperSpaceHandle = (controlSpacesValid ? controlPaper : null)
             ?? (FindByName(PaperSpaceName).Take(2).ToList() is [var only] ? only.Info.Handle : null);
         foreach (var record in records)
         {
@@ -168,8 +177,14 @@ internal sealed class BlockTable
         HashSet<ulong>? ambiguous = null;
         foreach (var record in Records)
         {
-            if (record.Info.OwnedEntityHandles.Count > 0 || !record.NamesOwnedEntities)
+            if (record.Info.OwnedEntityHandles.Count > 0 || (!record.NamesOwnedEntities && !record.SequenceRejected))
             {
+                continue;
+            }
+
+            if (record.SequenceRejected)
+            {
+                (broken ??= []).Add(record);
                 continue;
             }
 
@@ -224,6 +239,23 @@ internal sealed class BlockTable
                 }
             }
             report($"ambiguous block membership: {ambiguous.Count} entity handle(s) without a stored owner are claimed by multiple blocks; first: {ambiguous.First():X}.");
+        }
+
+        if (claims is not null)
+        {
+            foreach (var (handle, owner) in claims)
+            {
+                if (ambiguous?.Contains(handle) == true
+                    || !byHandle.TryGetValue(handle, out var entity)
+                    || entity.OwnerHandle is not null
+                    || entity.LegacyNullLayerSequenceRejected
+                    || entity.CommonHandles?.Flags.EntityMode != 0)
+                {
+                    continue;
+                }
+
+                entity.ResolvedOwnerHandle = owner;
+            }
         }
 
         return ambiguous;
@@ -284,4 +316,10 @@ internal sealed class BlockTable
 
     private IEnumerable<BlockRecord> FindByName(string name) =>
         Records.Where(r => r.Info.Name.Equals(name, StringComparison.OrdinalIgnoreCase));
+
+    private static bool IsModelSpaceName(string name) =>
+        name.Equals(ModelSpaceName, StringComparison.OrdinalIgnoreCase);
+
+    private static bool IsPaperSpaceName(string name) =>
+        name.StartsWith(PaperSpaceName, StringComparison.OrdinalIgnoreCase);
 }

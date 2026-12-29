@@ -14,13 +14,15 @@ internal static class BlockRecordParser
     /// <param name="year">Release year of the drawing (R13 or later).</param>
     /// <param name="codepage">Codepage of the inline strings (before R2007).</param>
     /// <param name="knownLayoutHandles">The layouts of the drawing; <see cref="DwgBlockInfo.LayoutHandle"/> is one of these or null.</param>
+    /// <param name="current">Current object records for checking the legacy block delimiters, when available.</param>
     /// <exception cref="DwgException">The name, flags or base point cannot be read. Damaged references do not throw.</exception>
     public static BlockRecord Parse(
         DwgObjectInfo info,
         byte[] stream,
         int year,
         ushort codepage,
-        IReadOnlySet<ulong> knownLayoutHandles)
+        IReadOnlySet<ulong> knownLayoutHandles,
+        CurrentRecords? current = null)
     {
         var record = ObjectRecord.Open(info, stream, year, codepage);
         var data = record.Data;
@@ -47,7 +49,8 @@ internal static class BlockRecordParser
         HandleReference[] inserts = [];
         HandleReference? layout = null;
         bool hasOwnedEntityList = false;
-        bool legacyComplete = false;
+        bool legacyFraming = false;
+        bool legacySequenceRejected = false;
         try
         {
             var reserved = handles.Read(HandleReferenceKind.HardPointer); // null in every drawing seen
@@ -66,7 +69,7 @@ internal static class BlockRecordParser
             {
                 // These releases end after ENDBLK. They do not store an insert count, insert list or layout.
                 // Check the framing before treating first and last as an entity sequence.
-                legacyComplete = record.CommonHandles.IsComplete
+                legacyFraming = record.CommonHandles.IsComplete
                     && Valid(record.CommonHandles.Owner, HandleReferenceKind.SoftPointer, nonNull: true)
                     && record.CommonHandles.Reactors.All(r => Valid(r, HandleReferenceKind.SoftPointer, nonNull: false))
                     && Valid(record.CommonHandles.ExtensionDictionary, HandleReferenceKind.HardOwner, nonNull: false)
@@ -80,6 +83,9 @@ internal static class BlockRecordParser
                         && firstEntity!.Value.IsNull == lastEntity!.Value.IsNull
                         && (firstEntity.Value.IsNull || (IsMember(firstEntity.Value.Target) && IsMember(lastEntity.Value.Target)))))
                     && handles.MaxRemaining == 0;
+                legacySequenceRejected = legacyFraming
+                    && !LegacyDelimitersValid(beginBlock!.Value.Target, endBlock!.Value.Target, info.Handle, name,
+                        stream, year, current);
 
                 bool IsMember(ulong target) => target != info.Handle
                     && target != beginBlock!.Value.Target && target != endBlock!.Value.Target;
@@ -107,7 +113,7 @@ internal static class BlockRecordParser
             // Keep what was read cleanly; without the layout the record is not complete.
         }
 
-        if (year < 2000 && !legacyComplete)
+        if (year < 2000 && (!legacyFraming || legacySequenceRejected))
         {
             // The name and base point are still framed, but never follow an unverified sequence.
             beginBlock = firstEntity = lastEntity = endBlock = null;
@@ -139,8 +145,46 @@ internal static class BlockRecordParser
             EndBlock = endBlock,
             Inserts = inserts,
             Layout = layout,
-            IsComplete = year < 2000 ? legacyComplete : layout is not null,
+            SequenceRejected = legacySequenceRejected,
+            IsComplete = year < 2000 ? legacyFraming && !legacySequenceRejected : layout is not null,
         };
+    }
+
+    private static bool LegacyDelimitersValid(ulong beginBlock, ulong endBlock, ulong blockHandle, string name,
+        byte[] stream, int year, CurrentRecords? current)
+    {
+        if (current is null)
+        {
+            return true;
+        }
+
+        return IsOwnedDelimiter(beginBlock, 0x04, blockHandle, name, stream, year, current)
+            && IsOwnedDelimiter(endBlock, 0x05, blockHandle, name, stream, year, current);
+    }
+
+    private static bool IsOwnedDelimiter(ulong handle, ushort typeCode, ulong blockHandle, string name,
+        byte[] stream, int year, CurrentRecords current)
+    {
+        if (!current.TryGetValue(handle, out var record) || record.TypeCode != typeCode)
+        {
+            return false;
+        }
+
+        try
+        {
+            var (mode, owner) = EntityDecoder.ReadOwner(record, stream, year, current);
+            return mode switch
+            {
+                0 => owner == blockHandle,
+                1 => name.StartsWith("*Paper_Space", StringComparison.OrdinalIgnoreCase),
+                2 => name.Equals("*Model_Space", StringComparison.OrdinalIgnoreCase),
+                _ => false,
+            };
+        }
+        catch (DwgException)
+        {
+            return false;
+        }
     }
 
     private static bool Valid(HandleReference? reference, HandleReferenceKind kind, bool nonNull) =>

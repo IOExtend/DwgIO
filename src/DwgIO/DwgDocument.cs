@@ -1137,7 +1137,7 @@ public sealed partial class DwgDocument
 
             try
             {
-                var record = BlockRecordParser.Parse(info, _objectStreamBytes, year, codepage, layoutHandles);
+                var record = BlockRecordParser.Parse(info, _objectStreamBytes, year, codepage, layoutHandles, current);
                 records.Add(record);
                 if (!record.IsComplete)
                 {
