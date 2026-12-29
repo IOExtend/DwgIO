@@ -49,8 +49,7 @@ internal static class BlockRecordParser
         HandleReference[] inserts = [];
         HandleReference? layout = null;
         bool hasOwnedEntityList = false;
-        bool legacyFraming = false;
-        bool legacySequenceRejected = false;
+        bool legacyReferencesValid = false;
         try
         {
             var reserved = handles.Read(HandleReferenceKind.HardPointer); // null in every drawing seen
@@ -69,7 +68,7 @@ internal static class BlockRecordParser
             {
                 // These releases end after ENDBLK. They do not store an insert count, insert list or layout.
                 // Check the framing before treating first and last as an entity sequence.
-                legacyFraming = record.CommonHandles.IsComplete
+                legacyReferencesValid = record.CommonHandles.IsComplete
                     && Valid(record.CommonHandles.Owner, HandleReferenceKind.SoftPointer, nonNull: true)
                     && record.CommonHandles.Reactors.All(r => Valid(r, HandleReferenceKind.SoftPointer, nonNull: false))
                     && Valid(record.CommonHandles.ExtensionDictionary, HandleReferenceKind.HardOwner, nonNull: false)
@@ -82,9 +81,8 @@ internal static class BlockRecordParser
                         && Valid(lastEntity, HandleReferenceKind.SoftPointer, nonNull: false)
                         && firstEntity!.Value.IsNull == lastEntity!.Value.IsNull
                         && (firstEntity.Value.IsNull || (IsMember(firstEntity.Value.Target) && IsMember(lastEntity.Value.Target)))))
-                    && handles.MaxRemaining == 0;
-                legacySequenceRejected = legacyFraming
-                    && !LegacyDelimitersValid(beginBlock!.Value.Target, endBlock!.Value.Target, info.Handle, name,
+                    && handles.MaxRemaining == 0
+                    && LegacyDelimitersValid(beginBlock!.Value.Target, endBlock!.Value.Target, info.Handle, name,
                         stream, year, current);
 
                 bool IsMember(ulong target) => target != info.Handle
@@ -113,7 +111,8 @@ internal static class BlockRecordParser
             // Keep what was read cleanly; without the layout the record is not complete.
         }
 
-        if (year < 2000 && (!legacyFraming || legacySequenceRejected))
+        bool legacySequenceRejected = year < 2000 && !legacyReferencesValid;
+        if (legacySequenceRejected)
         {
             // The name and base point are still framed, but never follow an unverified sequence.
             beginBlock = firstEntity = lastEntity = endBlock = null;
@@ -146,7 +145,7 @@ internal static class BlockRecordParser
             Inserts = inserts,
             Layout = layout,
             SequenceRejected = legacySequenceRejected,
-            IsComplete = year < 2000 ? legacyFraming && !legacySequenceRejected : layout is not null,
+            IsComplete = year < 2000 ? !legacySequenceRejected : layout is not null,
         };
     }
 

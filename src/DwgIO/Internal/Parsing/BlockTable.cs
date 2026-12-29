@@ -33,7 +33,7 @@ internal sealed class BlockRecord
     /// <summary>The <c>ENDBLK</c> entity.</summary>
     public HandleReference? EndBlock { get; init; }
 
-    /// <summary>Whether the stored legacy sequence is rejected because its delimiters do not name this block.</summary>
+    /// <summary>Whether the stored legacy sequence failed reference framing or delimiter checks.</summary>
     public bool SequenceRejected { get; init; }
 
     /// <summary>The objects that insert the block. AutoCAD can leave references to erased ones here.</summary>

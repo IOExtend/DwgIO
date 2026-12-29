@@ -2013,16 +2013,9 @@ public class LegacyCommonEntityDataTests
     [InlineData(R14, false)]
     [InlineData(R13, true)]
     [InlineData(R14, true)]
-    public void LegacyBlockHeaderWithContradictoryTailDoesNotClaimMembers(int year, bool surplus)
+    public void LegacyBlockHeaderWithContradictoryTailKeepsOnlyExplicitlyOwnedMembers(int year, bool surplus)
     {
-        var line = Write(new Layout(year)
-        {
-            TypeCode = 0x13, RecordHandle = 0x61, OwnerTarget = 0x60, Dictionary = 0, ReactorCount = 0,
-            WriteBody = w => WritePackedValues(w, [1, 1, 1, 2, 1, 1, 0, 0, 0, 1]),
-        });
-        using var input = new MemoryStream(BuildLegacyDrawing(year, line, addObjects: builder =>
-            AddLegacyBlockRecord(builder, year, 0x60, "Fixture", 0x62, 0x61, 0x61, 0x63, new(1, 1, 1),
-                corruptKind: !surplus, surplus: surplus)));
+        using var input = new MemoryStream(BuildLegacyContradictoryBlockDrawing(year, surplus));
         var drawing = DwgDocument.Open(input, options: new DwgReaderOptions
         {
             ReadHeader = false, ReadMetadata = false, ReadClasses = false, VerifyChecksums = true,
@@ -2032,8 +2025,22 @@ public class LegacyCommonEntityDataTests
         Assert.False(record.IsComplete);
         Assert.Null(record.FirstEntity);
         Assert.Null(record.LastEntity);
-        Assert.Empty(record.Info.OwnedEntityHandles);
+        Assert.Equal([0x64ul], record.Info.OwnedEntityHandles);
+        Assert.Null(Assert.Single(drawing.Entities, e => e.Handle == 0x61).OwnerHandle);
         Assert.Contains(drawing.Diagnostics, m => m.Contains("block 60", StringComparison.Ordinal));
+    }
+
+    private static byte[] BuildLegacyContradictoryBlockDrawing(int year, bool surplus)
+    {
+        var line = new Layout(year)
+        {
+            TypeCode = 0x13, RecordHandle = 0x61, OwnerTarget = 0, Dictionary = 0, ReactorCount = 0,
+            WriteBody = w => WritePackedValues(w, [1, 1, 1, 2, 1, 1, 0, 0, 0, 1]),
+        };
+        var owned = Write(line with { RecordHandle = 0x64, OwnerTarget = 0x60 });
+        return BuildLegacyDrawing(year, Write(line), children: [owned], addObjects: builder =>
+            AddLegacyBlockRecord(builder, year, 0x60, "Fixture", 0x62, 0x61, 0x61, 0x63, new(1, 1, 1),
+                corruptKind: !surplus, surplus: surplus));
     }
 
     [Theory]
