@@ -6,6 +6,8 @@ API between minor releases.
 
 ## [Unreleased]
 
+## [0.8.0] - 2026-12-29
+
 ### Added
 
 - Read R13/R14 block tables, names and base points, and follow validated member links so decoded INSERTs can place supported block geometry (#30).
