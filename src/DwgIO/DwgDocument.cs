@@ -107,24 +107,22 @@ public sealed partial class DwgDocument
                     Layers = SymbolTables.Layers.All; // without the copies of a layer that an incremental save has replaced
                 }
 
+                BlockTable = ReadOptionalBlockTable(current);
+                Blocks = [.. BlockTable.Records.Select(r => r.Info)];
+                if (!options.ReadEntities && fileHeader.Version.Year < 2004 && BlockTable.Records.Any(r => r.NamesOwnedEntities))
+                {
+                    AddDiagnostic("R13-R2000 block membership is not read with entity decoding off: block entity lists are incomplete.");
+                }
+
                 if (fileHeader.Version.Year >= 2000)
                 {
                     Linetypes = SymbolTables.Linetypes.All;
                     TextStyles = SymbolTables.TextStyles.All;
-                    BlockTable = ReadOptionalBlockTable(current);
-                    Blocks = [.. BlockTable.Records.Select(r => r.Info)];
-                    if (!options.ReadEntities && FileHeader.Version.Year < 2004 && BlockTable.Records.Any(r => r.NamesOwnedEntities))
-                    {
-                        AddDiagnostic("R13-R2000 block membership is not read with entity decoding off: block entity lists are incomplete.");
-                    }
-
                     Layouts = ReadOptionalLayouts(Blocks, current.Values);
                 }
-                else if (Objects.Any(o => o.TypeCode is SymbolTableParser.LinetypeTypeCode
-                    or SymbolTableParser.StyleTypeCode or BlockRecordParser.BlockRecordTypeCode))
+                else if (Objects.Any(o => o.TypeCode is SymbolTableParser.LinetypeTypeCode or SymbolTableParser.StyleTypeCode))
                 {
-                    // The other legacy table bodies are not decoded yet.
-                    AddDiagnostic("R13-R14 table records are not read: linetypes, text styles and blocks are missing.");
+                    AddDiagnostic("R13-R14 table records are not read: linetypes and text styles are missing.");
                 }
 
                 var layersByHandle = BuildLayerLookup(Layers);
@@ -1721,8 +1719,7 @@ public sealed partial class DwgDocument
         LinkOwnedAttributes(entities);
         var ambiguousOwners = FileHeader.Version.Year < 2004 ? BlockTable.ResolveOwnedEntities(entities, AddDiagnostic) : null;
         EntityLinker.Link(entities, SymbolTables, BlockTable, HeaderVariables?.Handles, ambiguousOwners);
-        // R13 and R14 block records are not read, which is reported once; their names are not missing one by one.
-        LinkBlockReferences(entities, FileHeader.Version.Year < 2000 ? null : Blocks, AddDiagnostic, HandleMap);
+        LinkBlockReferences(entities, Blocks, AddDiagnostic, HandleMap);
         return entities;
     }
 
