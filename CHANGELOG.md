@@ -6,6 +6,10 @@ API between minor releases.
 
 ## [Unreleased]
 
+### Fixed
+
+- Write non-finite `dimension.actualMeasurement` and `hatch.elevation` as JSON null instead of zero, retaining six-decimal rounding of finite values and reporting the replacements.
+
 ## [0.8.0] - 2026-12-29
 
 ### Added
@@ -102,8 +106,6 @@ API between minor releases.
   be closed right after `Open`. Streams that cannot seek and `OpenAsync` still buffer the input (#37).
 
 ### Fixed
-
-- Write non-finite `dimension.actualMeasurement` and `hatch.elevation` as JSON null instead of zero, retaining six-decimal rounding of finite values and reporting the replacements.
 
 - Decode R13/R14 INSERT and MINSERT placement, including independent scale factors and array spacing; validate the body and reference boundaries without reconstructing unresolved blocks (#30).
 - Decode R13/R14 2D POLYLINE elevation, signed thickness and extrusion explicitly; verify the common references for owner and layer, trust a complete stored vertex sequence when its tail matches the handle stream, and otherwise assemble the vertices in record order (#30).
