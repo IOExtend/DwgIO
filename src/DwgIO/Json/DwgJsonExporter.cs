@@ -615,8 +615,6 @@ public static partial class DwgJsonExporter
         }
     }
 
-    // INSERT and MINSERT: block name, placement and attribute values. Each ATTRIB also keeps its own entry in
-    // "entities", which the handle identifies.
     private static void WriteViewport(Utf8JsonWriter writer, DwgEntity entity, DwgJsonExportOptions options)
     {
         if (entity.Viewport is not { } viewport)
@@ -652,6 +650,8 @@ public static partial class DwgJsonExporter
         ReportNonFiniteValues(options, entity, "viewport", nonFinite);
     }
 
+    // INSERT and MINSERT: block name, placement and attribute values. Each ATTRIB also keeps its own entry in
+    // "entities", which the handle identifies.
     private static void WriteBlockReference(Utf8JsonWriter writer, DwgEntity entity)
     {
         if (entity.BlockName is { } blockName)
