@@ -1408,7 +1408,7 @@ public sealed partial class DwgDocument
                 ResetPolylineAt(info);
                 try
                 {
-                    var owner = EntityDecoder.ReadOwner(info, _objectStreamBytes, year, current);
+                    var owner = EntityDecoder.ReadOwner(info, _objectStreamBytes, year, current, FileHeader.Codepage);
                     if (IsErasedChild(owner.Owner))
                     {
                         continue;
@@ -1746,25 +1746,11 @@ public sealed partial class DwgDocument
         var accepted = new Dictionary<ulong, IReadOnlyList<ulong>>();
         foreach (var owner in owners)
         {
-            if (owner.StoredSequence is not { } ends || owner.SeqEndHandle is not ulong terminator
-                || !seqEndsByHandle.TryGetValue(terminator, out ulong? terminatorOwner)
-                || (terminatorOwner is ulong storedOwner && storedOwner != owner.Handle))
+            if (!EntitySequence.TryFollowStored(owner, byHandle, seqEndsByHandle, out var members))
             {
                 continue;
             }
-
-            IReadOnlyList<ulong> members = [];
-            bool followed = ends switch
-            {
-                (null, null) => owner.TypeCode is not (0x07 or 0x08), // a POLYLINE may hold no vertex
-                ({ } first, { } last) => byHandle.TryGetValue(last, out var lastChild) && Belongs(lastChild)
-                    && EntitySequence.TryFollow(first, last, byHandle, Belongs, out members),
-                _ => false,
-            };
-            if (!followed)
-            {
-                continue;
-            }
+            ulong terminator = owner.SeqEndHandle!.Value;
 
             // Only complete sequences take part in conflict detection. Retain their claims even when
             // a later conflict excludes them, so a third claimant cannot win by record order.
@@ -1789,15 +1775,6 @@ public sealed partial class DwgDocument
                 return false;
             }
 
-            bool Belongs(DwgEntity child) => EntitySequence.IsOwnedBy(child, owner.Handle) && (owner.TypeCode switch
-            {
-                0x07 or 0x08 => child.Kind == DwgEntityKind.Attrib,
-                0x0F => child.TypeCode == 0x0A,
-                0x10 => child.TypeCode == 0x0B,
-                0x1D => child.TypeCode is 0x0D or 0x0E,
-                0x1E => child.TypeCode == 0x0C,
-                _ => false,
-            });
         }
 
         ILookup<ulong?, ulong>? attributesByOwner = null;
@@ -1809,6 +1786,9 @@ public sealed partial class DwgDocument
                 if (!followed)
                 {
                     AddDiagnostic($"entity {owner.Handle:X}: the stored attribute sequence cannot be followed; the attribute list may be incomplete or out of order.");
+                    // For a legacy insert, a null layer was only accepted on the strength of that sequence.
+                    if (FileHeader.Version.Year < 2000 && owner.LayerHandle is null && !owner.LayerUnread)
+                        owner.LegacyNullLayerSequenceRejected = true;
                     attributesByOwner ??= entities.Where(e => e.Kind == DwgEntityKind.Attrib).ToLookup(e => e.OwnerHandle, e => e.Handle);
                     members = [.. attributesByOwner[owner.Handle].Distinct()];
                 }
