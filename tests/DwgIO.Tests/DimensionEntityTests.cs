@@ -131,6 +131,35 @@ public class DimensionEntityTests
         Assert.False(dimension.TryGetProperty("blockHandle", out _));
     }
 
+    [Theory]
+    [InlineData(double.NaN)]
+    [InlineData(double.PositiveInfinity)]
+    [InlineData(double.NegativeInfinity)]
+    [InlineData(0)]
+    [InlineData(-12.3456789)]
+    public void JsonDistinguishesNonFiniteMeasurementsFromZero(double measurement)
+    {
+        var entity = Entity(new DwgDimensionData
+        {
+            ActualMeasurement = measurement,
+            Elevation = double.NaN,
+        });
+
+        using var json = JsonDocument.Parse(DimensionJson(entity, out var messages));
+        var actual = json.RootElement.GetProperty("actualMeasurement");
+        if (double.IsFinite(measurement))
+        {
+            Assert.Equal(Math.Round(measurement, 6), actual.GetDouble());
+        }
+        else
+        {
+            Assert.Equal(JsonValueKind.Null, actual.ValueKind);
+        }
+
+        int count = double.IsFinite(measurement) ? 1 : 2;
+        Assert.Equal($"entity 2F: {count} non-finite dimension value(s) written as null", Assert.Single(messages));
+    }
+
     [Fact]
     public void JsonReportsNonFiniteValuesOnce()
     {
