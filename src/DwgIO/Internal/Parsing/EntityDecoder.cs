@@ -532,7 +532,7 @@ internal static partial class EntityDecoder
         var conflicts = new HashSet<ulong>();
         foreach (var owner in entities.Values)
         {
-            if (!EntitySequence.TryFollowStored(owner, entities, ends, out var members)) continue;
+            if (!EntitySequence.TryFollowStored(owner, entities, ends, year, out var members)) continue;
             Claim(owner.SeqEndHandle!.Value);
             foreach (ulong member in members) Claim(member);
 
@@ -558,7 +558,8 @@ internal static partial class EntityDecoder
         ulong entityHandle, byte[] stream, int year, CurrentRecords? current, bool requireKnownDictionary = false)
     {
         if (!HaveValidLegacyCommonReferences(references)) return false;
-        if (references.ExtensionDictionary?.TargetOrNull is not ulong target) return true;
+        if (references.ExtensionDictionary?.TargetOrNull is not ulong target)
+            return !requireKnownDictionary || current is null || !current.HasLegacyDictionaryBacklink(entityHandle, stream, year);
 
         // A shifted stream can preserve the reference kinds and appear to name another dictionary and layer.
         // A legacy insert and a polyline with a stored null layer require positive confirmation from the
@@ -687,7 +688,7 @@ internal static partial class EntityDecoder
         bool ValidateAttributeChain(ulong first, ulong last, ulong end)
         {
             var terminator = ReadChild(end, 0x06);
-            return terminator is not null && (terminator.OwnerHandle is null || terminator.OwnerHandle == insertHandle)
+            return terminator is not null && EntitySequence.IsLegacyInsertTerminator(terminator, insertHandle)
                 && EntitySequence.TryFollow(first, last, handle => ReadChild(handle, 0x02),
                     child => EntitySequence.IsOwnedBy(child, insertHandle), out _);
         }
