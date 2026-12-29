@@ -1717,7 +1717,7 @@ public sealed partial class DwgDocument
         }
 
         LinkOwnedAttributes(entities);
-        var ambiguousOwners = FileHeader.Version.Year < 2004 ? BlockTable.ResolveOwnedEntities(entities, AddDiagnostic) : null;
+        var ambiguousOwners = year < 2004 ? BlockTable.ResolveOwnedEntities(entities, year, AddDiagnostic) : null;
         EntityLinker.Link(entities, SymbolTables, BlockTable, HeaderVariables?.Handles, ambiguousOwners);
         LinkBlockReferences(entities, Blocks, AddDiagnostic, HandleMap);
         return entities;

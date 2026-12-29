@@ -1,6 +1,7 @@
 using System.Buffers.Binary;
 using System.Text.Json;
 using DwgIO.Cli;
+using DwgIO.Dxf;
 using DwgIO.Internal.Container;
 using DwgIO.Internal.Parsing;
 using DwgIO.Model;
@@ -1515,6 +1516,36 @@ public class R13R15ContainerTests
 
         using var json = JsonDocument.Parse(doc.ToJson());
         Assert.Equal(2, json.RootElement.GetProperty("blocks")[0].GetProperty("entityCount").GetInt32());
+    }
+
+    [Fact]
+    public void Open_R2000_ListsANullOwnerMemberWithoutAssigningAnOwner()
+    {
+        var doc = Open(BuildR2000NullOwnerBlockDrawing(), new DwgReaderOptions
+        {
+            ReadHeader = false, ReadMetadata = false, ReadClasses = false, VerifyChecksums = true,
+        });
+        Assert.Equal([0x30ul], Assert.Single(doc.Blocks).OwnedEntityHandles);
+        var line = Assert.Single(doc.Entities);
+        Assert.True(line.CommonHandles!.Owner!.Value.IsNull);
+        Assert.Null(line.OwnerHandle);
+        Assert.Equal(DwgSpace.Unknown, line.Space);
+        Assert.Empty(doc.Diagnostics);
+
+        using var output = new MemoryStream();
+        var skipped = Assert.Single(DwgDxfExporter.WriteDrawing(doc, output).Skipped);
+        Assert.Equal((line.Handle, DwgDxfSkipReason.MissingReference), (skipped.Handle, skipped.Reason));
+    }
+
+    private static byte[] BuildR2000NullOwnerBlockDrawing()
+    {
+        var builder = new FlatDrawingBuilder("AC1015", 3);
+        builder.AddSection(0, new byte[4]);
+        builder.AddSection(1, new byte[4]);
+        builder.AddOwnedLineRecord(0x30, owner: 0);
+        builder.AddBlockRecord(0x41, "Fixture", firstEntity: 0x30, lastEntity: 0x30);
+        builder.AddMap();
+        return builder.Build();
     }
 
     [Theory]

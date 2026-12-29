@@ -162,9 +162,10 @@ internal sealed class BlockTable
     /// the stored links between the decoded entities.
     /// </summary>
     /// <param name="entities">Decoded entities of the drawing.</param>
+    /// <param name="year">Release year of the drawing.</param>
     /// <param name="report">Receives diagnostics for broken or conflicting sequences.</param>
     /// <returns>Entities without a stored owner that more than one sequence claims, so their block cannot be inferred.</returns>
-    public IReadOnlySet<ulong>? ResolveOwnedEntities(IReadOnlyList<DwgEntity> entities, Action<string> report)
+    public IReadOnlySet<ulong>? ResolveOwnedEntities(IReadOnlyList<DwgEntity> entities, int year, Action<string> report)
     {
         var byHandle = new Dictionary<ulong, DwgEntity>(entities.Count);
         foreach (var entity in entities)
@@ -241,7 +242,8 @@ internal sealed class BlockTable
             report($"ambiguous block membership: {ambiguous.Count} entity handle(s) without a stored owner are claimed by multiple blocks; first: {ambiguous.First():X}.");
         }
 
-        if (claims is not null)
+        // Keep R2000's sequence membership without changing the entity's own owner or space.
+        if (year < 2000 && claims is not null)
         {
             foreach (var (handle, owner) in claims)
             {
