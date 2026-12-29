@@ -1180,14 +1180,22 @@ public class LegacyCommonEntityDataTests
         Check(Write(layout with { LayerTarget = 0x71, LayerCounter = 1 }), false, false, 0x71);
         Check(Write(layout with { LayerTarget = 0, LayerCounter = 0 }), false, true, null);
 
-        void Check(Record record, bool unread, bool visible, ulong? layerHandle)
+        var unassigned = Write(layout with { EntityMode = 0, ExtraLegacyLinetype = true });
+        Check(unassigned, true, false, null);
+        Check(unassigned, true, false, null, unrelatedBlock: true);
+
+        void Check(Record record, bool unread, bool visible, ulong? layerHandle, bool unrelatedBlock = false)
         {
-            using var input = new MemoryStream(BuildLegacyDrawing(year, record));
+            using var input = new MemoryStream(BuildLegacyDrawing(year, record, addObjects: unrelatedBlock
+                ? builder => AddLegacyBlockRecord(builder, year, 0x60, "Unrelated", 0x62, 0, 0, 0x63, default)
+                : null));
             var drawing = DwgDocument.Open(input, options: new DwgReaderOptions
             {
                 ReadHeader = false, ReadMetadata = false, ReadClasses = false, VerifyChecksums = true,
             });
-            var face = Assert.Single(drawing.Entities);
+            var face = Assert.Single(drawing.Entities, e => e.Kind == DwgEntityKind.Face3d);
+            Assert.Equal(unrelatedBlock ? 1 : 0, drawing.Blocks.Count);
+            Assert.Equal(record.Layout.EntityMode == 0 ? DwgSpace.Unknown : DwgSpace.Model, face.Space);
             Assert.Equal(unread, face.LayerUnread);
             Assert.Equal(layerHandle, face.LayerHandle);
             Assert.Equal(layerHandle == 0x22, face.Layer is not null);
@@ -1199,15 +1207,25 @@ public class LegacyCommonEntityDataTests
             svg.Position = 0;
             XNamespace ns = "http://www.w3.org/2000/svg";
             Assert.Equal(visible, XDocument.Load(svg).Descendants(ns + "path").Any());
-            if (unread || layerHandle == 0x71)
+            if (face.IsModelSpace && (unread || layerHandle == 0x71))
                 Assert.Contains(warnings, message => message.Contains("layer", StringComparison.Ordinal));
 
             // Data exports may deliberately include geometry on hidden or unverified layers. A visibility-filtered
             // scene and either HTML mode must not interpret an unknown layer as the stored default layer.
             var options = new DwgSceneOptions { ModelKey = "legacy face", HideInvisibleLayers = false };
             var data = DwgSceneReader.Read(drawing, options);
-            Assert.Single(data.Document.Elements);
+            Assert.Equal(face.Handle.ToString("X", System.Globalization.CultureInfo.InvariantCulture),
+                Assert.Single(data.Document.Elements).SourceId);
             Assert.Single(data.Document.Instances);
+            Assert.Contains(Assert.Single(data.Document.Geometries).Vertices,
+                v => (v.X, v.Y, v.Z) == (1.25, 2.5, 3.25));
+
+            if (face.Space == DwgSpace.Unknown)
+            {
+                options.IncludePaperSpace = false;
+                Assert.Empty(DwgSceneReader.Read(drawing, options).Document.Elements);
+                options.IncludePaperSpace = true;
+            }
 
             options.HideInvisibleLayers = true;
             var filtered = DwgSceneReader.Read(drawing, options);
