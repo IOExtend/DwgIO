@@ -470,6 +470,17 @@ public static partial class DwgJsonExporter
             WritePoint3D(writer, "solidExtrusion", solidNormal);
         }
 
+        if (entity.Kind == DwgEntityKind.Solid && entity.SolidThickness != 0)
+        {
+            ReportNonFiniteValues(options, entity, "solidThickness",
+                WriteNumberOrNull(writer, "solidThickness", entity.SolidThickness));
+        }
+
+        if (entity.Kind == DwgEntityKind.Polyline3d && entity.IsPolyline3dFitted)
+        {
+            writer.WriteBoolean("isPolyline3dFitted", true);
+        }
+
         if (entity.TextExtrusion is { } textNormal
             && double.IsFinite(textNormal.X) && double.IsFinite(textNormal.Y) && double.IsFinite(textNormal.Z))
         {
@@ -583,6 +594,7 @@ public static partial class DwgJsonExporter
         }
 
         WriteDimension(writer, entity, options);
+        WriteViewport(writer, entity, options);
         WriteHatch(writer, entity, options);
         WriteLeader(writer, entity, options);
         WriteMultiLeader(writer, entity, options);
@@ -601,6 +613,41 @@ public static partial class DwgJsonExporter
         {
             w.WriteNullValue();
         }
+    }
+
+    private static void WriteViewport(Utf8JsonWriter writer, DwgEntity entity, DwgJsonExportOptions options)
+    {
+        if (entity.Viewport is not { } viewport)
+        {
+            return;
+        }
+
+        writer.WriteStartObject("viewport");
+        int nonFinite = WritePointArray(writer, "center", viewport.Center);
+        nonFinite += WriteNumberOrNull(writer, "width", viewport.Width);
+        nonFinite += WriteNumberOrNull(writer, "height", viewport.Height);
+        nonFinite += WritePointArray(writer, "viewTarget", viewport.ViewTarget);
+        nonFinite += WritePointArray(writer, "viewDirection", viewport.ViewDirection);
+        nonFinite += WritePointArray(writer, "viewCenter", viewport.ViewCenter);
+        nonFinite += WriteNumberOrNull(writer, "viewHeight", viewport.ViewHeight);
+        nonFinite += WriteNumberOrNull(writer, "twistAngleRadians", viewport.TwistAngleRadians);
+        nonFinite += WriteNumberOrNull(writer, "lensLength", viewport.LensLength);
+        writer.WriteNumber("statusFlags", viewport.StatusFlags);
+        if (viewport.FrozenLayerHandles.Count > 0)
+        {
+            writer.WriteStartArray("frozenLayerHandles");
+            foreach (ulong handle in viewport.FrozenLayerHandles)
+            {
+                writer.WriteStringValue(handle.ToString("X", System.Globalization.CultureInfo.InvariantCulture));
+                FlushWhenReady(writer);
+            }
+
+            writer.WriteEndArray();
+        }
+
+        WriteHandle(writer, "clipBoundaryHandle", viewport.ClipBoundaryHandle);
+        writer.WriteEndObject();
+        ReportNonFiniteValues(options, entity, "viewport", nonFinite);
     }
 
     // INSERT and MINSERT: block name, placement and attribute values. Each ATTRIB also keeps its own entry in
