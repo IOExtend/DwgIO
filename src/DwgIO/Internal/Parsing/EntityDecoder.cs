@@ -275,7 +275,7 @@ internal static partial class EntityDecoder
         if (legacyInsert && !legacyInsertCommonInvalid)
         {
             legacyInsertTailInvalid = !TryReadLegacyInsertReferences(handles, insertData!.HasAttributes, current, info.Handle, stream, year, codepage,
-                requireKnownAttributeTargets: commonHandles.Layer is { IsNull: true },
+                requireKnownTargets: commonHandles.Layer is { IsNull: true },
                 out legacyInsertBlock, out legacyInsertSequence, out legacyInsertEnd, report);
             // An apparent null layer plus an unverified tail may be a shifted reference stream.
             if (legacyInsertTailInvalid && commonHandles.Layer is { IsNull: true })
@@ -483,7 +483,7 @@ internal static partial class EntityDecoder
                     requireKnownDictionary: legacyInsertData is not null);
             if (valid && legacyInsertData is not null && references.Layer is { IsNull: true })
                 valid = TryReadLegacyInsertReferences(legacyHandles, legacyInsertData.HasAttributes, current, info.Handle, stream, year, codepage,
-                    requireKnownAttributeTargets: true, out _, out _, out _);
+                    requireKnownTargets: true, out _, out _, out _);
             if (valid && legacyInsertData is { HasAttributes: true } && references.Layer is { IsNull: true }
                 && current is not null
                 && current.HasLegacySequenceConflict(info.Handle, () => FindLegacySequenceConflicts(current, stream, year, codepage)))
@@ -561,23 +561,22 @@ internal static partial class EntityDecoder
         if (references.ExtensionDictionary?.TargetOrNull is not ulong target) return true;
 
         // A shifted stream can preserve the reference kinds and appear to name another dictionary and layer.
-        // A known foreign dictionary owner invalidates either kind of layer reference; a stored null additionally
-        // requires positive confirmation from the dictionary's backlink.
+        // A legacy insert and a polyline with a stored null layer require positive confirmation from the
+        // dictionary's backlink. Preserve the previous polyline rule for an explicit layer.
         bool layerIsNull = references.Layer is { IsNull: true };
         if (current is null) return !layerIsNull;
         if (!current.TryGetValue(target, out var record)) return !layerIsNull && !requireKnownDictionary;
         if (!SymbolTableParser.IsDictionary(record)) return false;
+        if (!layerIsNull && !requireKnownDictionary) return true;
         try
         {
             var common = ObjectRecord.Open(record, stream, year, codepage: 0).CommonHandles;
-            if (common.Owner is { IsInvalid: false, Target: var owner } && owner != entityHandle)
-                return false;
-            return (!layerIsNull && !requireKnownDictionary) || (common.IsComplete && common.Owner is { IsInvalid: false, Target: var verifiedOwner }
-                && verifiedOwner == entityHandle);
+            return common.IsComplete && common.Owner is { IsInvalid: false, Target: var owner }
+                && owner == entityHandle;
         }
         catch (DwgException)
         {
-            return !layerIsNull && !requireKnownDictionary;
+            return false;
         }
     }
 
@@ -626,7 +625,7 @@ internal static partial class EntityDecoder
     // A surplus linetype pointer or an incomplete sequence must not be mistaken for a block or an attribute.
     private static bool TryReadLegacyInsertReferences(HandleStreamReader handles, bool hasAttributes,
         CurrentRecords? current, ulong insertHandle, byte[] stream, int year, ushort codepage,
-        bool requireKnownAttributeTargets, out ulong? blockHeaderHandle, out StoredSequence? sequence,
+        bool requireKnownTargets, out ulong? blockHeaderHandle, out StoredSequence? sequence,
         out ulong? seqEndHandle, Action<string>? report = null)
     {
         blockHeaderHandle = null;
@@ -660,7 +659,7 @@ internal static partial class EntityDecoder
             if (handles.MaxRemaining != 0)
                 return false;
 
-            if (requireKnownAttributeTargets && current is not null && attributeSequence is { First: ulong firstHandle, Last: ulong lastHandle }
+            if (requireKnownTargets && current is not null && attributeSequence is { First: ulong firstHandle, Last: ulong lastHandle }
                 && terminator is ulong endHandle
                 && !ValidateAttributeChain(firstHandle, lastHandle, endHandle))
                 return false;
@@ -670,7 +669,9 @@ internal static partial class EntityDecoder
             blockHeaderHandle = knownBlock ? block.Target : null;
             sequence = attributeSequence;
             seqEndHandle = terminator;
-            return knownBlock;
+            // An explicitly stored layer does not need the block target to verify its identity. A missing
+            // target already has its own precise diagnostic; only an unread tail needs the general one.
+            return knownBlock || !requireKnownTargets;
         }
         catch (DwgException)
         {
@@ -679,7 +680,7 @@ internal static partial class EntityDecoder
 
         bool MatchesTarget(HandleReference reference, ushort expectedType) =>
             current is null || (current.TryGetValue(reference.Target, out var record)
-                ? record.TypeCode == expectedType : !requireKnownAttributeTargets);
+                ? record.TypeCode == expectedType : !requireKnownTargets);
 
         // A stored null layer is only verified by an attribute tail the existing sequence rules can actually
         // follow, not simply by plausible record types. Use the same check for the owner-only reader.
