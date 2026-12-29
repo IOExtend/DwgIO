@@ -12,6 +12,11 @@ internal sealed class CurrentRecords
     private readonly Dictionary<ulong, DwgObjectInfo> _byHandle;
     private readonly HashSet<(ulong Handle, ulong Offset)> _mapped;
     private HashSet<ulong>? _listed;
+    private HashSet<ulong>? _legacySequenceConflicts;
+
+    // Used only by owner-only recovery; one raw inventory is shared across all such calls.
+    internal bool HasLegacySequenceConflict(ulong handle, Func<HashSet<ulong>> build) =>
+        (_legacySequenceConflicts ??= build()).Contains(handle);
 
     public CurrentRecords(IReadOnlyList<DwgObjectInfo> objects, DwgHandleMap? handleMap)
     {
