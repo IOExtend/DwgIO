@@ -189,6 +189,12 @@ public static class DwgSceneReader
                 foreach (var entity in _rootDoc.Entities)
                 {
                     var owner = entitiesByHandle is null ? null : FindOwningInsert(entity, entitiesByHandle);
+                    if (IsLegacyUnresolvedLayer(_rootDoc, entity)
+                        || (owner is not null && IsLegacyUnresolvedLayer(_rootDoc, owner)))
+                    {
+                        continue;
+                    }
+
                     if ((!_options.IncludePaperSpace && !(owner ?? entity).IsModelSpace)
                         || (_options.HideInvisibleEntities && (entity.IsInvisible || owner?.IsInvisible == true)))
                     {
@@ -370,6 +376,11 @@ public static class DwgSceneReader
                         continue;
                     }
 
+                    if (IsLegacyUnresolvedLayer(index.Document, entity))
+                    {
+                        continue;
+                    }
+
                     var entityLayer = GlobalLayer(index.Document, entity, insertionVisibility);
                     if (entity.Kind == DwgEntityKind.Insert && entity.Geometry is { Length: >= 14 } ig && _options.ExpandBlocks)
                     {
@@ -403,6 +414,11 @@ public static class DwgSceneReader
                     }
 
                     var owner = FindOwningInsert(entity, index.EntitiesByHandle);
+                    if (owner is not null && IsLegacyUnresolvedLayer(index.Document, owner))
+                    {
+                        continue;
+                    }
+
                     var ownerLayer = owner is null ? null : GlobalLayer(index.Document, owner, insertionVisibility);
                     var effectiveLayer = owner is null ? entityLayer : GlobalLayer(index.Document, entity, ownerLayer);
                     if (effectiveLayer?.IsVisible == false || ownerLayer?.IsFrozen == true
@@ -545,11 +561,9 @@ public static class DwgSceneReader
             ViewportLayer? viewportLayers = null,
             double[]? attributeArray = null)
         {
-            // A legacy face or 2D polyline with an unverified layer is not known to be on the visible default layer.
+            // A legacy face, 2D polyline or INSERT with an unverified layer is not known to be on the visible default layer.
             // Keep its decoded geometry in unfiltered data exports, but do not show it in visibility-filtered views.
-            if (_options.HideInvisibleLayers && ownerDoc.Version.Year < 2000
-                && (entity.Kind == DwgEntityKind.Face3d || entity.TypeCode == 0x0F)
-                && (entity.LayerUnread || (entity.LayerHandle is not (null or 0) && entity.Layer is null)))
+            if (IsLegacyUnresolvedLayer(ownerDoc, entity))
             {
                 return;
             }
@@ -842,6 +856,11 @@ public static class DwgSceneReader
                 }
             }
         }
+
+        private bool IsLegacyUnresolvedLayer(DwgDocument document, DwgEntity entity) =>
+            _options.HideInvisibleLayers && document.Version.Year < 2000
+            && (entity.Kind is DwgEntityKind.Face3d or DwgEntityKind.Insert || entity.TypeCode == 0x0F)
+            && (entity.LayerUnread || (entity.LayerHandle is not (null or 0) && entity.Layer is null));
 
         private DwgLayerInfo? GlobalLayer(DwgDocument document, DwgEntity entity, DwgLayerInfo? inherited)
         {
