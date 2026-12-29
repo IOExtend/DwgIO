@@ -8,6 +8,8 @@ API between minor releases.
 
 ### Added
 
+- Read R13/R14 block tables, names and base points, and follow validated member links so decoded INSERTs can place supported block geometry (#30).
+
 - Read single-line TEXT, ATTRIB and ATTDEF in R13/R14, with fixture checks for text placement and common entity data (#30).
 
 - Read R13/R14 LINE endpoints, signed thickness and extrusion from their explicit packed-double fields (#30).
