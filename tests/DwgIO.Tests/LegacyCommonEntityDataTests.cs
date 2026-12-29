@@ -2235,11 +2235,17 @@ public class LegacyCommonEntityDataTests
     }
 
     [Theory]
-    [InlineData(R13, false)]
-    [InlineData(R13, true)]
-    [InlineData(R14, false)]
-    [InlineData(R14, true)]
-    public void LegacyBlockWithForeignEndBlkRejectsTheSequenceButKeepsExplicitlyOwnedGeometry(int year, bool wrongSize)
+    [InlineData(R13, "valid")]
+    [InlineData(R14, "valid")]
+    [InlineData(R13, "foreign")]
+    [InlineData(R14, "foreign")]
+    [InlineData(R13, "shifted")]
+    [InlineData(R14, "shifted")]
+    [InlineData(R13, "owner kind")]
+    [InlineData(R14, "owner kind")]
+    [InlineData(R13, "missing layer")]
+    [InlineData(R14, "missing layer")]
+    public void LegacyBlockRequiresAVerifiedEndBlkButKeepsExplicitlyOwnedGeometry(int year, string endState)
     {
         var insert = Write(LegacyInsertLayout(year, false, false) with
         {
@@ -2264,11 +2270,13 @@ public class LegacyCommonEntityDataTests
         });
         var endLayout = new Layout(year)
         {
-            TypeCode = 0x05, RecordHandle = 0x73, OwnerTarget = 0x70, Dictionary = 0,
+            TypeCode = 0x05, RecordHandle = 0x73, OwnerTarget = endState is "foreign" or "shifted" ? 0x70UL : 0x60UL,
+            OwnerCode = endState == "owner kind" ? (byte)5 : (byte)4,
+            EndsBeforeLayer = endState == "missing layer", Dictionary = 0,
             ReactorCount = 1, FirstReactorTarget = 0x60, OwnReference = null,
         };
         var end = Write(endLayout);
-        if (wrongSize) end = Write(endLayout with { ObjectSizeBits = (uint)(end.DataEndBit + 16) });
+        if (endState == "shifted") end = Write(endLayout with { ObjectSizeBits = (uint)(end.DataEndBit + 16) });
         using var input = new MemoryStream(BuildLegacyDrawing(year, insert, layerColor: 7, layerName: "Visible",
             children: [ownerless, owned, end], addObjects: builder =>
             {
@@ -2283,28 +2291,29 @@ public class LegacyCommonEntityDataTests
             ReadHeader = false, ReadMetadata = false, ReadClasses = false, VerifyChecksums = true,
         });
         var fixture = Assert.Single(drawing.BlockTable.Records, r => r.Info.Handle == 0x60);
-        Assert.False(fixture.IsComplete);
-        Assert.True(fixture.SequenceRejected);
-        Assert.Equal([0x64ul], fixture.Info.OwnedEntityHandles);
-        Assert.Contains(drawing.Diagnostics, d => d.StartsWith("block 60", StringComparison.Ordinal));
+        bool valid = endState == "valid";
+        Assert.Equal(valid, fixture.IsComplete);
+        Assert.Equal(!valid, fixture.SequenceRejected);
+        Assert.Equal(valid ? [0x61ul] : [0x64ul], fixture.Info.OwnedEntityHandles);
+        Assert.Equal(!valid, drawing.Diagnostics.Any(d => d.StartsWith("block 60", StringComparison.Ordinal)));
         var unowned = Assert.Single(drawing.Entities, e => e.Handle == 0x61);
-        Assert.Null(unowned.OwnerHandle);
-        Assert.Equal(DwgSpace.Unknown, unowned.Space);
+        Assert.Equal(valid ? 0x60ul : (ulong?)null, unowned.OwnerHandle);
+        Assert.Equal(valid ? DwgSpace.BlockDefinition : DwgSpace.Unknown, unowned.Space);
         var explicitOwner = Assert.Single(drawing.Entities, e => e.Handle == 0x64);
         Assert.Equal(0x60ul, explicitOwner.OwnerHandle);
         Assert.Equal(DwgSpace.BlockDefinition, explicitOwner.Space);
 
-        var scene = DwgSceneReader.Read(drawing, new DwgSceneOptions { ModelKey = "legacy block", LengthUnit = "m" });
-        var geometry = Assert.Single(scene.Document.Geometries);
-        Assert.Equal((14d, 20d, 30d), (geometry.Vertices[0].X, geometry.Vertices[0].Y, geometry.Vertices[0].Z));
-        Assert.Equal((16d, 20d, 30d), (geometry.Vertices[1].X, geometry.Vertices[1].Y, geometry.Vertices[1].Z));
+        var scene = DwgSceneReader.Read(drawing,
+            new DwgSceneOptions { ModelKey = "legacy block", LengthUnit = "m", IncludePaperSpace = false });
+        Assert.Equal(valid ? [(10d, 12d), (14d, 16d)] : [(14d, 16d)],
+            scene.Document.Geometries.Select(g => (g.Vertices[0].X, g.Vertices[1].X)).Order());
 
         using var output = new MemoryStream();
         DwgDxfExporter.WriteDrawing(drawing, output);
         output.Position = 0;
         var dxf = DxfReader.Read(output);
-        var blockLine = Assert.Single(dxf.Blocks["Fixture"].Entities, e => e.Type == "LINE");
-        Assert.Equal(3d, blockLine.Point(10).X);
+        Assert.Equal(valid ? [1d, 3d] : [3d],
+            dxf.Blocks["Fixture"].Entities.Where(e => e.Type == "LINE").Select(e => e.Point(10).X).Order());
     }
 
     [Theory]
