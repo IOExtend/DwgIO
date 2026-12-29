@@ -272,6 +272,9 @@ public sealed class DwgEntity
 
     internal ulong? AttributeOwnerHandle { get; set; }
 
+    /// <summary>Whether the entity decoder accepted an explicit null owner from the stored references.</summary>
+    internal bool HasVerifiedNullOwner { get; init; }
+
     /// <summary>The block record resolved for a legacy entity whose stored owner is null.</summary>
     internal ulong? ResolvedOwnerHandle { get; set; }
 

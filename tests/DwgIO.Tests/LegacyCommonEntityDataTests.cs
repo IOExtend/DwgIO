@@ -2217,9 +2217,11 @@ public class LegacyCommonEntityDataTests
     }
 
     [Theory]
-    [InlineData(R13)]
-    [InlineData(R14)]
-    public void LegacyBlockWithForeignEndBlkRejectsTheSequenceButKeepsExplicitlyOwnedGeometry(int year)
+    [InlineData(R13, false)]
+    [InlineData(R13, true)]
+    [InlineData(R14, false)]
+    [InlineData(R14, true)]
+    public void LegacyBlockWithForeignEndBlkRejectsTheSequenceButKeepsExplicitlyOwnedGeometry(int year, bool wrongSize)
     {
         var insert = Write(LegacyInsertLayout(year, false, false) with
         {
@@ -2242,11 +2244,19 @@ public class LegacyCommonEntityDataTests
             Invisible = false, OwnReference = null,
             WriteBody = w => WritePackedValues(w, [3, 1, 1, 4, 1, 1, 0, 0, 0, 1]),
         });
+        var endLayout = new Layout(year)
+        {
+            TypeCode = 0x05, RecordHandle = 0x73, OwnerTarget = 0x70, Dictionary = 0,
+            ReactorCount = 1, FirstReactorTarget = 0x60, OwnReference = null,
+        };
+        var end = Write(endLayout);
+        if (wrongSize) end = Write(endLayout with { ObjectSizeBits = (uint)(end.DataEndBit + 16) });
         using var input = new MemoryStream(BuildLegacyDrawing(year, insert, layerColor: 7, layerName: "Visible",
-            children: [ownerless, owned], addObjects: builder =>
+            children: [ownerless, owned, end], addObjects: builder =>
             {
                 AddLegacyBlockRecord(builder, year, 0x20, "*Model_Space", 0x24, 0x40, 0x40, 0x25, new(0, 0, 0));
-                AddLegacyBlockRecord(builder, year, 0x70, "*Paper_Space", 0x72, 0, 0, 0x73, new(0, 0, 0));
+                AddLegacyBlockRecord(builder, year, 0x70, "*Paper_Space", 0x72, 0, 0, 0x73, new(0, 0, 0),
+                    addEndDelimiter: false);
                 AddLegacyBlockRecord(builder, year, 0x60, "Fixture", 0x62, 0x61, 0x61, 0x73, new(1, 1, 1),
                     addEndDelimiter: false);
             }));
@@ -2277,6 +2287,65 @@ public class LegacyCommonEntityDataTests
         var dxf = DxfReader.Read(output);
         var blockLine = Assert.Single(dxf.Blocks["Fixture"].Entities, e => e.Type == "LINE");
         Assert.Equal(3d, blockLine.Point(10).X);
+    }
+
+    [Theory]
+    [InlineData(R13)]
+    [InlineData(R14)]
+    public void LegacyBlockSequenceRequiresAVerifiedStoredNullOwner(int year)
+    {
+        var insert = Write(LegacyInsertLayout(year, false, false) with
+        {
+            RecordHandle = 0x40, EntityMode = 2, Dictionary = 0, ReactorCount = 0, Invisible = false,
+        });
+        var faceLayout = new Layout(year)
+        {
+            TypeCode = 0x1C, RecordHandle = 0x61, Dictionary = 0, ReactorCount = 0,
+            Invisible = false, OwnReference = null, HasLinks = true, NullLinks = true,
+            WriteBody = w =>
+            {
+                WritePackedValues(w, [1, 1, 1, 2, 1, 1, 2, 2, 1, 1, 2, 1]);
+                w.WritePackedShortRaw(0);
+            },
+        };
+
+        Check(0x70, extraLinetype: false, expectedOwner: 0x70);
+        Check(0, extraLinetype: false, expectedOwner: 0x60);
+        Check(0x70, extraLinetype: true, expectedOwner: null);
+        Check(0, extraLinetype: true, expectedOwner: null);
+
+        void Check(ulong storedOwner, bool extraLinetype, ulong? expectedOwner)
+        {
+            var faceRecord = Write(faceLayout with { OwnerTarget = storedOwner, ExtraLegacyLinetype = extraLinetype });
+            using var input = new MemoryStream(BuildLegacyDrawing(year, insert, layerColor: 7, layerName: "Visible",
+                children: [faceRecord], addObjects: builder =>
+                {
+                    AddLegacyBlockRecord(builder, year, 0x20, "*Model_Space", 0x24, 0x40, 0x40, 0x25, default);
+                    AddLegacyBlockRecord(builder, year, 0x60, "Fixture", 0x62, 0x61, 0x61, 0x63, default);
+                    AddLegacyBlockRecord(builder, year, 0x70, "Other", 0x72, 0, 0, 0x73, default);
+                }));
+            var drawing = DwgDocument.Open(input, options: new DwgReaderOptions
+            {
+                ReadHeader = false, ReadMetadata = false, ReadClasses = false, VerifyChecksums = true,
+            });
+            var block = Assert.Single(drawing.Blocks, b => b.Handle == 0x60);
+            var face = Assert.Single(drawing.Entities, e => e.Handle == 0x61);
+            Assert.Equal(12, face.Geometry!.Length);
+            Assert.Equal(extraLinetype, face.LayerUnread);
+            Assert.Equal(expectedOwner, face.OwnerHandle);
+            Assert.Equal(expectedOwner.HasValue ? DwgSpace.BlockDefinition : DwgSpace.Unknown, face.Space);
+            bool belongs = expectedOwner == 0x60;
+            Assert.Equal(belongs ? [0x61ul] : Array.Empty<ulong>(), block.OwnedEntityHandles);
+
+            var scene = DwgSceneReader.Read(drawing, new DwgSceneOptions { ModelKey = "legacy face", LengthUnit = "m" });
+            Assert.Equal(belongs ? 1 : 0, scene.Document.Geometries.Count);
+
+            using var output = new MemoryStream();
+            DwgDxfExporter.WriteDrawing(drawing, output);
+            output.Position = 0;
+            var dxf = DxfReader.Read(output);
+            Assert.Equal(belongs ? 1 : 0, dxf.Blocks["Fixture"].Entities.Count(e => e.Type == "3DFACE"));
+        }
     }
 
     private static void AddLegacyBlockRecord(FlatDrawingBuilder builder, int year, ulong handle, string name,
@@ -3079,7 +3148,7 @@ public class LegacyCommonEntityDataTests
 
         for (int i = 0; i < layout.ReactorCount; i++)
         {
-            w.WriteHandle(layout.ReactorCode, 1, (ulong)(0x30 + i)); // reactors
+            w.WriteHandle(layout.ReactorCode, 1, layout.FirstReactorTarget + (ulong)i); // reactors
         }
         w.WriteHandle(layout.DictionaryCode, (byte)(layout.Dictionary == 0 ? 0 : layout.Dictionary <= byte.MaxValue ? 1 : 2), layout.Dictionary);
         if (isR2000)
@@ -3144,6 +3213,7 @@ public class LegacyCommonEntityDataTests
         public ulong OwnerTarget { get; init; } = 0x20;
         public byte OwnerCode { get; init; } = 4;
         public byte ReactorCode { get; init; } = 4;
+        public ulong FirstReactorTarget { get; init; } = 0x30;
 
         public bool HasLinks { get; init; }
 

@@ -83,7 +83,7 @@ internal static class BlockRecordParser
                         && (firstEntity.Value.IsNull || (IsMember(firstEntity.Value.Target) && IsMember(lastEntity.Value.Target)))))
                     && handles.MaxRemaining == 0
                     && LegacyDelimitersValid(beginBlock!.Value.Target, endBlock!.Value.Target, info.Handle, name,
-                        stream, year, current);
+                        stream, year, codepage, current);
 
                 bool IsMember(ulong target) => target != info.Handle
                     && target != beginBlock!.Value.Target && target != endBlock!.Value.Target;
@@ -150,19 +150,19 @@ internal static class BlockRecordParser
     }
 
     private static bool LegacyDelimitersValid(ulong beginBlock, ulong endBlock, ulong blockHandle, string name,
-        byte[] stream, int year, CurrentRecords? current)
+        byte[] stream, int year, ushort codepage, CurrentRecords? current)
     {
         if (current is null)
         {
             return true;
         }
 
-        return IsOwnedDelimiter(beginBlock, 0x04, blockHandle, name, stream, year, current)
-            && IsOwnedDelimiter(endBlock, 0x05, blockHandle, name, stream, year, current);
+        return IsOwnedDelimiter(beginBlock, 0x04, blockHandle, name, stream, year, codepage, current)
+            && IsOwnedDelimiter(endBlock, 0x05, blockHandle, name, stream, year, codepage, current);
     }
 
     private static bool IsOwnedDelimiter(ulong handle, ushort typeCode, ulong blockHandle, string name,
-        byte[] stream, int year, CurrentRecords current)
+        byte[] stream, int year, ushort codepage, CurrentRecords current)
     {
         if (!current.TryGetValue(handle, out var record) || record.TypeCode != typeCode)
         {
@@ -171,7 +171,7 @@ internal static class BlockRecordParser
 
         try
         {
-            var (mode, owner) = EntityDecoder.ReadOwner(record, stream, year, current);
+            var (mode, owner) = EntityDecoder.ReadOwner(record, stream, year, current, codepage);
             return mode switch
             {
                 0 => owner == blockHandle,

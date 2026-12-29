@@ -189,7 +189,7 @@ internal sealed class BlockTable
                 continue;
             }
 
-            if (!TryResolveOwnedEntities(record, byHandle, out var handles))
+            if (!TryResolveOwnedEntities(record, byHandle, year, out var handles))
             {
                 (broken ??= []).Add(record);
                 report($"block {record.Info.Handle:X}: the stored entity sequence cannot be followed; the entity list may be incomplete or out of order.");
@@ -249,9 +249,7 @@ internal sealed class BlockTable
             {
                 if (ambiguous?.Contains(handle) == true
                     || !byHandle.TryGetValue(handle, out var entity)
-                    || entity.OwnerHandle is not null
-                    || entity.LegacyNullLayerSequenceRejected
-                    || entity.CommonHandles?.Flags.EntityMode != 0)
+                    || !CanInferLegacyOwner(entity))
                 {
                     continue;
                 }
@@ -263,7 +261,11 @@ internal sealed class BlockTable
         return ambiguous;
     }
 
-    private static bool TryResolveOwnedEntities(BlockRecord record, Dictionary<ulong, DwgEntity> byHandle, out IReadOnlyList<ulong> handles)
+    private static bool CanInferLegacyOwner(DwgEntity entity) => entity.OwnerHandle is null
+        && entity.HasVerifiedNullOwner && !entity.LegacyNullLayerSequenceRejected;
+
+    private static bool TryResolveOwnedEntities(BlockRecord record, Dictionary<ulong, DwgEntity> byHandle, int year,
+        out IReadOnlyList<ulong> handles)
     {
         handles = [];
         if (record.FirstEntity is not { IsNull: false } first || record.LastEntity is not { IsNull: false } last)
@@ -279,7 +281,9 @@ internal sealed class BlockTable
         {
             bool belongs = entity.CommonHandles?.Flags.EntityMode switch
             {
-                0 => EntitySequence.IsOwnedBy(entity, record.Info.Handle),
+                0 => year < 2000
+                    ? entity.OwnerHandle == record.Info.Handle || CanInferLegacyOwner(entity)
+                    : EntitySequence.IsOwnedBy(entity, record.Info.Handle),
                 1 => record.Info.Space == DwgSpace.Paper,
                 2 => record.Info.Space == DwgSpace.Model,
                 _ => false,

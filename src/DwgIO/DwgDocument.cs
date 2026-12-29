@@ -2068,6 +2068,7 @@ public sealed partial class DwgDocument
         IsInvisible = source.IsInvisible,
         IsModelSpace = source.IsModelSpace,
         CommonHandles = source.CommonHandles,
+        HasVerifiedNullOwner = source.HasVerifiedNullOwner,
         OwnerHandle = source.OwnerHandle,
         BlockHeaderHandle = source.BlockHeaderHandle,
         Viewport = source.Viewport,

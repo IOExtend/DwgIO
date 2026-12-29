@@ -398,6 +398,8 @@ internal static partial class EntityDecoder
             IsInvisible = common.IsInvisible,
             IsModelSpace = common.EntityMode == 2,
             CommonHandles = commonHandles,
+            HasVerifiedNullOwner = !ownerReadFailed
+                && commonHandles.Owner is { IsNull: true, IsInvalid: false, Kind: HandleReferenceKind.SoftPointer },
             OwnerHandle = legacyFaceReferencesInvalid || legacyPolylineCommonInvalid || legacyInsertCommonInvalid
                 ? null : commonHandles.Owner?.TargetOrNull,
             BlockHeaderHandle = blockHeaderHandle,
@@ -436,7 +438,7 @@ internal static partial class EntityDecoder
         return (common, handleStreamBits);
     }
 
-    /// <summary>Reads only the entity mode and the explicit owner of mode 0, without decoding the entity body.</summary>
+    /// <summary>Reads the entity mode and the explicit owner of mode 0, verifying the body boundary where required.</summary>
     internal static (uint EntityMode, ulong? Owner) ReadOwner(DwgObjectInfo info, byte[] stream, int year, CurrentRecords? current = null,
         ushort codepage = 30)
     {
@@ -444,16 +446,18 @@ internal static partial class EntityDecoder
         var reader = new BitReaderMsb(record);
         var (common, handleStreamBits) = ReadEntityPreamble(reader, info, year);
         DwgInsertData? legacyInsertData = null;
-        if (year < 2000 && IsLegacyFixedPrimitive(info.TypeCode))
+        if (year < 2000 && (IsLegacyFixedPrimitive(info.TypeCode) || info.TypeCode is 0x04 or 0x05))
         {
-            // Owner-only recovery must not trust the same shifted boundary
-            // that the full decoder rejects.
+            // A shifted boundary can point into the common handles instead of at the owner.
             int recordBits = info.BitsLength * 8;
             if (handleStreamBits == 0 || handleStreamBits > (ulong)recordBits)
                 throw new DwgException($"Entity {info.Handle:X}: invalid legacy {info.TypeName} object size.");
             int end = recordBits - (int)handleStreamBits;
             reader.LimitTo(end);
-            if (info.TypeCode is 0x1F or 0x20)
+            if (info.TypeCode == 0x04)
+                _ = DecodeBlock(reader, RecordStringStream.Open(info, stream, year, codepage, handleStreamBits,
+                    reader.PositionBit, info.TypeName), year, out _);
+            else if (info.TypeCode is 0x1F or 0x20)
                 _ = DecodeSolidOrTrace(reader, year, out _, out _);
             else if (info.TypeCode == 0x1C)
                 _ = DecodeFace3d(reader, year, out _);
@@ -461,7 +465,7 @@ internal static partial class EntityDecoder
                 _ = DecodePolyline2d(reader, year, end, out _, out _, out _, out _, out _, out _, out _);
             else if (info.TypeCode is 0x07 or 0x08)
                 _ = DecodeInsert(reader, year, info.TypeCode == 0x08, out legacyInsertData, out _);
-            else
+            else if (info.TypeCode != 0x05) // ENDBLK has no type-specific fields.
                 for (int i = 0; i < LegacyPrimitiveDoubleCount(info.TypeCode); i++) _ = reader.ReadPackedDouble();
             if (reader.PositionBit != end)
                 throw new DwgException($"Entity {info.Handle:X}: legacy {info.TypeName} object size does not match its body.");
