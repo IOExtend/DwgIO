@@ -36,6 +36,69 @@ public class JsonExporterTests
         };
 
     [Fact]
+    public void Write_PreservesViewportSolidThicknessAndFittedPolylineMetadata()
+    {
+        var viewport = new DwgViewportData
+        {
+            Center = new(1, 2, 3), Width = 4.123456789, Height = 5, ViewTarget = new(6, 7, 8),
+            ViewDirection = new(0, 1, 0), ViewCenter = new(9, 10), ViewHeight = 11,
+            TwistAngleRadians = 0.123456789, LensLength = 50, StatusFlags = 0x10000,
+            FrozenLayerHandles = [0xAB, 0x1234], ClipBoundaryHandle = 0xCD,
+        };
+        var document = CreateDocument(
+            new DwgEntity { Handle = 1, TypeCode = 0x22, TypeName = "VIEWPORT", Kind = DwgEntityKind.Viewport, Viewport = viewport },
+            new DwgEntity { Handle = 2, TypeCode = 0x1F, TypeName = "SOLID", Kind = DwgEntityKind.Solid, SolidThickness = -0.123456789 },
+            new DwgEntity { Handle = 3, TypeCode = 0x20, TypeName = "TRACE", Kind = DwgEntityKind.Solid, SolidThickness = 0 },
+            new DwgEntity { Handle = 4, TypeCode = 0x10, TypeName = "POLYLINE_3D", Kind = DwgEntityKind.Polyline3d, IsPolyline3dFitted = true },
+            CreateEntity([0, 0, 0, 1, 1, 1]));
+        using var stream = new MemoryStream();
+        DwgJsonExporter.Write(document, stream, DwgJsonExportOptions.Default);
+        using var json = JsonDocument.Parse(stream.ToArray());
+        var entities = json.RootElement.GetProperty("entities");
+        var view = entities[0].GetProperty("viewport");
+        Assert.Equal([1d, 2d, 3d], view.GetProperty("center").EnumerateArray().Select(v => v.GetDouble()));
+        Assert.Equal(viewport.Width, view.GetProperty("width").GetDouble());
+        Assert.Equal(viewport.Height, view.GetProperty("height").GetDouble());
+        Assert.Equal([6d, 7d, 8d], view.GetProperty("viewTarget").EnumerateArray().Select(v => v.GetDouble()));
+        Assert.Equal([0d, 1d, 0d], view.GetProperty("viewDirection").EnumerateArray().Select(v => v.GetDouble()));
+        Assert.Equal([9d, 10d], view.GetProperty("viewCenter").EnumerateArray().Select(v => v.GetDouble()));
+        Assert.Equal(viewport.ViewHeight, view.GetProperty("viewHeight").GetDouble());
+        Assert.Equal(viewport.TwistAngleRadians, view.GetProperty("twistAngleRadians").GetDouble());
+        Assert.Equal(viewport.LensLength, view.GetProperty("lensLength").GetDouble());
+        Assert.Equal(viewport.StatusFlags, view.GetProperty("statusFlags").GetUInt32());
+        Assert.Equal(["AB", "1234"], view.GetProperty("frozenLayerHandles").EnumerateArray().Select(v => v.GetString()));
+        Assert.Equal("CD", view.GetProperty("clipBoundaryHandle").GetString());
+        Assert.Equal(-0.123456789, entities[1].GetProperty("solidThickness").GetDouble());
+        Assert.False(entities[2].TryGetProperty("solidThickness", out _));
+        Assert.True(entities[3].GetProperty("isPolyline3dFitted").GetBoolean());
+        Assert.All(entities.EnumerateArray().Skip(1), e => Assert.False(e.TryGetProperty("viewport", out _)));
+        Assert.False(entities[4].TryGetProperty("isPolyline3dFitted", out _));
+    }
+
+    [Fact]
+    public void Write_ReportsNonFiniteViewportAndThicknessValuesWithoutInventingZero()
+    {
+        var document = CreateDocument(
+            new DwgEntity { Handle = 1, TypeCode = 0x22, TypeName = "VIEWPORT", Kind = DwgEntityKind.Viewport,
+                Viewport = new DwgViewportData { Width = double.NaN, ViewTarget = new(1, double.PositiveInfinity, 2) } },
+            new DwgEntity { Handle = 2, TypeCode = 0x20, TypeName = "TRACE", Kind = DwgEntityKind.Solid, SolidThickness = double.NegativeInfinity });
+        var diagnostics = new List<string>();
+        using var stream = new MemoryStream();
+        DwgJsonExporter.Write(document, stream, new DwgJsonExportOptions { ReportDiagnostic = diagnostics.Add });
+        using var json = JsonDocument.Parse(stream.ToArray());
+        var entities = json.RootElement.GetProperty("entities");
+        var view = entities[0].GetProperty("viewport");
+        Assert.Equal(JsonValueKind.Null, view.GetProperty("width").ValueKind);
+        Assert.Equal(JsonValueKind.Null, view.GetProperty("viewTarget")[1].ValueKind);
+        Assert.Equal(JsonValueKind.Null, entities[1].GetProperty("solidThickness").ValueKind);
+        Assert.False(view.TryGetProperty("frozenLayerHandles", out _));
+        Assert.False(view.TryGetProperty("clipBoundaryHandle", out _));
+        Assert.Equal(2, diagnostics.Count);
+        Assert.Contains("2 non-finite viewport", diagnostics[0]);
+        Assert.Contains("1 non-finite solidThickness", diagnostics[1]);
+    }
+
+    [Fact]
     public void Write_StreamsLargeGeometryInBoundedChunks()
     {
         double[] coordinates = Enumerable.Range(0, 25_000).Select(i => i + 0.123456).ToArray();
