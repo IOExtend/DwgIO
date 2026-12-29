@@ -1746,7 +1746,7 @@ public sealed partial class DwgDocument
         var accepted = new Dictionary<ulong, IReadOnlyList<ulong>>();
         foreach (var owner in owners)
         {
-            if (!EntitySequence.TryFollowStored(owner, byHandle, seqEndsByHandle, out var members))
+            if (!EntitySequence.TryFollowStored(owner, byHandle, seqEndsByHandle, FileHeader.Version.Year, out var members))
             {
                 continue;
             }
