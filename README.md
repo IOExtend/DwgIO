@@ -369,11 +369,12 @@ The documentation site with the API reference is at <https://ioextend.github.io/
   A legacy attribute sequence must end at a SEQEND that explicitly stores a matching or null owner, not a
   terminator marked directly in model or paper space.
   R13/R14 block records provide names, flags, base points and the stored first/last member references.
-  The reader checks the body, delimiter types and delimiter ownership before following that sequence; a malformed sequence cannot establish membership, while explicitly owned entities remain a fallback.
+  The reader checks the body, delimiter types, ownership and common references before following that sequence; a malformed sequence cannot establish membership, while explicitly owned entities remain a fallback.
   A unique member sequence assigns its block as the owner of an entity with a verified null owner reference; unread owners are not treated as null, and multiply claimed entities keep no owner.
+  Model-only DXF and SVG include supported entities verified as model-block members even when they are not marked as directly in model space.
   Without named layouts, scene and HTML previews show paper-space geometry alongside model space when paper space is enabled.
   Entities stored directly in model space remain visible even if the model-space block record is missing.
-  With no model-space block record, unfiltered scenes also preserve unassigned geometry at its stored coordinates without expanding it as part of a block.
+  When paper space is included and layer filtering is disabled, scenes also preserve unassigned geometry at its stored coordinates without expanding it as part of a block. The entity visibility filter still applies.
   Decoded INSERTs can expand the supported geometry of their referenced blocks; a nonzero layer reference that does not resolve is not expanded in visibility-filtered scenes or written on layer 0, while a stored null layer remains on the default layer. Unsupported entity bodies and layout details remain unresolved.
 - In R2000 drawings, the entity list of a block is resolved from the stored first and last entity links, and so are the attributes of an INSERT and the vertices of a POLYLINE; without entity decoding the block lists are not read and a diagnostic reports it.
   A valid POLYLINE or INSERT sequence takes precedence over record order. Incomplete sequences do not claim ownerless children, and conflicting complete sequences produce diagnostics instead of assigning their shared children by record order.

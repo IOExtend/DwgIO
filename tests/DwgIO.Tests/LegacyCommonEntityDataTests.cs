@@ -2148,11 +2148,55 @@ public class LegacyCommonEntityDataTests
         Assert.Equal("40", Assert.Single(DwgSceneReader.Read(drawing, options).Document.Elements).SourceId);
     }
 
-    private static byte[] BuildLegacySpaceDrawing(int year, bool modelBlock, bool paperBlock)
+    [Theory]
+    [InlineData(R13, 0u)]
+    [InlineData(R14, 0u)]
+    [InlineData(R13, 2u)]
+    [InlineData(R14, 2u)]
+    public void LegacyModelSpaceExportsUseVerifiedMembershipWithoutChangingRawMode(int year, uint mode)
+    {
+        using var input = new MemoryStream(BuildLegacySpaceDrawing(year, modelBlock: true, paperBlock: true, modelMode: mode));
+        var drawing = DwgDocument.Open(input, options: new DwgReaderOptions
+        {
+            ReadHeader = false, ReadMetadata = false, ReadClasses = false, VerifyChecksums = true,
+        });
+        var line = Assert.Single(drawing.Entities, e => e.Handle == 0x40);
+        Assert.Equal(mode == 2, line.IsModelSpace);
+        Assert.Equal(DwgSpace.Model, line.Space);
+        Assert.Equal(0x20ul, line.OwnerHandle);
+        var scene = DwgSceneReader.Read(drawing,
+            new DwgSceneOptions { ModelKey = "legacy model", LengthUnit = "m", IncludePaperSpace = false });
+        Assert.Equal("40", Assert.Single(scene.Document.Elements).SourceId);
+        Assert.Equal(1000d, Assert.Single(scene.Document.Geometries).Vertices[0].X);
+
+        using var partial = new MemoryStream();
+        var report = DwgDxfExporter.Write(drawing, partial);
+        Assert.Equal(1, report.Written);
+        Assert.Equal(6, report.OutsideModelSpace); // Two non-model lines and their four block delimiters.
+        Assert.Equal(0, report.Invalid);
+        partial.Position = 0;
+        using var whole = new MemoryStream();
+        DwgDxfExporter.WriteDrawing(drawing, whole);
+        whole.Position = 0;
+        foreach (var dxf in new[] { DxfReader.Read(partial), DxfReader.Read(whole) })
+        {
+            var written = Assert.Single(dxf.ModelSpace, e => e.Type == "LINE");
+            Assert.Equal((1000d, 2000d), (written.Point(10).X, written.Point(11).X));
+            Assert.Equal("Visible", written.Layer);
+        }
+
+        using var svg = new MemoryStream();
+        DwgSvgExporter.Write(drawing, svg, new DwgSvgOptions());
+        svg.Position = 0;
+        var segment = Assert.Single(XDocument.Load(svg).Descendants(XName.Get("line", "http://www.w3.org/2000/svg")));
+        Assert.Equal((1000d, 2000d), ((double)segment.Attribute("x1")!, (double)segment.Attribute("x2")!));
+    }
+
+    private static byte[] BuildLegacySpaceDrawing(int year, bool modelBlock, bool paperBlock, uint modelMode = 2)
     {
         var model = new Layout(year)
         {
-            TypeCode = 0x13, RecordHandle = 0x40, EntityMode = 2, Dictionary = 0, ReactorCount = 0,
+            TypeCode = 0x13, RecordHandle = 0x40, EntityMode = modelMode, OwnerTarget = 0, Dictionary = 0, ReactorCount = 0,
             Invisible = false, WriteBody = w => WritePackedValues(w, [1000, 0, 0, 2000, 0, 0, 0, 0, 0, 1]),
         };
         var paper = model with
