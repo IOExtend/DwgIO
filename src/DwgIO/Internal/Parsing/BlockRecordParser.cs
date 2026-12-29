@@ -11,7 +11,7 @@ internal static class BlockRecordParser
 
     /// <param name="info">Inventory entry of the record.</param>
     /// <param name="stream">The decompressed <c>AcDb:AcDbObjects</c> section.</param>
-    /// <param name="year">Release year of the drawing (R2000 or later).</param>
+    /// <param name="year">Release year of the drawing (R13 or later).</param>
     /// <param name="codepage">Codepage of the inline strings (before R2007).</param>
     /// <param name="knownLayoutHandles">The layouts of the drawing; <see cref="DwgBlockInfo.LayoutHandle"/> is one of these or null.</param>
     /// <exception cref="DwgException">The name, flags or base point cannot be read. Damaged references do not throw.</exception>
@@ -34,7 +34,9 @@ internal static class BlockRecordParser
         bool isExternal = isXref || isXrefOverlay;
         uint ownedCount = year < 2004 || isExternal ? 0 : data.ReadPackedInt(); // nor stored for an external reference
         var basePoint = new DwgPoint3D(data.ReadPackedDouble(), data.ReadPackedDouble(), data.ReadPackedDouble());
-        string? xrefPath = isXref ? record.ReadString() : null;
+        string? xrefPath = isXref || year < 2000 ? record.ReadString() : null;
+        if (year < 2000 && data.RemainingBits != 0)
+            throw new DwgException($"The legacy block body has {data.RemainingBits} unread bits before its handles.");
 
         var handles = record.Handles;
         HandleReference? beginBlock = null;
@@ -45,9 +47,10 @@ internal static class BlockRecordParser
         HandleReference[] inserts = [];
         HandleReference? layout = null;
         bool hasOwnedEntityList = false;
+        bool legacyComplete = false;
         try
         {
-            _ = handles.Read(HandleReferenceKind.HardPointer); // null in every drawing seen
+            var reserved = handles.Read(HandleReferenceKind.HardPointer); // null in every drawing seen
             beginBlock = handles.Read(HandleReferenceKind.HardOwner);
             if (year < 2004 && !isExternal)
             {
@@ -59,24 +62,55 @@ internal static class BlockRecordParser
             owned = handles.ReadMany(ownedCount, HandleReferenceKind.HardOwner);
             endBlock = handles.Read(HandleReferenceKind.HardOwner);
 
-            if (!isXref)
+            if (year < 2000)
             {
-                _ = record.ReadString(); // the path is stored, empty, for the other blocks too
-            }
+                // These releases end after ENDBLK. They do not store an insert count, insert list or layout.
+                // Check the framing before treating first and last as an entity sequence.
+                legacyComplete = record.CommonHandles.IsComplete
+                    && Valid(record.CommonHandles.Owner, HandleReferenceKind.SoftPointer, nonNull: true)
+                    && record.CommonHandles.Reactors.All(r => Valid(r, HandleReferenceKind.SoftPointer, nonNull: false))
+                    && Valid(record.CommonHandles.ExtensionDictionary, HandleReferenceKind.HardOwner, nonNull: false)
+                    && Valid(reserved, HandleReferenceKind.HardPointer, nonNull: false) && reserved.IsNull
+                    && Valid(beginBlock, HandleReferenceKind.HardOwner, nonNull: true)
+                    && Valid(endBlock, HandleReferenceKind.HardOwner, nonNull: true)
+                    && beginBlock.Value.Target != endBlock.Value.Target
+                    && beginBlock.Value.Target != info.Handle && endBlock.Value.Target != info.Handle
+                    && (isExternal || (Valid(firstEntity, HandleReferenceKind.SoftPointer, nonNull: false)
+                        && Valid(lastEntity, HandleReferenceKind.SoftPointer, nonNull: false)
+                        && firstEntity!.Value.IsNull == lastEntity!.Value.IsNull
+                        && (firstEntity.Value.IsNull || (IsMember(firstEntity.Value.Target) && IsMember(lastEntity.Value.Target)))))
+                    && handles.MaxRemaining == 0;
 
-            inserts = handles.ReadMany(ReadInsertCount(data), HandleReferenceKind.SoftPointer);
-            layout = handles.Read(HandleReferenceKind.HardPointer);
-            // A short owner count can shift ENDBLK and the references after it without causing a failed read.
-            // Only the final partial byte is padding; an unread full byte means this is not the stored sequence.
-            // Before R2004 the record stores no list, so its absence says nothing about the entities.
-            hasOwnedEntityList = year >= 2004 && !isXref && !isXrefOverlay && handles.MaxRemaining == 0
-                && !endBlock.Value.IsInvalid && !layout.Value.IsInvalid
-                && !Array.Exists(inserts, static reference => reference.IsInvalid)
-                && AreDistinctMemberReferences(owned, info.Handle, beginBlock.Value.Target, endBlock.Value.Target);
+                bool IsMember(ulong target) => target != info.Handle
+                    && target != beginBlock!.Value.Target && target != endBlock!.Value.Target;
+            }
+            else
+            {
+                if (!isXref)
+                {
+                    _ = record.ReadString(); // the path is stored, empty, for the other blocks too
+                }
+
+                inserts = handles.ReadMany(ReadInsertCount(data), HandleReferenceKind.SoftPointer);
+                layout = handles.Read(HandleReferenceKind.HardPointer);
+                // A short owner count can shift ENDBLK and the references after it without causing a failed read.
+                // Only the final partial byte is padding; an unread full byte means this is not the stored sequence.
+                // Before R2004 the record stores no list, so its absence says nothing about the entities.
+                hasOwnedEntityList = year >= 2004 && !isXref && !isXrefOverlay && handles.MaxRemaining == 0
+                    && !endBlock.Value.IsInvalid && !layout.Value.IsInvalid
+                    && !Array.Exists(inserts, static reference => reference.IsInvalid)
+                    && AreDistinctMemberReferences(owned, info.Handle, beginBlock.Value.Target, endBlock.Value.Target);
+            }
         }
         catch (DwgException)
         {
             // Keep what was read cleanly; without the layout the record is not complete.
+        }
+
+        if (year < 2000 && !legacyComplete)
+        {
+            // The name and base point are still framed, but never follow an unverified sequence.
+            beginBlock = firstEntity = lastEntity = endBlock = null;
         }
 
         return new BlockRecord
@@ -90,7 +124,7 @@ internal static class BlockRecordParser
                 IsXref = isXref,
                 IsXrefOverlay = isXrefOverlay,
                 IsLoaded = (isXref || isXrefOverlay) && !isUnloaded,
-                XrefPath = string.IsNullOrWhiteSpace(xrefPath) ? null : xrefPath,
+                XrefPath = string.IsNullOrWhiteSpace(xrefPath) || (year < 2000 && !isExternal) ? null : xrefPath,
                 BasePoint = basePoint,
                 LayoutHandle = layout is { } l && knownLayoutHandles.Contains(l.Target) ? l.Target : null,
                 OwnedEntityHandles = [.. owned.Where(r => !r.IsNull).Select(r => r.Target)],
@@ -105,9 +139,12 @@ internal static class BlockRecordParser
             EndBlock = endBlock,
             Inserts = inserts,
             Layout = layout,
-            IsComplete = layout is not null,
+            IsComplete = year < 2000 ? legacyComplete : layout is not null,
         };
     }
+
+    private static bool Valid(HandleReference? reference, HandleReferenceKind kind, bool nonNull) =>
+        reference is { IsInvalid: false } value && value.Kind == kind && (!nonNull || !value.IsNull);
 
     private static bool AreDistinctMemberReferences(HandleReference[] owned, ulong block, ulong begin, ulong end)
     {

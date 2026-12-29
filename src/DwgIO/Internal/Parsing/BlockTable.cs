@@ -78,11 +78,26 @@ internal sealed class BlockControl
             control.Records = [.. record.Handles.ReadMany(count, HandleReferenceKind.SoftOwner).Where(r => !r.IsNull || r.IsInvalid)];
             control.ModelSpace = record.Handles.Read(HandleReferenceKind.HardOwner);
             control.PaperSpace = record.Handles.Read(HandleReferenceKind.HardOwner);
-            control.IsComplete = true;
+            control.IsComplete = year >= 2000 || (record.Data.RemainingBits == 0 && record.CommonHandles.IsComplete
+                && control.Records.All(r => !r.IsInvalid && r.Kind == HandleReferenceKind.SoftOwner)
+                && control.ModelSpace is { IsInvalid: false, Kind: HandleReferenceKind.HardOwner }
+                && control.PaperSpace is { IsInvalid: false, Kind: HandleReferenceKind.HardOwner }
+                && record.Handles.MaxRemaining == 0);
+            if (!control.IsComplete && year < 2000)
+            {
+                control.Records = [];
+                control.ModelSpace = control.PaperSpace = null;
+            }
         }
         catch (DwgException)
         {
-            // Keep what was read cleanly; IsComplete stays false.
+            // Keep what was read cleanly on newer releases. In a legacy record a partial
+            // list does not prove which of its final references names a space.
+            if (year < 2000)
+            {
+                control.Records = [];
+                control.ModelSpace = control.PaperSpace = null;
+            }
         }
 
         return control;
