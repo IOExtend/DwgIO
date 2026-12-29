@@ -362,8 +362,9 @@ The documentation site with the API reference is at <https://ioextend.github.io/
 - R13/R14 INSERT and MINSERT retain the stored placement and array layout in the native model. A body that
   ends short of the expected fields or outside the record is undecodable; if there are extra body bits,
   the native placement is retained but its references are withheld. Owner and layer recovery requires a
-  complete common reference sequence with expected kinds and no contradictory extension dictionary target.
-  An unverified block or attribute tail is withheld; it also leaves an apparent null layer unread.
+  complete common reference sequence with expected kinds; a nonzero extension dictionary must resolve to its owned record.
+  An unresolved block does not detach an independently verified attribute list on a known non-null layer.
+  An apparent null layer requires both a verified block pointer and a valid, unambiguous attribute sequence when attributes are advertised.
   R13/R14 block tables remain unsupported, so this does not reconstruct block geometry.
 - In R2000 drawings, the entity list of a block is resolved from the stored first and last entity links, and so are the attributes of an INSERT and the vertices of a POLYLINE; without entity decoding the block lists are not read and a diagnostic reports it.
   A valid POLYLINE or INSERT sequence takes precedence over record order. Incomplete sequences do not claim ownerless children, and conflicting complete sequences produce diagnostics instead of assigning their shared children by record order.
