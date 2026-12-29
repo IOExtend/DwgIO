@@ -2091,6 +2091,63 @@ public class LegacyCommonEntityDataTests
         Assert.Equal(2d, Assert.Single(model.Document.Geometries).Vertices[1].X);
     }
 
+    [Theory]
+    [InlineData(R13, true)]
+    [InlineData(R14, true)]
+    [InlineData(R13, false)]
+    [InlineData(R14, false)]
+    public void LegacySceneRecoversUnassignedFacesWithOrWithoutAModelBlock(int year, bool modelBlock)
+    {
+        var line = Write(new Layout(year)
+        {
+            TypeCode = 0x13, RecordHandle = 0x40, EntityMode = 2, Dictionary = 0, ReactorCount = 0,
+            Invisible = false, WriteBody = w => WritePackedValues(w, [100, 0, 0, 200, 0, 0, 0, 0, 0, 1]),
+        });
+        var face = new Layout(year)
+        {
+            TypeCode = 0x1C, RecordHandle = 0x61, OwnerTarget = 0, Dictionary = 0, ReactorCount = 0,
+            Invisible = false, EndsBeforeLayer = true,
+            WriteBody = w =>
+            {
+                WritePackedValues(w, [1, 1, 1, 2, 1, 1, 2, 2, 1, 1, 2, 1]);
+                w.WritePackedShortRaw(0);
+            },
+        };
+        using var input = new MemoryStream(BuildLegacyDrawing(year, line, layerColor: 7, layerName: "Visible",
+            children: [Write(face), Write(face with { RecordHandle = 0x62, Invisible = true })], addObjects: builder =>
+            {
+                if (modelBlock)
+                    AddLegacyBlockRecord(builder, year, 0x20, "*Model_Space", 0x24, 0x40, 0x40, 0x25, default);
+                AddLegacyBlockRecord(builder, year, 0x70, "Unrelated", 0x72, 0, 0, 0x73, default);
+            }));
+        var drawing = DwgDocument.Open(input, options: new DwgReaderOptions
+        {
+            ReadHeader = false, ReadMetadata = false, ReadClasses = false, VerifyChecksums = true,
+        });
+        var unassigned = Assert.Single(drawing.Entities, e => e.Handle == 0x61);
+        Assert.True(unassigned.LayerUnread);
+        Assert.Equal(DwgSpace.Unknown, unassigned.Space);
+        Assert.Null(unassigned.OwnerHandle);
+        Assert.DoesNotContain(drawing.Blocks, b => b.OwnedEntityHandles.Contains(0x61ul));
+
+        var options = new DwgSceneOptions { ModelKey = "legacy faces", LengthUnit = "m", IncludePaperSpace = true };
+        var scene = DwgSceneReader.Read(drawing, options);
+        Assert.Equal(["40", "61", "62"], scene.Document.Elements.Select(e => e.SourceId).Order());
+
+        options.HideInvisibleEntities = true;
+        scene = DwgSceneReader.Read(drawing, options);
+        Assert.Equal(["40", "61"], scene.Document.Elements.Select(e => e.SourceId).Order());
+        var vertices = Assert.Single(scene.Document.Geometries, g => g.Vertices.Count == 4).Vertices;
+        Assert.Equal([(1d, 1d, 1d), (1d, 2d, 1d), (2d, 1d, 1d), (2d, 2d, 1d)],
+            vertices.Select(v => (v.X, v.Y, v.Z)).Order());
+
+        options.HideInvisibleLayers = true;
+        Assert.Equal("40", Assert.Single(DwgSceneReader.Read(drawing, options).Document.Elements).SourceId);
+        options.HideInvisibleLayers = false;
+        options.IncludePaperSpace = false;
+        Assert.Equal("40", Assert.Single(DwgSceneReader.Read(drawing, options).Document.Elements).SourceId);
+    }
+
     private static byte[] BuildLegacySpaceDrawing(int year, bool modelBlock, bool paperBlock)
     {
         var model = new Layout(year)
@@ -2364,7 +2421,8 @@ public class LegacyCommonEntityDataTests
             bool belongs = expectedOwner == 0x60;
             Assert.Equal(belongs ? [0x61ul] : Array.Empty<ulong>(), block.OwnedEntityHandles);
 
-            var scene = DwgSceneReader.Read(drawing, new DwgSceneOptions { ModelKey = "legacy face", LengthUnit = "m" });
+            var scene = DwgSceneReader.Read(drawing,
+                new DwgSceneOptions { ModelKey = "legacy face", LengthUnit = "m", IncludePaperSpace = false });
             Assert.Equal(belongs ? 1 : 0, scene.Document.Geometries.Count);
 
             using var output = new MemoryStream();

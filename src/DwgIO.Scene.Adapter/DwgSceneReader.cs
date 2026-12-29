@@ -261,17 +261,19 @@ public static class DwgSceneReader
             {
                 // A missing model block does not erase entities stored directly in model space.
                 FlattenLegacySpace(DwgSpace.Model, modelElementIds);
-                if (_options.IncludePaperSpace && !_options.HideInvisibleLayers && !_options.HideInvisibleEntities)
+            }
+
+            if (_rootDoc.Version.Year < 2000 && _options.IncludePaperSpace && !_options.HideInvisibleLayers)
+            {
+                // Retain unassigned geometry as stored, without guessing a space or expanding a block.
+                var unassignedIds = new List<long>();
+                foreach (var entity in _rootDoc.Entities)
                 {
-                    // Retain unassigned geometry as stored, without guessing a space or expanding a block.
-                    var unassignedIds = new List<long>();
-                    foreach (var entity in _rootDoc.Entities)
-                    {
-                        var placement = FindOwningInsert(entity, docIndex.EntitiesByHandle) ?? entity;
-                        if (placement is { Space: DwgSpace.Unknown, OwnerHandle: null })
-                            EmitEntity(_rootDoc, entity, Affine3d.Identity, _rootScale, 256, null,
-                                sheetKey: null, recordForViewports: false, unassignedIds);
-                    }
+                    var owner = FindOwningInsert(entity, docIndex.EntitiesByHandle);
+                    if ((owner ?? entity) is { Space: DwgSpace.Unknown, OwnerHandle: null }
+                        && (!_options.HideInvisibleEntities || (!entity.IsInvisible && owner?.IsInvisible != true)))
+                        EmitEntity(_rootDoc, entity, Affine3d.Identity, _rootScale, 256, null,
+                            sheetKey: null, recordForViewports: false, unassignedIds);
                 }
             }
 
