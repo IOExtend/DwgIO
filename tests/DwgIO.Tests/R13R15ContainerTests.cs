@@ -1,6 +1,7 @@
 using System.Buffers.Binary;
 using System.Text.Json;
 using DwgIO.Cli;
+using DwgIO.Dxf;
 using DwgIO.Internal.Container;
 using DwgIO.Internal.Parsing;
 using DwgIO.Model;
@@ -1517,6 +1518,36 @@ public class R13R15ContainerTests
         Assert.Equal(2, json.RootElement.GetProperty("blocks")[0].GetProperty("entityCount").GetInt32());
     }
 
+    [Fact]
+    public void Open_R2000_ListsANullOwnerMemberWithoutAssigningAnOwner()
+    {
+        var doc = Open(BuildR2000NullOwnerBlockDrawing(), new DwgReaderOptions
+        {
+            ReadHeader = false, ReadMetadata = false, ReadClasses = false, VerifyChecksums = true,
+        });
+        Assert.Equal([0x30ul], Assert.Single(doc.Blocks).OwnedEntityHandles);
+        var line = Assert.Single(doc.Entities);
+        Assert.True(line.CommonHandles!.Owner!.Value.IsNull);
+        Assert.Null(line.OwnerHandle);
+        Assert.Equal(DwgSpace.Unknown, line.Space);
+        Assert.Empty(doc.Diagnostics);
+
+        using var output = new MemoryStream();
+        var skipped = Assert.Single(DwgDxfExporter.WriteDrawing(doc, output).Skipped);
+        Assert.Equal((line.Handle, DwgDxfSkipReason.MissingReference), (skipped.Handle, skipped.Reason));
+    }
+
+    private static byte[] BuildR2000NullOwnerBlockDrawing()
+    {
+        var builder = new FlatDrawingBuilder("AC1015", 3);
+        builder.AddSection(0, new byte[4]);
+        builder.AddSection(1, new byte[4]);
+        builder.AddOwnedLineRecord(0x30, owner: 0);
+        builder.AddBlockRecord(0x41, "Fixture", firstEntity: 0x30, lastEntity: 0x30);
+        builder.AddMap();
+        return builder.Build();
+    }
+
     [Theory]
     [InlineData(0x33, 0x41, new ulong[] { 0x30, 0x33, 0x31 }, false, true)]  // intact, and not in file order
     [InlineData(0x33, 0x41, new ulong[] { 0x30, 0x33 }, true, false)]        // the last linked entity is missing
@@ -1917,7 +1948,11 @@ public class R13R15ContainerTests
         Assert.Empty(doc.Linetypes);
         Assert.Empty(doc.TextStyles);
         Assert.Empty(doc.Blocks);
-        Assert.Contains("table records are not read", Assert.Single(doc.Diagnostics), StringComparison.Ordinal);
+        Assert.Contains("linetypes and", Assert.Single(doc.Diagnostics, d => d.StartsWith("R13-R14 table records are not read", StringComparison.Ordinal)), StringComparison.Ordinal);
+        // A deliberately truncated legacy block is now attempted and rejected, without
+        // affecting the independent layer inventory.
+        Assert.Contains(doc.Diagnostics, d => d.StartsWith("block 41 @", StringComparison.Ordinal));
+        Assert.Equal(2, doc.Diagnostics.Count);
         var withoutLayers = Open(file, new DwgReaderOptions { ReadLayers = false, ReadHeader = false, ReadMetadata = false, ReadClasses = false, ReadEntities = false });
         Assert.Empty(withoutLayers.Layers);
     }

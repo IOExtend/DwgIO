@@ -264,13 +264,58 @@ public class LegacyFixtureTests
         Assert.True(text.IsModelSpace);
     }
 
+    [Theory]
+    [InlineData(R13, 0x18ul, 0x15ul, "*MODEL_SPACE", "*PAPER_SPACE", 2)]
+    [InlineData(R14, 0x40ul, 0x44ul, "*Model_Space", "*Paper_Space", 3)]
+    public void LegacyBlockTablesPreserveStoredNamesAndControlReferences(string fileName,
+        ulong model, ulong paper, string modelName, string paperName, int count)
+    {
+        // The handles and delimiter names are independently available in the
+        // CRC-verified public fixture records and their BLOCK_CONTROL.
+        var doc = Open(fileName);
+        Assert.Equal(count, doc.Blocks.Count);
+        Assert.Equal(model, doc.BlockTable.ModelSpaceHandle);
+        Assert.Equal(paper, doc.BlockTable.PaperSpaceHandle);
+        var modelBlock = Assert.Single(doc.Blocks, b => b.Handle == model);
+        var paperBlock = Assert.Single(doc.Blocks, b => b.Handle == paper);
+        Assert.Equal((modelName, DwgSpace.Model), (modelBlock.Name, modelBlock.Space));
+        Assert.Equal((paperName, DwgSpace.Paper), (paperBlock.Name, paperBlock.Space));
+        Assert.All(doc.BlockTable.Records, b => Assert.True(b.IsComplete));
+        Assert.All(doc.Blocks, b => Assert.Null(b.LayoutHandle)); // No layout reference is stored in R13/R14.
+        Assert.Empty(modelBlock.OwnedEntityHandles); // Inventory-only here; no decoded entity order.
+        if (fileName == R14)
+        {
+            var mark = Assert.Single(doc.Blocks, b => b.Handle == 0x4A);
+            Assert.Equal(("Mark", DwgSpace.BlockDefinition), (mark.Name, mark.Space));
+        }
+    }
+
+    [Fact]
+    public void R14BlockMembershipSeparatesModelPaperAndDefinitionGeometry()
+    {
+        var doc = DwgDocument.Open(TestFiles.PublicDrawing(R14),
+            new DwgReaderOptions { VerifyChecksums = true, ReadHeader = false });
+        var mark = Assert.Single(doc.Blocks, b => b.Name == "Mark");
+        Assert.Equal([0x4Dul], mark.OwnedEntityHandles);
+        Assert.Equal(DwgSpace.BlockDefinition, Assert.Single(doc.Entities, e => e.Handle == 0x4D).Space);
+        Assert.Equal([0x4Eul], Assert.Single(doc.Blocks, b => b.Space == DwgSpace.Model).OwnedEntityHandles);
+        var paper = Assert.Single(doc.BlockTable.Records, b => b.Info.Space == DwgSpace.Paper);
+        // R14 VIEWPORT is not decoded yet; preserve the stored sequence, not fictitious geometry.
+        Assert.Equal(0x47ul, paper.FirstEntity!.Value.Target);
+        Assert.Equal(0x47ul, paper.LastEntity!.Value.Target);
+        Assert.Empty(paper.Info.OwnedEntityHandles);
+        Assert.Contains(doc.Objects, o => o.Handle == 0x47);
+        Assert.DoesNotContain(doc.Entities, e => e.Handle == 0x47);
+    }
+
     [Fact]
     public void R13AndR14Drawings_ReportNothingButTheUnreadTables()
     {
         foreach (string fileName in new[] { R13, R14 })
         {
             Assert.All(Open(fileName).Diagnostics,
-                diagnostic => Assert.StartsWith("R13-R14 table records are not read", diagnostic, StringComparison.Ordinal));
+                diagnostic => Assert.True(diagnostic.StartsWith("R13-R14 table records are not read", StringComparison.Ordinal)
+                    || diagnostic.StartsWith("R13-R2000 block membership is not read", StringComparison.Ordinal), diagnostic));
         }
     }
 

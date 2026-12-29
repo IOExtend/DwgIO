@@ -66,7 +66,7 @@ public static partial class DwgDxfExporter
         ulong extraVertexHandles = 0;
         foreach (var entity in document.Entities)
         {
-            if (entity.IsModelSpace && IsSupported(entity) && LayerName(entity, layersByHandle) is { } name)
+            if (IsModelSpace(entity) && IsSupported(entity) && LayerName(entity, layersByHandle) is { } name)
             {
                 layers.TryAdd(name, new DwgLayerInfo { Handle = 0, Name = name });
                 if (entity.Kind == DwgEntityKind.Polyline3d && entity.Geometry is { Length: >= 7 } vertices)
@@ -259,12 +259,12 @@ public static partial class DwgDxfExporter
         foreach (var entity in document.Entities)
         {
             if (entity.Kind == DwgEntityKind.Polyline3d && entity.Polyline3dChildHandles is { } children
-                && entity.IsModelSpace && IsSupported(entity)
+                && IsModelSpace(entity) && IsSupported(entity)
                 && LayerName(entity, layersByHandle) is not null && IsValidGeometry(entity, out _))
             {
                 consumedPolyline3dChildren.UnionWith(children);
             }
-            if (entity.Polyline2dChildHandles is { } children2d && entity.IsModelSpace
+            if (entity.Polyline2dChildHandles is { } children2d && IsModelSpace(entity)
                 && IsSupported(entity) && LayerName(entity, layersByHandle) is not null
                 && IsValidGeometry(entity, out _) && TryPreparePolylineNormal(entity, out _))
             {
@@ -286,7 +286,7 @@ public static partial class DwgDxfExporter
                 continue;
             }
 
-            if (!entity.IsModelSpace)
+            if (!IsModelSpace(entity))
             {
                 outsideModelSpace++;
             }
@@ -322,6 +322,10 @@ public static partial class DwgDxfExporter
         dxf.Pair(0, "EOF");
         return new DwgDxfExportResult(written, outsideModelSpace, invalid,
             new ReadOnlyDictionary<DwgEntityKind, int>(skipped));
+
+        // A verified R13/R14 model-block member need not carry the direct model-space mode.
+        bool IsModelSpace(DwgEntity entity) =>
+            entity.IsModelSpace || (document.Version.Year < 2000 && entity.Space == DwgSpace.Model);
     }
 
     private static bool IsLayerName(string name)

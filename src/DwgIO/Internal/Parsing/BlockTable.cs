@@ -33,6 +33,9 @@ internal sealed class BlockRecord
     /// <summary>The <c>ENDBLK</c> entity.</summary>
     public HandleReference? EndBlock { get; init; }
 
+    /// <summary>Whether the stored legacy sequence failed reference framing or delimiter checks.</summary>
+    public bool SequenceRejected { get; init; }
+
     /// <summary>The objects that insert the block. AutoCAD can leave references to erased ones here.</summary>
     public IReadOnlyList<HandleReference> Inserts { get; init; } = [];
 
@@ -78,11 +81,26 @@ internal sealed class BlockControl
             control.Records = [.. record.Handles.ReadMany(count, HandleReferenceKind.SoftOwner).Where(r => !r.IsNull || r.IsInvalid)];
             control.ModelSpace = record.Handles.Read(HandleReferenceKind.HardOwner);
             control.PaperSpace = record.Handles.Read(HandleReferenceKind.HardOwner);
-            control.IsComplete = true;
+            control.IsComplete = year >= 2000 || (record.Data.RemainingBits == 0 && record.CommonHandles.IsComplete
+                && control.Records.All(r => !r.IsInvalid && r.Kind == HandleReferenceKind.SoftOwner)
+                && control.ModelSpace is { IsInvalid: false, Kind: HandleReferenceKind.HardOwner }
+                && control.PaperSpace is { IsInvalid: false, Kind: HandleReferenceKind.HardOwner }
+                && record.Handles.MaxRemaining == 0);
+            if (!control.IsComplete && year < 2000)
+            {
+                control.Records = [];
+                control.ModelSpace = control.PaperSpace = null;
+            }
         }
         catch (DwgException)
         {
-            // Keep what was read cleanly; IsComplete stays false.
+            // Keep what was read cleanly on newer releases. In a legacy record a partial
+            // list does not prove which of its final references names a space.
+            if (year < 2000)
+            {
+                control.Records = [];
+                control.ModelSpace = control.PaperSpace = null;
+            }
         }
 
         return control;
@@ -110,8 +128,14 @@ internal sealed class BlockTable
         }
 
         // Names are only a fallback: AutoCAD stores "*Paper_Space" for every sheet, so that name must be unique to count.
-        ModelSpaceHandle = Existing(control?.ModelSpace) ?? FindByName(ModelSpaceName).FirstOrDefault()?.Info.Handle;
-        PaperSpaceHandle = Existing(control?.PaperSpace)
+        var controlModel = Existing(control?.ModelSpace);
+        var controlPaper = Existing(control?.PaperSpace);
+        bool controlSpacesValid = !(controlModel is ulong modelTarget && controlPaper is ulong paperTarget
+                && modelTarget == paperTarget)
+            && !(controlModel is ulong m && Find(m) is { } modelRecord && IsPaperSpaceName(modelRecord.Info.Name))
+            && !(controlPaper is ulong p && Find(p) is { } paperRecord && IsModelSpaceName(paperRecord.Info.Name));
+        ModelSpaceHandle = (controlSpacesValid ? controlModel : null) ?? FindByName(ModelSpaceName).FirstOrDefault()?.Info.Handle;
+        PaperSpaceHandle = (controlSpacesValid ? controlPaper : null)
             ?? (FindByName(PaperSpaceName).Take(2).ToList() is [var only] ? only.Info.Handle : null);
         foreach (var record in records)
         {
@@ -138,9 +162,10 @@ internal sealed class BlockTable
     /// the stored links between the decoded entities.
     /// </summary>
     /// <param name="entities">Decoded entities of the drawing.</param>
+    /// <param name="year">Release year of the drawing.</param>
     /// <param name="report">Receives diagnostics for broken or conflicting sequences.</param>
     /// <returns>Entities without a stored owner that more than one sequence claims, so their block cannot be inferred.</returns>
-    public IReadOnlySet<ulong>? ResolveOwnedEntities(IReadOnlyList<DwgEntity> entities, Action<string> report)
+    public IReadOnlySet<ulong>? ResolveOwnedEntities(IReadOnlyList<DwgEntity> entities, int year, Action<string> report)
     {
         var byHandle = new Dictionary<ulong, DwgEntity>(entities.Count);
         foreach (var entity in entities)
@@ -153,12 +178,18 @@ internal sealed class BlockTable
         HashSet<ulong>? ambiguous = null;
         foreach (var record in Records)
         {
-            if (record.Info.OwnedEntityHandles.Count > 0 || !record.NamesOwnedEntities)
+            if (record.Info.OwnedEntityHandles.Count > 0 || (!record.NamesOwnedEntities && !record.SequenceRejected))
             {
                 continue;
             }
 
-            if (!TryResolveOwnedEntities(record, byHandle, out var handles))
+            if (record.SequenceRejected)
+            {
+                (broken ??= []).Add(record);
+                continue;
+            }
+
+            if (!TryResolveOwnedEntities(record, byHandle, year, out var handles))
             {
                 (broken ??= []).Add(record);
                 report($"block {record.Info.Handle:X}: the stored entity sequence cannot be followed; the entity list may be incomplete or out of order.");
@@ -211,10 +242,30 @@ internal sealed class BlockTable
             report($"ambiguous block membership: {ambiguous.Count} entity handle(s) without a stored owner are claimed by multiple blocks; first: {ambiguous.First():X}.");
         }
 
+        // Keep R2000's sequence membership without changing the entity's own owner or space.
+        if (year < 2000 && claims is not null)
+        {
+            foreach (var (handle, owner) in claims)
+            {
+                if (ambiguous?.Contains(handle) == true
+                    || !byHandle.TryGetValue(handle, out var entity)
+                    || !CanInferLegacyOwner(entity))
+                {
+                    continue;
+                }
+
+                entity.ResolvedOwnerHandle = owner;
+            }
+        }
+
         return ambiguous;
     }
 
-    private static bool TryResolveOwnedEntities(BlockRecord record, Dictionary<ulong, DwgEntity> byHandle, out IReadOnlyList<ulong> handles)
+    private static bool CanInferLegacyOwner(DwgEntity entity) => entity.OwnerHandle is null
+        && entity.HasVerifiedNullOwner && !entity.LegacyNullLayerSequenceRejected;
+
+    private static bool TryResolveOwnedEntities(BlockRecord record, Dictionary<ulong, DwgEntity> byHandle, int year,
+        out IReadOnlyList<ulong> handles)
     {
         handles = [];
         if (record.FirstEntity is not { IsNull: false } first || record.LastEntity is not { IsNull: false } last)
@@ -230,7 +281,9 @@ internal sealed class BlockTable
         {
             bool belongs = entity.CommonHandles?.Flags.EntityMode switch
             {
-                0 => EntitySequence.IsOwnedBy(entity, record.Info.Handle),
+                0 => year < 2000
+                    ? entity.OwnerHandle == record.Info.Handle || CanInferLegacyOwner(entity)
+                    : EntitySequence.IsOwnedBy(entity, record.Info.Handle),
                 1 => record.Info.Space == DwgSpace.Paper,
                 2 => record.Info.Space == DwgSpace.Model,
                 _ => false,
@@ -269,4 +322,10 @@ internal sealed class BlockTable
 
     private IEnumerable<BlockRecord> FindByName(string name) =>
         Records.Where(r => r.Info.Name.Equals(name, StringComparison.OrdinalIgnoreCase));
+
+    private static bool IsModelSpaceName(string name) =>
+        name.Equals(ModelSpaceName, StringComparison.OrdinalIgnoreCase);
+
+    private static bool IsPaperSpaceName(string name) =>
+        name.StartsWith(PaperSpaceName, StringComparison.OrdinalIgnoreCase);
 }

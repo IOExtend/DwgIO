@@ -189,6 +189,12 @@ public static class DwgSceneReader
                 foreach (var entity in _rootDoc.Entities)
                 {
                     var owner = entitiesByHandle is null ? null : FindOwningInsert(entity, entitiesByHandle);
+                    if (IsLegacyUnresolvedLayer(_rootDoc, entity)
+                        || (owner is not null && IsLegacyUnresolvedLayer(_rootDoc, owner)))
+                    {
+                        continue;
+                    }
+
                     if ((!_options.IncludePaperSpace && !(owner ?? entity).IsModelSpace)
                         || (_options.HideInvisibleEntities && (entity.IsInvisible || owner?.IsInvisible == true)))
                     {
@@ -250,6 +256,31 @@ public static class DwgSceneReader
                     depth: 0,
                     visitedBlocks: [],
                     elementIds: modelElementIds);
+            }
+            else if (_rootDoc.Version.Year < 2000)
+            {
+                // A missing model block does not erase entities stored directly in model space.
+                FlattenLegacySpace(DwgSpace.Model, modelElementIds);
+            }
+
+            if (_rootDoc.Version.Year < 2000 && _options.IncludePaperSpace && !_options.HideInvisibleLayers)
+            {
+                // Retain unassigned geometry as stored, without guessing a space or expanding a block.
+                var unassignedIds = new List<long>();
+                foreach (var entity in _rootDoc.Entities)
+                {
+                    var owner = FindOwningInsert(entity, docIndex.EntitiesByHandle);
+                    if ((owner ?? entity) is { Space: DwgSpace.Unknown, OwnerHandle: null }
+                        && (!_options.HideInvisibleEntities || (!entity.IsInvisible && owner?.IsInvisible != true)))
+                        EmitEntity(_rootDoc, entity, Affine3d.Identity, _rootScale, 256, null,
+                            sheetKey: null, recordForViewports: false, unassignedIds);
+                }
+            }
+
+            if (_options.IncludePaperSpace && _rootDoc.Version.Year < 2000 && _rootDoc.Layouts.Count == 0)
+            {
+                // These releases have no named layouts. Keep their paper geometry in the unsheeted scene.
+                FlattenLegacySpace(DwgSpace.Paper, []);
             }
 
             if (_options.IncludePaperSpace && docIndex.PaperLayouts.Count > 0)
@@ -317,11 +348,19 @@ public static class DwgSceneReader
                     }
                 }
             }
+
+            void FlattenLegacySpace(DwgSpace space, List<long> elementIds)
+            {
+                var entities = _rootDoc.Entities.Where(e => (FindOwningInsert(e, docIndex.EntitiesByHandle) ?? e).Space == space);
+                FlattenBlock(docIndex, null, Affine3d.Identity, _rootScale, 256, null,
+                    sheetKey: null, recordForViewports: false, depth: 0, visitedBlocks: [], elementIds,
+                    rootEntities: entities);
+            }
         }
 
         private void FlattenBlock(
             DocIndex index,
-            ulong blockHandle,
+            ulong? blockHandle,
             Affine3d transform,
             double scaleToMetres,
             int byBlockAci,
@@ -333,32 +372,39 @@ public static class DwgSceneReader
             List<long> elementIds,
             (int Aci, uint? Rgb)? insertionLayer = null,
             ViewportLayer? viewportLayers = null,
-            DwgLayerInfo? insertionVisibility = null)
+            DwgLayerInfo? insertionVisibility = null,
+            IEnumerable<DwgEntity>? rootEntities = null)
         {
-            if (depth > MaxInsertDepth || !visitedBlocks.Add(blockHandle))
+            if (depth > MaxInsertDepth || (blockHandle is ulong handle && !visitedBlocks.Add(handle)))
             {
                 return;
             }
 
             try
             {
-                if (!index.Blocks.TryGetValue(blockHandle, out var block))
+                var entities = rootEntities;
+                if (blockHandle is ulong current)
                 {
-                    return;
-                }
-
-                if (block.IsXref)
-                {
-                    if (_options.ResolveXrefs && !string.IsNullOrWhiteSpace(block.XrefPath))
+                    if (!index.Blocks.TryGetValue(current, out var block))
                     {
-                        ResolveAndFlattenXref(block.XrefPath, index.Document.SourcePath ?? _rootPath, transform,
-                            scaleToMetres, byBlockAci, byBlockRgb, sheetKey, recordForViewports, depth + 1, elementIds, viewportLayers, insertionVisibility);
+                        return;
                     }
 
-                    return;
+                    if (block.IsXref)
+                    {
+                        if (_options.ResolveXrefs && !string.IsNullOrWhiteSpace(block.XrefPath))
+                        {
+                            ResolveAndFlattenXref(block.XrefPath, index.Document.SourcePath ?? _rootPath, transform,
+                                scaleToMetres, byBlockAci, byBlockRgb, sheetKey, recordForViewports, depth + 1, elementIds, viewportLayers, insertionVisibility);
+                        }
+
+                        return;
+                    }
+
+                    entities = index.EntitiesByBlock.GetValueOrDefault(current);
                 }
 
-                if (!index.EntitiesByBlock.TryGetValue(blockHandle, out var entities))
+                if (entities is null)
                 {
                     return;
                 }
@@ -366,6 +412,11 @@ public static class DwgSceneReader
                 foreach (var entity in entities)
                 {
                     if (_options.HideInvisibleEntities && entity.IsInvisible)
+                    {
+                        continue;
+                    }
+
+                    if (IsLegacyUnresolvedLayer(index.Document, entity))
                     {
                         continue;
                     }
@@ -403,6 +454,11 @@ public static class DwgSceneReader
                     }
 
                     var owner = FindOwningInsert(entity, index.EntitiesByHandle);
+                    if (owner is not null && IsLegacyUnresolvedLayer(index.Document, owner))
+                    {
+                        continue;
+                    }
+
                     var ownerLayer = owner is null ? null : GlobalLayer(index.Document, owner, insertionVisibility);
                     var effectiveLayer = owner is null ? entityLayer : GlobalLayer(index.Document, entity, ownerLayer);
                     if (effectiveLayer?.IsVisible == false || ownerLayer?.IsFrozen == true
@@ -438,7 +494,8 @@ public static class DwgSceneReader
             }
             finally
             {
-                visitedBlocks.Remove(blockHandle);
+                if (blockHandle is ulong current)
+                    visitedBlocks.Remove(current);
             }
         }
 
@@ -545,11 +602,9 @@ public static class DwgSceneReader
             ViewportLayer? viewportLayers = null,
             double[]? attributeArray = null)
         {
-            // A legacy face or 2D polyline with an unverified layer is not known to be on the visible default layer.
+            // A legacy face, 2D polyline or INSERT with an unverified layer is not known to be on the visible default layer.
             // Keep its decoded geometry in unfiltered data exports, but do not show it in visibility-filtered views.
-            if (_options.HideInvisibleLayers && ownerDoc.Version.Year < 2000
-                && (entity.Kind == DwgEntityKind.Face3d || entity.TypeCode == 0x0F)
-                && (entity.LayerUnread || (entity.LayerHandle is not (null or 0) && entity.Layer is null)))
+            if (IsLegacyUnresolvedLayer(ownerDoc, entity))
             {
                 return;
             }
@@ -842,6 +897,11 @@ public static class DwgSceneReader
                 }
             }
         }
+
+        private bool IsLegacyUnresolvedLayer(DwgDocument document, DwgEntity entity) =>
+            _options.HideInvisibleLayers && document.Version.Year < 2000
+            && (entity.Kind is DwgEntityKind.Face3d or DwgEntityKind.Insert || entity.TypeCode == 0x0F)
+            && (entity.LayerUnread || (entity.LayerHandle is not (null or 0) && entity.Layer is null));
 
         private DwgLayerInfo? GlobalLayer(DwgDocument document, DwgEntity entity, DwgLayerInfo? inherited)
         {
@@ -1220,7 +1280,7 @@ public static class DwgSceneReader
         foreach (var b in doc.Blocks)
         {
             blocks[b.Handle] = b;
-            if (b.Name.Equals("*Model_Space", StringComparison.OrdinalIgnoreCase))
+            if (doc.Version.Year < 2000 ? b.Space == DwgSpace.Model : b.Name.Equals("*Model_Space", StringComparison.OrdinalIgnoreCase))
             {
                 modelHandle = b.Handle;
             }

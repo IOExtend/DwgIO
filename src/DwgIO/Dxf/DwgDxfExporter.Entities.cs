@@ -123,7 +123,7 @@ public static partial class DwgDxfExporter
             if (_document.Version.Year < 2000
                 && (entity.TypeCode == 0x0F || entity.Kind is DwgEntityKind.Line or DwgEntityKind.Arc or DwgEntityKind.Circle
                     or DwgEntityKind.Point or DwgEntityKind.Solid or DwgEntityKind.Face3d or DwgEntityKind.Text
-                    or DwgEntityKind.Attrib or DwgEntityKind.AttDef)
+                    or DwgEntityKind.Attrib or DwgEntityKind.AttDef or DwgEntityKind.Insert)
                 && entity.LayerHandle is ulong layer && layer != 0 && !_layersByHandle.ContainsKey(layer))
             {
                 throw new DxfSkipException(DwgDxfSkipReason.MissingReference,

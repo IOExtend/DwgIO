@@ -341,6 +341,27 @@ public class BlockTableTests
         Assert.Null(badCount.ModelSpace);
     }
 
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void ContradictoryOrDuplicateSpaceTargetsFallBackToTheUnambiguousNames(bool swapped)
+    {
+        var control = swapped
+            ? ParseControl(2018, count: 2, (2, 0x40), (2, 0x41), (3, 0x31), (3, 0x30))
+            : ParseControl(2018, count: 2, (2, 0x40), (2, 0x41), (3, 0x30), (3, 0x30));
+        var table = new BlockTable(control,
+        [
+            Record(0x30, "*Model_Space"), Record(0x31, "*Paper_Space"),
+            Record(0x40, "Door"), Record(0x41, "Other"),
+        ]);
+
+        Assert.True(control.IsComplete);
+        Assert.Equal(0x30UL, table.ModelSpaceHandle);
+        Assert.Equal(0x31UL, table.PaperSpaceHandle);
+        Assert.Equal(DwgSpace.Model, table.SpaceOf(0x30));
+        Assert.Equal(DwgSpace.Paper, table.SpaceOf(0x31));
+    }
+
     [Fact]
     public void ControlDecidesTheSpacesEvenWhenTheNamesDisagree()
     {

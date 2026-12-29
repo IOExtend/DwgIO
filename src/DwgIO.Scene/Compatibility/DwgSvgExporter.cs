@@ -506,7 +506,10 @@ public static class DwgSvgExporter
             // An owned attribute on layer 0 follows its INSERT. Freezing the INSERT hides every owned attribute.
             bool followsInsertLayer = insert is not null && layerZeroHandle is ulong zero && entity.LayerHandle == zero;
             ulong? effectiveLayerHandle = followsInsertLayer ? insertLayerHandle : entity.LayerHandle;
-            if (!(insert?.IsModelSpace ?? entity.IsModelSpace)
+            var placement = insert ?? entity;
+            // A verified R13/R14 model-block member need not carry the direct model-space mode.
+            bool isModelSpace = placement.IsModelSpace || (document.Version.Year < 2000 && placement.Space == DwgSpace.Model);
+            if (!isModelSpace
                 || (effectiveLayerHandle is ulong layer && hiddenLayers.ContainsKey(layer))
                 || (insertLayerHandle is ulong insertLayer && hiddenLayers.GetValueOrDefault(insertLayer)?.IsFrozen == true))
             {
