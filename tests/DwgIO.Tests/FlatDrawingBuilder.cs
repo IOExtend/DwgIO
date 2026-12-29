@@ -264,7 +264,7 @@ internal sealed class FlatDrawingBuilder
             body.WriteRawUInt32(0); // object size in bits
         }
 
-        body.WriteHandle(0, 1, handle);
+        body.WriteHandle(0, (byte)(handle > 0xFF ? 2 : 1), handle);
         body.WriteTwoBits(2);   // no extended data
         if (!sizeAfterType)
         {

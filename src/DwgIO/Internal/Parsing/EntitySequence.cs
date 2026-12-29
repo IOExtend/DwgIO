@@ -16,6 +16,11 @@ internal static class EntitySequence
     /// absent or does not belong to the owner, or the links end or repeat before the last record.
     /// </summary>
     public static bool TryFollow(ulong first, ulong last, IReadOnlyDictionary<ulong, DwgEntity> byHandle,
+        Func<DwgEntity, bool> belongs, out IReadOnlyList<ulong> handles) =>
+        TryFollow(first, last, handle => byHandle.GetValueOrDefault(handle), belongs, out handles);
+
+    // Allow validation of a sequence from its current raw records before the complete entity list exists.
+    internal static bool TryFollow(ulong first, ulong last, Func<ulong, DwgEntity?> read,
         Func<DwgEntity, bool> belongs, out IReadOnlyList<ulong> handles)
     {
         handles = [];
@@ -24,7 +29,7 @@ internal static class EntitySequence
         ulong current = first;
         while (seen.Add(current))
         {
-            if (!byHandle.TryGetValue(current, out var entity) || !belongs(entity))
+            if (read(current) is not { } entity || !belongs(entity))
             {
                 return false;
             }
@@ -63,6 +68,44 @@ internal static class EntitySequence
 
         return false;
     }
+
+    // The same sequence validity rule is used for linking and for recovery from a raw inventory.
+    internal static bool TryFollowStored(DwgEntity owner, IReadOnlyDictionary<ulong, DwgEntity> byHandle,
+        IReadOnlyDictionary<ulong, ulong?> seqEndsByHandle, int year, out IReadOnlyList<ulong> members)
+    {
+        members = [];
+        if (owner.StoredSequence is not { } ends || owner.SeqEndHandle is not ulong terminator
+            || !seqEndsByHandle.TryGetValue(terminator, out ulong? terminatorOwner)
+            || (terminatorOwner is ulong storedOwner && storedOwner != owner.Handle)
+            || (year < 2000 && owner.TypeCode is 0x07 or 0x08
+                && (!byHandle.TryGetValue(terminator, out var end) || !IsLegacyInsertTerminator(end, owner.Handle))))
+            return false;
+
+        return ends switch
+        {
+            (null, null) => owner.TypeCode is not (0x07 or 0x08),
+            ({ } first, { } last) => byHandle.TryGetValue(last, out var lastChild) && Belongs(lastChild)
+                && TryFollow(first, last, byHandle, Belongs, out members),
+            _ => false,
+        };
+
+        bool Belongs(DwgEntity child) => IsOwnedBy(child, owner.Handle) && (owner.TypeCode switch
+        {
+            0x07 or 0x08 => child.Kind == DwgEntityKind.Attrib,
+            0x0F => child.TypeCode == 0x0A,
+            0x10 => child.TypeCode == 0x0B,
+            0x1D => child.TypeCode is 0x0D or 0x0E,
+            0x1E => child.TypeCode == 0x0C,
+            _ => false,
+        });
+    }
+
+    // A SEQEND marked directly in model or paper space does not store an owner at all.
+    // Only a mode-0 terminator with a readable matching or explicitly null owner can verify an INSERT.
+    internal static bool IsLegacyInsertTerminator(DwgEntity end, ulong owner) =>
+        end.Kind == DwgEntityKind.SeqEnd
+        && end.CommonHandles is { Flags.EntityMode: 0, IsOwnerKnown: true, Owner: { IsInvalid: false } reference }
+        && (reference.IsNull || reference.Target == owner);
 
     /// <summary>
     /// Whether a VERTEX or ATTRIB can be a member of the sequence of <paramref name="owner"/>: it stores that owner,

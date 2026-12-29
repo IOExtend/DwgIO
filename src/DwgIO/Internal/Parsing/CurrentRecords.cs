@@ -12,6 +12,38 @@ internal sealed class CurrentRecords
     private readonly Dictionary<ulong, DwgObjectInfo> _byHandle;
     private readonly HashSet<(ulong Handle, ulong Offset)> _mapped;
     private HashSet<ulong>? _listed;
+    private HashSet<ulong>? _legacySequenceConflicts;
+    private HashSet<ulong>? _legacyDictionaryOwners;
+
+    // A null forward dictionary reference contradicts a complete current dictionary backlink.
+    // Compute the owners once per inventory, not once per INSERT.
+    internal bool HasLegacyDictionaryBacklink(ulong handle, byte[] stream, int year)
+    {
+        if (_legacyDictionaryOwners is null)
+        {
+            var owners = new HashSet<ulong>();
+            foreach (var record in Values)
+            {
+                if (!SymbolTableParser.IsDictionary(record)) continue;
+                try
+                {
+                    var common = ObjectRecord.Open(record, stream, year, codepage: 0).CommonHandles;
+                    if (common.IsComplete && common.Owner is { IsInvalid: false, IsNull: false } owner)
+                        owners.Add(owner.Target);
+                }
+                catch (DwgException)
+                {
+                    // An unread dictionary cannot establish a backlink.
+                }
+            }
+            _legacyDictionaryOwners = owners;
+        }
+        return _legacyDictionaryOwners.Contains(handle);
+    }
+
+    // Used only by owner-only recovery; one raw inventory is shared across all such calls.
+    internal bool HasLegacySequenceConflict(ulong handle, Func<HashSet<ulong>> build) =>
+        (_legacySequenceConflicts ??= build()).Contains(handle);
 
     public CurrentRecords(IReadOnlyList<DwgObjectInfo> objects, DwgHandleMap? handleMap)
     {

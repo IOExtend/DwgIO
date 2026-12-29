@@ -266,7 +266,7 @@ public sealed class DwgEntity
     /// </summary>
     public ulong? OwnerHandle
     {
-        get => _explicitOwnerHandle ?? AttributeOwnerHandle ?? SpaceOwnerHandle;
+        get => LegacyNullLayerSequenceRejected ? null : _explicitOwnerHandle ?? AttributeOwnerHandle ?? SpaceOwnerHandle;
         init => _explicitOwnerHandle = value;
     }
 
@@ -306,7 +306,13 @@ public sealed class DwgEntity
     internal ulong[]? AssembledChildHandles { get; set; }
 
     /// <summary>Referenced <c>BLOCK_RECORD</c> handle when the entity is an <c>INSERT</c>, <c>MINSERT</c> or dimension.</summary>
-    public ulong? BlockHeaderHandle { get; init; }
+    public ulong? BlockHeaderHandle
+    {
+        get => LegacyNullLayerSequenceRejected ? null : _blockHeaderHandle;
+        init => _blockHeaderHandle = value;
+    }
+
+    private readonly ulong? _blockHeaderHandle;
 
     /// <summary>Decoded placement when the entity is an <c>INSERT</c> or <c>MINSERT</c>.</summary>
     public DwgInsertData? Insert { get; init; }
@@ -403,7 +409,16 @@ public sealed class DwgEntity
     /// is unknown, not the default layer 0, so DXF writers do not place such an entity on a layer. A stored null
     /// reference is not unread.
     /// </summary>
-    public bool LayerUnread { get; init; }
+    public bool LayerUnread
+    {
+        get => _layerUnread || LegacyNullLayerSequenceRejected;
+        init => _layerUnread = value;
+    }
+
+    private readonly bool _layerUnread;
+
+    // Set by the final sequence linker if a locally plausible null-layer insert loses a conflicting claim.
+    internal bool LegacyNullLayerSequenceRejected { get; set; }
 
     /// <summary>ACI colour index inherited from the entity's layer, when <see cref="LayerHandle"/> resolved.</summary>
     public int? LayerColorIndex { get; init; }
