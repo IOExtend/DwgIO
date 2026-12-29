@@ -2265,6 +2265,115 @@ public class LegacyCommonEntityDataTests
     [Theory]
     [InlineData(R13)]
     [InlineData(R14)]
+    public void LegacyMInsert_NullDictionaryCannotHideVerifiedBacklink(int year)
+    {
+        var layout = LegacyInsertLayout(year, true, false) with
+        {
+            RecordHandle = 0x40, EntityMode = 2, ReactorCount = 0, Dictionary = 0x3052,
+            LayerTarget = 0x22,
+        };
+        var intact = Write(layout);
+        var damaged = Write(layout with
+        {
+            ObjectSizeBits = (uint)intact.DataEndBit,
+            WriteBody = w =>
+            {
+                WritePackedValues(w, [1.25, -2.5, 3.125, -2, 3.5, .75, .4, 0, .6, .8]);
+                w.WriteBit(false);
+                w.WritePackedShortRaw(3);
+                w.WritePackedShortRaw(2);
+                WritePackedValues(w, [4.25]);
+                w.WriteTwoBits(0);
+                foreach (byte b in BitConverter.GetBytes(-1.5).Take(7)) w.WriteRawByte(b);
+            },
+        });
+        var genuineNull = Write(layout with { Dictionary = 0, LayerCounter = 2, LayerTarget = 0x5122 });
+        foreach (var (record, hasBacklink, invalid, expectedLayer) in new[]
+        {
+            (intact, true, false, 0x22ul),
+            (damaged, true, true, 0ul),
+            (genuineNull, false, false, 0x5122ul),
+        })
+        {
+            using var input = new MemoryStream(BuildLegacyDrawing(year, record, 0x22, addObjects: builder =>
+            {
+                builder.AddObjectRecord(0x3052, SymbolTableParser.DictionaryTypeCode, body =>
+                {
+                    body.WriteTwoBits(2);
+                    body.WritePackedShortRaw(0);
+                    body.WriteRawByte(0);
+                }, hasBacklink ? 0x40ul : 0x22, 0);
+                AddLegacyLayer(builder, 0x5122, 7, "On");
+                builder.AddRecord(0x60, 0x31);
+            }));
+            var drawing = DwgDocument.Open(input, options: new DwgReaderOptions
+            {
+                ReadHeader = false, ReadMetadata = false, ReadClasses = false, VerifyChecksums = true,
+            });
+            var entity = Assert.Single(drawing.Entities, e => e.Handle == 0x40);
+            Assert.Equal(invalid, entity.LayerUnread);
+            Assert.Equal(invalid ? null : (ulong?)expectedLayer, entity.LayerHandle);
+            Assert.Equal(invalid ? null : (ulong?)0x60, entity.BlockHeaderHandle);
+            var info = Assert.Single(drawing.Objects, o => o.Handle == 0x40);
+            var inventory = new CurrentRecords(drawing.Objects, drawing.HandleMap);
+            byte[] stream = drawing.ReadSection("AcDb:AcDbObjects");
+            if (invalid)
+            {
+                Assert.Contains(drawing.Diagnostics, message => message.Contains("common handle references", StringComparison.Ordinal));
+                Assert.Throws<DwgException>(() => EntityDecoder.ReadOwner(info, stream, year, inventory));
+            }
+            else
+            {
+                Assert.Equal(-1.5, entity.Insert!.RowSpacing);
+                Assert.Equal((2u, (ulong?)null), EntityDecoder.ReadOwner(info, stream, year, inventory));
+            }
+        }
+    }
+
+    [Theory]
+    [InlineData(R13, 0, true)]
+    [InlineData(R14, 0, true)]
+    [InlineData(R13, 1, false)]
+    [InlineData(R14, 1, false)]
+    [InlineData(R13, 2, false)]
+    [InlineData(R14, 2, false)]
+    public void LegacyInsert_SeqEndMustStoreOwnerInModeZero(int year, uint endMode, bool valid)
+    {
+        foreach (bool nullLayer in new[] { false, true })
+        {
+            var layout = LegacyInsertLayout(year, false, true) with
+            {
+                RecordHandle = 0x40, Dictionary = 0, LayerTarget = nullLayer ? 0ul : 0x22ul,
+                LayerCounter = (byte)(nullLayer ? 0 : 1),
+                OwnReferences = [(4, 0x61), (4, 0x61), (3, 0x63)],
+            };
+            var end = Write(new Layout(year)
+            {
+                TypeCode = 0x06, RecordHandle = 0x63, EntityMode = endMode,
+                OwnerTarget = 0, Dictionary = 0, ReactorCount = 0, OwnReference = null,
+            });
+            using var input = new MemoryStream(BuildLegacyDrawing(year, Write(layout),
+                children: [LegacyAttribute(year, 0x61, 0), end], addObjects: builder => builder.AddRecord(0x60, 0x31)));
+            var drawing = DwgDocument.Open(input, options: new DwgReaderOptions
+            {
+                ReadHeader = false, ReadMetadata = false, ReadClasses = false, VerifyChecksums = true,
+            });
+            var insert = Assert.Single(drawing.Entities, e => e.Handle == 0x40);
+            Assert.Equal(nullLayer && !valid, insert.LayerUnread);
+            Assert.Equal(valid, insert.HasCompleteAttributeList);
+            Assert.Equal(valid ? 1 : 0, insert.Attributes.Count);
+            Assert.Equal(valid ? (ulong?)0x40 : null, Assert.Single(drawing.Entities, e => e.Handle == 0x61).OwnerHandle);
+            var info = Assert.Single(drawing.Objects, o => o.Handle == 0x40);
+            var inventory = new CurrentRecords(drawing.Objects, drawing.HandleMap);
+            byte[] stream = drawing.ReadSection("AcDb:AcDbObjects");
+            if (nullLayer && !valid) Assert.Throws<DwgException>(() => EntityDecoder.ReadOwner(info, stream, year, inventory));
+            else Assert.Equal((0u, (ulong?)0x20), EntityDecoder.ReadOwner(info, stream, year, inventory));
+        }
+    }
+
+    [Theory]
+    [InlineData(R13)]
+    [InlineData(R14)]
     public void LegacyInsert_MissingBlockTargetIsNotPublished(int year)
     {
         var layout = LegacyInsertLayout(year, true, false) with { Dictionary = 0, OwnReference = (5, 0x61) };
@@ -2598,7 +2707,7 @@ public class LegacyCommonEntityDataTests
         {
             w.WriteHandle(layout.ReactorCode, 1, (ulong)(0x30 + i)); // reactors
         }
-        w.WriteHandle(layout.DictionaryCode, (byte)(layout.Dictionary == 0 ? 0 : 1), layout.Dictionary);
+        w.WriteHandle(layout.DictionaryCode, (byte)(layout.Dictionary == 0 ? 0 : layout.Dictionary <= byte.MaxValue ? 1 : 2), layout.Dictionary);
         if (isR2000)
         {
             WriteLinks();
