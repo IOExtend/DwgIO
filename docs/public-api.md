@@ -302,12 +302,18 @@ This decision needs no migration: existing members, array offsets and JSON membe
   closed schema must extend it when members are added.
 - When a type that was `Unknown` gets a decoder, its `kind` changes. Do not rely on `Unknown` to find a specific type.
 
+The full drawing JSON also writes `viewport` when viewport data was decoded: center, width and height on paper,
+view target/direction, display-space view center, model-space view height, twist in radians, lens length and raw
+status flags. Frozen-layer and clip-boundary handles use uppercase hexadecimal strings and are omitted when absent.
+`solidThickness` is the signed SOLID/TRACE thickness in drawing units (omitted at zero); `isPolyline3dFitted`
+is written when the stored 3D polyline carries a fitting marker. Non-finite viewport components and thickness
+are written as null with an export diagnostic.
+
 #### Remaining work
 
 These gaps in type-specific data do not require a different entity shape. Common members that are also API only, such
 as `TypeCode` and `IsModelSpace`, are not listed.
 
-- Write `Viewport`, `SolidThickness` and `IsPolyline3dFitted` to JSON. All three are API only.
 - Write a non-finite `dimension.actualMeasurement` or `hatch.elevation` as `null`. Both are currently written as 0,
   which cannot be told apart from a real zero. This changes existing output, so it needs a changelog entry.
 
