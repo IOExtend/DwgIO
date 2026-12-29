@@ -15,7 +15,7 @@ public static partial class DwgJsonExporter
                 writer.WriteString("userText", dim.UserText);
             }
 
-            writer.WriteNumber("actualMeasurement", double.IsFinite(dim.ActualMeasurement) ? Math.Round(dim.ActualMeasurement, 6) : 0);
+            int nonFinite = WriteNumberOrNull(writer, "actualMeasurement", Math.Round(dim.ActualMeasurement, 6));
             writer.WriteStartArray("textMidPoint");
             WriteFiniteNumber(writer, dim.TextMidPoint.X);
             WriteFiniteNumber(writer, dim.TextMidPoint.Y);
@@ -28,7 +28,7 @@ public static partial class DwgJsonExporter
             writer.WriteNumber("flags", dim.Flags);
 
             // The members above keep their rounding; the ones below are written as stored.
-            int nonFinite = WriteNumberOrNull(writer, "elevation", dim.Elevation)
+            nonFinite += WriteNumberOrNull(writer, "elevation", dim.Elevation)
                 + WritePointArray(writer, "extrusion", dim.Extrusion)
                 + WriteOptional(writer, "xLine1Point", dim.XLine1Point)
                 + WriteOptional(writer, "xLine2Point", dim.XLine2Point)
