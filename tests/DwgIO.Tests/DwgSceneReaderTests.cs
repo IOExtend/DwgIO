@@ -767,6 +767,7 @@ public class DwgSceneReaderTests
         Assert.Empty(result.Document.Geometries);
         Assert.Empty(result.Document.Instances);
         Assert.Equal(1, result.ElementCount);
+        Assert.Equal(1, result.EntitiesWithoutGeometry);
         var diagnostic = Assert.Single(result.Diagnostics, d => d.Code == "invalid-circular-extrusion");
         Assert.Equal(SceneSeverity.Warning, diagnostic.Severity);
 
@@ -799,6 +800,7 @@ public class DwgSceneReaderTests
         Assert.Empty(result.Document.Geometries);
         Assert.Empty(result.Document.Instances);
         Assert.Equal(1, result.ElementCount);
+        Assert.Equal(1, result.EntitiesWithoutGeometry);
         var diagnostic = Assert.Single(result.Diagnostics, d => d.Code == "invalid-solid-extrusion");
         Assert.Equal(SceneSeverity.Warning, diagnostic.Severity);
     }
@@ -830,6 +832,7 @@ public class DwgSceneReaderTests
 
         Assert.Equal(3, result.ElementCount);
         Assert.Equal(1, result.ElementsWithGeometry);
+        Assert.Equal(2, result.EntitiesWithoutGeometry);
         var instance = Assert.Single(result.Document.Instances);
         var geometry = Assert.Single(result.Document.Geometries);
         Assert.Equal(geometry.Id, instance.GeometryId);
@@ -856,6 +859,7 @@ public class DwgSceneReaderTests
         Assert.Empty(result.Document.Instances);
         Assert.Equal(1, result.ElementCount);
         Assert.Equal(0, result.ElementsWithGeometry);
+        Assert.Equal(1, result.EntitiesWithoutGeometry);
         var diagnostic = Assert.Single(result.Diagnostics, d => d.Code == "non-finite-geometry");
         Assert.Equal(SceneSeverity.Warning, diagnostic.Severity);
     }
