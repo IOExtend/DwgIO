@@ -9,6 +9,7 @@ API between minor releases.
 ### Fixed
 
 - Write non-finite `dimension.actualMeasurement` and `hatch.elevation` as JSON null instead of zero, retaining six-decimal rounding of finite values and reporting the replacements.
+- Keep separately named XREF drawings distinct when their filenames differ only by case on a case-sensitive volume.
 
 ## [0.8.0] - 2026-12-29
 
