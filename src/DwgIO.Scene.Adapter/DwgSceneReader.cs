@@ -131,7 +131,8 @@ public static class DwgSceneReader
         private readonly double _rootScale;
         private readonly Dictionary<string, DwgDocument> _xrefCache = new(StringComparer.OrdinalIgnoreCase);
         private readonly HashSet<string> _activeXrefPaths = new(StringComparer.OrdinalIgnoreCase);
-        private readonly List<(Vector3d A, Vector3d B, RgbaColor? Color, string? Layer, ViewportLayer? Layers)> _modelSegments = [];
+        // Pairs of indices into the vertices of the scene geometry; without indices the vertices themselves are the pairs.
+        private readonly List<(Vector3d[] Vertices, IReadOnlyList<int> Indices, RgbaColor? Color, string? Layer, ViewportLayer? Layers)> _modelSegments = [];
         private readonly List<(Vector3d Origin, Vector3d Direction, bool IsRay, RgbaColor? Color, string? Layer, ViewportLayer? Layers)> _constructionLines = [];
         private readonly List<(Vector3d Position, RgbaColor? Color, string? Layer, ViewportLayer? Layers)> _modelPoints = [];
         private readonly List<(SceneGeometry Geometry, RgbaColor? Color, string? Layer, ViewportLayer? Layers, Vector3d PlaneNormal, bool IsHatch)> _modelPlanarFills = [];
@@ -631,7 +632,7 @@ public static class DwgSceneReader
 
             var layers = recordForViewports ? AddViewportLayer(ownerDoc, entity, viewportLayers) : null;
             if (entity.Kind is DwgEntityKind.Block or DwgEntityKind.EndBlk or DwgEntityKind.SeqEnd or DwgEntityKind.Viewport
-                || entity.TypeCode is 0x04 or 0x05 or 0x06 or 0x0A or 0x0B or 0x22)
+                || IsStructuralRecord(entity))
             {
                 return;
             }
@@ -860,34 +861,28 @@ public static class DwgSceneReader
 
             if (recordForViewports && built.Value.topology == SceneTopology.Lines)
             {
-                var idx = built.Value.indices;
-                var verts = built.Value.vertices;
-                int segVerts = idx.Count > 0 ? idx.Count : verts.Length;
-                for (int k = 0; k + 1 < segVerts; k += 2)
-                {
-                    var a = idx.Count > 0 ? verts[idx[k]] : verts[k];
-                    var b = idx.Count > 0 ? verts[idx[k + 1]] : verts[k + 1];
-                    _modelSegments.Add((a, b, instanceColor, entity.LayerName, layers));
-                }
+                _modelSegments.Add((built.Value.vertices, built.Value.indices, instanceColor, entity.LayerName, layers));
             }
 
             if (recordForViewports && entity.Kind == DwgEntityKind.Face3d)
             {
                 var vertices = built.Value.vertices;
+                var edges = new List<int>();
                 for (int edge = 0; edge < 4; edge++)
                 {
                     if ((entity.FaceInvisibleEdges & (1 << edge)) != 0) continue;
                     // Triangular faces repeat corner 3. Keep edge 4's flag for the closing edge.
-                    var from = vertices[Math.Min(edge, vertices.Length - 1)];
-                    var to = vertices[Math.Min((edge + 1) % 4, vertices.Length - 1)];
-                    if (from != to) _modelSegments.Add((from, to, instanceColor, entity.LayerName, layers));
+                    int from = Math.Min(edge, vertices.Length - 1);
+                    int to = Math.Min((edge + 1) % 4, vertices.Length - 1);
+                    if (vertices[from] != vertices[to]) edges.AddRange([from, to]);
                 }
+
+                if (edges.Count > 0) _modelSegments.Add((vertices, edges, instanceColor, entity.LayerName, layers));
             }
 
-            if (meshEdges is not null)
+            if (meshEdges is { Count: > 0 })
             {
-                foreach (var (from, to) in meshEdges)
-                    _modelSegments.Add((built.Value.vertices[from], built.Value.vertices[to], instanceColor, entity.LayerName, layers));
+                _modelSegments.Add((built.Value.vertices, [.. meshEdges.SelectMany(e => new[] { e.From, e.To })], instanceColor, entity.LayerName, layers));
             }
 
             // SOLID and TRACE are planar fills; 3DFACE remains a boundary-only sheet projection.
@@ -1082,15 +1077,19 @@ public static class DwgSceneReader
                         AddPaperSegment(paperFrom, paperTo, layer, color);
                 });
             }
-            foreach (var seg in _modelSegments)
+            foreach (var (vertices, indices, color, layer, layers) in _modelSegments)
             {
-                if (Hidden(seg.Layers)) continue;
-                var start = ProjectClipOffset(seg.A);
-                var end = ProjectClipOffset(seg.B);
-                var direction = end - start;
-                if (!IsFinite(direction)) direction = end * 0.5 - start * 0.5;
-                if (TryClipViewportLine(start, direction, localMin, localMax, out var from, out var to, segmentEnd: end))
-                    AddClippedSegment(from, to, seg.Layer, seg.Color);
+                if (Hidden(layers)) continue;
+                int count = indices.Count > 0 ? indices.Count : vertices.Length;
+                for (int i = 0; i + 1 < count; i += 2)
+                {
+                    var start = ProjectClipOffset(vertices[indices.Count > 0 ? indices[i] : i]);
+                    var end = ProjectClipOffset(vertices[indices.Count > 0 ? indices[i + 1] : i + 1]);
+                    var direction = end - start;
+                    if (!IsFinite(direction)) direction = end * 0.5 - start * 0.5;
+                    if (TryClipViewportLine(start, direction, localMin, localMax, out var from, out var to, segmentEnd: end))
+                        AddClippedSegment(from, to, layer, color);
+                }
             }
 
             var viewNormal = OcsAxes.IsValidNormal(dir) ? dir : vz;
@@ -1388,7 +1387,7 @@ public static class DwgSceneReader
                 }
             }
 
-            bool hasEntities = byBlock.TryGetValue(bh, out var list) && list.Any(e => e.TypeCode is not (0x04 or 0x05 or 0x22));
+            bool hasEntities = byBlock.TryGetValue(bh, out var list) && list.Any(e => !IsStructuralRecord(e));
             if (hasEntities || vps.Count > 0)
             {
                 paperLayouts.Add((l, bh, vps));
@@ -1397,6 +1396,9 @@ public static class DwgSceneReader
 
         return new DocIndex(doc, modelHandle, blocks, entityByHandle, byBlock, paperLayouts);
     }
+
+    // BLOCK, ENDBLK, SEQEND, the vertex records of polylines and meshes, VIEWPORT: they draw nothing of their own.
+    private static bool IsStructuralRecord(DwgEntity entity) => entity.TypeCode is 0x04 or 0x05 or 0x06 or (>= 0x0A and <= 0x0E) or 0x22;
 
     private static Dictionary<ulong, DwgEntity> IndexEntities(DwgDocument document)
     {
@@ -1994,7 +1996,13 @@ public static class DwgSceneReader
         IReadOnlyList<DwgPolyfaceFace> faces)
     {
         foreach (var face in faces)
-            yield return (face.Vertex1, face.Vertex2, face.Vertex3, face.Vertex4);
+        {
+            // Writers also store a triangle like a 3DFACE, with its third vertex repeated.
+            // The edge between the two is a point, so the fourth index holds the flag of the closing edge.
+            yield return Math.Abs((int)face.Vertex3) == Math.Abs((int)face.Vertex4)
+                ? (face.Vertex1, face.Vertex2, face.Vertex4, 0)
+                : (face.Vertex1, face.Vertex2, face.Vertex3, face.Vertex4);
+        }
     }
 
     private static (SceneTopology, Vector3d[], IReadOnlyList<int>)? BuildPolygonMesh(

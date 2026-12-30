@@ -1478,8 +1478,10 @@ public class BlocksAndSheetsTests
             blocks: original.Blocks, layouts: original.Layouts, layers: original.Layers);
     }
 
-    [Fact]
-    public void PaperSpaceViewport_PolyfaceUsesOnlyVisibleBoundaryEdges()
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)] // two triangles that repeat their third vertex; the fourth index holds the flag of the closing edge
+    public void PaperSpaceViewport_PolyfaceUsesOnlyVisibleBoundaryEdges(bool triangles)
     {
         var original = DrawingWithViewport(singleFace: [-1, -0.75, 1, 1, -0.75, 1, 1, 0, 1, -1, 0, 1]);
         var mesh = new DwgEntity
@@ -1489,7 +1491,7 @@ public class BlocksAndSheetsTests
             PolyfaceMesh = new()
             {
                 Vertices = [new(-1, -0.75, 1), new(1, -0.75, 1), new(1, 0, 1), new(-1, 0, 1)],
-                Faces = [new(1, -2, -3, -4)],
+                Faces = triangles ? [new(1, -2, 3, -3), new(-1, -3, 4, -4)] : [new(1, -2, -3, -4)],
             },
         };
         var drawing = new DwgDocument("sheets.dwg", TestHeader,
@@ -1504,6 +1506,46 @@ public class BlocksAndSheetsTests
         var edges = result.Document.Geometries.Single(g => g.Id == projected.GeometryId);
         Assert.Equal(SceneTopology.Lines, edges.Topology);
         Assert.Equal([new(9, 4.25, 0), new(11, 4.25, 0)], edges.Vertices);
+    }
+
+    [Theory]
+    [InlineData((ushort)0x0C, "VERTEX_MESH")]
+    [InlineData((ushort)0x0D, "VERTEX_PFACE")]
+    [InlineData((ushort)0x0E, "VERTEX_PFACE_FACE")]
+    public void Read_TheRecordsOfAMeshAreNotContentOfAPaperSheet(ushort typeCode, string typeName)
+    {
+        const ulong model = 0x1F, paper = 0x20;
+        var mesh = new DwgEntity
+        {
+            Handle = 0x110, TypeCode = 0x1D, TypeName = "POLYLINE_PFACE", Kind = DwgEntityKind.PolyfaceMesh,
+            IsModelSpace = true, OwnerHandle = model,
+            PolyfaceMesh = new() { Vertices = [new(0, 0, 0), new(1, 0, 0), new(0, 1, 0)], Faces = [new(1, 2, 3, 0)] },
+        };
+        // The mesh owns the record, so it belongs to no space of its own.
+        var record = new DwgEntity
+        {
+            Handle = 0x111, TypeCode = typeCode, TypeName = typeName, Kind = DwgEntityKind.Vertex, OwnerHandle = mesh.Handle,
+            IsModelSpace = false,
+        };
+        var label = new DwgEntity
+        {
+            Handle = 0x112, TypeCode = 0x01, TypeName = "TEXT", Kind = DwgEntityKind.Text, IsModelSpace = true, OwnerHandle = model,
+            Text = "Label", Geometry = [0, 0, 0, 1, 0],
+        };
+        var drawing = new DwgDocument("mesh.dwg", TestHeader, [mesh, record, label],
+            blocks: [new() { Handle = model, Name = "*Model_Space", LayoutHandle = 0x200 }, new() { Handle = paper, Name = "*Paper_Space", LayoutHandle = 0x201 }],
+            layouts:
+            [
+                new() { Handle = 0x200, Name = "Model", BlockHeaderHandle = model, IsModelSpace = true },
+                new() { Handle = 0x201, Name = "Layout1", BlockHeaderHandle = paper },
+            ]);
+
+        var result = DwgSceneReader.Read(drawing, new DwgSceneOptions { ModelKey = "mesh", LengthUnit = "m", IncludePaperSpace = true });
+
+        Assert.DoesNotContain(result.Sheets, sheet => !sheet.IsModelSpace);
+        Assert.Null(Assert.Single(result.Annotations).SheetKey);   // there is no sheet to put it on
+        Assert.DoesNotContain(result.Document.Elements, element => element.SourceId == "111");
+        Assert.Single(result.Document.Instances);
     }
 
     [Theory]
