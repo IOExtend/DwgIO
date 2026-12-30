@@ -3027,6 +3027,64 @@ public class BlocksAndSheetsTests
         Assert.Equal(resolveXrefs, result.Diagnostics.Any(d => d.Code == "missing-xref"));
     }
 
+    [Theory]
+    [InlineData(false, false)]
+    [InlineData(true, false)]
+    [InlineData(true, true)]
+    public void ExternalReferences_ReadDistinctSiblingDrawings(bool differOnlyByCase, bool reverse)
+    {
+        using var directory = new TemporaryDirectory();
+        string first = "Reference.dwg";
+        string second = differOnlyByCase ? "reference.dwg" : "Other.dwg";
+        File.Copy(TestFiles.PublicDrawing("primitives-ac1032.dwg"), Path.Combine(directory.Path, first));
+        if (File.Exists(Path.Combine(directory.Path, second)))
+        {
+            // These are the same name on a case-insensitive volume.
+            return;
+        }
+        File.Copy(TestFiles.PublicDrawing("curves-ac1032.dwg"), Path.Combine(directory.Path, second));
+        if (reverse)
+            (first, second) = (second, first);
+
+        var expectedFirst = ReadHost(first);
+        var expectedSecond = ReadHost(second);
+        Assert.NotEmpty(expectedFirst);
+        Assert.NotEmpty(expectedSecond);
+        Assert.False(expectedFirst.SequenceEqual(expectedSecond));
+
+        var actual = ReadHost(first, second, first);
+        Assert.Equal(expectedFirst.Concat(expectedSecond).Concat(expectedFirst), actual);
+
+        // Distinct spellings must not be treated as a recursive reference either.
+        WriteHost(Path.Combine(directory.Path, first), [second]);
+        Assert.Equal(expectedSecond, ReadHost(first));
+
+        void WriteHost(string path, string[] references)
+        {
+            var builder = new FlatDrawingBuilder("AC1015", 3);
+            builder.AddSection(0, new byte[4]);
+            builder.AddSection(1, new byte[4]);
+            for (int i = 0; i < references.Length; i++)
+                builder.AddInsertRecord((ulong)(0x30 + i), (ulong)(0x50 + i), hasAttributes: false);
+            builder.AddBlockRecord(0x41, "*Model_Space", 0x30, (ulong)(0x30 + references.Length - 1));
+            for (int i = 0; i < references.Length; i++)
+                builder.AddBlockRecord((ulong)(0x50 + i), $"Reference{i}", xrefPath: references[i]);
+            builder.AddMap();
+            File.WriteAllBytes(path, builder.Build());
+        }
+
+        string[] ReadHost(params string[] references)
+        {
+            string path = Path.Combine(directory.Path, "host.dwg");
+            WriteHost(path, references);
+            var doc = DwgDocument.Open(path);
+            Assert.Equal(references, doc.Blocks.Where(b => b.IsXref).Select(b => b.XrefPath));
+            var result = DwgSceneReader.Read(path, new DwgSceneOptions { ResolveXrefs = true, IncludePaperSpace = false });
+            Assert.DoesNotContain(result.Diagnostics, diagnostic => diagnostic.Code is "missing-xref" or "xref-load-failed");
+            return result.Document.Geometries.Select(g => $"{g.Topology}:{string.Join(";", g.Vertices)}:{string.Join(",", g.Indices)}").ToArray();
+        }
+    }
+
     [Fact]
     public void Polyline3dAndSpline_ConvertToLines_AndAutoModeDetects2dVs3d()
     {

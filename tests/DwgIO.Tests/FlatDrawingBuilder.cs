@@ -134,10 +134,10 @@ internal sealed class FlatDrawingBuilder
     }
 
     /// <summary>
-    /// Appends an R2000 model-space INSERT record with attributes, which names its block record, its first and last
+    /// Appends an R2000 model-space INSERT record, which names its block record and, if present, its first and last
     /// ATTRIB and its SEQEND.
     /// </summary>
-    public void AddInsertRecord(ulong handle, ulong block, ulong firstAttribute, ulong lastAttribute, ulong seqEnd)
+    public void AddInsertRecord(ulong handle, ulong block, ulong firstAttribute = 0, ulong lastAttribute = 0, ulong seqEnd = 0, bool hasAttributes = true)
     {
         Map.Add((handle, Position));
         var body = new RecordBitWriter();
@@ -160,14 +160,17 @@ internal sealed class FlatDrawingBuilder
         body.WriteTwoBits(3);   // scale (1, 1, 1)
         body.WriteTwoBits(2);   // rotation 0
         body.WriteBits(0b101001, 6); // extrusion (0, 0, 1)
-        body.WriteBit(true);    // attributes follow
+        body.WriteBit(hasAttributes); // attributes follow
         body.PatchRawUInt32(sizeBit, (uint)body.BitsUsed);
         body.WriteHandle(3, 1, 0);                        // extension dictionary
         body.WriteHandle(5, 1, 0);                        // layer
         body.WriteHandle(5, 1, (byte)block);              // block record
-        body.WriteHandle(4, 1, (byte)firstAttribute);
-        body.WriteHandle(4, 1, (byte)lastAttribute);
-        body.WriteHandle(3, 1, (byte)seqEnd);
+        if (hasAttributes)
+        {
+            body.WriteHandle(4, 1, (byte)firstAttribute);
+            body.WriteHandle(4, 1, (byte)lastAttribute);
+            body.WriteHandle(3, 1, (byte)seqEnd);
+        }
         byte[] payload = body.ToArray();
         byte[] record = [(byte)payload.Length, 0, .. payload];
         AddBytes(record);
@@ -177,7 +180,7 @@ internal sealed class FlatDrawingBuilder
     /// <summary>
     /// Appends an R2000 block record named <paramref name="name"/> that names its first and last entities.
     /// </summary>
-    public void AddBlockRecord(ulong handle, string name, ulong firstEntity = 0, ulong lastEntity = 0)
+    public void AddBlockRecord(ulong handle, string name, ulong firstEntity = 0, ulong lastEntity = 0, string? xrefPath = null)
     {
         AddObjectRecord(handle, 0x31, data =>
         {
@@ -185,11 +188,11 @@ internal sealed class FlatDrawingBuilder
             data.WriteBit(false);               // 64-flag
             data.WriteTwoBits(2);               // xref index
             data.WriteBit(false);               // xref dependent
-            data.WriteBits(0b00000, 5);         // not anonymous, no attributes, not an xref, loaded, not unloaded
-            data.WriteBits(0b010101, 6);        // base point (1, 1, 1)
-            WriteFlatText(data, "");            // path
+            data.WriteBits(xrefPath is null ? 0u : 0b00100u, 5); // external attachment when a path is supplied
+            data.WriteBits(xrefPath is null ? 0b010101u : 0b101010u, 6); // existing block base or origin for the xref
+            WriteFlatText(data, xrefPath ?? "");
             data.WriteRawByte(0);               // no INSERTs
-        }, 0x01, 0, 0, 0x60, firstEntity, lastEntity, 0x61, 0);
+        }, xrefPath is null ? [0x01, 0, 0, 0x60, firstEntity, lastEntity, 0x61, 0] : [0x01, 0, 0, 0x60, 0x61, 0]);
     }
 
     private static void WriteFlatText(RecordBitWriter record, string text)
