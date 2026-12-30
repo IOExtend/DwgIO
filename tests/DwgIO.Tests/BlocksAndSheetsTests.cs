@@ -1,3 +1,6 @@
+using System.Runtime.Versioning;
+using System.Security.AccessControl;
+using System.Security.Principal;
 using System.Text;
 using DwgIO.Cli;
 using DwgIO.Export;
@@ -3073,8 +3076,6 @@ public class BlocksAndSheetsTests
     [SkippableFact]
     public void ExternalReferences_ReadKnownSiblingsWithoutDirectoryListingAccess()
     {
-        if (!OperatingSystem.IsLinux())
-            throw new SkipException("This test uses Linux directory permissions.");
         using var directory = new TemporaryDirectory();
         string first = Path.Combine(directory.Path, "first.dwg");
         string second = Path.Combine(directory.Path, "second.dwg");
@@ -3084,24 +3085,76 @@ public class BlocksAndSheetsTests
         WriteXrefHost(host, "first.dwg", "second.dwg");
         var expected = ReadXrefGeometry(first).Concat(ReadXrefGeometry(second)).ToArray();
         Assert.NotEmpty(expected);
-        var originalMode = File.GetUnixFileMode(directory.Path);
-        try
+        using var denial = new DirectoryListingDenial(directory.Path);
+        Assert.Equal(expected, ReadXrefGeometry(host));
+    }
+
+    [SkippableFact]
+    public void ExternalReferences_ReadCaseDistinctSiblingsOfEqualLength()
+    {
+        using var directory = new TemporaryDirectory();
+        string first = Path.Join(directory.Path, "Reference.dwg");
+        string second = Path.Join(directory.Path, "reference.dwg");
+        WriteXrefHost(first, "aaa.dwg");
+        if (File.Exists(second))
+            throw new SkipException("The temporary directory does not distinguish these filenames by case.");
+        WriteXrefHost(second, "bbb.dwg");
+        Assert.Equal(new FileInfo(first).Length, new FileInfo(second).Length);
+        string firstTarget = Path.Join(directory.Path, "aaa.dwg");
+        string secondTarget = Path.Join(directory.Path, "bbb.dwg");
+        File.Copy(TestFiles.PublicDrawing("primitives-ac1032.dwg"), firstTarget);
+        File.Copy(TestFiles.PublicDrawing("curves-ac1032.dwg"), secondTarget);
+        string host = Path.Join(directory.Path, "host.dwg");
+        WriteXrefHost(host, "Reference.dwg", "reference.dwg");
+
+        Assert.Equal(ReadXrefGeometry(firstTarget).Concat(ReadXrefGeometry(secondTarget)), ReadXrefGeometry(host));
+    }
+
+    /// <summary>Keeps a directory searchable and its files readable while its entries cannot be listed.</summary>
+    private sealed class DirectoryListingDenial : IDisposable
+    {
+        private readonly Action _restore;
+
+        public DirectoryListingDenial(string path)
         {
-            File.SetUnixFileMode(directory.Path, UnixFileMode.UserExecute);
+            _restore = OperatingSystem.IsWindows() ? DenyOnWindows(path) : DenyOnUnix(path);
             try
             {
-                Directory.GetFileSystemEntries(directory.Path);
-                throw new SkipException("The test process can list a directory without read permission.");
+                Directory.GetFileSystemEntries(path);
             }
             catch (UnauthorizedAccessException)
             {
-                // The directory can be searched by name but its entries cannot be listed.
+                return;
             }
-            Assert.Equal(expected, ReadXrefGeometry(host));
+
+            _restore();
+            throw new SkipException("The test process can list a directory without permission to do so.");
         }
-        finally
+
+        public void Dispose() => _restore();
+
+        [SupportedOSPlatform("windows")]
+        private static Action DenyOnWindows(string path)
         {
-            File.SetUnixFileMode(directory.Path, originalMode);
+            var directory = new DirectoryInfo(path);
+            var rule = new FileSystemAccessRule(WindowsIdentity.GetCurrent().User!,
+                FileSystemRights.ListDirectory, AccessControlType.Deny);
+            var security = directory.GetAccessControl();
+            security.AddAccessRule(rule);
+            directory.SetAccessControl(security);
+            return () =>
+            {
+                security.RemoveAccessRule(rule);
+                directory.SetAccessControl(security);
+            };
+        }
+
+        [UnsupportedOSPlatform("windows")]
+        private static Action DenyOnUnix(string path)
+        {
+            var mode = File.GetUnixFileMode(path);
+            File.SetUnixFileMode(path, UnixFileMode.UserExecute);
+            return () => File.SetUnixFileMode(path, mode);
         }
     }
 
@@ -3127,9 +3180,11 @@ public class BlocksAndSheetsTests
     }
 
     [SkippableTheory]
-    [InlineData("Reference.dwg")]
-    [InlineData("reference.dwg")]
-    public void ExternalReferences_SelfReferenceSpellingDoesNotDuplicateGeometry(string selfReference)
+    [InlineData("Reference.dwg", false)]
+    [InlineData("reference.dwg", false)]
+    [InlineData("Reference.dwg", true)]
+    [InlineData("reference.dwg", true)]
+    public void ExternalReferences_SelfReferenceSpellingDoesNotDuplicateGeometry(string selfReference, bool denyListing)
     {
         using var directory = new TemporaryDirectory();
         string sibling = Path.Combine(directory.Path, "Reference.dwg");
@@ -3142,6 +3197,7 @@ public class BlocksAndSheetsTests
         Assert.NotEmpty(expected);
 
         WriteSibling(sibling, reference: selfReference);
+        using var denial = denyListing ? new DirectoryListingDenial(directory.Path) : null;
         var actual = ReadHost("Reference.dwg");
         Assert.Equal(expected, actual);
 

@@ -129,10 +129,12 @@ public static class DwgSceneReader
         private readonly string? _rootPath;
         private readonly DwgSceneOptions _options;
         private readonly double _rootScale;
-        // Keys are on-disk entry paths: case-sensitive volumes can store distinct siblings that differ only
-        // by case, while case aliases of one file on a case-insensitive volume must share one key.
+        // Keys are paths as GetXrefKey chooses them: case aliases of one file share a key, while drawings
+        // whose names differ only by case on a case-sensitive volume stay separate.
         private readonly Dictionary<string, DwgDocument> _xrefCache = new(StringComparer.Ordinal);
         private readonly HashSet<string> _activeXrefPaths = new(StringComparer.Ordinal);
+        private readonly Dictionary<string, string> _xrefKeys = new(StringComparer.Ordinal);
+        private readonly Dictionary<string, List<string>> _xrefSpellings = new(StringComparer.OrdinalIgnoreCase);
         private readonly List<(Vector3d A, Vector3d B, RgbaColor? Color, string? Layer, ViewportLayer? Layers)> _modelSegments = [];
         private readonly List<(Vector3d Origin, Vector3d Direction, bool IsRay, RgbaColor? Color, string? Layer, ViewportLayer? Layers)> _constructionLines = [];
         private readonly List<(Vector3d Position, RgbaColor? Color, string? Layer, ViewportLayer? Layers)> _modelPoints = [];
@@ -522,7 +524,7 @@ public static class DwgSceneReader
                 return;
             }
 
-            var (path, key) = resolved;
+            string key = GetXrefKey(resolved);
             if (!_activeXrefPaths.Add(key))
             {
                 return;
@@ -532,7 +534,7 @@ public static class DwgSceneReader
             {
                 if (!_xrefCache.TryGetValue(key, out var xrefDoc))
                 {
-                    xrefDoc = DwgDocument.Open(path, new DwgReaderOptions { ReleaseSectionBuffers = true });
+                    xrefDoc = DwgDocument.Open(resolved, new DwgReaderOptions { ReleaseSectionBuffers = true });
                     _xrefCache[key] = xrefDoc;
                 }
 
@@ -560,7 +562,7 @@ public static class DwgSceneReader
             catch (Exception ex)
             {
                 Diagnostics.Add(new SceneDiagnostic(SceneSeverity.Warning, "xref-load-failed",
-                    $"Failed to load external reference '{path}': {ex.Message}"));
+                    $"Failed to load external reference '{resolved}': {ex.Message}"));
             }
             finally
             {
@@ -568,7 +570,7 @@ public static class DwgSceneReader
             }
         }
 
-        private static (string Path, string Key)? ResolveXrefFilePath(string xrefRawPath, string? hostPath)
+        private static string? ResolveXrefFilePath(string xrefRawPath, string? hostPath)
         {
             if (string.IsNullOrEmpty(hostPath))
             {
@@ -585,42 +587,66 @@ public static class DwgSceneReader
             }
 
             var sibling = new FileInfo(Path.Combine(hostDir, fileName));
-            if (!sibling.Exists || (sibling.Attributes & FileAttributes.ReparsePoint) != 0)
-            {
-                return null;
-            }
-
-            // Always open the validated path. A best-effort lookup of its stored spelling is
-            // only for cache and cycle detection on case-insensitive volumes.
-            return (sibling.FullName, GetXrefPathKey(sibling));
+            return sibling.Exists && (sibling.Attributes & FileAttributes.ReparsePoint) == 0
+                ? sibling.FullName
+                : null;
         }
 
-        private static string GetXrefPathKey(FileInfo sibling)
+        // Spellings that differ only by case name one file on a case-insensitive volume and can name two on a
+        // case-sensitive one. Listing the directory can be slow or denied, so compare what the spellings open:
+        // equal drawings share the first spelling's cache and cycle key, different drawings keep their own.
+        private string GetXrefKey(string path)
         {
-            string? alias = null;
-            bool ambiguous = false;
+            if (_xrefKeys.TryGetValue(path, out var key))
+            {
+                return key;
+            }
+
+            if (!_xrefSpellings.TryGetValue(path, out var distinct))
+            {
+                _xrefSpellings[path] = distinct = [];
+            }
+
+            key = distinct.Find(other => HaveSameContent(other, path));
+            if (key is null)
+            {
+                distinct.Add(key = path);
+            }
+
+            return _xrefKeys[path] = key;
+        }
+
+        private static bool HaveSameContent(string first, string second)
+        {
             try
             {
-                // Compare names literally: a filename can contain wildcard characters, and
-                // the runtime's pattern matching need not follow the directory's case rules.
-                foreach (var entry in sibling.Directory!.EnumerateFiles())
+                using var a = File.OpenRead(first);
+                using var b = File.OpenRead(second);
+                // A file over the reader's limit is rejected on load, so do not read through it here.
+                if (a.Length != b.Length || a.Length > DwgReaderOptions.Default.MaxFileBytes)
                 {
-                    if (entry.Name.Equals(sibling.Name, StringComparison.Ordinal))
-                        return sibling.FullName;
-                    if (!entry.Name.Equals(sibling.Name, StringComparison.OrdinalIgnoreCase))
-                        continue;
-
-                    ambiguous |= alias is not null;
-                    alias = entry.FullName;
+                    return false;
                 }
+
+                var left = new byte[81920];
+                var right = new byte[left.Length];
+                int read;
+                while ((read = a.ReadAtLeast(left, left.Length, throwOnEndOfStream: false)) > 0)
+                {
+                    if (b.ReadAtLeast(right.AsSpan(0, read), read, throwOnEndOfStream: false) != read
+                        || !left.AsSpan(0, read).SequenceEqual(right.AsSpan(0, read)))
+                    {
+                        return false;
+                    }
+                }
+
+                return true;
             }
             catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
             {
-                // Search permission can allow opening the sibling without listing the directory.
-                return sibling.FullName;
+                // An unreadable spelling keeps its own key; loading it reports the failure.
+                return false;
             }
-
-            return !ambiguous && alias is not null ? alias : sibling.FullName;
         }
 
         private void EmitEntity(

@@ -682,8 +682,8 @@ The CLI uses these exporters and adds a 2D HTML viewer:
   These direct CLI exports include only model space, including when the drawing has no block or layout tables.
 - The scene, OBJ, GLB and HTML commands use metres by default. Pass `--unit auto` to use a supported `$INSUNITS`.
 - External DWG references are skipped by default. Library callers can set `DwgSceneOptions.ResolveXrefs = true` to read trusted sibling DWG files by name.
-  Names are resolved literally using the filesystem's case rules. If the directory cannot be listed,
-  readable siblings still load using the requested spelling as their cache and cycle key.
+  Names are resolved literally using the filesystem's case rules, without listing the directory. Spellings
+  that differ only by case share one cache and cycle key when the files they open have identical content.
 
 ## Diagnostics
 
