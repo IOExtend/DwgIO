@@ -191,7 +191,9 @@ public static class DwgSceneReader
             if (_rootDoc.Blocks.Count == 0 && _rootDoc.Layouts.Count == 0)
             {
                 var ids = new List<long>();
-                var entitiesByHandle = _options.IncludePaperSpace && !_options.HideInvisibleEntities && !_options.HideInvisibleLayers ? null : IndexEntities(_rootDoc);
+                // Even unfiltered exports need the decoded INSERT owner to resolve attached attribute colors.
+                var entitiesByHandle = _rootDoc.Entities.Any(e => e.Kind == DwgEntityKind.Attrib && e.OwnerHandle.HasValue)
+                    ? IndexEntities(_rootDoc) : null;
                 foreach (var entity in _rootDoc.Entities)
                 {
                     var owner = entitiesByHandle is null ? null : FindOwningInsert(entity, entitiesByHandle);
@@ -213,7 +215,11 @@ public static class DwgSceneReader
                         continue;
                     }
 
-                    EmitEntity(_rootDoc, entity, Affine3d.Identity, _rootScale, 256, null, sheetKey: null, recordForViewports: false, ids);
+                    var (aci, rgb) = owner is null ? (256, (uint?)null) : ResolveColor(owner, 256, null, null);
+                    var layer = owner is not null && (owner.LayerColorIndex.HasValue || owner.LayerTrueColorRgb.HasValue)
+                        ? LayerColor(owner, null) : ((int Aci, uint? Rgb)?)null;
+                    EmitEntity(_rootDoc, entity, Affine3d.Identity, _rootScale, aci, rgb,
+                        sheetKey: null, recordForViewports: false, ids, insertionLayer: layer);
                 }
             }
             else
