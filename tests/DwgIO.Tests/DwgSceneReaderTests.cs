@@ -10,7 +10,7 @@ public class DwgSceneReaderTests
 {
     private static DwgDocument CreateDocument(params DwgEntity[] entities) => CreateDocument(entities, []);
 
-    private static DwgDocument CreateDocument(DwgEntity[] entities, string[] diagnostics) =>
+    private static DwgDocument CreateDocument(DwgEntity[] entities, string[] diagnostics, DwgBlockInfo[]? blocks = null) =>
         new(
             "synthetic.dwg",
             new DwgFileHeader
@@ -27,7 +27,7 @@ public class DwgSceneReaderTests
                 Codepage = 30,
             },
             entities,
-            diagnostics: diagnostics);
+            diagnostics: diagnostics, blocks: blocks);
 
     private static DwgEntity Entity(ulong handle, DwgEntityKind kind, string typeName, double[] geometry, int colorIndex = 256) =>
         new()
@@ -39,6 +39,126 @@ public class DwgSceneReaderTests
             Geometry = geometry,
             ColorIndex = colorIndex,
         };
+
+    [Theory]
+    [InlineData(false, "0", 256, 255, 0, 0)]
+    [InlineData(true, "0", 256, 255, 0, 0)]
+    [InlineData(false, "0", 0, 255, 0, 255)]
+    [InlineData(true, "0", 0, 255, 0, 255)]
+    [InlineData(false, "Labels", 256, 0, 255, 0)]
+    [InlineData(true, "0", 2, 255, 255, 0)]
+    public void Read_UnstructuredOwnedAttributesResolveInsertionColors(
+        bool hideInvisible, string layer, int color, byte red, byte green, byte blue)
+    {
+        var insert = new DwgEntity
+        {
+            Handle = 1, Kind = DwgEntityKind.Insert, TypeName = "INSERT", TypeCode = 0x07,
+            IsModelSpace = true, ColorIndex = 6, LayerName = "Placement", LayerColorIndex = 1,
+        };
+        var attribute = new DwgEntity
+        {
+            Handle = 2, Kind = DwgEntityKind.Attrib, TypeName = "ATTRIB", TypeCode = 0x02,
+            OwnerHandle = insert.Handle, IsModelSpace = false, ColorIndex = color,
+            LayerName = layer, LayerColorIndex = 3, Text = "Label", Geometry = [2, 3, 4, 1, 0],
+        };
+        var result = DwgSceneReader.Read(CreateDocument(insert, attribute), new DwgSceneOptions
+        {
+            ModelKey = "unstructured", HideInvisibleLayers = hideInvisible, HideInvisibleEntities = hideInvisible,
+        });
+        var annotation = Assert.Single(result.Annotations);
+        Assert.Equal(new RgbaColor(red, green, blue), annotation.Color);
+        Assert.Equal(new Vector3d(2, 3, 4), annotation.Position);
+        Assert.Equal("2", Assert.Single(result.Document.Elements, e => e.Id == annotation.ElementId).SourceId);
+    }
+
+    [Theory]
+    [InlineData(false, null, 256, null)]
+    [InlineData(true, null, 256, null)]
+    [InlineData(false, 1, 256, 0xFF0000)]
+    [InlineData(true, null, 2, 0xFFFF00)]
+    public void Read_FlatAttributeLayerMatchesStructuredOwner(
+        bool hideInvisible, int? insertionLayerColor, int attributeColor, int? expectedRgb)
+    {
+        var insert = new DwgEntity
+        {
+            Handle = 1, Kind = DwgEntityKind.Insert, TypeName = "INSERT", TypeCode = 0x07,
+            IsModelSpace = true, OwnerHandle = 10, ColorIndex = 6,
+            LayerName = "Placement", LayerColorIndex = insertionLayerColor,
+        };
+        var attribute = new DwgEntity
+        {
+            Handle = 2, Kind = DwgEntityKind.Attrib, TypeName = "ATTRIB", TypeCode = 0x02,
+            OwnerHandle = 1, ColorIndex = attributeColor, LayerName = "0", LayerColorIndex = 3,
+            Text = "Label", Geometry = [2, 3, 4, 1, 0],
+        };
+        var options = new DwgSceneOptions
+        {
+            ModelKey = "layer", HideInvisibleLayers = hideInvisible, HideInvisibleEntities = hideInvisible,
+        };
+        var flat = DwgSceneReader.Read(CreateDocument(insert, attribute), options);
+        var structured = DwgSceneReader.Read(CreateDocument([insert, attribute], [],
+            [new() { Handle = 10, Name = "*Model_Space", OwnedEntityHandles = [1] }]), options);
+        RgbaColor? expected = expectedRgb is int rgb
+            ? new((byte)(rgb >> 16), (byte)(rgb >> 8), (byte)rgb) : null;
+        Assert.Equal(expected, Assert.Single(structured.Annotations).Color);
+        Assert.Equal(expected, Assert.Single(flat.Annotations).Color);
+        Assert.Equal(new Vector3d(2, 3, 4), Assert.Single(flat.Annotations).Position);
+    }
+
+    [Fact]
+    public void Read_FlatOwnerLookupAllocatesByReferencedHandlesRatherThanEntityCount()
+    {
+        // Excluded paper-space lines exercise the lookup without unrelated mesh allocations.
+        var entities = new DwgEntity[100_002];
+        entities[0] = new()
+        {
+            Handle = 1, Kind = DwgEntityKind.Insert, TypeName = "INSERT", TypeCode = 0x07,
+            IsModelSpace = true, ColorIndex = 1,
+        };
+        double[] geometry = [0, 0, 0, 1, 0, 0];
+        for (int i = 2; i < entities.Length; i++)
+            entities[i] = new()
+            {
+                Handle = (ulong)(i + 1), Kind = DwgEntityKind.Line, TypeName = "LINE", TypeCode = 0x13,
+                IsModelSpace = false, Geometry = geometry,
+            };
+        DwgDocument Drawing(ulong? owner, int entityCount)
+        {
+            entities[1] = new()
+            {
+                Handle = 2, Kind = DwgEntityKind.Attrib, TypeName = "ATTRIB", TypeCode = 0x02,
+                OwnerHandle = owner, IsModelSpace = true, ColorIndex = 0, Text = "Label",
+                Geometry = [2, 3, 4, 1, 0],
+            };
+            return CreateDocument([.. entities.AsSpan(0, entityCount)]);
+        }
+        var linked = Drawing(1, entities.Length);
+        var control = Drawing(null, entities.Length);
+        var small = Drawing(1, 2);
+        var options = new DwgSceneOptions { ModelKey = "lookup", IncludePaperSpace = false };
+        _ = DwgSceneReader.Read(linked, options);
+        _ = DwgSceneReader.Read(control, options);
+        _ = DwgSceneReader.Read(small, options);
+
+        long start = GC.GetAllocatedBytesForCurrentThread();
+        var result = DwgSceneReader.Read(linked, options);
+        long linkedBytes = GC.GetAllocatedBytesForCurrentThread() - start;
+        start = GC.GetAllocatedBytesForCurrentThread();
+        var unlinked = DwgSceneReader.Read(control, options);
+        long controlBytes = GC.GetAllocatedBytesForCurrentThread() - start;
+        start = GC.GetAllocatedBytesForCurrentThread();
+        var smallResult = DwgSceneReader.Read(small, options);
+        long smallBytes = GC.GetAllocatedBytesForCurrentThread() - start;
+        Assert.Equal(new RgbaColor(255, 0, 0), Assert.Single(result.Annotations).Color);
+        Assert.Null(Assert.Single(unlinked.Annotations).Color);
+        Assert.Empty(result.Document.Instances);
+        Assert.Equal(Assert.Single(result.Annotations), Assert.Single(smallResult.Annotations));
+        Assert.Empty(smallResult.Document.Instances);
+        Assert.True(linkedBytes - smallBytes < 64 * 1024,
+            $"Excluded entities add {linkedBytes - smallBytes:N0} allocation bytes.");
+        Assert.True(linkedBytes - controlBytes < 64 * 1024,
+            $"One attribute owner adds {linkedBytes - controlBytes:N0} allocation bytes.");
+    }
 
     [Fact]
     public void SceneAdapterDependsOnlyOnEngineAndIoScene()
