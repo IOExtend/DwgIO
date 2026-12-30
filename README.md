@@ -92,7 +92,9 @@ Valid linear and angular display formats and precisions are retained, as is the 
 when its non-default name resolves to an exported, thawed layer. These settings do not change
 entity coordinates, DXF angles or insertion units.
 LINE and POINT retain their world coordinates, signed thickness and extrusion direction
-in the DXF export; the SVG and scene previews still show the centerline or point.
+in the DXF export. The 3D scene sweeps nonzero LINE thickness into a surface and POINT thickness
+into a segment, including block transforms; wireframe paper-space views project the swept edges.
+The model-space SVG preview still shows the centerline or point.
 A non-finite thickness is omitted. An unusable (zero or non-finite) extrusion omits both
 the thickness and the extrusion, while the coordinates are still written.
 ARC and CIRCLE also keep their finite signed thickness in DXF and native JSON; SVG and
