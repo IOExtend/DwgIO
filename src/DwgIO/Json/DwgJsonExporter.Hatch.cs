@@ -46,11 +46,11 @@ public static partial class DwgJsonExporter
 
             writer.WriteBoolean("isAssociative", hatch.IsAssociative);
             writer.WriteNumber("style", hatch.Style);
-            writer.WriteNumber("elevation", double.IsFinite(hatch.Elevation) ? Math.Round(hatch.Elevation, 6) : 0);
+            int nonFinite = WriteNumberOrNull(writer, "elevation", Math.Round(hatch.Elevation, 6));
             writer.WriteNumber("loopCount", hatch.Loops.Count);
 
             // The members above keep their rounding; the ones below are written as stored.
-            int nonFinite = WritePointArray(writer, "extrusion", hatch.Extrusion)
+            nonFinite += WritePointArray(writer, "extrusion", hatch.Extrusion)
                 + WriteHatchPattern(writer, hatch)
                 + WriteHatchLoops(writer, hatch.Loops);
             writer.WriteEndObject();

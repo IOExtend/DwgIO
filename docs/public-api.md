@@ -121,7 +121,8 @@ the stored byte, not DXF group 70.
 
 In JSON the `dimension` object has the same names in camelCase, plus `blockHandle`; points are `[x,y]` or `[x,y,z]`
 arrays. `actualMeasurement`, `textMidPoint` and `definitionPoint` are rounded to six decimals, the other numbers are not.
-Null properties are left out.
+A non-finite `actualMeasurement` is written as null with an export diagnostic, rather than as zero.
+Absent optional properties are left out.
 
 Jogged radius dimensions (`LARGE_RADIAL_DIMENSION`) are not decoded, because no drawing was available to check their
 layout. They stay in `Entities` with the kind `Unknown` and without `Dimension`.
@@ -152,7 +153,8 @@ with an unknown edge type or a boundary that does not fit its record is left out
 In JSON, `hatch` has the same data with points as arrays. Each item of `loops` has `flags`, `isClosed`,
 `edges` (with `kind`: `line`, `arc`, `ellipse` or `spline`) or `vertices` (`[x,y,bulge]`), and `boundaryHandles`. The
 sampled points are not written. `elevation` and the numbers in `gradient` are rounded to six decimals, the other numbers
-are not. `angleRadians` and `scaleSpacing` are left out for a solid fill.
+are not. A non-finite elevation is written as null with an export diagnostic, rather than as zero.
+`angleRadians` and `scaleSpacing` are left out for a solid fill.
 
 Not supported: drawing the pattern lines, and pattern names are not looked up in pattern files. Exports show a pattern
 hatch as its outline.
@@ -308,14 +310,6 @@ status flags. Frozen-layer and clip-boundary handles use uppercase hexadecimal s
 `solidThickness` is the signed SOLID/TRACE thickness in drawing units (omitted at zero); `isPolyline3dFitted`
 is written when the stored 3D polyline carries a fitting marker. Non-finite viewport components and thickness
 are written as null with an export diagnostic.
-
-#### Remaining work
-
-These gaps in type-specific data do not require a different entity shape. Common members that are also API only, such
-as `TypeCode` and `IsModelSpace`, are not listed.
-
-- Write a non-finite `dimension.actualMeasurement` or `hatch.elevation` as `null`. Both are currently written as 0,
-  which cannot be told apart from a real zero. This changes existing output, so it needs a changelog entry.
 
 ### Leaders
 

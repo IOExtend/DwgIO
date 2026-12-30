@@ -512,6 +512,35 @@ public class HatchBoundaryTests
         Assert.Empty(messages);
     }
 
+    [Theory]
+    [InlineData(double.NaN)]
+    [InlineData(double.PositiveInfinity)]
+    [InlineData(double.NegativeInfinity)]
+    [InlineData(0)]
+    [InlineData(-12.3456789)]
+    public void JsonDistinguishesNonFiniteElevationFromZero(double elevation)
+    {
+        var entity = new DwgEntity
+        {
+            Handle = 0x50, TypeCode = 0x4E, TypeName = "HATCH", Kind = DwgEntityKind.Hatch,
+            Hatch = new DwgHatchData { Elevation = elevation, Extrusion = new(0, double.NaN, 1) },
+        };
+
+        using var json = JsonDocument.Parse(HatchJson(entity, out var messages));
+        var actual = json.RootElement.GetProperty("elevation");
+        if (double.IsFinite(elevation))
+        {
+            Assert.Equal(Math.Round(elevation, 6), actual.GetDouble());
+        }
+        else
+        {
+            Assert.Equal(JsonValueKind.Null, actual.ValueKind);
+        }
+
+        int count = double.IsFinite(elevation) ? 1 : 2;
+        Assert.Equal($"entity 50: {count} non-finite hatch value(s) written as null", Assert.Single(messages));
+    }
+
     [Fact]
     public void JsonReportsNonFiniteValuesOnce()
     {
