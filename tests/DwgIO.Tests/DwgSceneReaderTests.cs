@@ -767,6 +767,7 @@ public class DwgSceneReaderTests
         Assert.Empty(result.Document.Geometries);
         Assert.Empty(result.Document.Instances);
         Assert.Equal(1, result.ElementCount);
+        Assert.Equal(1, result.EntitiesWithoutGeometry);
         var diagnostic = Assert.Single(result.Diagnostics, d => d.Code == "invalid-circular-extrusion");
         Assert.Equal(SceneSeverity.Warning, diagnostic.Severity);
 
@@ -799,8 +800,52 @@ public class DwgSceneReaderTests
         Assert.Empty(result.Document.Geometries);
         Assert.Empty(result.Document.Instances);
         Assert.Equal(1, result.ElementCount);
+        Assert.Equal(1, result.EntitiesWithoutGeometry);
         var diagnostic = Assert.Single(result.Diagnostics, d => d.Code == "invalid-solid-extrusion");
         Assert.Equal(SceneSeverity.Warning, diagnostic.Severity);
+    }
+
+    [Theory]
+    [InlineData(0.0)]
+    [InlineData(double.NaN)]
+    [InlineData(double.PositiveInfinity)]
+    public void PolylineAndHatchWithUnreadablePlane_DoNotDrawOnDefaultPlane(double normalX)
+    {
+        var normal = new DwgPoint3D(normalX, 0, 0);
+        var polyline = new DwgEntity
+        {
+            Handle = 1, TypeCode = 0x4D, TypeName = "LWPOLYLINE", Kind = DwgEntityKind.Polyline,
+            Geometry = [0, 4, 2, 3, 0, 5, 3, 0], PolylineExtrusion = normal,
+        };
+        var hatch = new DwgEntity
+        {
+            Handle = 2, TypeCode = 0x4E, TypeName = "HATCH", Kind = DwgEntityKind.Hatch,
+            Hatch = new DwgHatchData
+            {
+                Elevation = 4, Extrusion = normal, IsSolidFill = true,
+                Loops = [new() { Flags = 1, Points = [new(2, 3), new(5, 3), new(2, 7)] }],
+            },
+        };
+        var control = Entity(3, DwgEntityKind.Line, "LINE", [0, 0, 0, 1, 0, 0]);
+        var document = CreateDocument(polyline, hatch, control);
+        var result = DwgSceneReader.Read(document, new DwgSceneOptions { ModelKey = "synthetic", LengthUnit = "m" });
+
+        Assert.Equal(3, result.ElementCount);
+        Assert.Equal(1, result.ElementsWithGeometry);
+        Assert.Equal(2, result.EntitiesWithoutGeometry);
+        var instance = Assert.Single(result.Document.Instances);
+        var geometry = Assert.Single(result.Document.Geometries);
+        Assert.Equal(geometry.Id, instance.GeometryId);
+        Assert.Equal(new[] { Vector3d.Zero, Vector3d.UnitX }, geometry.Vertices);
+        Assert.Equal(SceneSeverity.Warning, Assert.Single(result.Diagnostics, d => d.Code == "invalid-polyline-extrusion").Severity);
+        Assert.Equal(SceneSeverity.Warning, Assert.Single(result.Diagnostics, d => d.Code == "invalid-hatch-extrusion").Severity);
+
+        using var svg = new MemoryStream();
+        DwgSvgExporter.Write(document, svg);
+        svg.Position = 0;
+        var svgDocument = System.Xml.Linq.XDocument.Load(svg);
+        Assert.Empty(svgDocument.Descendants("{http://www.w3.org/2000/svg}path"));
+        Assert.Single(svgDocument.Descendants("{http://www.w3.org/2000/svg}line"));
     }
 
     [Fact]
@@ -814,6 +859,7 @@ public class DwgSceneReaderTests
         Assert.Empty(result.Document.Instances);
         Assert.Equal(1, result.ElementCount);
         Assert.Equal(0, result.ElementsWithGeometry);
+        Assert.Equal(1, result.EntitiesWithoutGeometry);
         var diagnostic = Assert.Single(result.Diagnostics, d => d.Code == "non-finite-geometry");
         Assert.Equal(SceneSeverity.Warning, diagnostic.Severity);
     }

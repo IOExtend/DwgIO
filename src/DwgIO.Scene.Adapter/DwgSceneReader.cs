@@ -93,7 +93,7 @@ public static class DwgSceneReader
             Diagnostics = ctx.Diagnostics,
             ElementCount = ctx.ElementCount,
             ElementsWithGeometry = ctx.ElementsWithGeometry,
-            EntitiesWithoutGeometry = ctx.WithoutGeometry.Values.Sum(),
+            EntitiesWithoutGeometry = ctx.EntitiesWithoutGeometry,
             LengthUnit = effectiveUnit,
             MetresPerUnit = metresPerUnit,
             UnitAssumed = unitAssumed,
@@ -142,6 +142,10 @@ public static class DwgSceneReader
         public SceneDocument Scene { get; }
         public List<SceneDiagnostic> Diagnostics { get; } = [];
         public SortedDictionary<string, int> WithoutGeometry { get; } = new(StringComparer.Ordinal);
+        // Explicit rejections already have their own diagnostics; count them once without adding a generic warning.
+        public int EntitiesWithoutGeometry => WithoutGeometry.Values.Sum() + _nonFiniteCount
+            + _invalidCircularExtrusionCount + _invalidSolidExtrusionCount
+            + _invalidPolylineExtrusionCount + _invalidHatchExtrusionCount;
         public List<DwgSceneAnnotation> Annotations { get; } = [];
         public List<DwgSceneSheet> Sheets { get; } = [];
         public string? InitialSheetKey { get; private set; }
@@ -153,6 +157,8 @@ public static class DwgSceneReader
         private int _nonFiniteCount;
         private int _invalidCircularExtrusionCount;
         private int _invalidSolidExtrusionCount;
+        private int _invalidPolylineExtrusionCount;
+        private int _invalidHatchExtrusionCount;
 
         public ConversionContext(DwgDocument doc, string key, string? path, DwgSceneOptions options, string effectiveUnit, double metresPerUnit)
         {
@@ -237,6 +243,16 @@ public static class DwgSceneReader
             {
                 Diagnostics.Add(new SceneDiagnostic(SceneSeverity.Warning, "invalid-solid-extrusion",
                     $"{_invalidSolidExtrusionCount} SOLID or TRACE entities had invalid extrusion normals and are placed without geometry."));
+            }
+            if (_invalidPolylineExtrusionCount > 0)
+            {
+                Diagnostics.Add(new SceneDiagnostic(SceneSeverity.Warning, "invalid-polyline-extrusion",
+                    $"{_invalidPolylineExtrusionCount} 2D polyline entities had invalid extrusion normals and are placed without geometry."));
+            }
+            if (_invalidHatchExtrusionCount > 0)
+            {
+                Diagnostics.Add(new SceneDiagnostic(SceneSeverity.Warning, "invalid-hatch-extrusion",
+                    $"{_invalidHatchExtrusionCount} HATCH entities had invalid extrusion normals and are placed without geometry."));
             }
         }
 
@@ -724,6 +740,24 @@ public static class DwgSceneReader
                 return;
             }
 
+            // Coordinates in an explicitly invalid OCS cannot be placed in the default plane.
+            // Match SVG's plane checks instead of letting OcsAxes.Basis substitute UnitZ.
+            if (entity.Kind == DwgEntityKind.Polyline
+                && entity.PolylineExtrusion is { } polylineNormal
+                && !OcsAxes.IsValidNormal(new Vector3d(polylineNormal.X, polylineNormal.Y, polylineNormal.Z)))
+            {
+                _invalidPolylineExtrusionCount++;
+                return;
+            }
+
+            if (entity.Kind == DwgEntityKind.Hatch
+                && entity.Hatch is { Extrusion: var hatchExtrusion }
+                && !OcsAxes.IsValidNormal(new Vector3d(hatchExtrusion.X, hatchExtrusion.Y, hatchExtrusion.Z)))
+            {
+                _invalidHatchExtrusionCount++;
+                return;
+            }
+
             var instanceColor = ColourOf(entity, byBlockAci, byBlockRgb, insertionLayer);
             if (recordForViewports && entity.Kind is DwgEntityKind.Ray or DwgEntityKind.XLine &&
                 entity.Geometry is [var x, var y, var z, var dx, var dy, var dz])
@@ -889,8 +923,7 @@ public static class DwgSceneReader
                     if (recordForViewports)
                     {
                         var hatchNormal = new Vector3d(solidHatch.Extrusion.X, solidHatch.Extrusion.Y, solidHatch.Extrusion.Z);
-                        // Match the OCS fallback without normalizing away exact perpendicular directions.
-                        if (!OcsAxes.IsValidNormal(hatchNormal)) hatchNormal = Vector3d.UnitZ;
+                        // Keep the verified plane normal without normalizing away exact perpendicular directions.
                         var planeNormal = transform.ApplyAreaNormal(hatchNormal);
                         _modelPlanarFills.Add((fillGeom, instanceColor, entity.LayerName, layers, planeNormal, true));
                     }
