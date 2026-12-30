@@ -192,8 +192,7 @@ public static class DwgSceneReader
             {
                 var ids = new List<long>();
                 // Even unfiltered exports need the decoded INSERT owner to resolve attached attribute colors.
-                var entitiesByHandle = _rootDoc.Entities.Any(e => e.Kind == DwgEntityKind.Attrib && e.OwnerHandle.HasValue)
-                    ? IndexEntities(_rootDoc) : null;
+                var entitiesByHandle = IndexAttributeOwners(_rootDoc);
                 foreach (var entity in _rootDoc.Entities)
                 {
                     var owner = entitiesByHandle is null ? null : FindOwningInsert(entity, entitiesByHandle);
@@ -216,8 +215,7 @@ public static class DwgSceneReader
                     }
 
                     var (aci, rgb) = owner is null ? (256, (uint?)null) : ResolveColor(owner, 256, null, null);
-                    var layer = owner is not null && (owner.LayerColorIndex.HasValue || owner.LayerTrueColorRgb.HasValue)
-                        ? LayerColor(owner, null) : ((int Aci, uint? Rgb)?)null;
+                    var layer = owner is null ? ((int Aci, uint? Rgb)?)null : LayerColor(owner, null);
                     EmitEntity(_rootDoc, entity, Affine3d.Identity, _rootScale, aci, rgb,
                         sheetKey: null, recordForViewports: false, ids, insertionLayer: layer);
                 }
@@ -1409,6 +1407,43 @@ public static class DwgSceneReader
         }
 
         return entitiesByHandle;
+    }
+
+    private static Dictionary<ulong, DwgEntity>? IndexAttributeOwners(DwgDocument document)
+    {
+        HashSet<ulong>? handles = null;
+        foreach (var entity in document.Entities)
+        {
+            if (entity.Kind == DwgEntityKind.Attrib && entity.OwnerHandle is ulong handle)
+            {
+                (handles ??= []).Add(handle);
+            }
+        }
+
+        if (handles is null)
+        {
+            return null;
+        }
+
+        var owners = new Dictionary<ulong, DwgEntity>();
+        foreach (var entity in document.Entities)
+        {
+            // Match IndexEntities' first-record semantics even when that record is not an INSERT.
+            if (handles.Remove(entity.Handle))
+            {
+                if (entity.Kind == DwgEntityKind.Insert)
+                {
+                    owners.Add(entity.Handle, entity);
+                }
+
+                if (handles.Count == 0)
+                {
+                    break;
+                }
+            }
+        }
+
+        return owners;
     }
 
     private static DwgEntity? FindOwningInsert(DwgEntity entity, Dictionary<ulong, DwgEntity> entities) =>
