@@ -145,7 +145,7 @@ public static class DwgSceneReader
         // Explicit rejections already have their own diagnostics; count them once without adding a generic warning.
         public int EntitiesWithoutGeometry => WithoutGeometry.Values.Sum() + _nonFiniteCount
             + _invalidCircularExtrusionCount + _invalidSolidExtrusionCount
-            + _invalidPolylineExtrusionCount + _invalidHatchExtrusionCount;
+            + _invalidPolylineExtrusionCount + _invalidHatchExtrusionCount + _invalidLinePointExtrusionCount;
         public List<DwgSceneAnnotation> Annotations { get; } = [];
         public List<DwgSceneSheet> Sheets { get; } = [];
         public string? InitialSheetKey { get; private set; }
@@ -156,6 +156,7 @@ public static class DwgSceneReader
         private int _geometryId;
         private int _nonFiniteCount;
         private int _invalidCircularExtrusionCount;
+        private int _invalidLinePointExtrusionCount;
         private int _invalidSolidExtrusionCount;
         private int _invalidPolylineExtrusionCount;
         private int _invalidHatchExtrusionCount;
@@ -232,6 +233,12 @@ public static class DwgSceneReader
             {
                 Diagnostics.Add(new SceneDiagnostic(SceneSeverity.Warning, "non-finite-geometry",
                     $"{_nonFiniteCount} entities had non-finite coordinates and are placed without geometry."));
+            }
+
+            if (_invalidLinePointExtrusionCount > 0)
+            {
+                Diagnostics.Add(new SceneDiagnostic(SceneSeverity.Warning, "invalid-line-point-extrusion",
+                    $"{_invalidLinePointExtrusionCount} LINE or POINT entities had invalid thickness extrusion normals and are placed without geometry."));
             }
 
             if (_invalidCircularExtrusionCount > 0)
@@ -724,6 +731,22 @@ public static class DwgSceneReader
                 return;
             }
 
+            if (entity.Kind is DwgEntityKind.Line or DwgEntityKind.Point)
+            {
+                if (!double.IsFinite(entity.LinePointThickness))
+                {
+                    _nonFiniteCount++;
+                    return;
+                }
+
+                if (entity.LinePointThickness != 0 && entity.LinePointExtrusion is { } linePointNormal
+                    && !OcsAxes.IsValidNormal(new Vector3d(linePointNormal.X, linePointNormal.Y, linePointNormal.Z)))
+                {
+                    _invalidLinePointExtrusionCount++;
+                    return;
+                }
+            }
+
             if (entity.Kind is DwgEntityKind.Arc or DwgEntityKind.Circle
                 && entity.CircularExtrusion is { } normal
                 && !OcsAxes.IsValidNormal(new Vector3d(normal.X, normal.Y, normal.Z)))
@@ -781,13 +804,13 @@ public static class DwgSceneReader
             (SceneTopology topology, Vector3d[] vertices, IReadOnlyList<int> indices)? built = entity.Kind switch
             {
                 DwgEntityKind.Line when entity.Geometry is { Length: 6 } g =>
-                    (SceneTopology.Lines, TransformVertices(LineVertices(g), transform, scale), Array.Empty<int>()),
+                    BuildLinePoint(LineVertices(g), entity, transform, scale),
                 DwgEntityKind.Circle when entity.Geometry is { Length: 4 } g =>
                     (SceneTopology.Lines, TransformVertices(CircleVertices(g), WithOcs(transform, entity.CircularExtrusion), scale), SharedIndices(CircleSegments, closed: true)),
                 DwgEntityKind.Arc when entity.Geometry is { Length: 6 } g =>
                     BuildArc(g, WithOcs(transform, entity.CircularExtrusion), scale),
                 DwgEntityKind.Point when entity.Geometry is { Length: 3 } g =>
-                    (SceneTopology.Points, TransformVertices(PointVertices(g), transform, scale), Array.Empty<int>()),
+                    BuildLinePoint(PointVertices(g), entity, transform, scale),
                 DwgEntityKind.Polyline when entity.Geometry is { Length: >= 8 } g =>
                     BuildPolyline(g, entity.PolylineExtrusion, transform, scale),
                 DwgEntityKind.Polyline3d when entity.Geometry is { Length: >= 7 } g =>
@@ -864,6 +887,18 @@ public static class DwgSceneReader
                     var a = idx.Count > 0 ? verts[idx[k]] : verts[k];
                     var b = idx.Count > 0 ? verts[idx[k + 1]] : verts[k + 1];
                     _modelSegments.Add((a, b, instanceColor, entity.LayerName, layers));
+                }
+            }
+
+            // The wireframe viewport shows the swept LINE's perimeter, not the triangulation diagonal.
+            if (recordForViewports && entity.Kind == DwgEntityKind.Line && built.Value.topology == SceneTopology.Triangles)
+            {
+                var vertices = built.Value.vertices;
+                for (int edge = 0; edge < 4; edge++)
+                {
+                    var a = vertices[edge];
+                    var b = vertices[(edge + 1) % 4];
+                    if (a != b) _modelSegments.Add((a, b, instanceColor, entity.LayerName, layers));
                 }
             }
 
@@ -1740,6 +1775,64 @@ public static class DwgSceneReader
 
         var (ax, ay, az) = OcsAxes.Basis(new Vector3d(normal.X, normal.Y, normal.Z), 0);
         return Affine3d.Multiply(parent, new Affine3d(ax, ay, az, Vector3d.Zero));
+    }
+
+    private static (SceneTopology, Vector3d[], IReadOnlyList<int>) BuildLinePoint(
+        Vector3d[] local, DwgEntity entity, Affine3d transform, double scale)
+    {
+        var vertices = TransformVertices(local, transform, scale);
+        var baseTopology = local.Length == 1 ? SceneTopology.Points : SceneTopology.Lines;
+        if (entity.LinePointThickness == 0)
+            return (baseTopology, vertices, Array.Empty<int>());
+
+        // LINE/POINT coordinates are WCS even with a non-default extrusion. Only the
+        // signed displacement is along the unit normal, and it is a vector under INSERT.
+        var stored = entity.LinePointExtrusion ?? new DwgPoint3D(0, 0, 1);
+        var normal = new Vector3d(stored.X, stored.Y, stored.Z);
+        var offset = transform.ApplyVector(normal / normal.Length * entity.LinePointThickness) * scale;
+        var a = vertices[0];
+        var topA = a + offset;
+        if (local.Length == 1)
+            return a == topA ? (baseTopology, vertices, Array.Empty<int>())
+                : (SceneTopology.Lines, [a, topA], Array.Empty<int>());
+
+        var b = vertices[1];
+        var topB = b + offset;
+        if (a == topA && b == topB)
+            return (baseTopology, vertices, Array.Empty<int>());
+
+        Vector3d[] corners = [a, b, topB, topA];
+        // The caller reports non-finite positions without attempting exact arithmetic.
+        if (!corners.All(IsFinite))
+            return (SceneTopology.Triangles, corners, [0, 1, 2, 0, 2, 3]);
+
+        var indices = new List<int>(6);
+        if (HasTriangleArea(a, b, topB)) indices.AddRange([0, 1, 2]);
+        if (HasTriangleArea(a, topB, topA)) indices.AddRange([0, 2, 3]);
+        if (indices.Count > 0)
+            return (SceneTopology.Triangles, corners, indices);
+
+        // A line parallel to the thickness direction (or flattened by a block)
+        // sweeps a segment, not a surface. Pick its extrema on a varying axis.
+        foreach (var axis in new Func<Vector3d, double>[] { p => p.X, p => p.Y, p => p.Z })
+        {
+            var min = corners.MinBy(axis);
+            var max = corners.MaxBy(axis);
+            if (min != max) return (SceneTopology.Lines, [min, max], Array.Empty<int>());
+        }
+
+        return (SceneTopology.Points, [a], Array.Empty<int>());
+    }
+
+    private static bool HasTriangleArea(Vector3d a, Vector3d b, Vector3d c)
+    {
+        var normal = MeshIntervalVector.Normal(a, b, c);
+        if (normal.X.Positive || normal.X.Negative || normal.Y.Positive || normal.Y.Negative
+            || normal.Z.Positive || normal.Z.Negative)
+            return true;
+        int exponent = ExactMeshVector.CommonExponent(a, b, c);
+        return !ExactMeshVector.Normal(ExactMeshVector.From(a, exponent),
+            ExactMeshVector.From(b, exponent), ExactMeshVector.From(c, exponent)).IsZero;
     }
 
     private static (SceneTopology, Vector3d[], IReadOnlyList<int>) BuildArc(double[] g, Affine3d t, double scale)
