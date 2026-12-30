@@ -40,6 +40,37 @@ public class DwgSceneReaderTests
             ColorIndex = colorIndex,
         };
 
+    [Theory]
+    [InlineData(false, "0", 256, 255, 0, 0)]
+    [InlineData(true, "0", 256, 255, 0, 0)]
+    [InlineData(false, "0", 0, 255, 0, 255)]
+    [InlineData(true, "0", 0, 255, 0, 255)]
+    [InlineData(false, "Labels", 256, 0, 255, 0)]
+    [InlineData(true, "0", 2, 255, 255, 0)]
+    public void Read_UnstructuredOwnedAttributesResolveInsertionColors(
+        bool hideInvisible, string layer, int color, byte red, byte green, byte blue)
+    {
+        var insert = new DwgEntity
+        {
+            Handle = 1, Kind = DwgEntityKind.Insert, TypeName = "INSERT", TypeCode = 0x07,
+            IsModelSpace = true, ColorIndex = 6, LayerName = "Placement", LayerColorIndex = 1,
+        };
+        var attribute = new DwgEntity
+        {
+            Handle = 2, Kind = DwgEntityKind.Attrib, TypeName = "ATTRIB", TypeCode = 0x02,
+            OwnerHandle = insert.Handle, IsModelSpace = false, ColorIndex = color,
+            LayerName = layer, LayerColorIndex = 3, Text = "Label", Geometry = [2, 3, 4, 1, 0],
+        };
+        var result = DwgSceneReader.Read(CreateDocument(insert, attribute), new DwgSceneOptions
+        {
+            ModelKey = "unstructured", HideInvisibleLayers = hideInvisible, HideInvisibleEntities = hideInvisible,
+        });
+        var annotation = Assert.Single(result.Annotations);
+        Assert.Equal(new RgbaColor(red, green, blue), annotation.Color);
+        Assert.Equal(new Vector3d(2, 3, 4), annotation.Position);
+        Assert.Equal("2", Assert.Single(result.Document.Elements, e => e.Id == annotation.ElementId).SourceId);
+    }
+
     [Fact]
     public void SceneAdapterDependsOnlyOnEngineAndIoScene()
     {
