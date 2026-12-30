@@ -515,25 +515,25 @@ public static class DwgSceneReader
             ViewportLayer? viewportLayers,
             DwgLayerInfo? insertionVisibility)
         {
-            string? resolved = ResolveXrefFilePath(xrefRawPath, hostPath);
-            if (resolved is null)
+            if (ResolveXrefFilePath(xrefRawPath, hostPath) is not { } resolved)
             {
                 Diagnostics.Add(new SceneDiagnostic(SceneSeverity.Info, "missing-xref",
                     $"External reference '{xrefRawPath}' could not be found next to the drawing."));
                 return;
             }
 
-            if (!_activeXrefPaths.Add(resolved))
+            var (path, key) = resolved;
+            if (!_activeXrefPaths.Add(key))
             {
                 return;
             }
 
             try
             {
-                if (!_xrefCache.TryGetValue(resolved, out var xrefDoc))
+                if (!_xrefCache.TryGetValue(key, out var xrefDoc))
                 {
-                    xrefDoc = DwgDocument.Open(resolved, new DwgReaderOptions { ReleaseSectionBuffers = true });
-                    _xrefCache[resolved] = xrefDoc;
+                    xrefDoc = DwgDocument.Open(path, new DwgReaderOptions { ReleaseSectionBuffers = true });
+                    _xrefCache[key] = xrefDoc;
                 }
 
                 double xrefScale = hostScaleToMetres;
@@ -560,15 +560,15 @@ public static class DwgSceneReader
             catch (Exception ex)
             {
                 Diagnostics.Add(new SceneDiagnostic(SceneSeverity.Warning, "xref-load-failed",
-                    $"Failed to load external reference '{resolved}': {ex.Message}"));
+                    $"Failed to load external reference '{path}': {ex.Message}"));
             }
             finally
             {
-                _activeXrefPaths.Remove(resolved);
+                _activeXrefPaths.Remove(key);
             }
         }
 
-        private static string? ResolveXrefFilePath(string xrefRawPath, string? hostPath)
+        private static (string Path, string Key)? ResolveXrefFilePath(string xrefRawPath, string? hostPath)
         {
             if (string.IsNullOrEmpty(hostPath))
             {
@@ -590,11 +590,37 @@ public static class DwgSceneReader
                 return null;
             }
 
-            // Directory enumeration returns the stored entry name. On a case-insensitive volume every
-            // spelling of one file then yields the same key, while distinct files on a case-sensitive
-            // volume keep distinct keys.
-            return new DirectoryInfo(hostDir).EnumerateFiles(fileName).Select(entry => entry.FullName).FirstOrDefault()
-                ?? sibling.FullName;
+            // Always open the validated path. A best-effort lookup of its stored spelling is
+            // only for cache and cycle detection on case-insensitive volumes.
+            return (sibling.FullName, GetXrefPathKey(sibling));
+        }
+
+        private static string GetXrefPathKey(FileInfo sibling)
+        {
+            string? alias = null;
+            bool ambiguous = false;
+            try
+            {
+                // Compare names literally: a filename can contain wildcard characters, and
+                // the runtime's pattern matching need not follow the directory's case rules.
+                foreach (var entry in sibling.Directory!.EnumerateFiles())
+                {
+                    if (entry.Name.Equals(sibling.Name, StringComparison.Ordinal))
+                        return sibling.FullName;
+                    if (!entry.Name.Equals(sibling.Name, StringComparison.OrdinalIgnoreCase))
+                        continue;
+
+                    ambiguous |= alias is not null;
+                    alias = entry.FullName;
+                }
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+            {
+                // Search permission can allow opening the sibling without listing the directory.
+                return sibling.FullName;
+            }
+
+            return !ambiguous && alias is not null ? alias : sibling.FullName;
         }
 
         private void EmitEntity(
