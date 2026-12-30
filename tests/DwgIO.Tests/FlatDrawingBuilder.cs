@@ -137,7 +137,8 @@ internal sealed class FlatDrawingBuilder
     /// Appends an R2000 model-space INSERT record, which names its block record and, if present, its first and last
     /// ATTRIB and its SEQEND.
     /// </summary>
-    public void AddInsertRecord(ulong handle, ulong block, ulong firstAttribute = 0, ulong lastAttribute = 0, ulong seqEnd = 0, bool hasAttributes = true)
+    public void AddInsertRecord(ulong handle, ulong block, ulong firstAttribute = 0, ulong lastAttribute = 0, ulong seqEnd = 0,
+        bool hasAttributes = true, double x = 0)
     {
         Map.Add((handle, Position));
         var body = new RecordBitWriter();
@@ -156,7 +157,10 @@ internal sealed class FlatDrawingBuilder
         body.WriteTwoBits(0);   // plot-style flags
         body.WriteTwoBits(2);   // not invisible
         body.WriteRawByte(0);   // lineweight
-        body.WriteBits(0b101010, 6); // insertion point (0, 0, 0)
+        body.WriteTwoBits(x == 0 ? 2u : 0u);
+        if (x != 0)
+            body.WriteRawDouble(x);
+        body.WriteBits(0b1010, 4); // insertion Y and Z are zero
         body.WriteTwoBits(3);   // scale (1, 1, 1)
         body.WriteTwoBits(2);   // rotation 0
         body.WriteBits(0b101001, 6); // extrusion (0, 0, 1)
@@ -208,7 +212,8 @@ internal sealed class FlatDrawingBuilder
     /// Appends an R2000 LINE record with a stored owner and the previous and next entity links of its block.
     /// An <paramref name="entityMode"/> of 1 (paper space) or 2 (model space) stores no owner.
     /// </summary>
-    public void AddOwnedLineRecord(ulong handle, ulong owner, ulong? previous = null, ulong? next = null, uint entityMode = 0, byte ownerCode = 4)
+    public void AddOwnedLineRecord(ulong handle, ulong owner, ulong? previous = null, ulong? next = null, uint entityMode = 0,
+        byte ownerCode = 4, double endX = 1)
     {
         Map.Add((handle, Position));
         var body = new RecordBitWriter();
@@ -229,7 +234,9 @@ internal sealed class FlatDrawingBuilder
         body.WriteRawByte(0);   // lineweight
         body.WriteBit(true);    // z is zero
         body.WriteRawDouble(1.0);
-        body.WriteTwoBits(0);   // end x = start x
+        body.WriteTwoBits(endX == 1 ? 0u : 3u);
+        if (endX != 1)
+            body.WriteRawDouble(endX);
         body.WriteRawDouble(2.0);
         body.WriteTwoBits(0);   // end y = start y
         body.WriteBit(true);    // thickness 0

@@ -134,7 +134,7 @@ public static class DwgSceneReader
         private readonly Dictionary<string, DwgDocument> _xrefCache = new(StringComparer.Ordinal);
         private readonly HashSet<string> _activeXrefPaths = new(StringComparer.Ordinal);
         private readonly Dictionary<string, string> _xrefKeys = new(StringComparer.Ordinal);
-        private readonly Dictionary<string, List<string>> _xrefSpellings = new(StringComparer.OrdinalIgnoreCase);
+        private readonly Dictionary<string, XrefSpellingGroup> _xrefSpellings = new(StringComparer.OrdinalIgnoreCase);
         private readonly List<(Vector3d A, Vector3d B, RgbaColor? Color, string? Layer, ViewportLayer? Layers)> _modelSegments = [];
         private readonly List<(Vector3d Origin, Vector3d Direction, bool IsRay, RgbaColor? Color, string? Layer, ViewportLayer? Layers)> _constructionLines = [];
         private readonly List<(Vector3d Position, RgbaColor? Color, string? Layer, ViewportLayer? Layers)> _modelPoints = [];
@@ -592,9 +592,8 @@ public static class DwgSceneReader
                 : null;
         }
 
-        // Spellings that differ only by case name one file on a case-insensitive volume and can name two on a
-        // case-sensitive one. Listing the directory can be slow or denied, so compare what the spellings open:
-        // equal drawings share the first spelling's cache and cycle key, different drawings keep their own.
+        // Keep literal paths unless two case variants open the same filesystem object. Exact path hits
+        // need no identity query; identify new spellings only after a case collision.
         private string GetXrefKey(string path)
         {
             if (_xrefKeys.TryGetValue(path, out var key))
@@ -602,50 +601,35 @@ public static class DwgSceneReader
                 return key;
             }
 
-            if (!_xrefSpellings.TryGetValue(path, out var distinct))
+            if (!_xrefSpellings.TryGetValue(path, out var group))
             {
-                _xrefSpellings[path] = distinct = [];
+                _xrefSpellings[path] = new XrefSpellingGroup(path);
+                return _xrefKeys[path] = path;
             }
 
-            key = distinct.Find(other => HaveSameContent(other, path));
-            if (key is null)
-            {
-                distinct.Add(key = path);
-            }
-
-            return _xrefKeys[path] = key;
+            return _xrefKeys[path] = group.GetKey(path);
         }
 
-        private static bool HaveSameContent(string first, string second)
+        private sealed class XrefSpellingGroup(string firstPath)
         {
-            try
+            private Dictionary<XrefFileIdentity, string>? _identifiedPaths;
+
+            internal string GetKey(string path)
             {
-                using var a = File.OpenRead(first);
-                using var b = File.OpenRead(second);
-                // A file over the reader's limit is rejected on load, so do not read through it here.
-                if (a.Length != b.Length || a.Length > DwgReaderOptions.Default.MaxFileBytes)
+                if (_identifiedPaths is null)
                 {
-                    return false;
+                    _identifiedPaths = [];
+                    if (XrefFileIdentity.Read(firstPath) is { } firstIdentity)
+                        _identifiedPaths.Add(firstIdentity, firstPath);
                 }
 
-                var left = new byte[81920];
-                var right = new byte[left.Length];
-                int read;
-                while ((read = a.ReadAtLeast(left, left.Length, throwOnEndOfStream: false)) > 0)
-                {
-                    if (b.ReadAtLeast(right.AsSpan(0, read), read, throwOnEndOfStream: false) != read
-                        || !left.AsSpan(0, read).SequenceEqual(right.AsSpan(0, read)))
-                    {
-                        return false;
-                    }
-                }
+                if (XrefFileIdentity.Read(path) is not { } identity)
+                    return path;
+                if (_identifiedPaths.TryGetValue(identity, out var key))
+                    return key;
 
-                return true;
-            }
-            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
-            {
-                // An unreadable spelling keeps its own key; loading it reports the failure.
-                return false;
+                _identifiedPaths.Add(identity, path);
+                return path;
             }
         }
 

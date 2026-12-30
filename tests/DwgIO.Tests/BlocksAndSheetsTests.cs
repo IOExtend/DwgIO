@@ -3110,6 +3110,27 @@ public class BlocksAndSheetsTests
         Assert.Equal(ReadXrefGeometry(firstTarget).Concat(ReadXrefGeometry(secondTarget)), ReadXrefGeometry(host));
     }
 
+    [SkippableFact]
+    public void ExternalReferences_ExpandByteIdenticalCaseDistinctSiblingBeforeStoppingItsSelfReference()
+    {
+        using var directory = new TemporaryDirectory();
+        string first = Path.Join(directory.Path, "Reference.dwg");
+        string second = Path.Join(directory.Path, "reference.dwg");
+        WriteXrefSibling(first, "reference.dwg", x: 100);
+        if (File.Exists(second))
+            throw new SkipException("The temporary directory does not distinguish these filenames by case.");
+        File.Copy(first, second);
+
+        string host = Path.Join(directory.Path, "host.dwg");
+        WriteXrefHost(host, "Reference.dwg");
+
+        var result = DwgSceneReader.Read(host, new DwgSceneOptions { ResolveXrefs = true, IncludePaperSpace = false });
+        Assert.DoesNotContain(result.Diagnostics, diagnostic => diagnostic.Code is "missing-xref" or "xref-load-failed");
+        Assert.Collection(result.Document.Geometries,
+            g => Assert.Equal(new[] { new Vector3d(1, 2, 0), new Vector3d(3, 2, 0) }, g.Vertices),
+            g => Assert.Equal(new[] { new Vector3d(101, 2, 0), new Vector3d(103, 2, 0) }, g.Vertices));
+    }
+
     /// <summary>Keeps a directory searchable and its files readable while its entries cannot be listed.</summary>
     private sealed class DirectoryListingDenial : IDisposable
     {
@@ -3192,27 +3213,14 @@ public class BlocksAndSheetsTests
         if (selfReference != "Reference.dwg" && !caseInsensitive)
             throw new SkipException("The temporary directory treats the lowercase spelling as a different file.");
 
-        WriteSibling(sibling, reference: null);
+        WriteXrefSibling(sibling, reference: null);
         var expected = ReadHost("Reference.dwg");
         Assert.NotEmpty(expected);
 
-        WriteSibling(sibling, reference: selfReference);
+        WriteXrefSibling(sibling, reference: selfReference);
         using var denial = denyListing ? new DirectoryListingDenial(directory.Path) : null;
         var actual = ReadHost("Reference.dwg");
         Assert.Equal(expected, actual);
-
-        void WriteSibling(string path, string? reference)
-        {
-            var builder = new FlatDrawingBuilder("AC1015", 3);
-            builder.AddSection(0, new byte[4]);
-            builder.AddSection(1, new byte[4]);
-            builder.AddOwnedLineRecord(0x30, owner: 0x41);
-            builder.AddInsertRecord(0x31, 0x50, hasAttributes: false);
-            builder.AddBlockRecord(0x41, "*Model_Space", 0x30, 0x31);
-            builder.AddBlockRecord(0x50, "Reference0", xrefPath: reference);
-            builder.AddMap();
-            File.WriteAllBytes(path, builder.Build());
-        }
 
         string[] ReadHost(string reference)
         {
@@ -3229,6 +3237,19 @@ public class BlocksAndSheetsTests
             File.Delete(probe);
             return insensitive;
         }
+    }
+
+    private static void WriteXrefSibling(string path, string? reference, double x = 0)
+    {
+        var builder = new FlatDrawingBuilder("AC1015", 3);
+        builder.AddSection(0, new byte[4]);
+        builder.AddSection(1, new byte[4]);
+        builder.AddOwnedLineRecord(0x30, owner: 0x41, endX: 3);
+        builder.AddInsertRecord(0x31, 0x50, hasAttributes: false, x: x);
+        builder.AddBlockRecord(0x41, "*Model_Space", 0x30, 0x31);
+        builder.AddBlockRecord(0x50, "Reference0", xrefPath: reference);
+        builder.AddMap();
+        File.WriteAllBytes(path, builder.Build());
     }
 
     [Fact]
