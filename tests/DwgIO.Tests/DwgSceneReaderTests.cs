@@ -122,7 +122,7 @@ public class DwgSceneReaderTests
                 Handle = (ulong)(i + 1), Kind = DwgEntityKind.Line, TypeName = "LINE", TypeCode = 0x13,
                 IsModelSpace = false, Geometry = geometry,
             };
-        DwgDocument Drawing(ulong? owner)
+        DwgDocument Drawing(ulong? owner, int entityCount)
         {
             entities[1] = new()
             {
@@ -130,13 +130,15 @@ public class DwgSceneReaderTests
                 OwnerHandle = owner, IsModelSpace = true, ColorIndex = 0, Text = "Label",
                 Geometry = [2, 3, 4, 1, 0],
             };
-            return CreateDocument([.. entities]);
+            return CreateDocument([.. entities.AsSpan(0, entityCount)]);
         }
-        var linked = Drawing(1);
-        var control = Drawing(null);
+        var linked = Drawing(1, entities.Length);
+        var control = Drawing(null, entities.Length);
+        var small = Drawing(1, 2);
         var options = new DwgSceneOptions { ModelKey = "lookup", IncludePaperSpace = false };
         _ = DwgSceneReader.Read(linked, options);
         _ = DwgSceneReader.Read(control, options);
+        _ = DwgSceneReader.Read(small, options);
 
         long start = GC.GetAllocatedBytesForCurrentThread();
         var result = DwgSceneReader.Read(linked, options);
@@ -144,9 +146,16 @@ public class DwgSceneReaderTests
         start = GC.GetAllocatedBytesForCurrentThread();
         var unlinked = DwgSceneReader.Read(control, options);
         long controlBytes = GC.GetAllocatedBytesForCurrentThread() - start;
+        start = GC.GetAllocatedBytesForCurrentThread();
+        var smallResult = DwgSceneReader.Read(small, options);
+        long smallBytes = GC.GetAllocatedBytesForCurrentThread() - start;
         Assert.Equal(new RgbaColor(255, 0, 0), Assert.Single(result.Annotations).Color);
         Assert.Null(Assert.Single(unlinked.Annotations).Color);
         Assert.Empty(result.Document.Instances);
+        Assert.Equal(Assert.Single(result.Annotations), Assert.Single(smallResult.Annotations));
+        Assert.Empty(smallResult.Document.Instances);
+        Assert.True(linkedBytes - smallBytes < 64 * 1024,
+            $"Excluded entities add {linkedBytes - smallBytes:N0} allocation bytes.");
         Assert.True(linkedBytes - controlBytes < 64 * 1024,
             $"One attribute owner adds {linkedBytes - controlBytes:N0} allocation bytes.");
     }
