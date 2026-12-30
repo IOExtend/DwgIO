@@ -129,8 +129,10 @@ public static class DwgSceneReader
         private readonly string? _rootPath;
         private readonly DwgSceneOptions _options;
         private readonly double _rootScale;
-        private readonly Dictionary<string, DwgDocument> _xrefCache = new(StringComparer.OrdinalIgnoreCase);
-        private readonly HashSet<string> _activeXrefPaths = new(StringComparer.OrdinalIgnoreCase);
+        // A case-sensitive volume can store distinct sibling drawings whose names differ only by case.
+        // Keep the exact resolved path for both document reuse and recursion tracking.
+        private readonly Dictionary<string, DwgDocument> _xrefCache = new(StringComparer.Ordinal);
+        private readonly HashSet<string> _activeXrefPaths = new(StringComparer.Ordinal);
         private readonly List<(Vector3d A, Vector3d B, RgbaColor? Color, string? Layer, ViewportLayer? Layers)> _modelSegments = [];
         private readonly List<(Vector3d Origin, Vector3d Direction, bool IsRay, RgbaColor? Color, string? Layer, ViewportLayer? Layers)> _constructionLines = [];
         private readonly List<(Vector3d Position, RgbaColor? Color, string? Layer, ViewportLayer? Layers)> _modelPoints = [];
