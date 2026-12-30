@@ -129,8 +129,8 @@ public static class DwgSceneReader
         private readonly string? _rootPath;
         private readonly DwgSceneOptions _options;
         private readonly double _rootScale;
-        // A case-sensitive volume can store distinct sibling drawings whose names differ only by case.
-        // Keep the exact resolved path for both document reuse and recursion tracking.
+        // Keys are on-disk entry paths: case-sensitive volumes can store distinct siblings that differ only
+        // by case, while case aliases of one file on a case-insensitive volume must share one key.
         private readonly Dictionary<string, DwgDocument> _xrefCache = new(StringComparer.Ordinal);
         private readonly HashSet<string> _activeXrefPaths = new(StringComparer.Ordinal);
         private readonly List<(Vector3d A, Vector3d B, RgbaColor? Color, string? Layer, ViewportLayer? Layers)> _modelSegments = [];
@@ -585,9 +585,16 @@ public static class DwgSceneReader
             }
 
             var sibling = new FileInfo(Path.Combine(hostDir, fileName));
-            return sibling.Exists && (sibling.Attributes & FileAttributes.ReparsePoint) == 0
-                ? sibling.FullName
-                : null;
+            if (!sibling.Exists || (sibling.Attributes & FileAttributes.ReparsePoint) != 0)
+            {
+                return null;
+            }
+
+            // Directory enumeration returns the stored entry name. On a case-insensitive volume every
+            // spelling of one file then yields the same key, while distinct files on a case-sensitive
+            // volume keep distinct keys.
+            return new DirectoryInfo(hostDir).EnumerateFiles(fileName).Select(entry => entry.FullName).FirstOrDefault()
+                ?? sibling.FullName;
         }
 
         private void EmitEntity(
