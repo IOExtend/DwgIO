@@ -93,7 +93,7 @@ public static class DwgSceneReader
             Diagnostics = ctx.Diagnostics,
             ElementCount = ctx.ElementCount,
             ElementsWithGeometry = ctx.ElementsWithGeometry,
-            EntitiesWithoutGeometry = ctx.WithoutGeometry.Values.Sum(),
+            EntitiesWithoutGeometry = ctx.EntitiesWithoutGeometry,
             LengthUnit = effectiveUnit,
             MetresPerUnit = metresPerUnit,
             UnitAssumed = unitAssumed,
@@ -142,6 +142,10 @@ public static class DwgSceneReader
         public SceneDocument Scene { get; }
         public List<SceneDiagnostic> Diagnostics { get; } = [];
         public SortedDictionary<string, int> WithoutGeometry { get; } = new(StringComparer.Ordinal);
+        // Explicit rejections already have their own diagnostics; count them once without adding a generic warning.
+        public int EntitiesWithoutGeometry => WithoutGeometry.Values.Sum() + _nonFiniteCount
+            + _invalidCircularExtrusionCount + _invalidSolidExtrusionCount
+            + _invalidPolylineExtrusionCount + _invalidHatchExtrusionCount;
         public List<DwgSceneAnnotation> Annotations { get; } = [];
         public List<DwgSceneSheet> Sheets { get; } = [];
         public string? InitialSheetKey { get; private set; }
