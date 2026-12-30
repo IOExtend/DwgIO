@@ -127,6 +127,105 @@ public class LinePointThicknessSceneTests
         Assert.Equal(4, segments.SelectMany(s => s).Distinct().Count());
     }
 
+    [Theory]
+    [InlineData(3e-201, 4e-201)]
+    [InlineData(3e199, 4e199)]
+    [InlineData(0.6, 0.8)]
+    public void PointThicknessNormal_UsesDirectionNotUnscaledLength(double y, double z)
+    {
+        var point = new DwgEntity { Handle = 0x101, TypeCode = 0x1B, TypeName = "POINT", Kind = DwgEntityKind.Point,
+            IsModelSpace = true, OwnerHandle = 0x1F, Geometry = [3, 4, 5], LinePointThickness = 10,
+            LinePointExtrusion = new(0, y, z) };
+        var result = DwgSceneReader.Read(new DwgDocument("point-normal.dwg", Header, [point]), Options);
+        var geometry = Geometry(result, 0x101);
+        Assert.Equal(SceneTopology.Lines, geometry.Topology);
+        AssertVertices(geometry, [new(3, 4, 5), new(3, 10, 13)]);
+        Assert.DoesNotContain(result.Diagnostics, d => d.Code == "invalid-line-point-extrusion");
+    }
+
+    [Fact]
+    public void SweptEndpoints_AreEvaluatedAfterTheInsertTranslation()
+    {
+        // 2^52 is the last binary64 step where whole units are representable: the base rounds to 2^52,
+        // while the swept top 0.98 above the local base lands on 2^52 + 1.
+        const double tail = 4503599627370496.0;
+        var point = new DwgEntity { Handle = 0x101, TypeCode = 0x1B, TypeName = "POINT", Kind = DwgEntityKind.Point,
+            IsModelSpace = false, OwnerHandle = 0x50, Geometry = [0, 0, 0.49], LinePointThickness = 0.49, ColorIndex = 0 };
+        var result = DwgSceneReader.Read(InsertedInBlock(point, [0, 0, tail, 1, 1, 1, 0, 0, 0, 1, 1, 1, 0, 0]), Options);
+        var geometry = Geometry(result, 0x101);
+        Assert.Equal(SceneTopology.Lines, geometry.Topology);
+        AssertVertices(geometry, [new(0, 0, tail), new(0, 0, tail + 1)]);
+    }
+
+    [Fact]
+    public void HugeThickness_IsScaledBeforeTheInsertLinearPart()
+    {
+        var line = new DwgEntity { Handle = 0x101, TypeCode = 0x13, TypeName = "LINE", Kind = DwgEntityKind.Line,
+            IsModelSpace = false, OwnerHandle = 0x50, Geometry = [0, 0, 0, 1, 0, 0], LinePointThickness = 1e308, ColorIndex = 0 };
+        var options = new DwgSceneOptions { ModelKey = "huge", LengthUnit = "mm", IncludePaperSpace = true };
+        var result = DwgSceneReader.Read(InsertedInBlock(line, [0, 0, 0, 1, 1, 2, 0, 0, 0, 1, 1, 1, 0, 0]), options);
+        var geometry = Geometry(result, 0x101);
+        Assert.Equal(SceneTopology.Triangles, geometry.Topology);
+        // 1e308 mm, doubled by the INSERT Z scale and converted to metres, is 2e305 m, which is finite.
+        var top = geometry.Vertices[3];
+        Assert.True(double.IsFinite(top.Z) && Math.Abs(top.Z / 2e305 - 1) < 1e-12, $"top {top}");
+        Assert.True(Math.Abs(top.X) < 1e-12 && Math.Abs(top.Y) < 1e-12);
+        Assert.All(geometry.Vertices, v => Assert.True(double.IsFinite(v.X) && double.IsFinite(v.Y) && double.IsFinite(v.Z)));
+    }
+
+    [Fact]
+    public void DistantSweep_KeepsTheSourceWindingOfEveryTriangle()
+    {
+        // Rounding the placed corners folds the first diagonal; the other split keeps the source winding.
+        const double tail = 4503599627370496.0;
+        var line = Line(0x101, [tail, 0, 0, tail + 1, 1, 0], Math.Sqrt(13) / 4, new(2, 3, 0));
+        var result = DwgSceneReader.Read(new DwgDocument("distant.dwg", Header, [line]), Options);
+        var geometry = Geometry(result, 0x101);
+        Assert.Equal(SceneTopology.Triangles, geometry.Topology);
+        Assert.Equal(2, geometry.Indices.Count / 3);
+        foreach (var triangle in geometry.Indices.Chunk(3))
+        {
+            var p = triangle.Select(i => geometry.Vertices[i]).ToArray();
+            double cross = (p[1].X - p[0].X) * (p[2].Y - p[0].Y) - (p[1].Y - p[0].Y) * (p[2].X - p[0].X);
+            Assert.True(cross > 0, $"Triangle {string.Join(',', triangle)} has winding {cross}.");
+        }
+    }
+
+    [Fact]
+    public void DistantParallelSweep_ProducesTheSegmentNotASurface()
+    {
+        const double tail = 4503599627370496.0;
+        var line = Line(0x101, [tail, 0, 0, tail + 1, 1, 0], 2, new(1, 1, 0));
+        var result = DwgSceneReader.Read(new DwgDocument("distant-parallel.dwg", Header, [line]), Options);
+        var geometry = Geometry(result, 0x101);
+        Assert.Equal(SceneTopology.Lines, geometry.Topology);
+        Assert.Empty(geometry.Indices);
+        Assert.Equal(2, geometry.Vertices.Count);
+    }
+
+    [Fact]
+    public void UnsplittableSweep_IsDrawnAsOutlineAndDiagnosed()
+    {
+        // The top start rounds onto the base start, so neither triangulation can keep its winding.
+        const double tail = 4503599627370496.0;
+        var line = Line(0x101, [tail, 0, 0, tail + 1, 1, 0], 0.5, new(1, 0, 0));
+        var result = DwgSceneReader.Read(new DwgDocument("outline.dwg", Header, [line]), Options);
+        var geometry = Geometry(result, 0x101);
+        Assert.Equal(SceneTopology.Lines, geometry.Topology);
+        Assert.Equal([0, 1, 1, 2, 2, 3], geometry.Indices);
+        var diagnostic = Assert.Single(result.Diagnostics, d => d.Code == "line-point-sweep-outline");
+        Assert.Equal(SceneSeverity.Warning, diagnostic.Severity);
+    }
+
+    private static DwgDocument InsertedInBlock(DwgEntity child, double[] insertGeometry) => new(
+        "block.dwg", Header, [child, new DwgEntity { Handle = 0x102, TypeCode = 0x07, TypeName = "INSERT", Kind = DwgEntityKind.Insert,
+            OwnerHandle = 0x1F, IsModelSpace = true, BlockHeaderHandle = 0x50, Geometry = insertGeometry, ColorIndex = 1 }],
+        blocks:
+        [
+            new() { Handle = 0x1F, Name = "*Model_Space", OwnedEntityHandles = [0x102] },
+            new() { Handle = 0x50, Name = "Thick", OwnedEntityHandles = [child.Handle] },
+        ]);
+
     private static DwgEntity Line(ulong handle, double[] geometry, double thickness, DwgPoint3D? normal = null) => new()
     {
         Handle = handle, TypeCode = 0x13, TypeName = "LINE", Kind = DwgEntityKind.Line,

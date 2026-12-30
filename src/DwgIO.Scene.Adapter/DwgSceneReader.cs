@@ -160,6 +160,7 @@ public static class DwgSceneReader
         private int _invalidSolidExtrusionCount;
         private int _invalidPolylineExtrusionCount;
         private int _invalidHatchExtrusionCount;
+        private int _linePointOutlineCount;
 
         public ConversionContext(DwgDocument doc, string key, string? path, DwgSceneOptions options, string effectiveUnit, double metresPerUnit)
         {
@@ -243,6 +244,12 @@ public static class DwgSceneReader
             {
                 Diagnostics.Add(new SceneDiagnostic(SceneSeverity.Warning, "invalid-line-point-extrusion",
                     $"{_invalidLinePointExtrusionCount} LINE or POINT entities had invalid thickness extrusion normals and are placed without geometry."));
+            }
+
+            if (_linePointOutlineCount > 0)
+            {
+                Diagnostics.Add(new SceneDiagnostic(SceneSeverity.Warning, "line-point-sweep-outline",
+                    $"{_linePointOutlineCount} LINE entities had thickness sweeps that could not keep a consistent winding after placement and are drawn as outlines."));
             }
 
             if (_invalidCircularExtrusionCount > 0)
@@ -744,7 +751,7 @@ public static class DwgSceneReader
                 }
 
                 if (entity.LinePointThickness != 0 && entity.LinePointExtrusion is { } linePointNormal
-                    && !OcsAxes.IsValidNormal(new Vector3d(linePointNormal.X, linePointNormal.Y, linePointNormal.Z)))
+                    && !TryUnitDirection(linePointNormal, out _))
                 {
                     _invalidLinePointExtrusionCount++;
                     return;
@@ -808,13 +815,13 @@ public static class DwgSceneReader
             (SceneTopology topology, Vector3d[] vertices, IReadOnlyList<int> indices)? built = entity.Kind switch
             {
                 DwgEntityKind.Line when entity.Geometry is { Length: 6 } g =>
-                    BuildLinePoint(LineVertices(g), entity, transform, scale),
+                    BuildLinePoint(LineVertices(g), entity, transform, scale, () => _linePointOutlineCount++),
                 DwgEntityKind.Circle when entity.Geometry is { Length: 4 } g =>
                     (SceneTopology.Lines, TransformVertices(CircleVertices(g), WithOcs(transform, entity.CircularExtrusion), scale), SharedIndices(CircleSegments, closed: true)),
                 DwgEntityKind.Arc when entity.Geometry is { Length: 6 } g =>
                     BuildArc(g, WithOcs(transform, entity.CircularExtrusion), scale),
                 DwgEntityKind.Point when entity.Geometry is { Length: 3 } g =>
-                    BuildLinePoint(PointVertices(g), entity, transform, scale),
+                    BuildLinePoint(PointVertices(g), entity, transform, scale, () => _linePointOutlineCount++),
                 DwgEntityKind.Polyline when entity.Geometry is { Length: >= 8 } g =>
                     BuildPolyline(g, entity.PolylineExtrusion, transform, scale),
                 DwgEntityKind.Polyline3d when entity.Geometry is { Length: >= 7 } g =>
@@ -1819,42 +1826,85 @@ public static class DwgSceneReader
     }
 
     private static (SceneTopology, Vector3d[], IReadOnlyList<int>) BuildLinePoint(
-        Vector3d[] local, DwgEntity entity, Affine3d transform, double scale)
+        Vector3d[] local, DwgEntity entity, Affine3d transform, double scale, Action onOutline)
     {
         var vertices = TransformVertices(local, transform, scale);
         var baseTopology = local.Length == 1 ? SceneTopology.Points : SceneTopology.Lines;
         if (entity.LinePointThickness == 0)
             return (baseTopology, vertices, Array.Empty<int>());
 
-        // LINE/POINT coordinates are WCS even with a non-default extrusion. Only the
-        // signed displacement is along the unit normal, and it is a vector under INSERT.
+        // LINE/POINT coordinates are WCS even with a non-default extrusion. The stored normal is only
+        // a direction; the signed thickness is a displacement, which is a vector under INSERT.
         var stored = entity.LinePointExtrusion ?? new DwgPoint3D(0, 0, 1);
-        var normal = new Vector3d(stored.X, stored.Y, stored.Z);
-        var offset = transform.ApplyVector(normal / normal.Length * entity.LinePointThickness) * scale;
+        if (!TryUnitDirection(stored, out var unit))
+            return (baseTopology, vertices, Array.Empty<int>());
+
+        var displacement = unit * entity.LinePointThickness;
+        // Each swept endpoint is evaluated once from its own local point plus the displacement, so the
+        // placed base is never rounded before the thickness is added. The metre scale is applied before
+        // the linear part, so a large displacement cannot overflow while it is being placed.
+        Vector3d Sweep(Vector3d p) => transform.ApplyScaled(p + displacement, scale);
+
         var a = vertices[0];
-        var topA = a + offset;
+        var topA = Sweep(local[0]);
         if (local.Length == 1)
             return a == topA ? (baseTopology, vertices, Array.Empty<int>())
                 : (SceneTopology.Lines, [a, topA], Array.Empty<int>());
 
         var b = vertices[1];
-        var topB = b + offset;
+        var topB = Sweep(local[1]);
         if (a == topA && b == topB)
             return (baseTopology, vertices, Array.Empty<int>());
 
-        Vector3d[] corners = [a, b, topB, topA];
+        // Corners in order: base start, base end, top end, top start.
         // The caller reports non-finite positions without attempting exact arithmetic.
+        Vector3d[] corners = [a, b, topB, topA];
         if (!corners.All(IsFinite))
             return (SceneTopology.Triangles, corners, [0, 1, 2, 0, 2, 3]);
 
-        var indices = new List<int>(6);
-        if (HasTriangleArea(a, b, topB)) indices.AddRange([0, 1, 2]);
-        if (HasTriangleArea(a, topB, topA)) indices.AddRange([0, 2, 3]);
-        if (indices.Count > 0)
-            return (SceneTopology.Triangles, corners, indices);
+        // In exact arithmetic the sweep is a parallelogram with base U and displacement O. Its
+        // orientation comes from these transformed source directions, not from the rounded corners,
+        // so it does not depend on where the INSERT places the sweep.
+        var u = transform.ApplyVector(local[1] - local[0]);
+        var o = transform.ApplyVector(displacement * scale);
+        if (!IsFinite(u) || !IsFinite(o))
+            return OutlineLinePoint(corners, onOutline);
 
-        // A line parallel to the thickness direction (or flattened by a block)
-        // sweeps a segment, not a surface. Pick its extrema on a varying axis.
+        int exponent = Math.Min(ExactMeshVector.CommonExponent(corners), ExactMeshVector.CommonExponent(u, o));
+        var reference = ExactMeshVector.Cross(ExactMeshVector.From(u, exponent), ExactMeshVector.From(o, exponent));
+        // A line parallel to the thickness direction (or flattened by a block) sweeps a segment, not a surface.
+        if (reference.IsZero)
+            return ExtendedSegment(corners);
+
+        ExactMeshVector Normal(int i, int j, int k) => ExactMeshVector.Normal(
+            ExactMeshVector.From(corners[i], exponent),
+            ExactMeshVector.From(corners[j], exponent),
+            ExactMeshVector.From(corners[k], exponent));
+
+        // A triangle is usable only if it winds the same way as the source sweep. Exact arithmetic
+        // decides this, so rounding of the placed corners cannot flip a triangle unnoticed.
+        bool Winds(ExactMeshVector normal) => ExactMeshVector.Dot(normal, reference).Sign > 0;
+
+        var first = Normal(0, 1, 2);  // base start, base end, top end
+        var second = Normal(0, 2, 3); // base start, top end, top start
+        if (Winds(first) && Winds(second))
+            return (SceneTopology.Triangles, corners, [0, 1, 2, 0, 2, 3]);
+
+        // The other diagonal gives a valid split when rounding has folded the first one.
+        var alternateFirst = Normal(0, 1, 3);  // base start, base end, top start
+        var alternateSecond = Normal(1, 2, 3); // base end, top end, top start
+        if (Winds(alternateFirst) && Winds(alternateSecond))
+            return (SceneTopology.Triangles, corners, [0, 1, 3, 1, 2, 3]);
+
+        if (first.IsZero && second.IsZero && alternateFirst.IsZero && alternateSecond.IsZero)
+            return ExtendedSegment(corners);
+
+        return OutlineLinePoint(corners, onOutline);
+    }
+
+    private static (SceneTopology, Vector3d[], IReadOnlyList<int>) ExtendedSegment(Vector3d[] corners)
+    {
+        // Pick the extrema of the collinear corners on a varying axis.
         foreach (var axis in new Func<Vector3d, double>[] { p => p.X, p => p.Y, p => p.Z })
         {
             var min = corners.MinBy(axis);
@@ -1862,18 +1912,35 @@ public static class DwgSceneReader
             if (min != max) return (SceneTopology.Lines, [min, max], Array.Empty<int>());
         }
 
-        return (SceneTopology.Points, [a], Array.Empty<int>());
+        return (SceneTopology.Points, [corners[0]], Array.Empty<int>());
     }
 
-    private static bool HasTriangleArea(Vector3d a, Vector3d b, Vector3d c)
+    // No triangulation of the placed corners keeps the sweep's winding, so draw its outline instead.
+    private static (SceneTopology, Vector3d[], IReadOnlyList<int>) OutlineLinePoint(Vector3d[] corners, Action onOutline)
     {
-        var normal = MeshIntervalVector.Normal(a, b, c);
-        if (normal.X.Positive || normal.X.Negative || normal.Y.Positive || normal.Y.Negative
-            || normal.Z.Positive || normal.Z.Negative)
-            return true;
-        int exponent = ExactMeshVector.CommonExponent(a, b, c);
-        return !ExactMeshVector.Normal(ExactMeshVector.From(a, exponent),
-            ExactMeshVector.From(b, exponent), ExactMeshVector.From(c, exponent)).IsZero;
+        onOutline();
+        var indices = new List<int>(8);
+        for (int i = 0; i < corners.Length; i++)
+        {
+            int j = (i + 1) % corners.Length;
+            if (corners[i] != corners[j]) indices.AddRange([i, j]);
+        }
+
+        return (SceneTopology.Lines, corners, indices);
+    }
+
+    // Thickness normals are directions. Measure them after a power-of-two scale so finite tiny or huge
+    // components keep their direction; zero and non-finite normals are rejected.
+    private static bool TryUnitDirection(DwgPoint3D normal, out Vector3d unit)
+    {
+        unit = default;
+        double magnitude = Math.Max(Math.Abs(normal.X), Math.Max(Math.Abs(normal.Y), Math.Abs(normal.Z)));
+        if (!(magnitude > 0) || !double.IsFinite(magnitude)) return false;
+
+        int exponent = -Math.ILogB(magnitude) - 1;
+        var scaled = new Vector3d(Math.ScaleB(normal.X, exponent), Math.ScaleB(normal.Y, exponent), Math.ScaleB(normal.Z, exponent));
+        unit = scaled / scaled.Length;
+        return true;
     }
 
     private static (SceneTopology, Vector3d[], IReadOnlyList<int>) BuildArc(double[] g, Affine3d t, double scale)
@@ -2942,6 +3009,11 @@ public static class DwgSceneReader
         public Vector3d Apply(Vector3d p) => XAxis * p.X + YAxis * p.Y + ZAxis * p.Z + Translation;
 
         public Vector3d ApplyVector(Vector3d v) => XAxis * v.X + YAxis * v.Y + ZAxis * v.Z;
+
+        // Applies the metre scale to the point and translation before the linear part, so a
+        // large point cannot overflow in the product. With scale 1 this matches Apply exactly.
+        public Vector3d ApplyScaled(Vector3d p, double scale) =>
+            XAxis * (p.X * scale) + YAxis * (p.Y * scale) + ZAxis * (p.Z * scale) + Translation * scale;
 
         // The cofactor matrix transforms area normals under nonuniform INSERT scales.
         public Vector3d ApplyAreaNormal(Vector3d normal) =>
