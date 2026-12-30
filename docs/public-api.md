@@ -567,6 +567,12 @@ var result = DwgSceneReader.Read("drawing.dwg", new DwgSceneOptions { LengthUnit
 IOScene.SceneJson.Save(result.Document, "drawing.scene.json");
 ```
 
+LINE and POINT retain their WCS anchors and signed thickness in the scene. A LINE with nonzero thickness
+sweeps a quadrilateral along its extrusion direction (or an extended segment if the surface collapses);
+a POINT with thickness becomes a line segment. The displacement follows any enclosing block transform.
+Wireframe paper-space viewports project the swept LINE's boundary without its triangulation diagonal.
+Other thickness-bearing entity kinds and the model-space SVG preview are unchanged.
+
 The scene validates against the IOScene contract (`SceneDocument.Validate` reports no error) and round-trips through
 IOScene JSON with its line, point and triangle topology.
 
