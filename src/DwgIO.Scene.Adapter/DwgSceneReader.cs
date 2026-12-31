@@ -856,16 +856,17 @@ public static class DwgSceneReader
             }
 
             List<(int From, int To)>? meshEdges = recordForViewports && entity.Kind is DwgEntityKind.PolyfaceMesh or DwgEntityKind.PolygonMesh ? [] : null;
+            bool linePointOutline = false;
             (SceneTopology topology, Vector3d[] vertices, IReadOnlyList<int> indices)? built = entity.Kind switch
             {
                 DwgEntityKind.Line when entity.Geometry is { Length: 6 } g =>
-                    BuildLinePoint(LineVertices(g), entity, transform, scale, () => _linePointOutlineCount++),
+                    BuildLinePoint(LineVertices(g), entity, transform, scale, out linePointOutline),
                 DwgEntityKind.Circle when entity.Geometry is { Length: 4 } g =>
                     (SceneTopology.Lines, TransformVertices(CircleVertices(g), WithOcs(transform, entity.CircularExtrusion), scale), SharedIndices(CircleSegments, closed: true)),
                 DwgEntityKind.Arc when entity.Geometry is { Length: 6 } g =>
                     BuildArc(g, WithOcs(transform, entity.CircularExtrusion), scale),
                 DwgEntityKind.Point when entity.Geometry is { Length: 3 } g =>
-                    BuildLinePoint(PointVertices(g), entity, transform, scale, () => _linePointOutlineCount++),
+                    BuildLinePoint(PointVertices(g), entity, transform, scale, out _),
                 DwgEntityKind.Polyline when entity.Geometry is { Length: >= 8 } g =>
                     BuildPolyline(g, entity.PolylineExtrusion, transform, scale),
                 DwgEntityKind.Polyline3d when entity.Geometry is { Length: >= 7 } g =>
@@ -895,6 +896,7 @@ public static class DwgSceneReader
                     BuildPolygonMesh(mesh, transform, scale, meshEdges),
                 _ => null,
             };
+            if (linePointOutline) _linePointOutlineCount++;
 
             if (built is null)
             {
@@ -1870,8 +1872,9 @@ public static class DwgSceneReader
     }
 
     private static (SceneTopology, Vector3d[], IReadOnlyList<int>) BuildLinePoint(
-        Vector3d[] local, DwgEntity entity, Affine3d transform, double scale, Action onOutline)
+        Vector3d[] local, DwgEntity entity, Affine3d transform, double scale, out bool usedOutline)
     {
+        usedOutline = false;
         var vertices = TransformVertices(local, transform, scale);
         var baseTopology = local.Length == 1 ? SceneTopology.Points : SceneTopology.Lines;
         if (entity.LinePointThickness == 0)
@@ -1952,7 +1955,8 @@ public static class DwgSceneReader
         if (first.IsZero && second.IsZero && alternateFirst.IsZero && alternateSecond.IsZero)
             return ExtendedSegment(corners);
 
-        return OutlineLinePoint(corners, onOutline);
+        usedOutline = true;
+        return OutlineLinePoint(corners);
     }
 
     // The base stays where the entity without thickness puts it (`shared`), so joined endpoints stay joined.
@@ -2155,9 +2159,8 @@ public static class DwgSceneReader
     }
 
     // No triangulation of the placed corners keeps the sweep's winding, so draw its outline instead.
-    private static (SceneTopology, Vector3d[], IReadOnlyList<int>) OutlineLinePoint(Vector3d[] corners, Action onOutline)
+    private static (SceneTopology, Vector3d[], IReadOnlyList<int>) OutlineLinePoint(Vector3d[] corners)
     {
-        onOutline();
         var indices = new List<int>(8);
         for (int i = 0; i < corners.Length; i++)
         {
