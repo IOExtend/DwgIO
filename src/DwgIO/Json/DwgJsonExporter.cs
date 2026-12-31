@@ -351,6 +351,9 @@ public static partial class DwgJsonExporter
                 {
                     writer.WriteString("description", description);
                 }
+                if (block.InsertionUnits is int units) writer.WriteNumber("insertionUnits", units);
+                if (block.IsExplodable is bool explodable) writer.WriteBoolean("isExplodable", explodable);
+                if (block.ScalingMode is int scaling) writer.WriteNumber("scalingMode", scaling);
                 writer.WriteString("space", block.Space.ToString());
                 writer.WriteBoolean("isAnonymous", block.IsAnonymous);
                 writer.WriteBoolean("isXref", block.IsXref);
