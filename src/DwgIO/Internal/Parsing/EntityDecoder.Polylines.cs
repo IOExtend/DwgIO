@@ -7,7 +7,8 @@ namespace DwgIO.Internal.Parsing;
 internal static partial class EntityDecoder
 {
     internal static (DwgEntityKind, double[]) DecodeLwPolyline(BitReaderMsb reader, int year, int dataEndBit,
-        Action<string>? report, out DwgPoint3D? extrusion, out DwgLwPolylineAppearance? appearance)
+        Action<string>? report, out DwgPoint3D? extrusion, out DwgLwPolylineAppearance? appearance,
+        Func<int>? typedBodyEnd = null)
     {
         uint flags = reader.ReadPackedShort();
         double constantWidth = (flags & 0x04) != 0 ? reader.ReadPackedDouble() : 0;
@@ -64,12 +65,15 @@ internal static partial class EntityDecoder
         // Vertex identifiers follow the bulges, then come start/end width pairs. The DXF
         // writer needs the full width array to keep each pair attached to its own vertex.
         DwgPoint2D[]? widths = null;
-        uint[]? vertexIds = null;
+        int[]? vertexIds = null;
         bool readWidths = widthCount != 0 && widthCount == pointCount;
         if (readWidths || (vertexIdCount != 0 && vertexIdCount == pointCount))
         {
-            widths = TryReadLwPolylineData(reader, (int)vertexIdCount, pointCount, dataEndBit, readWidths, out vertexIds);
+            widths = TryReadLwPolylineData(reader, (int)vertexIdCount, pointCount, dataEndBit, readWidths, out vertexIds, typedBodyEnd);
         }
+
+        if (vertexIdCount != 0 && vertexIds is null)
+            report?.Invoke("LWPOLYLINE vertex identifiers are incomplete, invalid or do not match the vertex count");
 
         if (widthCount != 0 && widths is null)
         {
@@ -101,21 +105,36 @@ internal static partial class EntityDecoder
     }
 
     private static DwgPoint2D[]? TryReadLwPolylineData(BitReaderMsb reader, int vertexIdCount, int pointCount,
-        int dataEndBit, bool readWidths, out uint[]? vertexIds)
+        int dataEndBit, bool readWidths, out int[]? vertexIds, Func<int>? typedBodyEnd)
     {
         vertexIds = null;
         try
         {
+            // The handle boundary includes the string area and its marker. Direct body
+            // callers already pass the typed end. Never infer IDs from payload padding.
+            if (vertexIdCount > 0)
+            {
+                dataEndBit = typedBodyEnd?.Invoke() ?? dataEndBit;
+                reader.LimitTo(dataEndBit);
+            }
             if (dataEndBit - reader.PositionBit < 2 * vertexIdCount)
             {
                 return null;
             }
 
             // Consume mismatched counts to reach the widths, but never guess which vertices they identify.
-            var ids = vertexIdCount > 0 && vertexIdCount == pointCount ? new uint[pointCount] : null;
+            var ids = vertexIdCount > 0 && vertexIdCount == pointCount ? new int[pointCount] : null;
             for (int i = 0; i < vertexIdCount; i++)
             {
-                uint id = reader.ReadPackedInt();
+                // BL has a signed full-width form. Reserved tag 11 is not a stored zero.
+                uint tag = reader.ReadTwoBits();
+                if (tag == 3) ids = null;
+                int id = tag switch
+                {
+                    0 => unchecked((int)reader.ReadRawUInt32()),
+                    1 => reader.ReadRawByte(),
+                    _ => 0,
+                };
                 if (ids is not null) ids[i] = id;
                 if (reader.PositionBit > dataEndBit)
                 {
