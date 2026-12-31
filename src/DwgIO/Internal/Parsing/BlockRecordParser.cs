@@ -111,11 +111,11 @@ internal static class BlockRecordParser
         }
 
         // The settings follow the insert count in the data stream, and the description is in the string stream from
-        // R2007, so a damaged description does not move them. The count itself is an inference when its terminator
-        // is missing: publish the tail only when the handle stream holds exactly the inserts and layout it announces.
+        // R2007, so a damaged description or path does not move them. The count itself is an inference when its
+        // terminator is missing: publish the tail only when the handle stream holds exactly the inserts and layout it
+        // announces, with every slot fully consumed and nothing left over. An invalid reference code keeps its slot.
         bool countCorroborated = insertCount is { } announced && inserts.Length == announced
-            && !Array.Exists(inserts, static reference => reference.IsInvalid)
-            && layout is { IsInvalid: false } && handles.MaxRemaining == 0;
+            && layout is not null && handles.MaxRemaining == 0;
         var settings = year >= 2007 && countCorroborated ? ReadBlockSettings(record) : default;
 
         bool legacySequenceRejected = year < 2000 && !legacyReferencesValid;
@@ -224,7 +224,8 @@ internal static class BlockRecordParser
     /// <summary>
     /// Reads the path, the insert count and the description of an R2000 or later record. None of them is in the handle
     /// stream. An empty or absent description is not damaged; a description whose stored length overruns its area is.
-    /// From R2007 the description is in the string stream, so it is read even when the insert count is unreadable.
+    /// From R2007 the strings are in their own stream, so a damaged path or description leaves the data stream, and
+    /// with it the insert count, readable. Before R2007 an unreadable path loses every position after it.
     /// </summary>
     private static (string? Description, bool Damaged, uint? InsertCount) ReadDescriptionFields(
         ObjectRecord record, bool isXref, int year)
@@ -234,6 +235,7 @@ internal static class BlockRecordParser
             return (null, false, null);
         }
 
+        bool pathDamaged = false;
         try
         {
             if (!isXref)
@@ -243,8 +245,13 @@ internal static class BlockRecordParser
         }
         catch (DwgException)
         {
-            // The string position is unknown, so neither the description nor the insert count can be placed.
-            return (null, true, null);
+            if (year < 2007)
+            {
+                // The inline string position is unknown, so neither the description nor the insert count can be placed.
+                return (null, true, null);
+            }
+
+            pathDamaged = true; // the string position is unknown, but the data stream is not affected
         }
 
         uint? insertCount = null;
@@ -255,6 +262,11 @@ internal static class BlockRecordParser
         catch (DwgException)
         {
             // Without the terminator the inline description before R2007 has no known position.
+        }
+
+        if (pathDamaged)
+        {
+            return (null, true, insertCount);
         }
 
         if (insertCount is null && year < 2007)

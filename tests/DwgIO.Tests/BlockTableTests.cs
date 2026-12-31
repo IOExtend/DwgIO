@@ -243,6 +243,61 @@ public class BlockTableTests
 
     [Theory]
     [InlineData(2007)]
+    [InlineData(2010)]
+    [InlineData(2013)]
+    [InlineData(2018)]
+    public void ADamagedPathDoesNotHideTheInsertsOrTheSettings(int year)
+    {
+        // Only the empty path's declared length is wrong. The count and the typed body are intact; the strings are not.
+        byte[] payload = BuildBlock(year, BlockReferences, description: "Door type B", scaling: 1, units: 6,
+            pathLength: 256);
+        var record = BlockRecordParser.Parse(Info(payload, BlockRecordParser.BlockRecordTypeCode, Block),
+            payload, year, 30, KnownLayouts);
+
+        Assert.True(record.DescriptionDamaged);
+        Assert.Null(record.Info.Description);
+        Assert.Equal([0x47UL, 0x48UL], record.Inserts.Select(r => r.Target));
+        Assert.Equal([0x44UL, 0x45UL], record.Info.OwnedEntityHandles);
+        Assert.Equal(Layout, record.Info.LayoutHandle);
+        Assert.Equal(6, record.Info.InsertionUnits);
+        Assert.Equal(false, record.Info.IsExplodable);
+        Assert.Equal(1, record.Info.ScalingMode);
+    }
+
+    [Theory]
+    [InlineData(2007)]
+    [InlineData(2018)]
+    public void AnInvalidLayoutCodeKeepsTheStoredSettingsAndIsReported(int year)
+    {
+        // The LAYOUT slot is fully read; only its reference code is unassigned.
+        byte[] payload = BuildBlock(year, [.. BlockReferences[..^1], (7, Layout)], description: "Door type B",
+            scaling: 1, units: 6);
+        var record = BlockRecordParser.Parse(Info(payload, BlockRecordParser.BlockRecordTypeCode, Block),
+            payload, year, 30, KnownLayouts);
+
+        Assert.True(record.IsComplete);
+        Assert.True(record.Layout!.Value.IsInvalid);
+        Assert.Null(record.Info.LayoutHandle);
+        Assert.Equal([0x47UL, 0x48UL], record.Inserts.Select(r => r.Target));
+        Assert.Equal(6, record.Info.InsertionUnits);
+        Assert.Equal(false, record.Info.IsExplodable);
+        Assert.Equal(1, record.Info.ScalingMode);
+    }
+
+    [Fact]
+    public void AnInvalidLayoutCodeIsReportedInTheDocument()
+    {
+        byte[] payload = BuildBlock(2018, [.. BlockReferences[..^1], (7, Layout)], description: "Door type B",
+            scaling: 1, units: 6);
+
+        var doc = OpenDrawing(payload);
+
+        Assert.Equal(6, Assert.Single(doc.Blocks).InsertionUnits);
+        Assert.Contains("block 40 @4: the layout reference is invalid and is ignored.", doc.Diagnostics);
+    }
+
+    [Theory]
+    [InlineData(2007)]
     [InlineData(2018)]
     public void AMissingInsertCountTerminatorDoesNotPublishTheTailAsSettings(int year)
     {

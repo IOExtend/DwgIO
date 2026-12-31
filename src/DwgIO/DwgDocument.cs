@@ -1148,6 +1148,16 @@ public sealed partial class DwgDocument
                     AddDiagnostic($"block {info.Handle:X} @{info.StreamOffset}: the stored description cannot be read and is omitted.");
                 }
 
+                if (record.Layout is { IsInvalid: true })
+                {
+                    AddDiagnostic($"block {info.Handle:X} @{info.StreamOffset}: the layout reference is invalid and is ignored.");
+                }
+
+                if (record.Inserts.Any(r => r.IsInvalid))
+                {
+                    AddDiagnostic($"block {info.Handle:X} @{info.StreamOffset}: an insert reference is invalid and is ignored.");
+                }
+
                 if (!record.IsComplete)
                 {
                     AddDiagnostic($"block {info.Handle:X} @{info.StreamOffset}: not all handle references could be read.");
