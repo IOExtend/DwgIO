@@ -251,9 +251,11 @@ internal static partial class EntityDecoder
         if (year >= 2004)
         {
             ownedVertexCount = reader.ReadPackedInt();
-            if (reader.PositionBit > dataEndBit)
+            // From R2007 the last bit before the handle stream is the strings flag, which is not part of the count.
+            int typedBodyEnd = year >= 2007 ? dataEndBit - 1 : dataEndBit;
+            if (reader.PositionBit > typedBodyEnd)
             {
-                // An incomplete count can borrow bits from the handle stream; keep record order as the fallback.
+                // An incomplete count can borrow bits from the handle stream or the flag; keep record order as the fallback.
                 ownedVertexCount = 0;
                 ownedVertexCountComplete = false;
             }

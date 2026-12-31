@@ -1297,6 +1297,8 @@ public sealed partial class DwgDocument
         int year = FileHeader.Version.Year;
         var entities = new List<DwgEntity>();
         var polylineVerticesByOwner = new Dictionary<ulong, List<PolylineVertex>>();
+        // 2D vertices whose stored owner is absent or unreadable: no header can prove them as its own.
+        var ownerlessVertices2d = new HashSet<ulong>();
         Dictionary<ulong, PolylineVertex>? legacyVertices2d = year < 2004 ? [] : null;
         var vertices3d = new Dictionary<ulong, EntityDecoder.Vertex3d>();
         var meshRecords = new Dictionary<ulong, EntityDecoder.MeshRecord>();
@@ -1368,6 +1370,10 @@ public sealed partial class DwgDocument
                         if (legacyVertices2d is not null)
                         {
                             legacyVertices2d[entity.Handle] = vertex;
+                        }
+                        if (entity.TypeCode == 0x0A && entity.OwnerHandle is null)
+                        {
+                            ownerlessVertices2d.Add(entity.Handle);
                         }
                         ulong? owner = entity.OwnerHandle ?? activePolylineHandle;
                         if (owner is ulong ownerKey)
@@ -1513,6 +1519,24 @@ public sealed partial class DwgDocument
             }
         }
 
+        // An ownerless vertex named by two 2D headers belongs to neither, so the identifiers of those headers are withheld.
+        var forwardClaims2d = new Dictionary<ulong, int>();
+        foreach (var references in vertexLists2d.Values)
+        {
+            if (references.Failed || references.Handles is null)
+            {
+                continue;
+            }
+
+            foreach (ulong handle in references.Handles)
+            {
+                forwardClaims2d[handle] = forwardClaims2d.GetValueOrDefault(handle) + 1;
+            }
+        }
+
+        bool IdentifiersContested(ulong[] sequence) =>
+            sequence.Any(handle => ownerlessVertices2d.Contains(handle) && forwardClaims2d.GetValueOrDefault(handle) > 1);
+
         if (hasPolylines)
         {
             // A SEQEND without a stored owner is recoverable only when exactly one polyline references it.
@@ -1614,6 +1638,21 @@ public sealed partial class DwgDocument
                     polylineVerticesByOwner.TryGetValue(entity.Handle, out verts);
                 }
 
+                if (verts is { Count: 1 } && entity.TypeCode == 0x0F && legacyOrder is null
+                    && vertexLists2d.TryGetValue(entity.Handle, out var singleList) && !singleList.Failed
+                    && singleList.Handles is { Length: 1 } singleHandles && singleHandles[0] == verts[0].Handle
+                    && IsPolyline2dTerminatorValid(entity.Handle, singleList.Terminator, seqEndsByHandle,
+                        twoDimensionalTerminatorClaims, seqEndClaimOwners)
+                    && !verts[0].OwnerReadFailed && verts[0].Widths.HasValue && verts[0].Flags.HasValue
+                    && !IdentifiersContested(singleHandles))
+                {
+                    // A complete one-vertex sequence keeps its identifier, but has too little geometry to be drawn.
+                    entities[i] = WithGeometry(entity, entity.Geometry,
+                        polyline2dChildHandles: [singleHandles[0], singleList.Terminator],
+                        polyline2dVertexIds: verts[0].Id is int singleId ? [singleId] : null);
+                    continue;
+                }
+
                 if (verts is null || verts.Count < 2)
                 {
                     // No geometry is assembled below two vertices. That is an error unless the stored list says the same.
@@ -1701,7 +1740,8 @@ public sealed partial class DwgDocument
                     byte[]? flags = verts.All(v => v.Flags.HasValue) ? verts.Select(v => v.Flags!.Value).ToArray() : null;
                     entities[i] = WithGeometry(entity, payload, legacyPolylineVertexWidths: widths, polyline2dVertexFlags: flags,
                         polyline2dChildHandles: verifiedChildren,
-                        polyline2dVertexIds: verifiedChildren is not null && verts.All(v => v.Id.HasValue) && verts.Any(v => v.Id != 0)
+                        polyline2dVertexIds: verifiedChildren is not null && !IdentifiersContested(verifiedChildren)
+                            && verts.All(v => v.Id.HasValue) && verts.Any(v => v.Id != 0)
                             ? verts.Select(v => v.Id!.Value).ToArray() : null);
                     if (verifiedChildren is null)
                     {
