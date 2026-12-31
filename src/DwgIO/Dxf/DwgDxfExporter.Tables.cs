@@ -648,6 +648,11 @@ public static partial class DwgDxfExporter
             _dxf.Pair(3, block.Name);
             _dxf.Text(1, info is { IsXref: true } or { IsXrefOverlay: true } ? info.XrefPath ?? "" : "");
 
+            if (info?.Description is { Length: > 0 } description)
+            {
+                _dxf.Text(4, description);
+            }
+
             // The entities of model space and the active sheet are in the ENTITIES section.
             if (block != _modelSpace && block != _activePaperSpace)
             {
