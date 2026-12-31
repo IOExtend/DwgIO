@@ -129,6 +129,7 @@ public sealed class DwgEntity
         public DwgPoint3D? MTextXAxis;
         public DwgPoint3D? MTextExtrusion;
         public DwgMTextLayout? MTextLayout;
+        public DwgMTextBackground? MTextBackground;
         public short[]? MeshFields;
         public ulong? SeqEndHandle;
         public Internal.Parsing.StoredSequence? StoredSequence;
@@ -292,7 +293,7 @@ public sealed class DwgEntity
     public DwgMTextLayout? MTextLayout { get => _rare?.MTextLayout; init { if (_rare is not null || value is not null) Rare.MTextLayout = value; } }
 
     /// <summary>Stored MTEXT background or text-frame settings, when the record contains them.</summary>
-    public DwgMTextBackground? MTextBackground { get; init; }
+    public DwgMTextBackground? MTextBackground { get => _rare?.MTextBackground; init { if (_rare is not null || value is not null) Rare.MTextBackground = value; } }
 
     /// <summary>Whether the common DWG entity visibility flag hides this entity.</summary>
     public bool IsInvisible { get; init; }
