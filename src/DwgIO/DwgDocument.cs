@@ -637,6 +637,10 @@ public sealed partial class DwgDocument
         _source = null;
         _file = null;
         _buffersReleased = true;
+        foreach (var entity in Entities)
+        {
+            entity.CommonHandles = null;
+        }
     }
 
     /// <summary>Writes this document as JSON to <paramref name="output"/>.</summary>
