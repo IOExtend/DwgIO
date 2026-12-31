@@ -451,6 +451,71 @@ public class ClassesAndEntitiesTests : IDisposable
         }
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)] // Reserved tag 11 in the packed bulge count.
+    public void EntityDecoder_LwPolylineReservedBulgeCountKeepsPositionsAndDropsIds(bool reservedBulgeCount)
+    {
+        var stream = BuildStream(0x4D, w =>
+        {
+            w.WritePackedShortRaw(0x410); // bulge count and vertex identifiers present, no widths
+            WritePackedInt(w, 2);         // point count
+            if (reservedBulgeCount) w.WriteTwoBits(3);
+            else WritePackedInt(w, 2);    // bulge count
+            WritePackedInt(w, 2);         // vertex identifier count
+            w.WriteRawDouble(1);
+            w.WriteRawDouble(2);
+            WriteNewDouble(w, 4);
+            WriteNewDouble(w, 3);
+            WritePackedDouble(w, 0);      // bulge of vertex 0
+            WritePackedDouble(w, 0);      // bulge of vertex 1
+            WritePackedInt(w, uint.MaxValue); // identifier -1
+            WritePackedInt(w, 7);             // identifier 7
+            w.WriteBit(false);                // no strings
+        }, writeHandleStream: w => w.WriteHandle(5, 2));
+
+        var info = Assert.Single(ObjectStreamWalker.Walk(stream, r2010Plus: true));
+        var messages = new List<string>();
+        var entity = Assert.IsType<DwgEntity>(EntityDecoder.Decode(info, stream, 2018, out _, out _, report: messages.Add));
+        Assert.Equal(new double[] { 0, 0, 1, 2, 0, 4, 3, 0 }, entity.Geometry);
+        if (reservedBulgeCount)
+        {
+            Assert.Null(entity.LwPolylineVertexIds);
+            Assert.Contains(messages, message => message.Contains("reserved encoding", StringComparison.Ordinal));
+        }
+        else
+        {
+            Assert.Equal([-1, 7], entity.LwPolylineVertexIds!);
+        }
+    }
+
+    [Fact]
+    public void EntityDecoder_LwPolylineWithoutWidthTailDropsIdsBeforeUnreadBits()
+    {
+        // Two vertices declare two identifiers, but a third packed identifier precedes the strings marker.
+        var stream = BuildStream(0x4D, w =>
+        {
+            w.WritePackedShortRaw(0x400);
+            WritePackedInt(w, 2); // point count
+            WritePackedInt(w, 2); // vertex identifier count
+            w.WriteRawDouble(1);
+            w.WriteRawDouble(2);
+            WriteNewDouble(w, 4);
+            WriteNewDouble(w, 3);
+            WritePackedInt(w, 9001);
+            WritePackedInt(w, 0);
+            WritePackedInt(w, 7);
+            w.WriteBit(false); // no strings
+        }, writeHandleStream: w => w.WriteHandle(5, 2));
+
+        var info = Assert.Single(ObjectStreamWalker.Walk(stream, r2010Plus: true));
+        var messages = new List<string>();
+        var entity = Assert.IsType<DwgEntity>(EntityDecoder.Decode(info, stream, 2018, out _, out _, report: messages.Add));
+        Assert.Null(entity.LwPolylineVertexIds);
+        Assert.Contains(messages, message => message.Contains("vertex identifiers", StringComparison.Ordinal));
+        Assert.Equal(new double[] { 0, 0, 1, 2, 0, 4, 3, 0 }, entity.Geometry);
+    }
+
     [Fact]
     public void EntityDecoder_LwPolylineIncompleteWidthArrayDropsConstantWidthAndKeepsCenterline()
     {
