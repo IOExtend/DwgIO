@@ -1135,15 +1135,21 @@ internal static partial class EntityDecoder
         {
             // Bit 1 is a background fill; bit 16 is a text frame (R2018+), which stores the same fields.
             // Bit 2 is the drawing-window mode, which may be stored without those fields.
-            uint bgFlags = reader.ReadPackedInt();
-            bool storesFields = (bgFlags & 0x01) != 0 || (year >= 2018 && (bgFlags & 0x10) != 0);
-            if (storesFields)
+            if (!TryReadPackedIntWithin(reader, bodyEndBit, out uint bgFlags))
             {
-                background = ReadMTextBackgroundFields(reader, strings, year, bgFlags, bodyEndBit, report);
+                report?.Invoke("The MTEXT background flags extend past the end of the record body and are not reported.");
             }
-            else if ((bgFlags & 0x02) != 0)
+            else
             {
-                background = new DwgMTextBackground(bgFlags, double.NaN, null, null, null, null);
+                bool storesFields = (bgFlags & 0x01) != 0 || (year >= 2018 && (bgFlags & 0x10) != 0);
+                if (storesFields)
+                {
+                    background = ReadMTextBackgroundFields(reader, strings, year, bgFlags, bodyEndBit, report);
+                }
+                else if ((bgFlags & 0x02) != 0)
+                {
+                    background = new DwgMTextBackground(bgFlags, double.NaN, null, null, null, null);
+                }
             }
         }
 
@@ -1166,8 +1172,21 @@ internal static partial class EntityDecoder
             EnsureWithinBody(reader, bodyEndBit, "MTEXT background color");
             byte colorNames = reader.ReadRawByte();
             EnsureWithinBody(reader, bodyEndBit, "MTEXT background color names");
-            string? colorName = (colorNames & 1) != 0 ? strings.Read(reader, "MTEXT.fillColorName", year) : null;
-            string? colorBook = (colorNames & 2) != 0 ? strings.Read(reader, "MTEXT.fillColorBook", year) : null;
+            // A name or book that is cut short loses its own text only. A book follows its name in the string
+            // stream, so it cannot be located once the name fails.
+            string? colorName = null;
+            string? colorBook = null;
+            bool namesIntact = true;
+            if ((colorNames & 1) != 0)
+            {
+                namesIntact = TryReadMTextName(strings, reader, year, "MTEXT background colour name", report, out colorName);
+            }
+
+            if (namesIntact && (colorNames & 2) != 0)
+            {
+                _ = TryReadMTextName(strings, reader, year, "MTEXT background colour book", report, out colorBook);
+            }
+
             uint transparency = reader.ReadPackedInt();
             EnsureWithinBody(reader, bodyEndBit, "MTEXT background transparency");
             return new DwgMTextBackground(flags, scale, new(colorIndex, packedColor, colorNames),
@@ -1177,6 +1196,56 @@ internal static partial class EntityDecoder
         {
             report?.Invoke($"The MTEXT background fill was not read completely and is not reported: {ex.Message}");
             return null;
+        }
+    }
+
+    /// <summary>
+    /// Reads a packed integer only when its tag and payload end within the record body, so no bit is borrowed from
+    /// the string stream. The cursor is left at the start of the integer when it does not fit.
+    /// </summary>
+    private static bool TryReadPackedIntWithin(BitReaderMsb reader, int bodyEndBit, out uint value)
+    {
+        value = 0;
+        int start = reader.PositionBit;
+        if (start + 2 > bodyEndBit)
+        {
+            return false;
+        }
+
+        uint tag = reader.ReadTwoBits();
+        reader.SeekBit(start);
+        int payloadBits = tag switch
+        {
+            0 => 32,
+            1 => 8,
+            _ => 0,
+        };
+        if (start + 2 + payloadBits > bodyEndBit)
+        {
+            return false;
+        }
+
+        value = reader.ReadPackedInt();
+        return true;
+    }
+
+    /// <summary>
+    /// Reads one announced MTEXT colour name or book. An incomplete name is reported and returns false; an
+    /// announced name with no characters is not published.
+    /// </summary>
+    private static bool TryReadMTextName(RecordStringStream strings, BitReaderMsb reader, int year, string what,
+        Action<string>? report, out string? value)
+    {
+        try
+        {
+            value = strings.ReadAnnounced(reader, what, year);
+            return true;
+        }
+        catch (DwgException ex)
+        {
+            report?.Invoke($"The {what} was not read completely and is not reported: {ex.Message}");
+            value = null;
+            return false;
         }
     }
 

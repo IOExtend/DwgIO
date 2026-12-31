@@ -605,6 +605,86 @@ public class TextEntitiesTests
         Assert.False(text.Has(421));
     }
 
+    [Fact]
+    public void MTextBackgroundFlagsEndingInsideRecordBodyAreReportedAndNotBorrowed()
+    {
+        // The body ends one bit before the byte-form flags 0x02 are complete. Their last bit would be the zero bit
+        // at the start of the string stream, which holds the intact text "A".
+        var bytes = BuildSyntheticMTextStream(0x63, 10, 20, 0, 1, 0, 30, 2, 1, "A", bgFlags: 2, truncatedFlagBits: 7);
+        var info = new DwgObjectInfo
+        {
+            StreamOffset = 0, SizeBytes = (uint)bytes.Length, TypeCode = 0x2C, Handle = 0x63,
+            StreamHandle = new DwgHandle(0, 1, 0x63), BitsStart = 0, BitsLength = bytes.Length,
+        };
+        var messages = new List<string>();
+        var entity = Assert.IsType<DwgEntity>(EntityDecoder.Decode(info, bytes, 2018, out _, out _, report: messages.Add));
+        Assert.Equal("A", entity.Text);
+        Assert.Null(entity.MTextBackground);
+        Assert.Contains(messages, message => message.Contains("MTEXT background flags", StringComparison.Ordinal));
+
+        var drawing = DxfDrawingExportTests.Drawing([entity], layers: [new DwgLayerInfo { Handle = 0x3C, Name = "Notes" }]);
+        using var json = JsonDocument.Parse(drawing.ToJson());
+        Assert.False(Assert.Single(json.RootElement.GetProperty("entities").EnumerateArray())
+            .TryGetProperty("mtextBackground", out _));
+        using var output = new MemoryStream();
+        DwgDxfExporter.Write(drawing, output);
+        output.Position = 0;
+        var text = Assert.Single(DxfReader.Read(output).Entities, e => e.Type == "MTEXT");
+        Assert.False(text.Has(90));
+        Assert.False(text.Has(421));
+    }
+
+    [Fact]
+    public void MTextBackgroundIntactColourNameIsPublished()
+    {
+        var bytes = BuildSyntheticMTextStream(0x64, 10, 20, 0, 1, 0, 30, 2, 1, "A", bgFlags: 1, bgColor: 0xC3000003u,
+            bgScale: 1.2, bgColorNames: 1, bgTransparency: 0x40,
+            extraStrings: w => { WritePackedShort(w, 1); w.WriteRawByte(0x47); w.WriteRawByte(0); });
+        var info = new DwgObjectInfo
+        {
+            StreamOffset = 0, SizeBytes = (uint)bytes.Length, TypeCode = 0x2C, Handle = 0x64,
+            StreamHandle = new DwgHandle(0, 1, 0x64), BitsStart = 0, BitsLength = bytes.Length,
+        };
+        var messages = new List<string>();
+        var entity = Assert.IsType<DwgEntity>(EntityDecoder.Decode(info, bytes, 2018, out _, out _, report: messages.Add));
+        var background = Assert.IsType<DwgMTextBackground>(entity.MTextBackground);
+        Assert.Equal("G", background.ColorName);
+        Assert.Null(background.ColorBook);
+        Assert.Equal(0x40u, background.Transparency);
+        Assert.Empty(messages);
+    }
+
+    [Theory]
+    [InlineData(true)]  // the name announces two characters but only "G" is stored before the string-stream footer
+    [InlineData(false)] // the name is announced but the string area has no bytes left
+    public void MTextBackgroundIncompleteColourNameIsReportedAndOmittedKeepingFill(bool oneCharacterStored)
+    {
+        var bytes = BuildSyntheticMTextStream(0x65, 10, 20, 0, 1, 0, 30, 2, 1, "A", bgFlags: 1, bgColor: 0xC3000003u,
+            bgScale: 1.2, bgColorNames: 1, bgTransparency: 0x40,
+            extraStrings: oneCharacterStored ? w => { WritePackedShort(w, 2); w.WriteRawByte(0x47); w.WriteRawByte(0); } : null);
+        var info = new DwgObjectInfo
+        {
+            StreamOffset = 0, SizeBytes = (uint)bytes.Length, TypeCode = 0x2C, Handle = 0x65,
+            StreamHandle = new DwgHandle(0, 1, 0x65), BitsStart = 0, BitsLength = bytes.Length,
+        };
+        var messages = new List<string>();
+        var entity = Assert.IsType<DwgEntity>(EntityDecoder.Decode(info, bytes, 2018, out _, out _, report: messages.Add));
+        Assert.Equal("A", entity.Text);
+        var background = Assert.IsType<DwgMTextBackground>(entity.MTextBackground);
+        Assert.Equal(1u, background.Flags);
+        Assert.Equal(0xC3000003u, background.Color?.PackedColor);
+        Assert.Null(background.ColorName);
+        Assert.Null(background.ColorBook);
+        Assert.Equal(0x40u, background.Transparency);
+        Assert.Contains(messages, message => message.Contains("MTEXT background colour name", StringComparison.Ordinal));
+
+        var drawing = DxfDrawingExportTests.Drawing([entity], layers: [new DwgLayerInfo { Handle = 0x3C, Name = "Notes" }]);
+        using var json = JsonDocument.Parse(drawing.ToJson());
+        var raw = Assert.Single(json.RootElement.GetProperty("entities").EnumerateArray()).GetProperty("mtextBackground");
+        Assert.False(raw.TryGetProperty("colorName", out _));
+        Assert.False(raw.TryGetProperty("colorBook", out _));
+    }
+
     private static byte[] BuildSyntheticMTextStream(
         ulong handle,
         double x,
@@ -616,7 +696,9 @@ public class TextEntitiesTests
         double textHeight,
         ushort attachment,
         string textValue,
-        double xAxisZ = 0, uint bgFlags = 0, uint bgColor = 0, double bgScale = 1, int? truncatedColorBits = null)
+        double xAxisZ = 0, uint bgFlags = 0, uint bgColor = 0, double bgScale = 1, int? truncatedColorBits = null,
+        int? truncatedFlagBits = null, byte bgColorNames = 0, uint bgTransparency = 0,
+        Action<RecordBitWriter>? extraStrings = null)
     {
         var data = new RecordBitWriter();
         WriteCommonEntityHeader(data, 2018, 0x2C, handle, isModelSpace: true);
@@ -640,7 +722,17 @@ public class TextEntitiesTests
         WritePackedShort(data, 1); // LinespacingStyle
         WritePackedDouble(data, 1.0); // LinespacingFactor
         data.WriteBit(false); // Unknown
-        WriteBackgroundInt(bgFlags);
+        if (truncatedFlagBits is { } flagKept)
+        {
+            // The body ends inside the packed flags; the remaining bits lie in the string stream.
+            data.WriteTwoBits(1);
+            data.WriteBits((ulong)(bgFlags >> (8 - flagKept)), flagKept);
+        }
+        else
+        {
+            WriteBackgroundInt(bgFlags);
+        }
+
         if ((bgFlags & 17) != 0)
         {
             WritePackedDouble(data, bgScale);
@@ -654,8 +746,8 @@ public class TextEntitiesTests
             else
             {
                 WriteBackgroundInt(bgColor);
-                data.WriteRawByte(0);
-                WriteBackgroundInt(0);
+                data.WriteRawByte(bgColorNames);
+                WriteBackgroundInt(bgTransparency);
             }
         }
 
@@ -669,7 +761,7 @@ public class TextEntitiesTests
             }
         }
 
-        return FinalizeR2018Record(data, textValue, layerHandle: 0x3C);
+        return FinalizeR2018Record(data, textValue, layerHandle: 0x3C, writeExtraStrings: extraStrings);
     }
 
     private static void WriteCommonEntityHeader(RecordBitWriter w, int year, ushort typeCode, ulong handle, bool isModelSpace)
@@ -721,7 +813,8 @@ public class TextEntitiesTests
         w.WriteRawByte(0); // lineweight
     }
 
-    private static byte[] FinalizeR2018Record(RecordBitWriter data, string textValue, ulong layerHandle)
+    private static byte[] FinalizeR2018Record(RecordBitWriter data, string textValue, ulong layerHandle,
+        Action<RecordBitWriter>? writeExtraStrings = null)
     {
         var strWriter = new RecordBitWriter();
         byte[] utf16 = Encoding.Unicode.GetBytes(textValue);
@@ -730,6 +823,8 @@ public class TextEntitiesTests
         {
             strWriter.WriteRawByte(b);
         }
+
+        writeExtraStrings?.Invoke(strWriter);
 
         int stringBits = strWriter.BitsUsed;
         foreach (bool bit in GetBits(strWriter.ToArray(), stringBits))
