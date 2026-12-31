@@ -33,6 +33,9 @@ internal sealed class BlockRecord
     /// <summary>The <c>ENDBLK</c> entity.</summary>
     public HandleReference? EndBlock { get; init; }
 
+    /// <summary>Whether the stored description could not be read; the block keeps its references without it.</summary>
+    public bool DescriptionDamaged { get; init; }
+
     /// <summary>Whether the stored legacy sequence failed reference framing or delimiter checks.</summary>
     public bool SequenceRejected { get; init; }
 

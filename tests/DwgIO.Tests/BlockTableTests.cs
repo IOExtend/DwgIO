@@ -124,6 +124,76 @@ public class BlockTableTests
     }
 
     [Theory]
+    [MemberData(nameof(SupportedYears))]
+    public void AnEarlyHandleFailureDoesNotDropTheDescription(int year)
+    {
+        // The ENDBLK and LAYOUT references are unreadable; the description is intact in the string and data streams.
+        byte[] payload = BuildBlock(year, BlockReferences[..3], description: "Door type B");
+        var record = BlockRecordParser.Parse(Info(payload, BlockRecordParser.BlockRecordTypeCode, Block),
+            payload, year, 30, KnownLayouts);
+
+        Assert.False(record.IsComplete);
+        Assert.False(record.DescriptionDamaged);
+        Assert.Equal("Door type B", record.Info.Description);
+        Assert.Empty(record.Info.OwnedEntityHandles);
+    }
+
+    [Fact]
+    public void AnEarlyHandleFailureIsReportedAndKeepsTheDescription()
+    {
+        byte[] payload = BuildBlock(2018, BlockReferences[..3], description: "Door type B");
+        var doc = OpenDrawing(payload);
+        Assert.Equal("Door type B", Assert.Single(doc.Blocks).Description);
+        Assert.Equal("block 40 @4: not all handle references could be read.", Assert.Single(doc.Diagnostics));
+    }
+
+    [Theory]
+    [InlineData(2007)]
+    [InlineData(2010)]
+    [InlineData(2013)]
+    [InlineData(2018)]
+    public void AMalformedDescriptionIsOmittedAndReported(int year)
+    {
+        // The declared length is one code unit longer than the string area holds.
+        byte[] damaged = BuildBlock(year, BlockReferences, description: "Door type B", descriptionLength: 12);
+
+        var record = BlockRecordParser.Parse(Info(damaged, BlockRecordParser.BlockRecordTypeCode, Block),
+            damaged, year, 30, KnownLayouts);
+        Assert.True(record.DescriptionDamaged);
+        Assert.Null(record.Info.Description);
+        Assert.True(record.IsComplete);
+        Assert.Equal([0x44UL, 0x45UL], record.Info.OwnedEntityHandles);
+        Assert.Equal(Layout, record.Info.LayoutHandle);
+
+        // An empty description is not damaged.
+        byte[] emptyPayload = BuildBlock(year, BlockReferences, description: "");
+        var empty = BlockRecordParser.Parse(Info(emptyPayload, BlockRecordParser.BlockRecordTypeCode, Block),
+            emptyPayload, year, 30, KnownLayouts);
+        Assert.False(empty.DescriptionDamaged);
+        Assert.Null(empty.Info.Description);
+    }
+
+    [Fact]
+    public void AMalformedDescriptionIsReportedAndFailsStrictMode()
+    {
+        const string message = "block 40 @4: the stored description cannot be read and is omitted.";
+        byte[] damaged = BuildBlock(2018, BlockReferences, description: "Door type B", descriptionLength: 12);
+
+        var doc = OpenDrawing(damaged);
+        var block = Assert.Single(doc.Blocks);
+        Assert.Null(block.Description);
+        Assert.Equal([0x44UL, 0x45UL], block.OwnedEntityHandles);
+        Assert.Equal(message, Assert.Single(doc.Diagnostics));
+        var error = Assert.Throws<DwgException>(() => OpenDrawing(strict: true, damaged));
+        Assert.Contains(message, error.Message, StringComparison.Ordinal);
+
+        // An empty description is not damaged and produces no diagnostic, even in strict mode.
+        var empty = OpenDrawing(strict: true, BuildBlock(2018, BlockReferences, description: ""));
+        Assert.Empty(empty.Diagnostics);
+        Assert.Null(Assert.Single(empty.Blocks).Description);
+    }
+
+    [Theory]
     [MemberData(nameof(RecordLayouts))]
     public void BlockRecordFieldsAndReferencesAreReadInStoredOrder(int year, bool hasExtensionDictionary, bool flag64)
     {
@@ -712,7 +782,7 @@ public class BlockTableTests
     internal static byte[] BuildBlock(
         int year, (byte, ulong)[] references, bool hasExtensionDictionary = false, bool flag64 = false,
         string? xrefPath = null, byte ownedCount = 2, byte insertCount = 2, string name = "*U", ulong handle = Block,
-        bool overlay = false, bool unloaded = false, string? description = "")
+        bool overlay = false, bool unloaded = false, string? description = "", int? descriptionLength = null)
     {
         (byte, ulong)[] all = hasExtensionDictionary
             ? [(4, Control), (3, 0x42), .. references]
@@ -757,7 +827,8 @@ public class BlockTableTests
             }
             WriteInlineString(w, year, description);
             w.WriteTwoBits(2); // no preview
-        }, [name, xrefPath ?? string.Empty, description ?? string.Empty], all);
+        }, [name, xrefPath ?? string.Empty, description ?? string.Empty], all,
+            descriptionLength is { } declared ? new[] { name.Length, (xrefPath ?? string.Empty).Length, declared } : null);
     }
 
     private static BlockControl ParseControl(int year, byte count, params (byte, ulong)[] references)
@@ -797,7 +868,8 @@ public class BlockTableTests
     }
 
     internal static byte[] BuildObject(int year, ushort typeCode, ulong handle, bool hasExtensionDictionary,
-        Action<RecordBitWriter> writeBody, string[] strings, (byte Code, ulong Value)[] references)
+        Action<RecordBitWriter> writeBody, string[] strings, (byte Code, ulong Value)[] references,
+        int[]? declaredLengths = null)
     {
         var w = new RecordBitWriter();
         int sizeBit = 0;
@@ -828,9 +900,9 @@ public class BlockTableTests
         if (year >= 2007)
         {
             int stringStart = w.BitsUsed;
-            foreach (string text in strings)
+            foreach (var (text, index) in strings.Select((text, index) => (text, index)))
             {
-                w.WritePackedShortRaw((ushort)text.Length);
+                w.WritePackedShortRaw((ushort)(declaredLengths?[index] ?? text.Length));
                 foreach (char c in text)
                 {
                     w.WriteRawByte((byte)c);
