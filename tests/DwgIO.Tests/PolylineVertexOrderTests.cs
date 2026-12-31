@@ -562,10 +562,12 @@ public class PolylineVertexOrderTests
     }
 
     [Theory]
-    [InlineData(false, true)]
-    [InlineData(true, true)]
-    [InlineData(true, false)]
-    public void LegacyPolylineReadsOnlyCompleteStoredReferenceOrder(bool reverseRecords, bool validTerminator)
+    [InlineData(false, true, 0)]
+    [InlineData(true, true, 0)]
+    [InlineData(true, false, 0)]
+    [InlineData(true, true, 1)]
+    [InlineData(true, true, 2)]
+    public void LegacyPolylineReadsOnlyCompleteStoredReferenceOrder(bool reverseRecords, bool validTerminator, int invalidId)
     {
         var stream = NewObjectStream();
         WriteEntityRecord(stream, 0x0F, 0x50, 0, 0, p =>
@@ -598,14 +600,24 @@ public class PolylineVertexOrderTests
                 p.WriteTwoBits(0); p.WriteRawDouble(v.WidthStart);
                 if (v.WidthStart >= 0) { p.WriteTwoBits(0); p.WriteRawDouble(v.WidthEnd); }
                 p.WriteTwoBits(0); p.WriteRawDouble(v.Bulge);
-                p.WriteTwoBits(2); // Vertex ID.
+                if (v.Handle == 0x51)
+                {
+                    p.WriteTwoBits(0);
+                    foreach (byte part in BitConverter.GetBytes(-50000)) p.WriteRawByte(part);
+                }
+                else if (v.Handle == 0x52) p.WriteTwoBits(invalidId == 1 ? 3u : 2u);
+                else { p.WriteTwoBits(1); p.WriteRawByte(7); }
                 p.WriteTwoBits(2); // No tangent.
+                if (invalidId == 2 && v.Handle == 0x52) p.WriteBit(false); // Surplus body bit.
             }, []);
         }
         WriteSeqEnd(stream, 0x54, validTerminator ? 0x50UL : 0x60UL);
 
-        var doc = OpenSyntheticObjectStream(stream, strict: validTerminator);
-        AssertRecordOrderReported(doc, validTerminator ? [] : [0x50]);
+        var doc = OpenSyntheticObjectStream(stream, strict: validTerminator && invalidId == 0);
+        if (invalidId == 0)
+            AssertRecordOrderReported(doc, validTerminator ? [] : [0x50]);
+        else
+            Assert.Contains("VERTEX_2D identifier", Assert.Single(doc.Diagnostics), StringComparison.Ordinal);
         var poly = Assert.Single(doc.Entities, e => e.TypeCode == 0x0F);
         double[] expected = validTerminator
             ? [1, 5, 1, 2, 0.4, 4, 2, -0.15, 4, 3, 0.25]
@@ -616,6 +628,18 @@ public class PolylineVertexOrderTests
             ? [new(0.5, 0.5), new(0.125, 0.875), new(0, 0)]
             : [new(0, 0), new(0.125, 0.875), new(0.5, 0.5)];
         Assert.Equal(expectedWidths, poly.PolylineVertexWidths);
+        using var output = new MemoryStream();
+        DwgIO.Json.DwgJsonExporter.Write(doc, output, DwgIO.Json.DwgJsonExportOptions.Default);
+        using var json = System.Text.Json.JsonDocument.Parse(output.ToArray());
+        var row = Assert.Single(json.RootElement.GetProperty("entities").EnumerateArray(),
+            e => e.GetProperty("type").GetString() == "POLYLINE_2D");
+        Assert.Equal(validTerminator && invalidId == 0, row.TryGetProperty("polyline2dVertexIds", out var ids));
+        if (validTerminator && invalidId == 0)
+        {
+            Assert.Equal(new int[] { -50000, 0, 7 }, poly.Polyline2dVertexIds);
+            Assert.Equal(poly.Polyline2dVertexIds, ids.EnumerateArray().Select(id => id.GetInt32()));
+        }
+        else Assert.Null(poly.Polyline2dVertexIds);
         Assert.Equal(133u, poly.Polyline2dFlags);
         Assert.Equal(6u, poly.Polyline2dCurveType);
         Assert.Equal(validTerminator ? new byte[] { 16, 8, 0 } : new byte[] { 0, 8, 16 }, poly.Polyline2dVertexFlags);
@@ -1324,6 +1348,7 @@ public class PolylineVertexOrderTests
             p.WriteTwoBits(2);
             p.WriteRawByte(lineWeight);
             writeBody(p);
+            if (typeCode == 0x0A) p.WriteBit(false); // No string stream.
             int handleStart = p.BitsUsed;
             if (!omitOwner)
             {
