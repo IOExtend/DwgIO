@@ -291,7 +291,8 @@ internal static class BlockRecordParser
             uint size = tag == 0 ? data.ReadRawUInt32() : tag == 1 ? data.ReadRawByte() : 0u;
             if (size * 8L > record.BodyEndBit - data.PositionBit) return default;
             data.SkipBytes((int)size);
-            int units = (int)data.ReadPackedShort();
+            int? units = ReadCanonicalShort(data);
+            if (units is null) return default;
             bool explodable = data.ReadBit();
             int scaling = data.ReadRawByte();
             if (data.PositionBit != record.BodyEndBit || units > 24 || scaling > 1) return default;
@@ -300,6 +301,27 @@ internal static class BlockRecordParser
         catch (DwgException)
         {
             return default;
+        }
+    }
+
+    /// <summary>
+    /// Reads a packed 16-bit value. A zero has its own tag, so a zero stored as a byte is never written; a tail read
+    /// one bit off the stored position can produce it, and it is rejected.
+    /// </summary>
+    private static int? ReadCanonicalShort(Container.BitReaderMsb data)
+    {
+        uint tag = data.ReadTwoBits();
+        switch (tag)
+        {
+            case 0:
+                return (int)(data.ReadRawByte() | (uint)data.ReadRawByte() << 8); // low byte first
+            case 1:
+                int small = data.ReadRawByte();
+                return small == 0 ? null : small;
+            case 2:
+                return 0;
+            default:
+                return 256;
         }
     }
 

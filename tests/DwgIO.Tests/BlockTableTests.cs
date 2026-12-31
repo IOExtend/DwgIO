@@ -217,6 +217,33 @@ public class BlockTableTests
     [Theory]
     [InlineData(2007)]
     [InlineData(2018)]
+    public void AWideZeroPreviewWithoutTheCountTerminatorDoesNotShiftTheSettings(int year)
+    {
+        // Two INSERTs, a zero preview with a full-width length, and inches as a full-width short. Without the count
+        // terminator the first eight preview bits read as the zero that ends the count, and the shifted tail still
+        // ends exactly at the body end. The shifted units would be a byte-form zero, which is not canonical.
+        byte[] intact = BuildBlock(year, BlockReferences, description: "Door type B", scaling: 1, units: 1,
+            preview: [], previewLength: 0, previewWide: true);
+        var stored = BlockRecordParser.Parse(Info(intact, BlockRecordParser.BlockRecordTypeCode, Block),
+            intact, year, 30, KnownLayouts);
+        Assert.Equal(1, stored.Info.InsertionUnits);
+        Assert.Equal(false, stored.Info.IsExplodable);
+        Assert.Equal(1, stored.Info.ScalingMode);
+
+        byte[] unterminated = BuildBlock(year, BlockReferences, description: "Door type B", scaling: 1, units: 1,
+            preview: [], previewLength: 0, previewWide: true, terminated: false);
+        var damaged = BlockRecordParser.Parse(Info(unterminated, BlockRecordParser.BlockRecordTypeCode, Block),
+            unterminated, year, 30, KnownLayouts);
+        Assert.Equal([0x47UL, 0x48UL], damaged.Inserts.Select(r => r.Target));
+        Assert.NotEqual(0, damaged.Info.InsertionUnits);
+        Assert.Null(damaged.Info.InsertionUnits);
+        Assert.Null(damaged.Info.IsExplodable);
+        Assert.Null(damaged.Info.ScalingMode);
+    }
+
+    [Theory]
+    [InlineData(2007)]
+    [InlineData(2018)]
     public void AMissingInsertCountTerminatorDoesNotPublishTheTailAsSettings(int year)
     {
         // Two INSERTs, then a four-byte preview. The stored settings are 0/false/1. Without the terminator the unary
@@ -924,7 +951,7 @@ public class BlockTableTests
         string? xrefPath = null, byte ownedCount = 2, byte insertCount = 2, string name = "*U", ulong handle = Block,
         bool overlay = false, bool unloaded = false, string? description = "", int? descriptionLength = null,
         bool terminated = true, int? scaling = null, byte previewLength = 2, int units = 6, bool explodable = false,
-        byte[]? preview = null)
+        byte[]? preview = null, int? pathLength = null, bool previewWide = false)
     {
         (byte, ulong)[] all = hasExtensionDictionary
             ? [(4, Control), (3, 0x42), .. references]
@@ -977,8 +1004,17 @@ public class BlockTableTests
                 w.WriteTwoBits(2); // no preview
                 return;
             }
-            w.WriteTwoBits(1);
-            w.WriteRawByte(previewLength);
+            if (previewWide)
+            {
+                w.WriteTwoBits(0); // full-width length
+                w.WriteRawUInt32(previewLength);
+            }
+            else
+            {
+                w.WriteTwoBits(1);
+                w.WriteRawByte(previewLength);
+            }
+
             foreach (byte value in preview ?? new byte[] { 123, 234 })
             {
                 w.WriteRawByte(value);
@@ -988,7 +1024,9 @@ public class BlockTableTests
             w.WriteBit(explodable);
             w.WriteRawByte((byte)mode);
         }, [name, xrefPath ?? string.Empty, description ?? string.Empty], all,
-            descriptionLength is { } declared ? new[] { name.Length, (xrefPath ?? string.Empty).Length, declared } : null);
+            pathLength is null && descriptionLength is null ? null
+                : new[] { name.Length, pathLength ?? (xrefPath ?? string.Empty).Length,
+                    descriptionLength ?? (description ?? string.Empty).Length });
     }
 
     private static BlockControl ParseControl(int year, byte count, params (byte, ulong)[] references)
