@@ -1557,31 +1557,62 @@ public sealed partial class DwgDocument
                         twoDimensionalTerminatorClaims.GetValueOrDefault(references.Terminator) + 1;
             }
 
-            // An ownerless vertex named by two 2D headers belongs to neither, so the identifiers of those headers are
-            // withheld. Only a list that could be its header's sequence makes a claim: a valid SEQEND and distinct,
-            // decoded vertices that no other polyline owns. Where the records lie in the stream does not matter.
-            var forwardClaims2d = new Dictionary<ulong, int>();
+            // Count only lists consistent with the decoded vertices when testing identifier claims. Keep the
+            // separate terminator counts used by geometry assembly unchanged.
+            var explicitVertexCounts = new Dictionary<ulong, int>();
+            foreach (ulong? owner in vertexOwners2d.Values)
+            {
+                if (owner is ulong handle)
+                    explicitVertexCounts[handle] = explicitVertexCounts.GetValueOrDefault(handle) + 1;
+            }
+
+            var identifierCandidates = new List<(ulong Owner, ulong[] Handles, ulong Terminator)>();
+            var identifierTerminatorClaims = new Dictionary<ulong, int>();
             foreach (var (claimantHandle, references) in vertexLists2d)
             {
-                if (references.Failed || references.Handles is null
-                    || !IsPolyline2dTerminatorValid(claimantHandle, references.Terminator, seqEndsByHandle,
-                        twoDimensionalTerminatorClaims, seqEndClaimOwners)
-                    || references.Handles.ToHashSet().Count != references.Handles.Length
-                    || !references.Handles.All(handle => vertexOwners2d.TryGetValue(handle, out ulong? owner)
-                        && (owner is null || owner == claimantHandle)))
+                if (references.Failed || references.Handles is not { } handles || references.Terminator == 0
+                    || !HasConsistentVertexEvidence(claimantHandle, handles))
                 {
                     continue;
                 }
 
-                foreach (ulong handle in references.Handles)
+                identifierCandidates.Add((claimantHandle, handles, references.Terminator));
+                identifierTerminatorClaims[references.Terminator] =
+                    identifierTerminatorClaims.GetValueOrDefault(references.Terminator) + 1;
+            }
+
+            bool HasConsistentVertexEvidence(ulong claimant, ulong[] handles)
+            {
+                var distinct = new HashSet<ulong>(handles.Length);
+                int explicitCount = 0;
+                foreach (ulong handle in handles)
                 {
-                    forwardClaims2d[handle] = forwardClaims2d.GetValueOrDefault(handle) + 1;
+                    if (handle == 0 || !vertexOwners2d.TryGetValue(handle, out ulong? owner)
+                        || (owner is not null && owner != claimant) || !distinct.Add(handle))
+                        return false;
+                    if (owner.HasValue)
+                        explicitCount++;
+                }
+                // A forward list cannot omit a stored backlink, but record-order attachments are not evidence.
+                return explicitCount == explicitVertexCounts.GetValueOrDefault(claimant);
+            }
+
+            // An ownerless vertex named by two valid sequences belongs to neither for identifier purposes.
+            var forwardClaims2d = new Dictionary<ulong, int>();
+            foreach (var (owner, handles, terminator) in identifierCandidates)
+            {
+                if (!IsPolyline2dTerminatorValid(owner, terminator, seqEndsByHandle,
+                    identifierTerminatorClaims, seqEndClaimOwners))
+                    continue;
+
+                foreach (ulong handle in handles)
+                {
+                    if (vertexOwners2d[handle] is null)
+                        forwardClaims2d[handle] = forwardClaims2d.GetValueOrDefault(handle) + 1;
                 }
             }
 
-            bool IdentifiersContested(ulong[] sequence) => sequence.Any(handle =>
-                vertexOwners2d.TryGetValue(handle, out ulong? owner) && owner is null
-                && forwardClaims2d.GetValueOrDefault(handle) > 1);
+            bool IdentifiersContested(ulong[] sequence) => sequence.Any(handle => forwardClaims2d.GetValueOrDefault(handle) > 1);
 
             var sharedReferences = MeshAssembler.SharedReferences(vertexLists3d.Values);
             for (int i = 0; i < entities.Count; i++)

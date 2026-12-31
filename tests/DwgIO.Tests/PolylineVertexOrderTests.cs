@@ -1192,7 +1192,8 @@ public class PolylineVertexOrderTests
     {
         var stream = NewObjectStream();
         // Written before any header, so record order attaches none of these to the first polyline.
-        WriteLegacyVertex2d(stream, 0x61, 0x60, 6, 1, 0);
+        if (other == 0x61 || terminator == 0x61)
+            WriteLegacyVertex2d(stream, 0x61, 0x60, 6, 1, 0);
         WriteLegacyVertex2d(stream, 0x71, 0x70, 7, 1, 0);
         WriteLegacyVertex2d(stream, 0x72, 0x60, 8, 1, 0, badOwnerLength: true);
         WriteLegacyPolyline2d(stream, 0x50, 0, childHandles: [0x51, 0x52, 0x54], declaredCount: 2, layer: 0);
@@ -1205,18 +1206,74 @@ public class PolylineVertexOrderTests
 
         var doc = OpenSyntheticObjectStream(stream);
 
+        AssertVerifiedFirstPolyline(doc, competes ? null : [7, 0]);
+    }
+
+    [Theory]
+    [InlineData(null, true)] // B is the only claimant of its SEQEND.
+    [InlineData(0x99UL, true)] // C names B's SEQEND but its vertex is missing.
+    [InlineData(0x71UL, false)] // C has a valid vertex list, so B's SEQEND is disputed.
+    public void OnlyValidVertexListsDisputeAnOwnerlessSeqEnd(ulong? thirdVertex, bool competes)
+    {
+        var stream = NewObjectStream();
+        WriteLegacyPolyline2d(stream, 0x50, 0, childHandles: [0x51, 0x52, 0x54], declaredCount: 2, layer: 0);
+        WriteLegacyVertex2d(stream, 0x51, 0x50, 1, 2, 0.4, vertexId: 7, omitOwner: true);
+        WriteLegacyVertex2d(stream, 0x52, 0x50, 4, 2, -0.15, vertexId: 0, omitOwner: true);
+        WriteSeqEnd(stream, 0x54, 0x50);
+        WriteLegacyPolyline2d(stream, 0x60, 0, childHandles: [0x52, 0x61, 0x64], declaredCount: 2, layer: 0);
+        WriteLegacyVertex2d(stream, 0x61, 0x60, 6, 1, 0);
+        WriteSeqEnd(stream, 0x64, 0);
+        if (thirdVertex is ulong handle)
+        {
+            WriteLegacyPolyline2d(stream, 0x70, 0, childHandles: [handle, 0x64], declaredCount: 1, layer: 0);
+            WriteLegacyVertex2d(stream, 0x71, 0x70, 7, 1, 0);
+        }
+
+        var doc = OpenSyntheticObjectStream(stream);
+        int[]? expectedIds = competes ? null : [7, 0];
+        AssertVerifiedFirstPolyline(doc, expectedIds);
+    }
+
+    [Theory]
+    [InlineData(false, false, true)] // The omitted vertex is attached by record order only.
+    [InlineData(true, false, false)] // B omits a vertex whose stored owner is B.
+    [InlineData(true, true, true)] // B lists its explicitly owned vertex.
+    public void CompetingVertexListMustIncludeExplicitBacklinks(bool explicitOwner, bool listed, bool competes)
+    {
+        var stream = NewObjectStream();
+        WriteLegacyPolyline2d(stream, 0x50, 0, childHandles: [0x51, 0x52, 0x54], declaredCount: 2, layer: 0);
+        WriteLegacyVertex2d(stream, 0x51, 0x50, 1, 2, 0.4, vertexId: 7, omitOwner: true);
+        WriteLegacyVertex2d(stream, 0x52, 0x50, 4, 2, -0.15, vertexId: 0, omitOwner: true);
+        WriteSeqEnd(stream, 0x54, 0x50);
+        WriteLegacyPolyline2d(stream, 0x60, 0, childHandles: listed ? [0x52, 0x61, 0x64] : [0x52, 0x64],
+            declaredCount: listed ? (byte)2 : (byte)1, layer: 0);
+        WriteLegacyVertex2d(stream, 0x61, 0x60, 6, 1, 0, omitOwner: !explicitOwner);
+        WriteSeqEnd(stream, 0x64, 0x60);
+
+        var doc = OpenSyntheticObjectStream(stream);
+        int[]? expectedIds = competes ? null : [7, 0];
+        AssertVerifiedFirstPolyline(doc, expectedIds);
+    }
+
+    private static void AssertVerifiedFirstPolyline(DwgDocument doc, int[]? expectedIds)
+    {
         var first = Assert.Single(doc.Entities, e => e.Handle == 0x50);
         Assert.Equal([0x51UL, 0x52UL, 0x54UL], first.Polyline2dChildHandles!);
         Assert.Equal([1, 5, 1, 2, 0.4, 4, 2, -0.15], first.Geometry!);
-        int[] expectedIds = [7, 0];
-        Assert.Equal(competes ? null : expectedIds, first.Polyline2dVertexIds);
+        Assert.Equal(expectedIds, first.Polyline2dVertexIds);
+        AssertJsonVertexIds(doc, expectedIds);
+    }
 
+    private static void AssertJsonVertexIds(DwgDocument doc, int[]? expectedIds)
+    {
         using var json = new MemoryStream();
         DwgIO.Json.DwgJsonExporter.Write(doc, json, DwgIO.Json.DwgJsonExportOptions.Default);
         using var parsed = System.Text.Json.JsonDocument.Parse(json.ToArray());
         var row = Assert.Single(parsed.RootElement.GetProperty("entities").EnumerateArray(),
             e => e.GetProperty("handle").GetString() == "50");
-        Assert.Equal(!competes, row.TryGetProperty("polyline2dVertexIds", out _));
+        Assert.Equal(expectedIds is not null, row.TryGetProperty("polyline2dVertexIds", out var ids));
+        if (expectedIds is not null)
+            Assert.Equal(expectedIds, ids.EnumerateArray().Select(id => id.GetInt32()));
     }
 
     [Theory]

@@ -263,6 +263,8 @@ flags other than closure are set, nonzero stored curve type (`polyline2dCurveTyp
 vertex-role arrays (`polyline2dVertexFlags`) when any role is nonzero, in assembled vertex order.
 For R2010 and later, `polyline2dVertexIds` retains signed identifiers in verified child order,
 including zero entries. Incomplete, unverified and all-zero arrays are omitted.
+The array is also omitted when two sequences with valid terminators claim the same ownerless vertex.
+A competing list with missing, repeated, or foreign vertices, or one that omits a stored vertex backlink, does not count.
 These are stored flags, not a reconstruction
 of curve-fit or spline-fit geometry. Polyface and polygon meshes have their stored vertices and faces
 in `polyfaceMesh` and `polygonMesh`. DXF exports plain legacy 2D polylines with complete stored sequences; fitted or unverified sequences remain unsupported.
