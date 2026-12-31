@@ -44,6 +44,8 @@ internal static class BlockRecordParser
         // read before the references, so a damaged reference cannot drop the description and a damaged description
         // cannot drop the references.
         var (description, descriptionDamaged, insertCount) = ReadDescriptionFields(record, isXref, year);
+        var settings = year >= 2007 && insertCount.HasValue && !descriptionDamaged
+            ? ReadBlockSettings(record) : default;
         var handles = record.Handles;
         HandleReference? beginBlock = null;
         HandleReference? firstEntity = null;
@@ -130,6 +132,9 @@ internal static class BlockRecordParser
                 IsLoaded = (isXref || isXrefOverlay) && !isUnloaded,
                 XrefPath = string.IsNullOrWhiteSpace(xrefPath) || (year < 2000 && !isExternal) ? null : xrefPath,
                 Description = string.IsNullOrEmpty(description) ? null : description,
+                InsertionUnits = settings.Units,
+                IsExplodable = settings.Explodable,
+                ScalingMode = settings.Scaling,
                 BasePoint = basePoint,
                 LayoutHandle = layout is { } l && knownLayoutHandles.Contains(l.Target) ? l.Target : null,
                 OwnedEntityHandles = [.. owned.Where(r => !r.IsNull).Select(r => r.Target)],
@@ -265,6 +270,30 @@ internal static class BlockRecordParser
         catch (DwgException)
         {
             return (null, true, insertCount);
+        }
+    }
+
+    private static (int? Units, bool? Explodable, int? Scaling) ReadBlockSettings(ObjectRecord record)
+    {
+        // R2007+ stores the settings after the preview, before the separate string stream.
+        // Accept only a complete tail; a bad preview length must not change handle decoding.
+        var data = record.Data;
+        try
+        {
+            uint tag = data.ReadTwoBits();
+            if (tag == 3) return default;
+            uint size = tag == 0 ? data.ReadRawUInt32() : tag == 1 ? data.ReadRawByte() : 0u;
+            if (size * 8L > record.BodyEndBit - data.PositionBit) return default;
+            data.SkipBytes((int)size);
+            int units = (int)data.ReadPackedShort();
+            bool explodable = data.ReadBit();
+            int scaling = data.ReadRawByte();
+            if (data.PositionBit != record.BodyEndBit || units > 24 || scaling > 1) return default;
+            return (units, explodable, scaling);
+        }
+        catch (DwgException)
+        {
+            return default;
         }
     }
 
