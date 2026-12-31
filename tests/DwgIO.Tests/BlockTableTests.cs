@@ -173,6 +173,30 @@ public class BlockTableTests
         Assert.Null(empty.Info.Description);
     }
 
+    [Theory]
+    [InlineData(2007)]
+    [InlineData(2010)]
+    [InlineData(2013)]
+    [InlineData(2018)]
+    public void AMissingInsertCountTerminatorDoesNotDropTheDescription(int year)
+    {
+        // Without its zero byte the count does not end inside the body. The description is in the string stream.
+        byte[] payload = BuildBlock(year, BlockReferences, description: "Door type B", terminated: false);
+        var record = BlockRecordParser.Parse(Info(payload, BlockRecordParser.BlockRecordTypeCode, Block),
+            payload, year, 30, KnownLayouts);
+        Assert.False(record.DescriptionDamaged);
+        Assert.Equal("Door type B", record.Info.Description);
+        Assert.Equal([0x44UL, 0x45UL], record.Info.OwnedEntityHandles);
+
+        // The string area still limits the description.
+        byte[] overlong = BuildBlock(year, BlockReferences, description: "Door type B", descriptionLength: 12,
+            terminated: false);
+        var damaged = BlockRecordParser.Parse(Info(overlong, BlockRecordParser.BlockRecordTypeCode, Block),
+            overlong, year, 30, KnownLayouts);
+        Assert.True(damaged.DescriptionDamaged);
+        Assert.Null(damaged.Info.Description);
+    }
+
     [Fact]
     public void AMalformedDescriptionIsReportedAndFailsStrictMode()
     {
@@ -782,7 +806,8 @@ public class BlockTableTests
     internal static byte[] BuildBlock(
         int year, (byte, ulong)[] references, bool hasExtensionDictionary = false, bool flag64 = false,
         string? xrefPath = null, byte ownedCount = 2, byte insertCount = 2, string name = "*U", ulong handle = Block,
-        bool overlay = false, bool unloaded = false, string? description = "", int? descriptionLength = null)
+        bool overlay = false, bool unloaded = false, string? description = "", int? descriptionLength = null,
+        bool terminated = true)
     {
         (byte, ulong)[] all = hasExtensionDictionary
             ? [(4, Control), (3, 0x42), .. references]
@@ -818,7 +843,11 @@ public class BlockTableTests
                 w.WriteRawByte(1); // each non-zero byte stands for one INSERT
             }
 
-            w.WriteRawByte(0);
+            if (terminated)
+            {
+                w.WriteRawByte(0);
+            }
+
             if (description is null)
             {
                 w.WritePackedShortRaw(2); // declares two bytes, only one present before the handles

@@ -99,11 +99,21 @@ internal sealed class RecordStringStream
         return new RecordStringStream(stringReader, stringEndBit, encoding, stringStart);
     }
 
-    /// <summary>Keep optional metadata reads inside the body and string areas, even in lenient releases.</summary>
+    /// <summary>Keep an optional string read inside the area that holds the string, even in lenient releases.</summary>
+    /// <remarks>
+    /// A read from the string stream does not depend on where the data cursor stopped, so a data field that ran past
+    /// the body does not prevent it.
+    /// </remarks>
     public void LimitReaders(BitReaderMsb dataReader)
     {
-        dataReader.LimitTo(BodyEndBit);
-        _stringReader?.LimitTo(_stringEndBit);
+        if (_stringReader is null)
+        {
+            dataReader.LimitTo(BodyEndBit);
+        }
+        else
+        {
+            _stringReader.LimitTo(_stringEndBit);
+        }
     }
 
     public string Read(BitReaderMsb dataReader, string context, int year)
