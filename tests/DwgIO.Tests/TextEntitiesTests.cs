@@ -479,6 +479,7 @@ public class TextEntitiesTests
     [InlineData(1u, 0xC3000003u, 1.2, 1, 3, null)]
     [InlineData(1u, 0xC21765CBu, 1.35, 1, 7, 0x1765CB)]
     [InlineData(3u, 0xC3000007u, 1.5, 3, 7, null)]
+    [InlineData(18u, 0xC3000004u, 1.7, 3, 4, null)]
     [InlineData(16u, 0xC3000004u, 1.7, 0, 0, null)]
     [InlineData(17u, 0xC3000005u, 1.8, 1, 5, null)]
     [InlineData(1u, 0xC8000003u, 1.2, 0, 0, null)]
@@ -502,7 +503,7 @@ public class TextEntitiesTests
         {
             var background = Assert.IsType<DwgMTextBackground>(entity.MTextBackground);
             Assert.Equal(flags, background.Flags);
-            Assert.Equal(color, background.Color.PackedColor);
+            Assert.Equal(color, background.Color?.PackedColor);
             Assert.Equal(scale, background.Scale);
             var raw = item.GetProperty("mtextBackground");
             Assert.Equal(flags, raw.GetProperty("flags").GetUInt32());
@@ -537,6 +538,73 @@ public class TextEntitiesTests
         }
     }
 
+    [Fact]
+    public void MTextDrawingWindowWithoutStoredFieldsKeepsFlagsAndDefaultBorder()
+    {
+        var bytes = BuildSyntheticMTextStream(0x61, 10, 20, 0, 1, 0, 30, 2, 1, "Mask", bgFlags: 2);
+        var info = new DwgObjectInfo
+        {
+            StreamOffset = 0, SizeBytes = (uint)bytes.Length, TypeCode = 0x2C, Handle = 0x61,
+            StreamHandle = new DwgHandle(0, 1, 0x61), BitsStart = 0, BitsLength = bytes.Length,
+        };
+        var entity = Assert.IsType<DwgEntity>(EntityDecoder.Decode(info, bytes, year: 2018));
+        var background = Assert.IsType<DwgMTextBackground>(entity.MTextBackground);
+        Assert.Equal(2u, background.Flags);
+        Assert.True(double.IsNaN(background.Scale));
+        Assert.Null(background.Color);
+        Assert.Null(background.Transparency);
+
+        var drawing = DxfDrawingExportTests.Drawing([entity], layers: [new DwgLayerInfo { Handle = 0x3C, Name = "Notes" }]);
+        using var json = JsonDocument.Parse(drawing.ToJson());
+        var raw = Assert.Single(json.RootElement.GetProperty("entities").EnumerateArray()).GetProperty("mtextBackground");
+        Assert.Equal(2u, raw.GetProperty("flags").GetUInt32());
+        Assert.False(raw.TryGetProperty("scale", out _));
+        Assert.False(raw.TryGetProperty("packedColor", out _));
+
+        foreach (bool whole in new[] { false, true })
+        {
+            using var output = new MemoryStream();
+            if (whole) DwgDxfExporter.WriteDrawing(drawing, output);
+            else DwgDxfExporter.Write(drawing, output);
+            output.Position = 0;
+            var text = Assert.Single(DxfReader.Read(output).Entities, e => e.Type == "MTEXT");
+            Assert.Equal(3, text.Int(90));
+            Assert.Equal(1.5, text.Double(45));
+            Assert.Equal(7, text.Int(63));
+            Assert.False(text.Has(421));
+        }
+    }
+
+    [Fact]
+    public void MTextBackgroundTailEndingInsideRecordBodyIsReportedAndNotPublished()
+    {
+        // The body ends one bit before the packed colour 0xC3000003 is complete. Its last bit would be borrowed
+        // from the string stream, which holds the intact text "A".
+        var bytes = BuildSyntheticMTextStream(0x62, 10, 20, 0, 1, 0, 30, 2, 1, "A",
+            bgFlags: 1, bgColor: 0xC3000003u, bgScale: 1.2, truncatedColorBits: 31);
+        var info = new DwgObjectInfo
+        {
+            StreamOffset = 0, SizeBytes = (uint)bytes.Length, TypeCode = 0x2C, Handle = 0x62,
+            StreamHandle = new DwgHandle(0, 1, 0x62), BitsStart = 0, BitsLength = bytes.Length,
+        };
+        var messages = new List<string>();
+        var entity = Assert.IsType<DwgEntity>(EntityDecoder.Decode(info, bytes, 2018, out _, out _, report: messages.Add));
+        Assert.Equal("A", entity.Text);
+        Assert.Null(entity.MTextBackground);
+        Assert.Contains(messages, message => message.Contains("MTEXT background fill", StringComparison.Ordinal));
+
+        var drawing = DxfDrawingExportTests.Drawing([entity], layers: [new DwgLayerInfo { Handle = 0x3C, Name = "Notes" }]);
+        using var json = JsonDocument.Parse(drawing.ToJson());
+        Assert.False(Assert.Single(json.RootElement.GetProperty("entities").EnumerateArray())
+            .TryGetProperty("mtextBackground", out _));
+        using var output = new MemoryStream();
+        DwgDxfExporter.Write(drawing, output);
+        output.Position = 0;
+        var text = Assert.Single(DxfReader.Read(output).Entities, e => e.Type == "MTEXT");
+        Assert.False(text.Has(90));
+        Assert.False(text.Has(421));
+    }
+
     private static byte[] BuildSyntheticMTextStream(
         ulong handle,
         double x,
@@ -548,7 +616,7 @@ public class TextEntitiesTests
         double textHeight,
         ushort attachment,
         string textValue,
-        double xAxisZ = 0, uint bgFlags = 0, uint bgColor = 0, double bgScale = 1)
+        double xAxisZ = 0, uint bgFlags = 0, uint bgColor = 0, double bgScale = 1, int? truncatedColorBits = null)
     {
         var data = new RecordBitWriter();
         WriteCommonEntityHeader(data, 2018, 0x2C, handle, isModelSpace: true);
@@ -577,9 +645,18 @@ public class TextEntitiesTests
         {
             WritePackedDouble(data, bgScale);
             WritePackedShort(data, 0);
-            WriteBackgroundInt(bgColor);
-            data.WriteRawByte(0);
-            WriteBackgroundInt(0);
+            if (truncatedColorBits is { } kept)
+            {
+                // The body ends inside the packed colour; its remaining bits lie in the string stream.
+                data.WriteTwoBits(0);
+                data.WriteBits((ulong)(bgColor >> (32 - kept)), kept);
+            }
+            else
+            {
+                WriteBackgroundInt(bgColor);
+                data.WriteRawByte(0);
+                WriteBackgroundInt(0);
+            }
         }
 
         void WriteBackgroundInt(uint value)

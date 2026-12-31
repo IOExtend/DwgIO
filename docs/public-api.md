@@ -59,6 +59,7 @@ The optional `MTextLayout` / `mtextLayout` exposes the stored drawing-direction 
 style and relative line-spacing factor (including defaults). The JSON object omits a non-finite factor,
 but retains the two integer codes. `MTextBackground` / `mtextBackground` preserves the raw fill or
 frame flags, scale, packed color, color index, optional color names and raw transparency when present.
+A drawing-window mode stored without those fields keeps only its flags; its scale and color are absent from the JSON.
 Whole-drawing and model-space DXF preserve supported indexed and RGB fills and drawing-window fills;
 the output is AC1021, so the later frame flag, named color books and background transparency are not
 exported. SVG and scene previews do not render these masks.

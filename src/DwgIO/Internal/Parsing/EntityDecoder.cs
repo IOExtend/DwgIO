@@ -218,7 +218,7 @@ internal static partial class EntityDecoder
             0x23 => WithNoText(DecodeEllipse(reader, GetStrings().BodyEndBit)),
             0x24 => WithNoText(DecodeSpline(reader, year, GetStrings().BodyEndBit, out splineData)),
             0x28 or 0x29 => WithNoText(DecodeRayOrXLine(reader, info.TypeCode == 0x28 ? DwgEntityKind.Ray : DwgEntityKind.XLine)),
-            0x2C => DecodeMText(reader, GetStrings(), year, out mtextXAxis, out mtextExtrusion, out mtextLayout, out mtextBackground),
+            0x2C => DecodeMText(reader, GetStrings(), year, out mtextXAxis, out mtextExtrusion, out mtextLayout, out mtextBackground, report),
             0x2D => WithNoText(DecodeLeader(reader, GetStrings(), year, report, out leaderData)),
             0x4D => WithNoText(DecodeLwPolyline(reader, year, objectDataEndBit, report, out polylineExtrusion, out lwPolylineAppearance)),
             0x4E => DecodeHatch(reader, GetStrings(), year, report, out hatchData),
@@ -1092,8 +1092,10 @@ internal static partial class EntityDecoder
     }
 
     private static (DwgEntityKind, double[], string) DecodeMText(BitReaderMsb reader, RecordStringStream strings, int year,
-        out DwgPoint3D? xAxis, out DwgPoint3D? extrusion, out DwgMTextLayout? layout, out DwgMTextBackground? background)
+        out DwgPoint3D? xAxis, out DwgPoint3D? extrusion, out DwgMTextLayout? layout, out DwgMTextBackground? background,
+        Action<string>? report = null)
     {
+        int bodyEndBit = strings.BodyEndBit;
         double x = reader.ReadPackedDouble();
         double y = reader.ReadPackedDouble();
         double z = reader.ReadPackedDouble();
@@ -1132,23 +1134,50 @@ internal static partial class EntityDecoder
         if (year >= 2004)
         {
             // Bit 1 is a background fill; bit 16 is a text frame (R2018+), which stores the same fields.
+            // Bit 2 is the drawing-window mode, which may be stored without those fields.
             uint bgFlags = reader.ReadPackedInt();
-            if ((bgFlags & 0x01) != 0 || (year >= 2018 && (bgFlags & 0x10) != 0))
+            bool storesFields = (bgFlags & 0x01) != 0 || (year >= 2018 && (bgFlags & 0x10) != 0);
+            if (storesFields)
             {
-                double scale = reader.ReadPackedDouble();
-                ushort colorIndex = (ushort)reader.ReadPackedShort();
-                uint packedColor = reader.ReadPackedInt();
-                byte colorNames = reader.ReadRawByte();
-                string? colorName = (colorNames & 1) != 0 ? strings.Read(reader, "MTEXT.fillColorName", year) : null;
-                string? colorBook = (colorNames & 2) != 0 ? strings.Read(reader, "MTEXT.fillColorBook", year) : null;
-                uint transparency = reader.ReadPackedInt();
-                background = new DwgMTextBackground(bgFlags, scale, new(colorIndex, packedColor, colorNames),
-                    colorName, colorBook, transparency);
+                background = ReadMTextBackgroundFields(reader, strings, year, bgFlags, bodyEndBit, report);
+            }
+            else if ((bgFlags & 0x02) != 0)
+            {
+                background = new DwgMTextBackground(bgFlags, double.NaN, null, null, null, null);
             }
         }
 
         double rotation = Math.Atan2(xAxisY, xAxisX);
         return (DwgEntityKind.MText, [x, y, z, textHeight, rotation, rectWidth, attachment], text);
+    }
+
+    /// <summary>
+    /// Reads the optional scale, colour and names of an MTEXT background. The tail belongs to the record body:
+    /// a tail that runs past it is reported and dropped, so no borrowed bits are published as a fill.
+    /// </summary>
+    private static DwgMTextBackground? ReadMTextBackgroundFields(BitReaderMsb reader, RecordStringStream strings,
+        int year, uint flags, int bodyEndBit, Action<string>? report)
+    {
+        try
+        {
+            double scale = reader.ReadPackedDouble();
+            ushort colorIndex = (ushort)reader.ReadPackedShort();
+            uint packedColor = reader.ReadPackedInt();
+            EnsureWithinBody(reader, bodyEndBit, "MTEXT background color");
+            byte colorNames = reader.ReadRawByte();
+            EnsureWithinBody(reader, bodyEndBit, "MTEXT background color names");
+            string? colorName = (colorNames & 1) != 0 ? strings.Read(reader, "MTEXT.fillColorName", year) : null;
+            string? colorBook = (colorNames & 2) != 0 ? strings.Read(reader, "MTEXT.fillColorBook", year) : null;
+            uint transparency = reader.ReadPackedInt();
+            EnsureWithinBody(reader, bodyEndBit, "MTEXT background transparency");
+            return new DwgMTextBackground(flags, scale, new(colorIndex, packedColor, colorNames),
+                colorName, colorBook, transparency);
+        }
+        catch (DwgException ex)
+        {
+            report?.Invoke($"The MTEXT background fill was not read completely and is not reported: {ex.Message}");
+            return null;
+        }
     }
 
     /// <summary>

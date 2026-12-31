@@ -779,13 +779,14 @@ public readonly record struct DwgMTextLayout(uint DrawingDirection, uint LineSpa
 
 /// <summary>Raw MTEXT background settings, separate from text color and geometry.</summary>
 /// <param name="Flags">Stored flags: bit 1 fill, bit 2 drawing window color, bit 16 text frame.</param>
-/// <param name="Scale">Stored fill box scale.</param>
-/// <param name="Color">Stored background color, including color method and raw additional byte.</param>
+/// <param name="Scale">Stored fill box scale; not finite when the record stores no scale.</param>
+/// <param name="Color">Stored background color, including color method and raw additional byte; null when the
+/// record stores no color, which is the case for a drawing-window mode without its optional fields.</param>
 /// <param name="ColorName">Optional stored color name.</param>
 /// <param name="ColorBook">Optional stored color book name.</param>
-/// <param name="Transparency">Raw stored background transparency.</param>
-public sealed record DwgMTextBackground(uint Flags, double Scale, DwgStoredColor Color,
-    string? ColorName, string? ColorBook, uint Transparency);
+/// <param name="Transparency">Raw stored background transparency; null when the record stores none.</param>
+public sealed record DwgMTextBackground(uint Flags, double Scale, DwgStoredColor? Color,
+    string? ColorName, string? ColorBook, uint? Transparency);
 
 internal sealed record DwgTextPlacement(DwgPoint3D Insert, DwgPoint3D? Alignment, double Thickness, int GenerationFlags);
 

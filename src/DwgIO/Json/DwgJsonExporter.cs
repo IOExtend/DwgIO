@@ -524,14 +524,18 @@ public static partial class DwgJsonExporter
             writer.WriteNumber("flags", background.Flags);
             if (double.IsFinite(background.Scale))
                 writer.WriteNumber("scale", background.Scale);
-            writer.WriteNumber("colorIndex", background.Color.ColorIndex);
-            writer.WriteNumber("packedColor", background.Color.PackedColor);
-            writer.WriteNumber("colorByte", background.Color.ColorByte);
+            if (background.Color is { } color)
+            {
+                writer.WriteNumber("colorIndex", color.ColorIndex);
+                writer.WriteNumber("packedColor", color.PackedColor);
+                writer.WriteNumber("colorByte", color.ColorByte);
+            }
             if (background.ColorName is { } name)
                 writer.WriteString("colorName", name);
             if (background.ColorBook is { } book)
                 writer.WriteString("colorBook", book);
-            writer.WriteNumber("transparency", background.Transparency);
+            if (background.Transparency is { } transparency)
+                writer.WriteNumber("transparency", transparency);
             writer.WriteEndObject();
         }
 
