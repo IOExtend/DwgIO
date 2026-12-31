@@ -66,7 +66,9 @@ public class LinePointThicknessSceneTests
         Assert.Equal(SceneTopology.Triangles, geometry.Topology);
         // The source positions are WCS, the displacement is (0,3,4), not a transformed point.
         AssertVertices(geometry, [new(4, 7, 12), new(-8, 13, 32), new(-17, 13, 48), new(-5, 7, 28)]);
-        Assert.Equal(new RgbaColor(255, 0, 0), Assert.Single(result.Document.Instances).Color);
+        // The sweep and its centreline share the element and its colour.
+        Assert.All(result.Document.Instances, i => Assert.Equal(new RgbaColor(255, 0, 0), i.Color));
+        Assert.Equal(2, result.Document.Instances.Count);
     }
 
     [Theory]
@@ -451,6 +453,52 @@ public class LinePointThicknessSceneTests
         Assert.True(Math.Abs(v[3].Z / 0.001 - 1) < 1e-12, $"top start {v[3]}");
     }
 
+    [Fact]
+    public void EdgeOnSweeps_KeepTheirCentrelineOrAnchorOnTheSameElement()
+    {
+        // Default +Z extrusion: the sweep is vertical, so a top view sees it flat. The second geometry keeps it visible.
+        var line = Line(0x101, [1, 2, 3, 4, 6, 8], 2);
+        var point = new DwgEntity { Handle = 0x102, TypeCode = 0x1B, TypeName = "POINT", Kind = DwgEntityKind.Point,
+            IsModelSpace = true, OwnerHandle = 0x1F, Geometry = [3, 4, 5], LinePointThickness = -2 };
+        var result = DwgSceneReader.Read(new DwgDocument("edge-on.dwg", Header, [line, point]), Options);
+
+        var lineParts = Geometries(result, 0x101);
+        Assert.Equal([SceneTopology.Triangles, SceneTopology.Lines], lineParts.Select(g => g.Topology));
+        Assert.Equal(lineParts[0].Vertices, lineParts[1].Vertices);
+        Assert.Equal(8, lineParts[1].Indices.Count);
+
+        var pointParts = Geometries(result, 0x102);
+        Assert.Equal([SceneTopology.Lines, SceneTopology.Points], pointParts.Select(g => g.Topology));
+        AssertVertices(pointParts[1], [new(3, 4, 5)]);
+        // Each element's sweep and second geometry share one colour.
+        Assert.All(result.Document.Instances.GroupBy(i => i.ElementId), g => Assert.Single(g.Select(i => i.Color).Distinct()));
+    }
+
+    [Theory]
+    [InlineData(0, 0, 1, true)]
+    [InlineData(0, -1, 0, false)]
+    public void SweptPoint_ShowsItsMarkOnlyWhereTheSegmentCollapses(double dx, double dy, double dz, bool expectMark)
+    {
+        var point = new DwgEntity { Handle = 0x101, TypeCode = 0x1B, TypeName = "POINT", Kind = DwgEntityKind.Point,
+            IsModelSpace = true, OwnerHandle = 0x1F, Geometry = [0, 0, 0], LinePointThickness = 2 };
+        var viewport = new DwgEntity { Handle = 0x102, TypeCode = 0x22, TypeName = "VIEWPORT", Kind = DwgEntityKind.Viewport,
+            OwnerHandle = 0x20, Viewport = new() { Center = new(10, 5, 0), Width = 6, Height = 6,
+                ViewDirection = new(dx, dy, dz), ViewTarget = new(0, 0, 0), ViewCenter = new(0, 0), ViewHeight = 6 } };
+        var document = new DwgDocument("sweep-mark.dwg", Header, [point, viewport], blocks:
+        [
+            new() { Handle = 0x1F, Name = "*Model_Space", LayoutHandle = 0x200, OwnedEntityHandles = [0x101] },
+            new() { Handle = 0x20, Name = "*Paper_Space", LayoutHandle = 0x201, OwnedEntityHandles = [0x102] },
+        ], layouts:
+        [
+            new() { Handle = 0x200, Name = "Model", BlockHeaderHandle = 0x1F, IsModelSpace = true },
+            new() { Handle = 0x201, Name = "Side", BlockHeaderHandle = 0x20, ViewportHandles = [0x102] },
+        ]);
+        var result = DwgSceneReader.Read(document, Options);
+
+        var marks = result.Document.Geometries.Where(g => g.Topology == SceneTopology.Points).SelectMany(g => g.Vertices);
+        Assert.Equal(expectMark, marks.Any(v => (v - new Vector3d(10, 5, 0)).Length < 1e-9));
+    }
+
     private static DwgDocument InsertedInBlock(DwgEntity child, double[] insertGeometry) =>
         InsertedInBlock(insertGeometry, child);
 
@@ -469,11 +517,14 @@ public class LinePointThicknessSceneTests
         Geometry = geometry, LinePointThickness = thickness, LinePointExtrusion = normal, IsModelSpace = true,
     };
 
-    private static SceneGeometry Geometry(DwgSceneResult result, ulong handle)
+    private static SceneGeometry Geometry(DwgSceneResult result, ulong handle) => Geometries(result, handle)[0];
+
+    // The first geometry is the swept or main one; any second geometry is the centreline or anchor on the same element.
+    private static SceneGeometry[] Geometries(DwgSceneResult result, ulong handle)
     {
         var element = Assert.Single(result.Document.Elements, e => e.SourceId == handle.ToString("X", System.Globalization.CultureInfo.InvariantCulture));
-        var instance = Assert.Single(result.Document.Instances, i => i.ElementId == element.Id);
-        return Assert.Single(result.Document.Geometries, g => g.Id == instance.GeometryId);
+        var ids = result.Document.Instances.Where(i => i.ElementId == element.Id).Select(i => i.GeometryId).ToHashSet();
+        return result.Document.Geometries.Where(g => ids.Contains(g.Id)).ToArray();
     }
 
     private static void AssertVertices(SceneGeometry geometry, Vector3d[] expected)

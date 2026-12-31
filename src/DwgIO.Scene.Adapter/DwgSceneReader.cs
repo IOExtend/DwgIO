@@ -138,7 +138,8 @@ public static class DwgSceneReader
         // Pairs of indices into the vertices of the scene geometry; without indices the vertices themselves are the pairs.
         private readonly List<(Vector3d[] Vertices, IReadOnlyList<int> Indices, RgbaColor? Color, string? Layer, ViewportLayer? Layers)> _modelSegments = [];
         private readonly List<(Vector3d Origin, Vector3d Direction, bool IsRay, RgbaColor? Color, string? Layer, ViewportLayer? Layers)> _constructionLines = [];
-        private readonly List<(Vector3d Position, RgbaColor? Color, string? Layer, ViewportLayer? Layers)> _modelPoints = [];
+        // SweepEnd is set for a swept POINT: its mark is drawn only where the swept segment collapses on the sheet.
+        private readonly List<(Vector3d Position, RgbaColor? Color, string? Layer, ViewportLayer? Layers, Vector3d? SweepEnd)> _modelPoints = [];
         private readonly List<(SceneGeometry Geometry, RgbaColor? Color, string? Layer, ViewportLayer? Layers, Vector3d PlaneNormal, bool IsHatch)> _modelPlanarFills = [];
         private readonly List<(DwgSceneAnnotation Annotation, Vector3d Baseline, ViewportLayer? Layers)> _modelAnnotations = [];
 
@@ -934,6 +935,34 @@ public static class DwgSceneReader
                 Color = instanceColor,
             });
 
+            // A swept LINE or POINT can be edge-on in a view: the default extrusion is vertical, so a top view sees
+            // the sweep flat. Keep its linework (or its anchor) as a second geometry on the same element, as solid
+            // HATCH does, so the view still shows the entity.
+            if (entity.Kind == DwgEntityKind.Line && built.Value.topology == SceneTopology.Triangles)
+            {
+                _geometryId++;
+                Scene.Geometries.Add(new SceneGeometry
+                {
+                    Id = _geometryId,
+                    Topology = SceneTopology.Lines,
+                    Vertices = built.Value.vertices,
+                    Indices = FaceEdgePairs(built.Value.vertices, 0),
+                });
+                Scene.Instances.Add(new SceneInstance { ElementId = element.Id, GeometryId = _geometryId, Color = instanceColor });
+            }
+            else if (entity.Kind == DwgEntityKind.Point && built.Value.topology == SceneTopology.Lines)
+            {
+                _geometryId++;
+                Scene.Geometries.Add(new SceneGeometry
+                {
+                    Id = _geometryId,
+                    Topology = SceneTopology.Points,
+                    Vertices = [built.Value.vertices[0]],
+                    Indices = Array.Empty<int>(),
+                });
+                Scene.Instances.Add(new SceneInstance { ElementId = element.Id, GeometryId = _geometryId, Color = instanceColor });
+            }
+
             if (recordForViewports && built.Value.topology == SceneTopology.Lines)
             {
                 _modelSegments.Add((built.Value.vertices, built.Value.indices, instanceColor, entity.LayerName, layers));
@@ -969,8 +998,13 @@ public static class DwgSceneReader
             if (recordForViewports && built.Value.topology == SceneTopology.Points)
             {
                 foreach (var point in built.Value.vertices)
-                    _modelPoints.Add((point, instanceColor, entity.LayerName, layers));
+                    _modelPoints.Add((point, instanceColor, entity.LayerName, layers, null));
             }
+
+            // A swept POINT keeps its segment for the sheet and its anchor for the mark, which is drawn
+            // only where the segment projects to nothing (a view along the extrusion).
+            if (recordForViewports && entity.Kind == DwgEntityKind.Point && built.Value.topology == SceneTopology.Lines)
+                _modelPoints.Add((built.Value.vertices[0], instanceColor, entity.LayerName, layers, built.Value.vertices[1]));
 
             if (entity.Kind == DwgEntityKind.Hatch
                 && entity.Hatch is { IsSolidFill: true, IsGradient: false, Loops.Count: > 0 } solidHatch)
@@ -1181,10 +1215,12 @@ public static class DwgSceneReader
             bool ContainsAnchor(Vector3d viewOffset, Vector3d offset) =>
                 clip?.Contains(offset) ?? (Math.Abs(viewOffset.Y) <= halfViewHeight
                     && DifferenceOfProducts(Math.Abs(viewOffset.X), aspectHeight, halfViewHeight, aspectWidth) <= 0);
-            foreach (var (position, color, layer, layers) in _modelPoints)
+            foreach (var (position, color, layer, layers, sweepEnd) in _modelPoints)
             {
                 if (Hidden(layers)) continue;
                 var viewOffset = ProjectViewOffset(position);
+                // A swept segment that still has length on the sheet is drawn with the segment, not as a mark.
+                if (sweepEnd is { } end && (ProjectViewOffset(end) - viewOffset).Length > 1e-9 * (end - position).Length) continue;
                 var offset = viewOffset * vpScale;
                 if (!ContainsAnchor(viewOffset, offset)) continue;
                 var point = centerPaper + offset;
