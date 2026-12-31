@@ -1890,10 +1890,21 @@ public static class DwgSceneReader
 
         // Thickness times the unit normal, kept as exact factors: no component is rounded, or lost below
         // the binary64 range, before the INSERT transform has scaled it.
-        var factor = ExactDyadic.Of(entity.LinePointThickness) * ExactDyadic.Of(inverseLength)
-            * new ExactDyadic(BigInteger.One, normalExponent);
-        ExactDyadic[] displacement =
-            [ExactDyadic.Of(stored.X) * factor, ExactDyadic.Of(stored.Y) * factor, ExactDyadic.Of(stored.Z) * factor];
+        var thickness = ExactDyadic.Of(entity.LinePointThickness);
+        var displacement = stored switch
+        {
+            // A rounded reciprocal can overshoot even on a single axis. Its unit direction is exactly ±1.
+            { X: not 0, Y: 0, Z: 0 } => new[] { SignedThickness(stored.X), default, default },
+            { X: 0, Y: not 0, Z: 0 } => new[] { default, SignedThickness(stored.Y), default },
+            { X: 0, Y: 0, Z: not 0 } => new[] { default, default, SignedThickness(stored.Z) },
+            _ => ObliqueDisplacement(),
+        };
+        ExactDyadic SignedThickness(double axis) => axis < 0 ? -thickness : thickness;
+        ExactDyadic[] ObliqueDisplacement()
+        {
+            var factor = thickness * ExactDyadic.Of(inverseLength) * new ExactDyadic(BigInteger.One, normalExponent);
+            return [ExactDyadic.Of(stored.X) * factor, ExactDyadic.Of(stored.Y) * factor, ExactDyadic.Of(stored.Z) * factor];
+        }
 
         var (a, topA) = PlaceSweep(transform, local[0], displacement, scale, vertices[0]);
         if (local.Length == 1)

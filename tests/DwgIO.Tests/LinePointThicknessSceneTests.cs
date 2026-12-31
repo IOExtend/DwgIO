@@ -143,6 +143,34 @@ public class LinePointThicknessSceneTests
         Assert.DoesNotContain(result.Diagnostics, d => d.Code == "invalid-line-point-extrusion");
     }
 
+    [Theory]
+    [InlineData(1, false)]
+    [InlineData(75, false)]
+    [InlineData(-1, false)]
+    [InlineData(-75, false)]
+    [InlineData(1, true)]
+    [InlineData(75, true)]
+    [InlineData(-1, true)]
+    [InlineData(-75, true)]
+    public void AxisAlignedPointThickness_RespectsTheFiniteLimitAndTiesToEven(double normalZ, bool midpoint)
+    {
+        double sign = Math.Sign(normalZ);
+        double z = midpoint ? sign * 4503599627370496.0 : 0;
+        var point = new DwgEntity
+        {
+            Handle = 1, TypeCode = 0x1B, TypeName = "POINT", Kind = DwgEntityKind.Point,
+            Geometry = [0, 0, z], LinePointThickness = midpoint ? 0.5 : double.MaxValue,
+            LinePointExtrusion = new(0, 0, normalZ),
+        };
+        var result = DwgSceneReader.Read(new DwgDocument("axis-point.dwg", Header, [point]), Options);
+
+        Assert.DoesNotContain(result.Diagnostics, d => d.Code == "non-finite-geometry");
+        var geometry = Geometry(result, 1);
+        Assert.Equal(midpoint ? SceneTopology.Points : SceneTopology.Lines, geometry.Topology);
+        var expected = midpoint ? new[] { new Vector3d(0, 0, z) } : [Vector3d.Zero, new Vector3d(0, 0, sign * double.MaxValue)];
+        Assert.Equal(expected, geometry.Vertices);
+    }
+
     [Fact]
     public void SweptEndpoints_AreEvaluatedAfterTheInsertTranslation()
     {
