@@ -22,6 +22,8 @@ API between minor releases.
 
 - Keep 2D polyline and HATCH entities with invalid stored extrusion normals in scene metadata without drawing them on an invented default plane; report the omitted geometry.
 
+- Preserve LINE and POINT signed thickness in 3D scene geometry, including INSERT transforms and wireframe sheet projections, instead of flattening them to the base line or point.
+
 - Write non-finite `dimension.actualMeasurement` and `hatch.elevation` as JSON null instead of zero, retaining six-decimal rounding of finite values and reporting the replacements.
 - Keep separately named XREF drawings distinct when their filenames differ only by case on a case-sensitive volume.
 

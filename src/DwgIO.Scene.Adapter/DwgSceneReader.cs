@@ -138,7 +138,8 @@ public static class DwgSceneReader
         // Pairs of indices into the vertices of the scene geometry; without indices the vertices themselves are the pairs.
         private readonly List<(Vector3d[] Vertices, IReadOnlyList<int> Indices, RgbaColor? Color, string? Layer, ViewportLayer? Layers)> _modelSegments = [];
         private readonly List<(Vector3d Origin, Vector3d Direction, bool IsRay, RgbaColor? Color, string? Layer, ViewportLayer? Layers)> _constructionLines = [];
-        private readonly List<(Vector3d Position, RgbaColor? Color, string? Layer, ViewportLayer? Layers)> _modelPoints = [];
+        // SweepEnd is set for a swept POINT: its mark is drawn only where the swept segment does not show on the sheet.
+        private readonly List<(Vector3d Position, RgbaColor? Color, string? Layer, ViewportLayer? Layers, Vector3d? SweepEnd)> _modelPoints = [];
         private readonly List<(SceneGeometry Geometry, RgbaColor? Color, string? Layer, ViewportLayer? Layers, Vector3d PlaneNormal, bool IsHatch)> _modelPlanarFills = [];
         private readonly List<(DwgSceneAnnotation Annotation, Vector3d Baseline, ViewportLayer? Layers)> _modelAnnotations = [];
 
@@ -150,7 +151,7 @@ public static class DwgSceneReader
         // Explicit rejections already have their own diagnostics; count them once without adding a generic warning.
         public int EntitiesWithoutGeometry => WithoutGeometry.Values.Sum() + _nonFiniteCount
             + _invalidCircularExtrusionCount + _invalidSolidExtrusionCount
-            + _invalidPolylineExtrusionCount + _invalidHatchExtrusionCount;
+            + _invalidPolylineExtrusionCount + _invalidHatchExtrusionCount + _invalidLinePointExtrusionCount;
         public List<DwgSceneAnnotation> Annotations { get; } = [];
         public List<DwgSceneSheet> Sheets { get; } = [];
         public string? InitialSheetKey { get; private set; }
@@ -161,9 +162,11 @@ public static class DwgSceneReader
         private int _geometryId;
         private int _nonFiniteCount;
         private int _invalidCircularExtrusionCount;
+        private int _invalidLinePointExtrusionCount;
         private int _invalidSolidExtrusionCount;
         private int _invalidPolylineExtrusionCount;
         private int _invalidHatchExtrusionCount;
+        private int _linePointOutlineCount;
 
         public ConversionContext(DwgDocument doc, string key, string? path, DwgSceneOptions options, string effectiveUnit, double metresPerUnit)
         {
@@ -241,6 +244,18 @@ public static class DwgSceneReader
             {
                 Diagnostics.Add(new SceneDiagnostic(SceneSeverity.Warning, "non-finite-geometry",
                     $"{_nonFiniteCount} entities had non-finite coordinates and are placed without geometry."));
+            }
+
+            if (_invalidLinePointExtrusionCount > 0)
+            {
+                Diagnostics.Add(new SceneDiagnostic(SceneSeverity.Warning, "invalid-line-point-extrusion",
+                    $"{_invalidLinePointExtrusionCount} LINE or POINT entities had invalid thickness extrusion normals and are placed without geometry."));
+            }
+
+            if (_linePointOutlineCount > 0)
+            {
+                Diagnostics.Add(new SceneDiagnostic(SceneSeverity.Warning, "line-point-sweep-outline",
+                    $"{_linePointOutlineCount} LINE entities had thickness sweeps that could not keep a consistent winding after placement and are drawn as outlines."));
             }
 
             if (_invalidCircularExtrusionCount > 0)
@@ -772,6 +787,22 @@ public static class DwgSceneReader
                 return;
             }
 
+            if (entity.Kind is DwgEntityKind.Line or DwgEntityKind.Point)
+            {
+                if (!double.IsFinite(entity.LinePointThickness))
+                {
+                    _nonFiniteCount++;
+                    return;
+                }
+
+                if (entity.LinePointThickness != 0 && entity.LinePointExtrusion is { } linePointNormal
+                    && !TryNormalization(linePointNormal, out _, out _))
+                {
+                    _invalidLinePointExtrusionCount++;
+                    return;
+                }
+            }
+
             if (entity.Kind is DwgEntityKind.Arc or DwgEntityKind.Circle
                 && entity.CircularExtrusion is { } normal
                 && !OcsAxes.IsValidNormal(new Vector3d(normal.X, normal.Y, normal.Z)))
@@ -826,16 +857,17 @@ public static class DwgSceneReader
             }
 
             List<(int From, int To)>? meshEdges = recordForViewports && entity.Kind is DwgEntityKind.PolyfaceMesh or DwgEntityKind.PolygonMesh ? [] : null;
+            bool linePointOutline = false;
             (SceneTopology topology, Vector3d[] vertices, IReadOnlyList<int> indices)? built = entity.Kind switch
             {
                 DwgEntityKind.Line when entity.Geometry is { Length: 6 } g =>
-                    (SceneTopology.Lines, TransformVertices(LineVertices(g), transform, scale), Array.Empty<int>()),
+                    BuildLinePoint(LineVertices(g), entity, transform, scale, out linePointOutline),
                 DwgEntityKind.Circle when entity.Geometry is { Length: 4 } g =>
                     (SceneTopology.Lines, TransformVertices(CircleVertices(g), WithOcs(transform, entity.CircularExtrusion), scale), SharedIndices(CircleSegments, closed: true)),
                 DwgEntityKind.Arc when entity.Geometry is { Length: 6 } g =>
                     BuildArc(g, WithOcs(transform, entity.CircularExtrusion), scale),
                 DwgEntityKind.Point when entity.Geometry is { Length: 3 } g =>
-                    (SceneTopology.Points, TransformVertices(PointVertices(g), transform, scale), Array.Empty<int>()),
+                    BuildLinePoint(PointVertices(g), entity, transform, scale, out _),
                 DwgEntityKind.Polyline when entity.Geometry is { Length: >= 8 } g =>
                     BuildPolyline(g, entity.PolylineExtrusion, transform, scale),
                 DwgEntityKind.Polyline3d when entity.Geometry is { Length: >= 7 } g =>
@@ -865,6 +897,7 @@ public static class DwgSceneReader
                     BuildPolygonMesh(mesh, transform, scale, meshEdges),
                 _ => null,
             };
+            if (linePointOutline) _linePointOutlineCount++;
 
             if (built is null)
             {
@@ -902,9 +935,45 @@ public static class DwgSceneReader
                 Color = instanceColor,
             });
 
-            if (recordForViewports && built.Value.topology == SceneTopology.Lines)
+            // A swept LINE or POINT can be edge-on in a view: the default extrusion is vertical, so a top view sees
+            // the sweep flat. Keep its linework (or its anchor) as a second geometry on the same element, as solid
+            // HATCH does, so the view still shows the entity.
+            if (entity.Kind == DwgEntityKind.Line && built.Value.topology == SceneTopology.Triangles)
+            {
+                _geometryId++;
+                Scene.Geometries.Add(new SceneGeometry
+                {
+                    Id = _geometryId,
+                    Topology = SceneTopology.Lines,
+                    Vertices = built.Value.vertices,
+                    Indices = FaceEdgePairs(built.Value.vertices, 0),
+                });
+                Scene.Instances.Add(new SceneInstance { ElementId = element.Id, GeometryId = _geometryId, Color = instanceColor });
+            }
+            else if (entity.Kind == DwgEntityKind.Point && built.Value.topology == SceneTopology.Lines)
+            {
+                _geometryId++;
+                Scene.Geometries.Add(new SceneGeometry
+                {
+                    Id = _geometryId,
+                    Topology = SceneTopology.Points,
+                    Vertices = [built.Value.vertices[0]],
+                    Indices = Array.Empty<int>(),
+                });
+                Scene.Instances.Add(new SceneInstance { ElementId = element.Id, GeometryId = _geometryId, Color = instanceColor });
+            }
+
+            // A swept POINT's segment is recorded with its anchor below, so the sheet can choose between them.
+            if (recordForViewports && built.Value.topology == SceneTopology.Lines && entity.Kind != DwgEntityKind.Point)
             {
                 _modelSegments.Add((built.Value.vertices, built.Value.indices, instanceColor, entity.LayerName, layers));
+            }
+
+            // The wireframe viewport shows the swept LINE's perimeter, not the triangulation diagonal.
+            if (recordForViewports && entity.Kind == DwgEntityKind.Line && built.Value.topology == SceneTopology.Triangles)
+            {
+                var edges = FaceEdgePairs(built.Value.vertices, 0);
+                if (edges.Count > 0) _modelSegments.Add((built.Value.vertices, edges, instanceColor, entity.LayerName, layers));
             }
 
             if (recordForViewports && entity.Kind == DwgEntityKind.Face3d)
@@ -930,8 +999,13 @@ public static class DwgSceneReader
             if (recordForViewports && built.Value.topology == SceneTopology.Points)
             {
                 foreach (var point in built.Value.vertices)
-                    _modelPoints.Add((point, instanceColor, entity.LayerName, layers));
+                    _modelPoints.Add((point, instanceColor, entity.LayerName, layers, null));
             }
+
+            // A swept POINT keeps its segment for the sheet and its anchor for the mark, which is drawn
+            // only where the segment does not show: along the extrusion, or outside the window.
+            if (recordForViewports && entity.Kind == DwgEntityKind.Point && built.Value.topology == SceneTopology.Lines)
+                _modelPoints.Add((built.Value.vertices[0], instanceColor, entity.LayerName, layers, built.Value.vertices[1]));
 
             if (entity.Kind == DwgEntityKind.Hatch
                 && entity.Hatch is { IsSolidFill: true, IsGradient: false, Loops.Count: > 0 } solidHatch)
@@ -1086,12 +1160,15 @@ public static class DwgSceneReader
                 return false;
             }
 
+            // Longest piece added since the last reset; tells a swept POINT whether its segment shows.
+            double longestPiece = 0;
             void AddPaperSegment(Vector3d from, Vector3d to, string? layer, RgbaColor? color)
             {
                 if (from == to || !IsFinite(from) || !IsFinite(to)) return;
                 var list = GetBatch(layer, color, SceneTopology.Lines);
                 list.Add(from);
                 list.Add(to);
+                longestPiece = Math.Max(longestPiece, (to - from).Length);
             }
 
             var localMin = clip?.Min ?? -halfViewSize;
@@ -1111,19 +1188,24 @@ public static class DwgSceneReader
                         AddPaperSegment(paperFrom, paperTo, layer, color);
                 });
             }
+
+            void AddModelSegment(Vector3d fromM, Vector3d toM, string? layer, RgbaColor? color)
+            {
+                var start = ProjectClipOffset(fromM);
+                var end = ProjectClipOffset(toM);
+                var direction = end - start;
+                if (!IsFinite(direction)) direction = end * 0.5 - start * 0.5;
+                if (TryClipViewportLine(start, direction, localMin, localMax, out var from, out var to, segmentEnd: end))
+                    AddClippedSegment(from, to, layer, color);
+            }
+
             foreach (var (vertices, indices, color, layer, layers) in _modelSegments)
             {
                 if (Hidden(layers)) continue;
                 int count = indices.Count > 0 ? indices.Count : vertices.Length;
                 for (int i = 0; i + 1 < count; i += 2)
-                {
-                    var start = ProjectClipOffset(vertices[indices.Count > 0 ? indices[i] : i]);
-                    var end = ProjectClipOffset(vertices[indices.Count > 0 ? indices[i + 1] : i + 1]);
-                    var direction = end - start;
-                    if (!IsFinite(direction)) direction = end * 0.5 - start * 0.5;
-                    if (TryClipViewportLine(start, direction, localMin, localMax, out var from, out var to, segmentEnd: end))
-                        AddClippedSegment(from, to, layer, color);
-                }
+                    AddModelSegment(vertices[indices.Count > 0 ? indices[i] : i],
+                        vertices[indices.Count > 0 ? indices[i + 1] : i + 1], layer, color);
             }
 
             var viewNormal = OcsAxes.IsValidNormal(dir) ? dir : vz;
@@ -1142,10 +1224,19 @@ public static class DwgSceneReader
             bool ContainsAnchor(Vector3d viewOffset, Vector3d offset) =>
                 clip?.Contains(offset) ?? (Math.Abs(viewOffset.Y) <= halfViewHeight
                     && DifferenceOfProducts(Math.Abs(viewOffset.X), aspectHeight, halfViewHeight, aspectWidth) <= 0);
-            foreach (var (position, color, layer, layers) in _modelPoints)
+            foreach (var (position, color, layer, layers, sweepEnd) in _modelPoints)
             {
                 if (Hidden(layers)) continue;
                 var viewOffset = ProjectViewOffset(position);
+                if (sweepEnd is { } end)
+                {
+                    longestPiece = 0;
+                    AddModelSegment(position, end, layer, color);
+                    // The segment replaces the mark only where it has length on the sheet. An end-on sweep
+                    // leaves a rounding residue, and one leaving the window at its anchor at most a sliver.
+                    if (longestPiece > 1e-9 * halfViewHeight * vpScale
+                        && (ProjectViewOffset(end) - viewOffset).Length > 1e-9 * (end - position).Length) continue;
+                }
                 var offset = viewOffset * vpScale;
                 if (!ContainsAnchor(viewOffset, offset)) continue;
                 var point = centerPaper + offset;
@@ -1830,6 +1921,322 @@ public static class DwgSceneReader
 
         var (ax, ay, az) = OcsAxes.Basis(new Vector3d(normal.X, normal.Y, normal.Z), 0);
         return Affine3d.Multiply(parent, new Affine3d(ax, ay, az, Vector3d.Zero));
+    }
+
+    private static (SceneTopology, Vector3d[], IReadOnlyList<int>) BuildLinePoint(
+        Vector3d[] local, DwgEntity entity, Affine3d transform, double scale, out bool usedOutline)
+    {
+        usedOutline = false;
+        var vertices = TransformVertices(local, transform, scale);
+        var baseTopology = local.Length == 1 ? SceneTopology.Points : SceneTopology.Lines;
+        if (entity.LinePointThickness == 0)
+            return (baseTopology, vertices, Array.Empty<int>());
+
+        // LINE/POINT coordinates are WCS even with a non-default extrusion. The stored normal is only
+        // a direction; the signed thickness is a displacement, which is a vector under INSERT.
+        var stored = entity.LinePointExtrusion ?? new DwgPoint3D(0, 0, 1);
+        if (!TryNormalization(stored, out var normalExponent, out var inverseLength))
+            return (baseTopology, vertices, Array.Empty<int>());
+
+        // Exact arithmetic is only defined for a finite INSERT transform. A non-finite one leaves the shared
+        // placement non-finite as well, and the caller reports it as for any other entity.
+        if (!(IsFinite(transform.XAxis) && IsFinite(transform.YAxis) && IsFinite(transform.ZAxis) && IsFinite(transform.Translation)))
+            return (baseTopology, vertices, Array.Empty<int>());
+
+        // Thickness times the unit normal, kept as exact factors: no component is rounded, or lost below
+        // the binary64 range, before the INSERT transform has scaled it.
+        var thickness = ExactDyadic.Of(entity.LinePointThickness);
+        var displacement = stored switch
+        {
+            // A rounded reciprocal can overshoot even on a single axis. Its unit direction is exactly ±1.
+            { X: not 0, Y: 0, Z: 0 } => new[] { SignedThickness(stored.X), default, default },
+            { X: 0, Y: not 0, Z: 0 } => new[] { default, SignedThickness(stored.Y), default },
+            { X: 0, Y: 0, Z: not 0 } => new[] { default, default, SignedThickness(stored.Z) },
+            _ => ObliqueDisplacement(),
+        };
+        ExactDyadic SignedThickness(double axis) => axis < 0 ? -thickness : thickness;
+        ExactDyadic[] ObliqueDisplacement()
+        {
+            var factor = thickness * ExactDyadic.Of(inverseLength) * new ExactDyadic(BigInteger.One, normalExponent);
+            return [ExactDyadic.Of(stored.X) * factor, ExactDyadic.Of(stored.Y) * factor, ExactDyadic.Of(stored.Z) * factor];
+        }
+
+        var (a, topA) = PlaceSweep(transform, local[0], displacement, scale, vertices[0]);
+        if (local.Length == 1)
+            return a == topA ? (baseTopology, [a], Array.Empty<int>())
+                : (SceneTopology.Lines, [a, topA], Array.Empty<int>());
+
+        var (b, topB) = PlaceSweep(transform, local[1], displacement, scale, vertices[1]);
+        if (a == topA && b == topB)
+            return (baseTopology, [a, b], Array.Empty<int>());
+
+        // Corners in order: base start, base end, top end, top start.
+        // The caller reports non-finite positions without attempting exact arithmetic.
+        Vector3d[] corners = [a, b, topB, topA];
+        if (!corners.All(IsFinite))
+            return (SceneTopology.Triangles, corners, [0, 1, 2, 0, 2, 3]);
+
+        // The sweep's orientation comes from the source endpoints and the signed stored direction, not
+        // from the rounded corners, so neither a distant endpoint nor unit normalisation can change it.
+        var reference = SweepReference(local[0], local[1], transform, displacement);
+        // A line parallel to the thickness direction (or flattened by a block) sweeps a segment, not a surface.
+        if (reference.IsZero)
+            return ParallelSweep(transform, local, displacement, corners);
+
+        int exponent = ExactMeshVector.CommonExponent(corners);
+        ExactMeshVector Normal(int i, int j, int k) => ExactMeshVector.Normal(
+            ExactMeshVector.From(corners[i], exponent),
+            ExactMeshVector.From(corners[j], exponent),
+            ExactMeshVector.From(corners[k], exponent));
+
+        // A triangle is usable only if it winds the same way as the source sweep. Exact arithmetic
+        // decides this, so rounding of the placed corners cannot flip a triangle unnoticed.
+        bool Winds(ExactMeshVector normal) => ExactMeshVector.Dot(normal, reference).Sign > 0;
+
+        var first = Normal(0, 1, 2);  // base start, base end, top end
+        var second = Normal(0, 2, 3); // base start, top end, top start
+        if (Winds(first) && Winds(second))
+            return (SceneTopology.Triangles, corners, [0, 1, 2, 0, 2, 3]);
+
+        // The other diagonal gives a valid split when rounding has folded the first one.
+        var alternateFirst = Normal(0, 1, 3);  // base start, base end, top start
+        var alternateSecond = Normal(1, 2, 3); // base end, top end, top start
+        if (Winds(alternateFirst) && Winds(alternateSecond))
+            return (SceneTopology.Triangles, corners, [0, 1, 3, 1, 2, 3]);
+
+        if (first.IsZero && second.IsZero && alternateFirst.IsZero && alternateSecond.IsZero)
+            return ExtendedSegment(corners);
+
+        usedOutline = true;
+        return OutlineLinePoint(corners);
+    }
+
+    // The base stays where the entity without thickness puts it (`shared`), so joined endpoints stay joined.
+    // The swept end is scale * (M(p + d) + T), exact and rounded once. Where the shared placement differs from
+    // that rounding of the base, it is moved by the exact displacement instead, so the sweep keeps its shape.
+    private static (Vector3d Base, Vector3d Top) PlaceSweep(
+        Affine3d transform, Vector3d p, ExactDyadic[] displacement, double scale, Vector3d shared)
+    {
+        var exactBase = PlaceExact(transform, Exact(p), scale);
+        var exactTop = PlaceExact(transform, Add(Exact(p), displacement), scale);
+        // The shared placement can overflow although the exact result is finite.
+        var placed = IsFinite(shared) ? shared
+            : new Vector3d(exactBase[0].ToDouble(), exactBase[1].ToDouble(), exactBase[2].ToDouble());
+
+        double Top(int i, double coordinate) => coordinate.Equals(exactBase[i].ToDouble())
+            ? exactTop[i].ToDouble()
+            : (ExactDyadic.Of(coordinate) + (exactTop[i] - exactBase[i])).ToDouble();
+
+        return (placed, new Vector3d(Top(0, placed.X), Top(1, placed.Y), Top(2, placed.Z)));
+    }
+
+    private static ExactDyadic[] Exact(Vector3d v) => [ExactDyadic.Of(v.X), ExactDyadic.Of(v.Y), ExactDyadic.Of(v.Z)];
+
+    private static ExactDyadic[] Add(ExactDyadic[] a, ExactDyadic[] b) => [a[0] + b[0], a[1] + b[1], a[2] + b[2]];
+
+    // scale * (M(p) + T), with the sum and products exact.
+    private static ExactDyadic[] PlaceExact(Affine3d transform, ExactDyadic[] p, double scale)
+    {
+        var placed = Add(ApplyLinearExact(transform, p), Exact(transform.Translation));
+        var factor = ExactDyadic.Of(scale);
+        return [placed[0] * factor, placed[1] * factor, placed[2] * factor];
+    }
+
+    // The INSERT linear part M applied to an exact vector (no translation).
+    private static ExactDyadic[] ApplyLinearExact(Affine3d transform, ExactDyadic[] v) =>
+    [
+        ExactDyadic.Of(transform.XAxis.X) * v[0] + ExactDyadic.Of(transform.YAxis.X) * v[1] + ExactDyadic.Of(transform.ZAxis.X) * v[2],
+        ExactDyadic.Of(transform.XAxis.Y) * v[0] + ExactDyadic.Of(transform.YAxis.Y) * v[1] + ExactDyadic.Of(transform.ZAxis.Y) * v[2],
+        ExactDyadic.Of(transform.XAxis.Z) * v[0] + ExactDyadic.Of(transform.YAxis.Z) * v[1] + ExactDyadic.Of(transform.ZAxis.Z) * v[2],
+    ];
+
+    // Orientation of the sweep: cross(M(p1 - p0), M(d)). Neither the endpoint difference nor the displacement
+    // is rounded, so this is zero exactly when the sweep is a segment.
+    private static ExactMeshVector SweepReference(Vector3d p0, Vector3d p1, Affine3d transform, ExactDyadic[] displacement)
+    {
+        var difference = new[]
+        {
+            ExactDyadic.Of(p1.X) - ExactDyadic.Of(p0.X),
+            ExactDyadic.Of(p1.Y) - ExactDyadic.Of(p0.Y),
+            ExactDyadic.Of(p1.Z) - ExactDyadic.Of(p0.Z),
+        };
+        var u = ApplyLinearExact(transform, difference);
+        var n = ApplyLinearExact(transform, displacement);
+        return ExactDyadic.ToMeshVector(
+        [
+            u[1] * n[2] - u[2] * n[1],
+            u[2] * n[0] - u[0] * n[2],
+            u[0] * n[1] - u[1] * n[0],
+        ]);
+    }
+
+    // The source sweep is a segment. Its ends are chosen along the exact transformed line: rounded corners
+    // can tie on one axis although the segment goes on along another.
+    private static (SceneTopology, Vector3d[], IReadOnlyList<int>) ParallelSweep(
+        Affine3d transform, Vector3d[] local, ExactDyadic[] displacement, Vector3d[] corners)
+    {
+        // Not zero here: a block that flattens the thickness leaves the tops on the base, which returns earlier.
+        var direction = ApplyLinearExact(transform, displacement);
+
+        // Point the direction up its first varying axis, so the segment runs in increasing order.
+        if (Array.Find(direction, c => !c.IsZero).Mantissa.Sign < 0)
+            direction = [-direction[0], -direction[1], -direction[2]];
+
+        ExactDyadic Along(ExactDyadic[] point)
+        {
+            var m = ApplyLinearExact(transform, point);
+            return m[0] * direction[0] + m[1] * direction[1] + m[2] * direction[2];
+        }
+
+        // Positions along the line, in corner order: base start, base end, top end, top start.
+        var start = Exact(local[0]);
+        var end = Exact(local[1]);
+        ExactDyadic[] positions = [Along(start), Along(end), Along(Add(end, displacement)), Along(Add(start, displacement))];
+        int low = 0, high = 0;
+        for (int i = 1; i < positions.Length; i++)
+        {
+            if ((positions[i] - positions[low]).Mantissa.Sign < 0) low = i;
+            if ((positions[i] - positions[high]).Mantissa.Sign > 0) high = i;
+        }
+
+        var first = corners[low];
+        var last = corners[high];
+        int exponent = ExactMeshVector.CommonExponent(corners);
+        var origin = ExactMeshVector.From(first, exponent);
+        var span = ExactMeshVector.From(last, exponent) - origin;
+        bool Contains(Vector3d point)
+        {
+            if (point == first || point == last) return true;
+            if (span.IsZero) return false;
+            var offset = ExactMeshVector.From(point, exponent) - origin;
+            var along = ExactMeshVector.Dot(offset, span);
+            return along.Sign >= 0 && along <= ExactMeshVector.Dot(span, span)
+                && ExactMeshVector.Cross(span, offset).IsZero;
+        }
+
+        if (Contains(corners[0]) && Contains(corners[1]))
+            return first == last
+                ? (SceneTopology.Points, [first], Array.Empty<int>())
+                : (SceneTopology.Lines, [first, last], Array.Empty<int>());
+
+        // Rounding can bend the exact segment. Keep the shared base edge and attach each
+        // selected top extreme to its own base endpoint instead of bypassing the join.
+        var indices = new List<int>(6);
+        void AddEdge(int a, int b)
+        {
+            if (corners[a] != corners[b]) indices.AddRange([a, b]);
+        }
+        AddEdge(0, 1);
+        if (low >= 2) AddEdge(low, 3 - low);
+        if (high >= 2) AddEdge(3 - high, high);
+        return (SceneTopology.Lines, corners, indices);
+    }
+
+    // Exact binary64 value Mantissa * 2^Exponent. Sums and products stay exact until ToDouble rounds once.
+    private readonly record struct ExactDyadic(BigInteger Mantissa, int Exponent)
+    {
+        public bool IsZero => Mantissa.IsZero;
+
+        public static ExactDyadic Of(double value)
+        {
+            if (value == 0) return new ExactDyadic(BigInteger.Zero, 0);
+            var (mantissa, exponent) = ExactMeshVector.Parts(value);
+            return new ExactDyadic(mantissa, exponent);
+        }
+
+        public static ExactDyadic operator -(ExactDyadic a) => new(-a.Mantissa, a.Exponent);
+
+        public static ExactDyadic operator +(ExactDyadic a, ExactDyadic b)
+        {
+            if (a.IsZero) return b;
+            if (b.IsZero) return a;
+            int exponent = Math.Min(a.Exponent, b.Exponent);
+            return new ExactDyadic((a.Mantissa << (a.Exponent - exponent)) + (b.Mantissa << (b.Exponent - exponent)), exponent);
+        }
+
+        public static ExactDyadic operator -(ExactDyadic a, ExactDyadic b) => a + -b;
+
+        public static ExactDyadic operator *(ExactDyadic a, ExactDyadic b) =>
+            new(a.Mantissa * b.Mantissa, a.Exponent + b.Exponent);
+
+        // Round to nearest, ties to even, as one binary64 rounding; values beyond the range become infinite.
+        public double ToDouble()
+        {
+            if (IsZero) return 0;
+            var magnitude = BigInteger.Abs(Mantissa);
+            long bits = (long)magnitude.GetBitLength();
+            // Keep 53 significant bits, but never finer than the subnormal quantum 2^-1074.
+            long drop = Math.Max(bits - 53, -1074L - Exponent);
+            BigInteger q;
+            if (drop > 0)
+            {
+                q = magnitude >> (int)drop;
+                var remainder = magnitude - (q << (int)drop);
+                var half = BigInteger.One << (int)(drop - 1);
+                if (remainder > half || (remainder == half && !q.IsEven)) q += 1;
+            }
+            else
+            {
+                q = magnitude << (int)-drop;
+            }
+
+            double result = Math.ScaleB((double)q, (int)(drop + Exponent));
+            return Mantissa.Sign < 0 ? -result : result;
+        }
+
+        // Integer vector in one common power-of-two unit; the zero vector if every component is zero.
+        public static ExactMeshVector ToMeshVector(ExactDyadic[] v)
+        {
+            int exponent = int.MaxValue;
+            foreach (var c in v)
+                if (!c.IsZero) exponent = Math.Min(exponent, c.Exponent);
+            if (exponent == int.MaxValue) return default;
+
+            BigInteger Scaled(ExactDyadic c) => c.IsZero ? BigInteger.Zero : c.Mantissa << (c.Exponent - exponent);
+            return new ExactMeshVector(Scaled(v[0]), Scaled(v[1]), Scaled(v[2]));
+        }
+    }
+
+    private static (SceneTopology, Vector3d[], IReadOnlyList<int>) ExtendedSegment(Vector3d[] corners)
+    {
+        // Pick the extrema of the collinear corners on a varying axis.
+        foreach (var axis in new Func<Vector3d, double>[] { p => p.X, p => p.Y, p => p.Z })
+        {
+            var min = corners.MinBy(axis);
+            var max = corners.MaxBy(axis);
+            if (min != max) return (SceneTopology.Lines, [min, max], Array.Empty<int>());
+        }
+
+        return (SceneTopology.Points, [corners[0]], Array.Empty<int>());
+    }
+
+    // No triangulation of the placed corners keeps the sweep's winding, so draw its outline instead.
+    private static (SceneTopology, Vector3d[], IReadOnlyList<int>) OutlineLinePoint(Vector3d[] corners)
+    {
+        var indices = new List<int>(8);
+        for (int i = 0; i < corners.Length; i++)
+        {
+            int j = (i + 1) % corners.Length;
+            if (corners[i] != corners[j]) indices.AddRange([i, j]);
+        }
+
+        return (SceneTopology.Lines, corners, indices);
+    }
+
+    // Thickness normals are directions. Measure them after a power-of-two scale so finite tiny or huge
+    // components keep their direction; zero and non-finite normals are rejected. The unit direction is
+    // normal * 2^exponent * inverseLength, returned as factors so that no component is rounded away.
+    private static bool TryNormalization(DwgPoint3D normal, out int exponent, out double inverseLength)
+    {
+        exponent = 0;
+        inverseLength = 0;
+        double magnitude = Math.Max(Math.Abs(normal.X), Math.Max(Math.Abs(normal.Y), Math.Abs(normal.Z)));
+        if (!(magnitude > 0) || !double.IsFinite(magnitude)) return false;
+
+        exponent = -Math.ILogB(magnitude) - 1;
+        var scaled = new Vector3d(Math.ScaleB(normal.X, exponent), Math.ScaleB(normal.Y, exponent), Math.ScaleB(normal.Z, exponent));
+        inverseLength = 1 / scaled.Length;
+        return true;
     }
 
     private static (SceneTopology, Vector3d[], IReadOnlyList<int>) BuildArc(double[] g, Affine3d t, double scale)
@@ -2822,7 +3229,7 @@ public static class DwgSceneReader
         public static ExactMeshVector From(Vector3d point, int exponent) =>
             new(Integer(point.X, exponent), Integer(point.Y, exponent), Integer(point.Z, exponent));
 
-        private static (long Mantissa, int Exponent) Parts(double value)
+        internal static (long Mantissa, int Exponent) Parts(double value)
         {
             int exponent = Math.Max(-1074, Math.ILogB(value) - 52);
             long mantissa = (long)Math.ScaleB(value, -exponent);
@@ -2950,6 +3357,11 @@ public static class DwgSceneReader
         public Vector3d Apply(Vector3d p) => XAxis * p.X + YAxis * p.Y + ZAxis * p.Z + Translation;
 
         public Vector3d ApplyVector(Vector3d v) => XAxis * v.X + YAxis * v.Y + ZAxis * v.Z;
+
+        // Applies the metre scale to the point and translation before the linear part, so a
+        // large point cannot overflow in the product. With scale 1 this matches Apply exactly.
+        public Vector3d ApplyScaled(Vector3d p, double scale) =>
+            XAxis * (p.X * scale) + YAxis * (p.Y * scale) + ZAxis * (p.Z * scale) + Translation * scale;
 
         // The cofactor matrix transforms area normals under nonuniform INSERT scales.
         public Vector3d ApplyAreaNormal(Vector3d normal) =>
