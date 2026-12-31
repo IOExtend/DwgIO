@@ -138,7 +138,7 @@ public static class DwgSceneReader
         // Pairs of indices into the vertices of the scene geometry; without indices the vertices themselves are the pairs.
         private readonly List<(Vector3d[] Vertices, IReadOnlyList<int> Indices, RgbaColor? Color, string? Layer, ViewportLayer? Layers)> _modelSegments = [];
         private readonly List<(Vector3d Origin, Vector3d Direction, bool IsRay, RgbaColor? Color, string? Layer, ViewportLayer? Layers)> _constructionLines = [];
-        // SweepEnd is set for a swept POINT: its mark is drawn only where the swept segment collapses on the sheet.
+        // SweepEnd is set for a swept POINT: its mark is drawn only where the swept segment does not show on the sheet.
         private readonly List<(Vector3d Position, RgbaColor? Color, string? Layer, ViewportLayer? Layers, Vector3d? SweepEnd)> _modelPoints = [];
         private readonly List<(SceneGeometry Geometry, RgbaColor? Color, string? Layer, ViewportLayer? Layers, Vector3d PlaneNormal, bool IsHatch)> _modelPlanarFills = [];
         private readonly List<(DwgSceneAnnotation Annotation, Vector3d Baseline, ViewportLayer? Layers)> _modelAnnotations = [];
@@ -963,7 +963,8 @@ public static class DwgSceneReader
                 Scene.Instances.Add(new SceneInstance { ElementId = element.Id, GeometryId = _geometryId, Color = instanceColor });
             }
 
-            if (recordForViewports && built.Value.topology == SceneTopology.Lines)
+            // A swept POINT's segment is recorded with its anchor below, so the sheet can choose between them.
+            if (recordForViewports && built.Value.topology == SceneTopology.Lines && entity.Kind != DwgEntityKind.Point)
             {
                 _modelSegments.Add((built.Value.vertices, built.Value.indices, instanceColor, entity.LayerName, layers));
             }
@@ -1002,7 +1003,7 @@ public static class DwgSceneReader
             }
 
             // A swept POINT keeps its segment for the sheet and its anchor for the mark, which is drawn
-            // only where the segment projects to nothing (a view along the extrusion).
+            // only where the segment does not show: along the extrusion, or outside the window.
             if (recordForViewports && entity.Kind == DwgEntityKind.Point && built.Value.topology == SceneTopology.Lines)
                 _modelPoints.Add((built.Value.vertices[0], instanceColor, entity.LayerName, layers, built.Value.vertices[1]));
 
@@ -1159,12 +1160,15 @@ public static class DwgSceneReader
                 return false;
             }
 
+            // Longest piece added since the last reset; tells a swept POINT whether its segment shows.
+            double longestPiece = 0;
             void AddPaperSegment(Vector3d from, Vector3d to, string? layer, RgbaColor? color)
             {
                 if (from == to || !IsFinite(from) || !IsFinite(to)) return;
                 var list = GetBatch(layer, color, SceneTopology.Lines);
                 list.Add(from);
                 list.Add(to);
+                longestPiece = Math.Max(longestPiece, (to - from).Length);
             }
 
             var localMin = clip?.Min ?? -halfViewSize;
@@ -1184,19 +1188,24 @@ public static class DwgSceneReader
                         AddPaperSegment(paperFrom, paperTo, layer, color);
                 });
             }
+
+            void AddModelSegment(Vector3d fromM, Vector3d toM, string? layer, RgbaColor? color)
+            {
+                var start = ProjectClipOffset(fromM);
+                var end = ProjectClipOffset(toM);
+                var direction = end - start;
+                if (!IsFinite(direction)) direction = end * 0.5 - start * 0.5;
+                if (TryClipViewportLine(start, direction, localMin, localMax, out var from, out var to, segmentEnd: end))
+                    AddClippedSegment(from, to, layer, color);
+            }
+
             foreach (var (vertices, indices, color, layer, layers) in _modelSegments)
             {
                 if (Hidden(layers)) continue;
                 int count = indices.Count > 0 ? indices.Count : vertices.Length;
                 for (int i = 0; i + 1 < count; i += 2)
-                {
-                    var start = ProjectClipOffset(vertices[indices.Count > 0 ? indices[i] : i]);
-                    var end = ProjectClipOffset(vertices[indices.Count > 0 ? indices[i + 1] : i + 1]);
-                    var direction = end - start;
-                    if (!IsFinite(direction)) direction = end * 0.5 - start * 0.5;
-                    if (TryClipViewportLine(start, direction, localMin, localMax, out var from, out var to, segmentEnd: end))
-                        AddClippedSegment(from, to, layer, color);
-                }
+                    AddModelSegment(vertices[indices.Count > 0 ? indices[i] : i],
+                        vertices[indices.Count > 0 ? indices[i + 1] : i + 1], layer, color);
             }
 
             var viewNormal = OcsAxes.IsValidNormal(dir) ? dir : vz;
@@ -1219,8 +1228,15 @@ public static class DwgSceneReader
             {
                 if (Hidden(layers)) continue;
                 var viewOffset = ProjectViewOffset(position);
-                // A swept segment that still has length on the sheet is drawn with the segment, not as a mark.
-                if (sweepEnd is { } end && (ProjectViewOffset(end) - viewOffset).Length > 1e-9 * (end - position).Length) continue;
+                if (sweepEnd is { } end)
+                {
+                    longestPiece = 0;
+                    AddModelSegment(position, end, layer, color);
+                    // The segment replaces the mark only where it has length on the sheet. An end-on sweep
+                    // leaves a rounding residue, and one leaving the window at its anchor at most a sliver.
+                    if (longestPiece > 1e-9 * halfViewHeight * vpScale
+                        && (ProjectViewOffset(end) - viewOffset).Length > 1e-9 * (end - position).Length) continue;
+                }
                 var offset = viewOffset * vpScale;
                 if (!ContainsAnchor(viewOffset, offset)) continue;
                 var point = centerPaper + offset;

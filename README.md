@@ -96,7 +96,8 @@ in the DXF export. The 3D scene sweeps nonzero LINE thickness into a surface and
 into a segment, including block transforms; wireframe paper-space views project the swept edges.
 Each swept LINE or POINT also keeps its centreline or anchor as a second scene geometry on the same element,
 so a top view of a default-extrusion LINE or POINT still shows it; paper-space views draw a swept POINT's mark
-where its segment projects to nothing, such as a view along the extrusion.
+where its segment does not show, such as a view along the extrusion or an anchor on the window edge with the
+sweep leading outside.
 A LINE sweep whose rounded corners cannot be triangulated with the source winding is drawn as its
 outline and reported by the `line-point-sweep-outline` diagnostic.
 When a sweep along the LINE would lose a join after rounding, the scene keeps the base edge and attaches the extension to its endpoint.

@@ -475,15 +475,49 @@ public class LinePointThicknessSceneTests
     }
 
     [Theory]
-    [InlineData(0, 0, 1, true)]
-    [InlineData(0, -1, 0, false)]
-    public void SweptPoint_ShowsItsMarkOnlyWhereTheSegmentCollapses(double dx, double dy, double dz, bool expectMark)
+    // Top view along the extrusion: the sweep has no length on the sheet. Side view: it is a segment.
+    [InlineData(0, 0, 1, 0, 2, true, false)]
+    [InlineData(0, -1, 0, 0, 2, false, true)]
+    // Anchor on the top or bottom edge: an outward sweep keeps the mark, an inward one is drawn.
+    [InlineData(0, -1, 0, 3, 2, true, false)]
+    [InlineData(0, -1, 0, -3, -2, true, false)]
+    [InlineData(0, -1, 0, 3, -2, false, true)]
+    [InlineData(0, -1, 0, -3, 2, false, true)]
+    // Anchor just inside the edge: only a sliver of the outward sweep is left.
+    [InlineData(0, -1, 0, 3 - 1e-12, 2, true, false)]
+    public void SweptPoint_ShowsItsMarkWhereTheSegmentDoesNotShow(
+        double dx, double dy, double dz, double z, double thickness, bool expectMark, bool expectLine)
     {
         var point = new DwgEntity { Handle = 0x101, TypeCode = 0x1B, TypeName = "POINT", Kind = DwgEntityKind.Point,
-            IsModelSpace = true, OwnerHandle = 0x1F, Geometry = [0, 0, 0], LinePointThickness = 2 };
+            IsModelSpace = true, OwnerHandle = 0x1F, Geometry = [0, 0, z], LinePointThickness = thickness };
+
+        var (marks, longestLine) = SheetContent(point, new(dx, dy, dz));
+
+        // In the side view the sheet Y axis is the model Z axis.
+        var anchor = new Vector3d(10, dz == 0 ? 5 + z : 5, 0);
+        Assert.Equal(expectMark, marks.Any(v => (v - anchor).Length < 1e-9));
+        Assert.Equal(expectLine, longestLine > 1e-6);
+    }
+
+    [Fact]
+    public void SweptPoint_SeenAlongAVeryLongSweep_ShowsItsMark()
+    {
+        // The projection leaves a rounding residue far longer than any window tolerance.
+        var point = new DwgEntity { Handle = 0x101, TypeCode = 0x1B, TypeName = "POINT", Kind = DwgEntityKind.Point,
+            IsModelSpace = true, OwnerHandle = 0x1F, Geometry = [0, 0, 0], LinePointThickness = 1e12,
+            LinePointExtrusion = new(0.3, 0.7, 0.2) };
+
+        var (marks, _) = SheetContent(point, new(0.3, 0.7, 0.2));
+
+        Assert.Contains(marks, v => (v - new Vector3d(10, 5, 0)).Length < 1e-9);
+    }
+
+    // The points and the longest line of a 6 by 6 viewport centred at (10, 5) on a paper sheet.
+    private static (Vector3d[] Marks, double LongestLine) SheetContent(DwgEntity point, DwgPoint3D viewDirection)
+    {
         var viewport = new DwgEntity { Handle = 0x102, TypeCode = 0x22, TypeName = "VIEWPORT", Kind = DwgEntityKind.Viewport,
             OwnerHandle = 0x20, Viewport = new() { Center = new(10, 5, 0), Width = 6, Height = 6,
-                ViewDirection = new(dx, dy, dz), ViewTarget = new(0, 0, 0), ViewCenter = new(0, 0), ViewHeight = 6 } };
+                ViewDirection = viewDirection, ViewTarget = new(0, 0, 0), ViewCenter = new(0, 0), ViewHeight = 6 } };
         var document = new DwgDocument("sweep-mark.dwg", Header, [point, viewport], blocks:
         [
             new() { Handle = 0x1F, Name = "*Model_Space", LayoutHandle = 0x200, OwnedEntityHandles = [0x101] },
@@ -495,8 +529,14 @@ public class LinePointThicknessSceneTests
         ]);
         var result = DwgSceneReader.Read(document, Options);
 
-        var marks = result.Document.Geometries.Where(g => g.Topology == SceneTopology.Points).SelectMany(g => g.Vertices);
-        Assert.Equal(expectMark, marks.Any(v => (v - new Vector3d(10, 5, 0)).Length < 1e-9));
+        var elements = result.Document.Elements.Where(e => e.TypeName == "VIEWPORT_CONTENT").Select(e => e.Id).ToHashSet();
+        var ids = result.Document.Instances.Where(i => elements.Contains(i.ElementId)).Select(i => i.GeometryId).ToHashSet();
+        var sheet = result.Document.Geometries.Where(g => ids.Contains(g.Id)).ToArray();
+        var longestLine = sheet.Where(g => g.Topology == SceneTopology.Lines)
+            .SelectMany(g => Enumerable.Range(0, g.Vertices.Count / 2).Select(i => (g.Vertices[2 * i + 1] - g.Vertices[2 * i]).Length))
+            .DefaultIfEmpty()
+            .Max();
+        return (sheet.Where(g => g.Topology == SceneTopology.Points).SelectMany(g => g.Vertices).ToArray(), longestLine);
     }
 
     private static DwgDocument InsertedInBlock(DwgEntity child, double[] insertGeometry) =>
