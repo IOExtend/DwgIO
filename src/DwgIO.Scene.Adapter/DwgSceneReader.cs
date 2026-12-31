@@ -751,7 +751,7 @@ public static class DwgSceneReader
                 }
 
                 if (entity.LinePointThickness != 0 && entity.LinePointExtrusion is { } linePointNormal
-                    && !TryUnitDirection(linePointNormal, out _))
+                    && !TryNormalization(linePointNormal, out _, out _))
                 {
                     _invalidLinePointExtrusionCount++;
                     return;
@@ -1836,21 +1836,27 @@ public static class DwgSceneReader
         // LINE/POINT coordinates are WCS even with a non-default extrusion. The stored normal is only
         // a direction; the signed thickness is a displacement, which is a vector under INSERT.
         var stored = entity.LinePointExtrusion ?? new DwgPoint3D(0, 0, 1);
-        if (!TryUnitDirection(stored, out var unit))
+        if (!TryNormalization(stored, out var normalExponent, out var inverseLength))
             return (baseTopology, vertices, Array.Empty<int>());
 
-        // Base and swept endpoints share one placement: scale * (M(p + d) + T), evaluated exactly and
-        // rounded once per coordinate. The displacement is added to the local point before the INSERT
-        // transform, so a large translation cannot erase a short thickness and nothing overflows early.
-        var displacement = unit * entity.LinePointThickness;
-        var a = PlaceExact(transform, local[0], Vector3d.Zero, scale);
-        var topA = PlaceExact(transform, local[0], displacement, scale);
+        // Exact arithmetic is only defined for a finite INSERT transform. A non-finite one leaves the shared
+        // placement non-finite as well, and the caller reports it as for any other entity.
+        if (!(IsFinite(transform.XAxis) && IsFinite(transform.YAxis) && IsFinite(transform.ZAxis) && IsFinite(transform.Translation)))
+            return (baseTopology, vertices, Array.Empty<int>());
+
+        // Thickness times the unit normal, kept as exact factors: no component is rounded, or lost below
+        // the binary64 range, before the INSERT transform has scaled it.
+        var factor = ExactDyadic.Of(entity.LinePointThickness) * ExactDyadic.Of(inverseLength)
+            * new ExactDyadic(BigInteger.One, normalExponent);
+        ExactDyadic[] displacement =
+            [ExactDyadic.Of(stored.X) * factor, ExactDyadic.Of(stored.Y) * factor, ExactDyadic.Of(stored.Z) * factor];
+
+        var (a, topA) = PlaceSweep(transform, local[0], displacement, scale, vertices[0]);
         if (local.Length == 1)
             return a == topA ? (baseTopology, [a], Array.Empty<int>())
                 : (SceneTopology.Lines, [a, topA], Array.Empty<int>());
 
-        var b = PlaceExact(transform, local[1], Vector3d.Zero, scale);
-        var topB = PlaceExact(transform, local[1], displacement, scale);
+        var (b, topB) = PlaceSweep(transform, local[1], displacement, scale, vertices[1]);
         if (a == topA && b == topB)
             return (baseTopology, [a, b], Array.Empty<int>());
 
@@ -1862,10 +1868,10 @@ public static class DwgSceneReader
 
         // The sweep's orientation comes from the source endpoints and the signed stored direction, not
         // from the rounded corners, so neither a distant endpoint nor unit normalisation can change it.
-        var reference = SweepReference(local[0], local[1], transform, stored, entity.LinePointThickness);
+        var reference = SweepReference(local[0], local[1], transform, displacement);
         // A line parallel to the thickness direction (or flattened by a block) sweeps a segment, not a surface.
         if (reference.IsZero)
-            return ExtendedSegment(corners);
+            return ParallelSweep(transform, local, displacement, corners);
 
         int exponent = ExactMeshVector.CommonExponent(corners);
         ExactMeshVector Normal(int i, int j, int k) => ExactMeshVector.Normal(
@@ -1894,22 +1900,35 @@ public static class DwgSceneReader
         return OutlineLinePoint(corners, onOutline);
     }
 
-    // scale * (M(p + offset) + T), with the sum and products exact and a single rounding per coordinate.
-    private static Vector3d PlaceExact(Affine3d transform, Vector3d p, Vector3d offset, double scale)
+    // The base stays where the entity without thickness puts it (`shared`), so joined endpoints stay joined.
+    // The swept end is scale * (M(p + d) + T), exact and rounded once. Where the shared placement differs from
+    // that rounding of the base, it is moved by the exact displacement instead, so the sweep keeps its shape.
+    private static (Vector3d Base, Vector3d Top) PlaceSweep(
+        Affine3d transform, Vector3d p, ExactDyadic[] displacement, double scale, Vector3d shared)
     {
-        var local = new[]
-        {
-            ExactDyadic.Of(p.X) + ExactDyadic.Of(offset.X),
-            ExactDyadic.Of(p.Y) + ExactDyadic.Of(offset.Y),
-            ExactDyadic.Of(p.Z) + ExactDyadic.Of(offset.Z),
-        };
-        var linear = ApplyLinearExact(transform, local);
+        var exactBase = PlaceExact(transform, Exact(p), scale);
+        var exactTop = PlaceExact(transform, Add(Exact(p), displacement), scale);
+        // The shared placement can overflow although the exact result is finite.
+        var placed = IsFinite(shared) ? shared
+            : new Vector3d(exactBase[0].ToDouble(), exactBase[1].ToDouble(), exactBase[2].ToDouble());
+
+        double Top(int i, double coordinate) => coordinate.Equals(exactBase[i].ToDouble())
+            ? exactTop[i].ToDouble()
+            : (ExactDyadic.Of(coordinate) + (exactTop[i] - exactBase[i])).ToDouble();
+
+        return (placed, new Vector3d(Top(0, placed.X), Top(1, placed.Y), Top(2, placed.Z)));
+    }
+
+    private static ExactDyadic[] Exact(Vector3d v) => [ExactDyadic.Of(v.X), ExactDyadic.Of(v.Y), ExactDyadic.Of(v.Z)];
+
+    private static ExactDyadic[] Add(ExactDyadic[] a, ExactDyadic[] b) => [a[0] + b[0], a[1] + b[1], a[2] + b[2]];
+
+    // scale * (M(p) + T), with the sum and products exact.
+    private static ExactDyadic[] PlaceExact(Affine3d transform, ExactDyadic[] p, double scale)
+    {
+        var placed = Add(ApplyLinearExact(transform, p), Exact(transform.Translation));
         var factor = ExactDyadic.Of(scale);
-        ExactDyadic Placed(int i, double translation) => (linear[i] + ExactDyadic.Of(translation)) * factor;
-        return new Vector3d(
-            Placed(0, transform.Translation.X).ToDouble(),
-            Placed(1, transform.Translation.Y).ToDouble(),
-            Placed(2, transform.Translation.Z).ToDouble());
+        return [placed[0] * factor, placed[1] * factor, placed[2] * factor];
     }
 
     // The INSERT linear part M applied to an exact vector (no translation).
@@ -1920,28 +1939,61 @@ public static class DwgSceneReader
         ExactDyadic.Of(transform.XAxis.Z) * v[0] + ExactDyadic.Of(transform.YAxis.Z) * v[1] + ExactDyadic.Of(transform.ZAxis.Z) * v[2],
     ];
 
-    // Orientation of the sweep: cross(M(p1 - p0), M(stored)) times the thickness sign. The endpoint difference
-    // is not rounded and the stored direction is not normalised, so this is zero exactly when the sweep is a segment.
-    private static ExactMeshVector SweepReference(Vector3d p0, Vector3d p1, Affine3d transform, DwgPoint3D stored, double thickness)
+    // Orientation of the sweep: cross(M(p1 - p0), M(d)). Neither the endpoint difference nor the displacement
+    // is rounded, so this is zero exactly when the sweep is a segment.
+    private static ExactMeshVector SweepReference(Vector3d p0, Vector3d p1, Affine3d transform, ExactDyadic[] displacement)
     {
-        var difference = new[]
-        {
-            ExactDyadic.Of(p1.X) - ExactDyadic.Of(p0.X),
-            ExactDyadic.Of(p1.Y) - ExactDyadic.Of(p0.Y),
-            ExactDyadic.Of(p1.Z) - ExactDyadic.Of(p0.Z),
-        };
-        var direction = new[] { ExactDyadic.Of(stored.X), ExactDyadic.Of(stored.Y), ExactDyadic.Of(stored.Z) };
-        var u = ApplyLinearExact(transform, difference);
-        var n = ApplyLinearExact(transform, direction);
-        var cross = new[]
-        {
+        var u = ApplyLinearExact(transform, Difference(p0, p1));
+        var n = ApplyLinearExact(transform, displacement);
+        return ExactDyadic.ToMeshVector(
+        [
             u[1] * n[2] - u[2] * n[1],
             u[2] * n[0] - u[0] * n[2],
             u[0] * n[1] - u[1] * n[0],
-        };
-        if (thickness < 0)
-            cross = [-cross[0], -cross[1], -cross[2]];
-        return ExactDyadic.ToMeshVector(cross);
+        ]);
+    }
+
+    private static ExactDyadic[] Difference(Vector3d from, Vector3d to)
+    {
+        var a = Exact(from);
+        var b = Exact(to);
+        return [b[0] - a[0], b[1] - a[1], b[2] - a[2]];
+    }
+
+    // The source sweep is a segment. Its ends are chosen along the exact transformed line: rounded corners
+    // can tie on one axis although the segment goes on along another.
+    private static (SceneTopology, Vector3d[], IReadOnlyList<int>) ParallelSweep(
+        Affine3d transform, Vector3d[] local, ExactDyadic[] displacement, Vector3d[] corners)
+    {
+        var direction = ApplyLinearExact(transform, displacement);
+        // A block can flatten the thickness direction, leaving only the base line.
+        if (Array.TrueForAll(direction, c => c.IsZero))
+            direction = ApplyLinearExact(transform, Difference(local[0], local[1]));
+
+        // Point the direction up its first varying axis, so the segment runs in increasing order.
+        if (Array.Find(direction, c => !c.IsZero).Mantissa.Sign < 0)
+            direction = [-direction[0], -direction[1], -direction[2]];
+
+        ExactDyadic Along(ExactDyadic[] point)
+        {
+            var m = ApplyLinearExact(transform, point);
+            return m[0] * direction[0] + m[1] * direction[1] + m[2] * direction[2];
+        }
+
+        // Positions along the line, in corner order: base start, base end, top end, top start.
+        var start = Exact(local[0]);
+        var end = Exact(local[1]);
+        ExactDyadic[] positions = [Along(start), Along(end), Along(Add(end, displacement)), Along(Add(start, displacement))];
+        int low = 0, high = 0;
+        for (int i = 1; i < positions.Length; i++)
+        {
+            if ((positions[i] - positions[low]).Mantissa.Sign < 0) low = i;
+            if ((positions[i] - positions[high]).Mantissa.Sign > 0) high = i;
+        }
+
+        return corners[low] == corners[high]
+            ? (SceneTopology.Points, [corners[low]], Array.Empty<int>())
+            : (SceneTopology.Lines, [corners[low], corners[high]], Array.Empty<int>());
     }
 
     // Exact binary64 value Mantissa * 2^Exponent. Sums and products stay exact until ToDouble rounds once.
@@ -2037,16 +2089,18 @@ public static class DwgSceneReader
     }
 
     // Thickness normals are directions. Measure them after a power-of-two scale so finite tiny or huge
-    // components keep their direction; zero and non-finite normals are rejected.
-    private static bool TryUnitDirection(DwgPoint3D normal, out Vector3d unit)
+    // components keep their direction; zero and non-finite normals are rejected. The unit direction is
+    // normal * 2^exponent * inverseLength, returned as factors so that no component is rounded away.
+    private static bool TryNormalization(DwgPoint3D normal, out int exponent, out double inverseLength)
     {
-        unit = default;
+        exponent = 0;
+        inverseLength = 0;
         double magnitude = Math.Max(Math.Abs(normal.X), Math.Max(Math.Abs(normal.Y), Math.Abs(normal.Z)));
         if (!(magnitude > 0) || !double.IsFinite(magnitude)) return false;
 
-        int exponent = -Math.ILogB(magnitude) - 1;
+        exponent = -Math.ILogB(magnitude) - 1;
         var scaled = new Vector3d(Math.ScaleB(normal.X, exponent), Math.ScaleB(normal.Y, exponent), Math.ScaleB(normal.Z, exponent));
-        unit = scaled / scaled.Length;
+        inverseLength = 1 / scaled.Length;
         return true;
     }
 

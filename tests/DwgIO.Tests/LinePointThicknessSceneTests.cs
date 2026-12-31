@@ -247,17 +247,89 @@ public class LinePointThicknessSceneTests
         Assert.All(geometry.Vertices, v => Assert.True(double.IsFinite(v.X) && double.IsFinite(v.Y) && double.IsFinite(v.Z)));
     }
 
-    [Fact]
-    public void DistantLineParallelToItsNormal_SweepsASegmentEvenWhenCornersRound()
+    [Theory]
+    [InlineData(1)]
+    [InlineData(-1)]
+    [InlineData(2)]
+    public void DistantLineParallelToItsNormal_SweepsASegmentEvenWhenCornersRound(double thickness)
     {
         // (1, 3, 0) is exactly the stored normal, so the sweep is a segment although the corners round.
+        // At 2^52 the swept X coordinates can tie with the base ones while Y still extends.
         const double tail = 4503599627370496.0;
-        var line = Line(0x101, [tail, 0, 0, tail + 1, 3, 0], 2, new(1, 3, 0));
+        var line = Line(0x101, [tail, 0, 0, tail + 1, 3, 0], thickness, new(1, 3, 0));
         var result = DwgSceneReader.Read(new DwgDocument("distant-normal.dwg", Header, [line]), Options);
         var geometry = Geometry(result, 0x101);
         Assert.Equal(SceneTopology.Lines, geometry.Topology);
         Assert.Empty(geometry.Indices);
-        Assert.Equal(2, geometry.Vertices.Count);
+        double x = thickness / Math.Sqrt(10), y = 3 * x;
+        AssertVertices(geometry, thickness > 0
+            ? [new(tail, 0, 0), new(tail + 1 + x, 3 + y, 0)]
+            : [new(tail + x, y, 0), new(tail + 1, 3, 0)]);
+    }
+
+    [Theory]
+    [InlineData(1)]
+    [InlineData(-1)]
+    public void ThickLineAndPoint_StayJoinedToPlainGeometryUnderARoundingInsert(double side)
+    {
+        // 1.25 * (2^52 + 1) is not representable, so the placement shared by all entities rounds before the
+        // translation and differs from the exact value. Thickness must not move the base away from it.
+        const double tail = 4503599627370496.0;
+        double join = side * (tail + 1);
+        DwgEntity Child(ulong handle, DwgEntityKind kind, double[] geometry, double thickness) => new()
+        {
+            Handle = handle, TypeCode = kind == DwgEntityKind.Line ? (ushort)0x13 : (ushort)0x1B,
+            TypeName = kind == DwgEntityKind.Line ? "LINE" : "POINT", Kind = kind, IsModelSpace = false,
+            OwnerHandle = 0x50, Geometry = geometry, LinePointThickness = thickness, ColorIndex = 0,
+        };
+        var result = DwgSceneReader.Read(InsertedInBlock(
+            [-side * 1.25 * tail, 0, 0, 1.25, 1, 1, 0, 0, 0, 1, 1, 1, 0, 0],
+            Child(0x101, DwgEntityKind.Line, [side * (tail - 3), 0, 0, join, 0, 0], 2),
+            Child(0x103, DwgEntityKind.Line, [join, 0, 0, join, 5, 0], 0),
+            Child(0x104, DwgEntityKind.Point, [join, 0, 0], 2),
+            Child(0x105, DwgEntityKind.Point, [join, 0, 0], 0)), Options);
+
+        var shared = Geometry(result, 0x103).Vertices[0];
+        var thickLine = Geometry(result, 0x101).Vertices;
+        var thickPoint = Geometry(result, 0x104).Vertices;
+        Assert.Equal(shared, Geometry(result, 0x105).Vertices[0]);
+        Assert.Equal(shared, thickLine[1]);
+        Assert.Equal(shared, thickPoint[0]);
+        // The sweep still runs along the thickness direction from the shared base.
+        AssertVertices(Geometry(result, 0x101),
+            [thickLine[0], shared, shared + new Vector3d(0, 0, 2), thickLine[0] + new Vector3d(0, 0, 2)]);
+        AssertVertices(Geometry(result, 0x104), [shared, shared + new Vector3d(0, 0, 2)]);
+    }
+
+    [Theory]
+    [InlineData(double.PositiveInfinity)]
+    [InlineData(double.NaN)]
+    public void NonFiniteInsert_ReportsThickGeometryInsteadOfPlacingIt(double scaleX)
+    {
+        var point = new DwgEntity { Handle = 0x101, TypeCode = 0x1B, TypeName = "POINT", Kind = DwgEntityKind.Point,
+            IsModelSpace = false, OwnerHandle = 0x50, Geometry = [1, 2, 3], LinePointThickness = 2, ColorIndex = 0 };
+        var result = DwgSceneReader.Read(InsertedInBlock(point, [0, 0, 0, scaleX, 1, 1, 0, 0, 0, 1, 1, 1, 0, 0]), Options);
+        Assert.Equal(0, result.ElementsWithGeometry);
+        Assert.Contains(result.Diagnostics, d => d.Code == "non-finite-geometry");
+    }
+
+    [Fact]
+    public void TinyNormalComponent_IsKeptUntilTheInsertScalesIt()
+    {
+        // Normalizing the stored normal alone would drop its X component below the smallest binary64.
+        var line = new DwgEntity { Handle = 0x101, TypeCode = 0x13, TypeName = "LINE", Kind = DwgEntityKind.Line,
+            IsModelSpace = false, OwnerHandle = 0x50, Geometry = [0, 0, 0, 0, 1, 0], LinePointThickness = 1e308,
+            LinePointExtrusion = new(1e-100, 0, 1e308), ColorIndex = 0 };
+        var point = new DwgEntity { Handle = 0x103, TypeCode = 0x1B, TypeName = "POINT", Kind = DwgEntityKind.Point,
+            IsModelSpace = false, OwnerHandle = 0x50, Geometry = [0, 0, 0], LinePointThickness = 1e308,
+            LinePointExtrusion = new(1e-100, 0, 1e308), ColorIndex = 0 };
+        var result = DwgSceneReader.Read(InsertedInBlock(
+            [0, 0, 0, 1e100, 1, 1e-308, 0, 0, 0, 1, 1, 1, 0, 0], line, point), Options);
+
+        AssertVertices(Geometry(result, 0x103), [new(0, 0, 0), new(1, 0, 1)]);
+        var surface = Geometry(result, 0x101);
+        Assert.Equal(SceneTopology.Triangles, surface.Topology);
+        AssertVertices(surface, [new(0, 0, 0), new(0, 1, 0), new(1, 1, 1), new(1, 0, 1)]);
     }
 
     [Fact]
@@ -277,13 +349,16 @@ public class LinePointThicknessSceneTests
         Assert.True(Math.Abs(v[3].Z / 0.001 - 1) < 1e-12, $"top start {v[3]}");
     }
 
-    private static DwgDocument InsertedInBlock(DwgEntity child, double[] insertGeometry) => new(
-        "block.dwg", Header, [child, new DwgEntity { Handle = 0x102, TypeCode = 0x07, TypeName = "INSERT", Kind = DwgEntityKind.Insert,
+    private static DwgDocument InsertedInBlock(DwgEntity child, double[] insertGeometry) =>
+        InsertedInBlock(insertGeometry, child);
+
+    private static DwgDocument InsertedInBlock(double[] insertGeometry, params DwgEntity[] children) => new(
+        "block.dwg", Header, [.. children, new DwgEntity { Handle = 0x102, TypeCode = 0x07, TypeName = "INSERT", Kind = DwgEntityKind.Insert,
             OwnerHandle = 0x1F, IsModelSpace = true, BlockHeaderHandle = 0x50, Geometry = insertGeometry, ColorIndex = 1 }],
         blocks:
         [
             new() { Handle = 0x1F, Name = "*Model_Space", OwnedEntityHandles = [0x102] },
-            new() { Handle = 0x50, Name = "Thick", OwnedEntityHandles = [child.Handle] },
+            new() { Handle = 0x50, Name = "Thick", OwnedEntityHandles = [.. children.Select(c => c.Handle)] },
         ]);
 
     private static DwgEntity Line(ulong handle, double[] geometry, double thickness, DwgPoint3D? normal = null) => new()
