@@ -685,6 +685,78 @@ public class TextEntitiesTests
         Assert.False(raw.TryGetProperty("colorBook", out _));
     }
 
+    // R2004 stores the name "G" and the book "B" inline, ahead of the transparency. An announced length above what
+    // is stored makes the string fail.
+    [Theory]
+    [InlineData(1, 1, 0, true, "G", null, true)]
+    [InlineData(2, 0, 1, true, null, "B", true)]
+    [InlineData(3, 1, 1, true, "G", "B", true)]
+    [InlineData(1, 3, 0, true, null, null, false)]
+    [InlineData(1, 2, 0, false, null, null, false)] // the body ends after "G"
+    [InlineData(2, 0, 3, true, null, null, false)]
+    [InlineData(3, 1, 3, true, "G", null, false)]
+    public void MTextBackgroundInlineNameFailureOmitsTheTransparencyAfterIt(byte colorNames, ushort nameLength,
+        ushort bookLength, bool storesTransparency, string? name, string? book, bool readsTransparency)
+    {
+        var builder = new EntityRecordBuilder(2004, 0x2C, entityMode: 2);
+        var body = builder.Body;
+        // Insertion point, extrusion, X axis, reference width and text height.
+        foreach (double value in new double[] { 10, 20, 0, 0, 0, 1, 1, 0, 0, 30, 2 })
+        {
+            WritePackedDouble(body, value);
+        }
+
+        WritePackedShort(body, 1); // attachment
+        WritePackedShort(body, 1); // drawing direction
+        WritePackedDouble(body, 0); // extents height
+        WritePackedDouble(body, 0); // extents width
+        builder.AddString("A");
+        WritePackedShort(body, 1); // line spacing style
+        WritePackedDouble(body, 1); // line spacing factor
+        body.WriteBit(false);
+        body.WriteTwoBits(1);
+        body.WriteRawByte(1); // background flags: fill
+        WritePackedDouble(body, 1.2);
+        WritePackedShort(body, 0); // colour index
+        body.WriteTwoBits(0);
+        body.WriteRawUInt32(0xC3000003u);
+        body.WriteRawByte(colorNames);
+        if ((colorNames & 1) != 0)
+        {
+            WritePackedShort(body, nameLength);
+            body.WriteRawByte((byte)'G');
+        }
+
+        if ((colorNames & 2) != 0)
+        {
+            WritePackedShort(body, bookLength);
+            body.WriteRawByte((byte)'B');
+        }
+
+        if (storesTransparency)
+        {
+            body.WriteTwoBits(1);
+            body.WriteRawByte(0x40);
+        }
+
+        var messages = new List<string>();
+        var entity = builder.Build().Decode(report: messages.Add);
+
+        Assert.Equal("A", entity.Text);
+        var background = Assert.IsType<DwgMTextBackground>(entity.MTextBackground);
+        Assert.Equal(0xC3000003u, background.Color?.PackedColor);
+        Assert.Equal(name, background.ColorName);
+        Assert.Equal(book, background.ColorBook);
+        Assert.Equal(readsTransparency ? 0x40u : (uint?)null, background.Transparency);
+        Assert.Equal(readsTransparency ? 0 : 1, messages.Count);
+
+        var drawing = DxfDrawingExportTests.Drawing([entity],
+            layers: [new DwgLayerInfo { Handle = EntityRecordBuilder.LayerHandle, Name = "Notes" }]);
+        using var json = JsonDocument.Parse(drawing.ToJson());
+        var raw = Assert.Single(json.RootElement.GetProperty("entities").EnumerateArray()).GetProperty("mtextBackground");
+        Assert.Equal(readsTransparency, raw.TryGetProperty("transparency", out _));
+    }
+
     private static byte[] BuildSyntheticMTextStream(
         ulong handle,
         double x,

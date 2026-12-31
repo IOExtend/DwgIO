@@ -1172,8 +1172,7 @@ internal static partial class EntityDecoder
             EnsureWithinBody(reader, bodyEndBit, "MTEXT background color");
             byte colorNames = reader.ReadRawByte();
             EnsureWithinBody(reader, bodyEndBit, "MTEXT background color names");
-            // A name or book that is cut short loses its own text only. A book follows its name in the string
-            // stream, so it cannot be located once the name fails.
+            // A book follows its name, so it cannot be located once the name fails.
             string? colorName = null;
             string? colorBook = null;
             bool namesIntact = true;
@@ -1184,11 +1183,18 @@ internal static partial class EntityDecoder
 
             if (namesIntact && (colorNames & 2) != 0)
             {
-                _ = TryReadMTextName(strings, reader, year, "MTEXT background colour book", report, out colorBook);
+                namesIntact = TryReadMTextName(strings, reader, year, "MTEXT background colour book", report, out colorBook);
             }
 
-            uint transparency = reader.ReadPackedInt();
-            EnsureWithinBody(reader, bodyEndBit, "MTEXT background transparency");
+            // Before R2007 the names are inline, ahead of the transparency: a failed one leaves the cursor at its
+            // length, so the transparency cannot be located. A separate string stream does not move it.
+            uint? transparency = null;
+            if (namesIntact || year >= 2007)
+            {
+                transparency = reader.ReadPackedInt();
+                EnsureWithinBody(reader, bodyEndBit, "MTEXT background transparency");
+            }
+
             return new DwgMTextBackground(flags, scale, new(colorIndex, packedColor, colorNames),
                 colorName, colorBook, transparency);
         }
