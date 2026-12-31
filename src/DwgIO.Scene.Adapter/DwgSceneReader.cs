@@ -367,12 +367,10 @@ public static class DwgSceneReader
                         var modelBounds = ComputeElementBounds(modelElementIds);
                         Sheets.Add(new DwgSceneSheet("model", "Model", IsModelSpace: true, modelBounds, modelElementIds));
                     }
-                    else
-                    {
-                        // Tag un-sheeted model annotations cleanly if Model sheet isn't separate.
-                    }
                 }
             }
+
+            ClearUnresolvedModelAnnotationKeys();
 
             void FlattenLegacySpace(DwgSpace space, List<long> elementIds)
             {
@@ -1292,6 +1290,19 @@ public static class DwgSceneReader
             if (recordForViewports)
             {
                 _modelAnnotations.Add((annotation, baseline, layers));
+            }
+        }
+
+        // Model annotations are keyed "model" before the sheets are known. Clear the key when no Model sheet is returned.
+        private void ClearUnresolvedModelAnnotationKeys()
+        {
+            if (Sheets.Any(sheet => sheet.Key == "model")) return;
+            for (int i = 0; i < Annotations.Count; i++)
+            {
+                if (Annotations[i].SheetKey == "model")
+                {
+                    Annotations[i] = Annotations[i] with { SheetKey = null };
+                }
             }
         }
 
