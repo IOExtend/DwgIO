@@ -84,7 +84,15 @@ internal static partial class EntityDecoder
         if (bulgeCountReadable && (readWidths || (vertexIdCount != 0 && vertexIdCount == pointCount)))
         {
             widths = TryReadLwPolylineData(reader, (int)vertexIdCount, pointCount, dataEndBit, readWidths,
-                widthTailAdvertised: widthCount != 0, out vertexIds, typedBodyEnd);
+                widthTailAdvertised: widthCount != 0, out vertexIds, typedBodyEnd, out int bodyEndDelta);
+            if (bodyEndDelta > 0)
+            {
+                report?.Invoke($"LWPOLYLINE leaves {bodyEndDelta} unread bits after its vertex identifiers and width pairs; neither array was published");
+            }
+            else if (bodyEndDelta < 0)
+            {
+                report?.Invoke($"LWPOLYLINE vertex identifiers and width pairs run {-bodyEndDelta} bits past the body end; neither array was published");
+            }
         }
 
         if (vertexIdCount != 0 && vertexIds is null)
@@ -133,17 +141,26 @@ internal static partial class EntityDecoder
     }
 
     private static DwgPoint2D[]? TryReadLwPolylineData(BitReaderMsb reader, int vertexIdCount, int pointCount,
-        int dataEndBit, bool readWidths, bool widthTailAdvertised, out int[]? vertexIds, Func<int>? typedBodyEnd)
+        int dataEndBit, bool readWidths, bool widthTailAdvertised, out int[]? vertexIds, Func<int>? typedBodyEnd,
+        out int bodyEndDelta)
     {
         vertexIds = null;
+        bodyEndDelta = 0;
         try
         {
             // The handle boundary includes the string area and its marker. Direct body
             // callers already pass the typed end. Never infer IDs from payload padding.
+            // A complete record must end exactly at the typed body end; null means it is unknown.
+            int? exactBodyEnd = null;
             if (vertexIdCount > 0)
             {
                 dataEndBit = typedBodyEnd?.Invoke() ?? dataEndBit;
                 reader.LimitTo(dataEndBit);
+                exactBodyEnd = dataEndBit;
+            }
+            else if (readWidths && typedBodyEnd?.Invoke() is int typedEnd && typedEnd >= 0)
+            {
+                exactBodyEnd = typedEnd;
             }
             if (dataEndBit - reader.PositionBit < 2 * vertexIdCount)
             {
@@ -194,6 +211,15 @@ internal static partial class EntityDecoder
                 }
 
                 widths[i] = new(startWidth, endWidth);
+            }
+
+            // Identifiers and widths are published only when they account for the whole typed body.
+            // Otherwise the bits belong to a layout this reader does not understand; keep the centerline.
+            if (exactBodyEnd is int end && reader.PositionBit != end)
+            {
+                bodyEndDelta = end - reader.PositionBit;
+                vertexIds = null;
+                return null;
             }
 
             return widths;

@@ -452,6 +452,52 @@ public class ClassesAndEntitiesTests : IDisposable
     }
 
     [Theory]
+    [InlineData(2, true)]  // Stored bulge count matches the two vertices: identifiers and widths are published.
+    [InlineData(0, false)] // The same bytes with the bulge count reduced to 0 end before the typed body end.
+    public void EntityDecoder_LwPolylineWidthTailMustEndAtTypedBodyEnd(int bulgeCount, bool complete)
+    {
+        var stream = BuildStream(0x4D, w =>
+        {
+            w.WritePackedShortRaw(0x430); // bulge count, vertex identifiers and widths present
+            WritePackedInt(w, 2);         // point count
+            WritePackedInt(w, (uint)bulgeCount);
+            WritePackedInt(w, 2);         // vertex identifier count
+            WritePackedInt(w, 2);         // width pairs
+            w.WriteRawDouble(1);
+            w.WriteRawDouble(2);
+            WriteNewDouble(w, 4);
+            WriteNewDouble(w, 3);
+            WritePackedDouble(w, 0);      // bulge of vertex 0
+            WritePackedDouble(w, 0);      // bulge of vertex 1
+            WritePackedInt(w, 85);        // identifier of vertex 0
+            WritePackedInt(w, 170);       // identifier of vertex 1
+            WritePackedDouble(w, 0);      // start width of vertex 0
+            WritePackedDouble(w, 2);      // end width of vertex 0
+            WritePackedDouble(w, 3);      // start width of vertex 1
+            WritePackedDouble(w, 4);      // end width of vertex 1
+            w.WriteBit(false);            // no strings
+        }, writeHandleStream: w => w.WriteHandle(5, 2));
+
+        var info = Assert.Single(ObjectStreamWalker.Walk(stream, r2010Plus: true));
+        var messages = new List<string>();
+        var entity = Assert.IsType<DwgEntity>(EntityDecoder.Decode(info, stream, 2018, out _, out _, report: messages.Add));
+        Assert.Equal(new double[] { 0, 0, 1, 2, 0, 4, 3, 0 }, entity.Geometry);
+        if (complete)
+        {
+            Assert.Equal([85, 170], entity.LwPolylineVertexIds!);
+            Assert.Equal(new DwgPoint2D[] { new(0, 2), new(3, 4) }, entity.PolylineVertexWidths);
+            Assert.Empty(messages);
+        }
+        else
+        {
+            Assert.Null(entity.LwPolylineVertexIds);
+            Assert.Null(entity.PolylineVertexWidths);
+            Assert.Contains(messages, message => message.Contains("unread bits", StringComparison.Ordinal)
+                || message.Contains("past the body end", StringComparison.Ordinal));
+        }
+    }
+
+    [Theory]
     [InlineData(false)]
     [InlineData(true)] // Reserved tag 11 in the packed bulge count.
     public void EntityDecoder_LwPolylineReservedBulgeCountKeepsPositionsAndDropsIds(bool reservedBulgeCount)
