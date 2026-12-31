@@ -40,6 +40,10 @@ internal static class BlockRecordParser
         if (year < 2000 && data.RemainingBits != 0)
             throw new DwgException($"The legacy block body has {data.RemainingBits} unread bits before its handles.");
 
+        // The path, insert count and description are in the data and string streams, not the handle stream. They are
+        // read before the references, so a damaged reference cannot drop the description and a damaged description
+        // cannot drop the references.
+        var (description, descriptionDamaged, insertCount) = ReadDescriptionFields(record, isXref, year);
         var handles = record.Handles;
         HandleReference? beginBlock = null;
         HandleReference? firstEntity = null;
@@ -88,14 +92,9 @@ internal static class BlockRecordParser
                 bool IsMember(ulong target) => target != info.Handle
                     && target != beginBlock!.Value.Target && target != endBlock!.Value.Target;
             }
-            else
+            else if (insertCount is { } count)
             {
-                if (!isXref)
-                {
-                    _ = record.ReadString(); // the path is stored, empty, for the other blocks too
-                }
-
-                inserts = handles.ReadMany(ReadInsertCount(data), HandleReferenceKind.SoftPointer);
+                inserts = handles.ReadMany(count, HandleReferenceKind.SoftPointer);
                 layout = handles.Read(HandleReferenceKind.HardPointer);
                 // A short owner count can shift ENDBLK and the references after it without causing a failed read.
                 // Only the final partial byte is padding; an unread full byte means this is not the stored sequence.
@@ -108,7 +107,7 @@ internal static class BlockRecordParser
         }
         catch (DwgException)
         {
-            // Keep what was read cleanly; without the layout the record is not complete.
+            // Keep completed references even when the optional description cannot be read.
         }
 
         bool legacySequenceRejected = year < 2000 && !legacyReferencesValid;
@@ -130,6 +129,7 @@ internal static class BlockRecordParser
                 IsXrefOverlay = isXrefOverlay,
                 IsLoaded = (isXref || isXrefOverlay) && !isUnloaded,
                 XrefPath = string.IsNullOrWhiteSpace(xrefPath) || (year < 2000 && !isExternal) ? null : xrefPath,
+                Description = string.IsNullOrEmpty(description) ? null : description,
                 BasePoint = basePoint,
                 LayoutHandle = layout is { } l && knownLayoutHandles.Contains(l.Target) ? l.Target : null,
                 OwnedEntityHandles = [.. owned.Where(r => !r.IsNull).Select(r => r.Target)],
@@ -146,6 +146,7 @@ internal static class BlockRecordParser
             Layout = layout,
             SequenceRejected = legacySequenceRejected,
             IsComplete = year < 2000 ? !legacySequenceRejected : layout is not null,
+            DescriptionDamaged = descriptionDamaged,
         };
     }
 
@@ -207,6 +208,64 @@ internal static class BlockRecordParser
         }
 
         return true;
+    }
+
+    /// <summary>
+    /// Reads the path, the insert count and the description of an R2000 or later record. None of them is in the handle
+    /// stream. An empty or absent description is not damaged; a description whose stored length overruns its area is.
+    /// From R2007 the description is in the string stream, so it is read even when the insert count is unreadable.
+    /// </summary>
+    private static (string? Description, bool Damaged, uint? InsertCount) ReadDescriptionFields(
+        ObjectRecord record, bool isXref, int year)
+    {
+        if (year < 2000)
+        {
+            return (null, false, null);
+        }
+
+        try
+        {
+            if (!isXref)
+            {
+                _ = record.ReadString(); // the path is stored, empty, for the other blocks too
+            }
+        }
+        catch (DwgException)
+        {
+            // The string position is unknown, so neither the description nor the insert count can be placed.
+            return (null, true, null);
+        }
+
+        uint? insertCount = null;
+        try
+        {
+            insertCount = ReadInsertCount(record.Data);
+        }
+        catch (DwgException)
+        {
+            // Without the terminator the inline description before R2007 has no known position.
+        }
+
+        if (insertCount is null && year < 2007)
+        {
+            return (null, true, null);
+        }
+
+        // Before R2007 the description is inline after the insert count. A record that ends there has no description
+        // field to damage, which is the same as an empty one.
+        if (year < 2007 && record.Data.PositionBit >= record.BodyEndBit)
+        {
+            return (null, false, insertCount);
+        }
+
+        try
+        {
+            return (record.ReadString(bounded: true), false, insertCount);
+        }
+        catch (DwgException)
+        {
+            return (null, true, insertCount);
+        }
     }
 
     /// <summary>The count is stored in unary: one non-zero byte per INSERT, then a zero byte.</summary>

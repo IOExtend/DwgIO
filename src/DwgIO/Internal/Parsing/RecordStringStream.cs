@@ -99,6 +99,23 @@ internal sealed class RecordStringStream
         return new RecordStringStream(stringReader, stringEndBit, encoding, stringStart);
     }
 
+    /// <summary>Keep an optional string read inside the area that holds the string, even in lenient releases.</summary>
+    /// <remarks>
+    /// A read from the string stream does not depend on where the data cursor stopped, so a data field that ran past
+    /// the body does not prevent it.
+    /// </remarks>
+    public void LimitReaders(BitReaderMsb dataReader)
+    {
+        if (_stringReader is null)
+        {
+            dataReader.LimitTo(BodyEndBit);
+        }
+        else
+        {
+            _stringReader.LimitTo(_stringEndBit);
+        }
+    }
+
     /// <summary>
     /// Reads a string whose length is announced by the record, such as an MTEXT colour name. The announced
     /// characters must lie inside the string area (R2007+) or the record body (R2004). Unlike <see cref="Read"/>,

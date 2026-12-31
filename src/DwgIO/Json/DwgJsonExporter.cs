@@ -347,6 +347,10 @@ public static partial class DwgJsonExporter
                 writer.WriteStartObject();
                 writer.WriteString("handle", block.Handle.ToString("X", System.Globalization.CultureInfo.InvariantCulture));
                 writer.WriteString("name", block.Name);
+                if (block.Description is { Length: > 0 } description)
+                {
+                    writer.WriteString("description", description);
+                }
                 writer.WriteString("space", block.Space.ToString());
                 writer.WriteBoolean("isAnonymous", block.IsAnonymous);
                 writer.WriteBoolean("isXref", block.IsXref);

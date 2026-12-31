@@ -648,6 +648,14 @@ public static partial class DwgDxfExporter
             _dxf.Pair(3, block.Name);
             _dxf.Text(1, info is { IsXref: true } or { IsXrefOverlay: true } ? info.XrefPath ?? "" : "");
 
+            // The description is optional: it is omitted when its encoded form does not fit a DXF string group.
+            // The complete text remains in the JSON output.
+            if (info?.Description is { Length: > 0 } description
+                && Utf8.GetByteCount(EncodeString(description, _escapeSupplementaryCharacters)) <= TextGroupByteLimit)
+            {
+                _dxf.Text(4, description);
+            }
+
             // The entities of model space and the active sheet are in the ENTITIES section.
             if (block != _modelSpace && block != _activePaperSpace)
             {

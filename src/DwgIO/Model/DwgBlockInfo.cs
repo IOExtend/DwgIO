@@ -32,6 +32,9 @@ public sealed class DwgBlockInfo
     /// <summary>Optional external reference file path recorded on the block header.</summary>
     public string? XrefPath { get; init; }
 
+    /// <summary>Saved block description, or null when empty or unavailable.</summary>
+    public string? Description { get; init; }
+
     /// <summary>Base point subtracted when inserting this block's entities as stored in the <c>BLOCK_RECORD</c>.</summary>
     public DwgPoint3D BasePoint { get; init; }
 
