@@ -74,10 +74,11 @@ internal sealed class ObjectRecord
         new(info, stream, year, codepage);
 
     /// <summary>Reads the next string: inline before R2007, from the string stream since.</summary>
-    public string ReadString()
+    public string ReadString(bool bounded = false)
     {
         _strings ??= RecordStringStream.Open(
             Info, _stream, Year, _codepage, _handleStreamBits, _commonDataEndBit, Info.TypeName);
+        if (bounded) _strings.LimitReaders(Data);
         return _strings.Read(Data, Info.TypeName, Year);
     }
 }

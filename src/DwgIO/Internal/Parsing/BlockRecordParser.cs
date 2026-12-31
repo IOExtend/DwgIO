@@ -40,6 +40,7 @@ internal static class BlockRecordParser
         if (year < 2000 && data.RemainingBits != 0)
             throw new DwgException($"The legacy block body has {data.RemainingBits} unread bits before its handles.");
 
+        string? description = null;
         var handles = record.Handles;
         HandleReference? beginBlock = null;
         HandleReference? firstEntity = null;
@@ -104,11 +105,15 @@ internal static class BlockRecordParser
                     && !endBlock.Value.IsInvalid && !layout.Value.IsInvalid
                     && !Array.Exists(inserts, static reference => reference.IsInvalid)
                     && AreDistinctMemberReferences(owned, info.Handle, beginBlock.Value.Target, endBlock.Value.Target);
+
+                // The description follows the insert-count terminator (inline) or the path (string stream).
+                // An absent optional tail must not invalidate already verified ownership.
+                description = record.ReadString(bounded: true);
             }
         }
         catch (DwgException)
         {
-            // Keep what was read cleanly; without the layout the record is not complete.
+            // Keep completed references even when the optional description cannot be read.
         }
 
         bool legacySequenceRejected = year < 2000 && !legacyReferencesValid;
@@ -130,6 +135,7 @@ internal static class BlockRecordParser
                 IsXrefOverlay = isXrefOverlay,
                 IsLoaded = (isXref || isXrefOverlay) && !isUnloaded,
                 XrefPath = string.IsNullOrWhiteSpace(xrefPath) || (year < 2000 && !isExternal) ? null : xrefPath,
+                Description = string.IsNullOrEmpty(description) ? null : description,
                 BasePoint = basePoint,
                 LayoutHandle = layout is { } l && knownLayoutHandles.Contains(l.Target) ? l.Target : null,
                 OwnedEntityHandles = [.. owned.Where(r => !r.IsNull).Select(r => r.Target)],
