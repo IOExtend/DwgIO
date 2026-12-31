@@ -6,6 +6,10 @@ API between minor releases.
 
 ## [Unreleased]
 
+### Added
+
+- Preserve stored MTEXT background and frame settings in native JSON and supported background fills in DXF.
+
 ### Fixed
 
 - Keep 2D polyline and HATCH entities with invalid stored extrusion normals in scene metadata without drawing them on an invented default plane; report the omitted geometry.
