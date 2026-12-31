@@ -44,8 +44,6 @@ internal static class BlockRecordParser
         // read before the references, so a damaged reference cannot drop the description and a damaged description
         // cannot drop the references.
         var (description, descriptionDamaged, insertCount) = ReadDescriptionFields(record, isXref, year);
-        var settings = year >= 2007 && insertCount.HasValue && !descriptionDamaged
-            ? ReadBlockSettings(record) : default;
         var handles = record.Handles;
         HandleReference? beginBlock = null;
         HandleReference? firstEntity = null;
@@ -111,6 +109,14 @@ internal static class BlockRecordParser
         {
             // Keep completed references even when the optional description cannot be read.
         }
+
+        // The settings follow the insert count in the data stream, and the description is in the string stream from
+        // R2007, so a damaged description does not move them. The count itself is an inference when its terminator
+        // is missing: publish the tail only when the handle stream holds exactly the inserts and layout it announces.
+        bool countCorroborated = insertCount is { } announced && inserts.Length == announced
+            && !Array.Exists(inserts, static reference => reference.IsInvalid)
+            && layout is { IsInvalid: false } && handles.MaxRemaining == 0;
+        var settings = year >= 2007 && countCorroborated ? ReadBlockSettings(record) : default;
 
         bool legacySequenceRejected = year < 2000 && !legacyReferencesValid;
         if (legacySequenceRejected)

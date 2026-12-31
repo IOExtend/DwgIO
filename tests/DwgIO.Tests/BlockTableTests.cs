@@ -214,6 +214,105 @@ public class BlockTableTests
         Assert.Null(damaged.Info.Description);
     }
 
+    [Theory]
+    [InlineData(2007)]
+    [InlineData(2018)]
+    public void AMissingInsertCountTerminatorDoesNotPublishTheTailAsSettings(int year)
+    {
+        // Two INSERTs, then a four-byte preview. The stored settings are 0/false/1. Without the terminator the unary
+        // count runs on into the preview and stops at its zero bytes, and the shifted tail then ends exactly at the
+        // body end and decodes to settings that were never stored.
+        byte[] preview = [0x66, 0xA7, 0x34, 0x02];
+        byte[] intact = BuildBlock(year, BlockReferences, description: "Door type B", scaling: 1, units: 0,
+            preview: preview, previewLength: 4);
+        var record = BlockRecordParser.Parse(Info(intact, BlockRecordParser.BlockRecordTypeCode, Block),
+            intact, year, 30, KnownLayouts);
+        Assert.Equal(0, record.Info.InsertionUnits);
+        Assert.Equal(false, record.Info.IsExplodable);
+        Assert.Equal(1, record.Info.ScalingMode);
+
+        // Without the terminator the same bytes can be read as a shorter count and a shifted tail.
+        byte[] unterminated = BuildBlock(year, BlockReferences, description: "Door type B", scaling: 1, units: 0,
+            preview: preview, previewLength: 4, terminated: false);
+        var damaged = BlockRecordParser.Parse(Info(unterminated, BlockRecordParser.BlockRecordTypeCode, Block),
+            unterminated, year, 30, KnownLayouts);
+        Assert.Null(damaged.Info.InsertionUnits);
+        Assert.Null(damaged.Info.IsExplodable);
+        Assert.Null(damaged.Info.ScalingMode);
+    }
+
+    [Theory]
+    [InlineData(2007)]
+    [InlineData(2010)]
+    [InlineData(2013)]
+    [InlineData(2018)]
+    public void SettingsSurviveADamagedDescription(int year)
+    {
+        // The string stream declares six code units for "Door1". The typed body and the insert count are intact.
+        byte[] payload = BuildBlock(year, BlockReferences, description: "Door1", descriptionLength: 6, units: 6,
+            scaling: 1);
+        var record = BlockRecordParser.Parse(Info(payload, BlockRecordParser.BlockRecordTypeCode, Block),
+            payload, year, 30, KnownLayouts);
+
+        Assert.True(record.DescriptionDamaged);
+        Assert.Null(record.Info.Description);
+        Assert.Equal(6, record.Info.InsertionUnits);
+        Assert.Equal(false, record.Info.IsExplodable);
+        Assert.Equal(1, record.Info.ScalingMode);
+        Assert.Equal([0x44UL, 0x45UL], record.Info.OwnedEntityHandles);
+    }
+
+    [Theory]
+    [InlineData(0, false, 0, false, true)] // stored zero and false are written, not omitted
+    [InlineData(6, true, 1, false, true)]
+    [InlineData(6, false, 1, true, true)] // a damaged description keeps the stored settings and is reported
+    [InlineData(6, false, 1, false, false)] // no settings stored: the fields are omitted
+    public void BlockSettingsReachJsonAndDxfOnlyWhenStored(int units, bool explodable, int scaling,
+        bool damagedDescription, bool stored)
+    {
+        byte[] payload = BuildBlock(2018, BlockReferences, name: "Door", description: "Door1",
+            descriptionLength: damagedDescription ? 6 : null, scaling: stored ? scaling : null, units: units,
+            explodable: explodable);
+        var doc = OpenDrawing(payload);
+        var block = Assert.Single(doc.Blocks);
+        Assert.Equal(damagedDescription ? null : "Door1", block.Description);
+        Assert.Equal(damagedDescription, doc.Diagnostics.Any(d => d.Contains("description", StringComparison.Ordinal)));
+
+        using var json = new MemoryStream();
+        DwgIO.Json.DwgJsonExporter.Write(doc, json, DwgIO.Json.DwgJsonExportOptions.Default);
+        using var parsed = System.Text.Json.JsonDocument.Parse(json.ToArray());
+        var jsonBlock = parsed.RootElement.GetProperty("blocks")[0];
+        if (stored)
+        {
+            Assert.Equal(units, jsonBlock.GetProperty("insertionUnits").GetInt32());
+            Assert.Equal(explodable, jsonBlock.GetProperty("isExplodable").GetBoolean());
+            Assert.Equal(scaling, jsonBlock.GetProperty("scalingMode").GetInt32());
+        }
+        else
+        {
+            Assert.False(jsonBlock.TryGetProperty("insertionUnits", out _));
+            Assert.False(jsonBlock.TryGetProperty("isExplodable", out _));
+            Assert.False(jsonBlock.TryGetProperty("scalingMode", out _));
+        }
+
+        using var output = new MemoryStream();
+        DwgDxfExporter.WriteDrawing(doc, output);
+        output.Position = 0;
+        var record = Assert.Single(DxfReader.Read(output).Records("BLOCK_RECORD"), r => r.Name == "Door");
+        if (stored)
+        {
+            Assert.Equal(units, record.Int(70));
+            Assert.Equal(explodable ? 1 : 0, record.Int(280));
+            Assert.Equal(scaling, record.Int(281));
+        }
+        else
+        {
+            Assert.False(record.Has(70));
+            Assert.False(record.Has(280));
+            Assert.False(record.Has(281));
+        }
+    }
+
     [Fact]
     public void AMalformedDescriptionIsReportedAndFailsStrictMode()
     {
@@ -824,7 +923,8 @@ public class BlockTableTests
         int year, (byte, ulong)[] references, bool hasExtensionDictionary = false, bool flag64 = false,
         string? xrefPath = null, byte ownedCount = 2, byte insertCount = 2, string name = "*U", ulong handle = Block,
         bool overlay = false, bool unloaded = false, string? description = "", int? descriptionLength = null,
-        bool terminated = true, int? scaling = null, byte previewLength = 2)
+        bool terminated = true, int? scaling = null, byte previewLength = 2, int units = 6, bool explodable = false,
+        byte[]? preview = null)
     {
         (byte, ulong)[] all = hasExtensionDictionary
             ? [(4, Control), (3, 0x42), .. references]
@@ -879,10 +979,13 @@ public class BlockTableTests
             }
             w.WriteTwoBits(1);
             w.WriteRawByte(previewLength);
-            w.WriteRawByte(123);
-            w.WriteRawByte(234);
-            w.WritePackedShortRaw(6);
-            w.WriteBit(false);
+            foreach (byte value in preview ?? new byte[] { 123, 234 })
+            {
+                w.WriteRawByte(value);
+            }
+
+            w.WritePackedShortRaw((ushort)units);
+            w.WriteBit(explodable);
             w.WriteRawByte((byte)mode);
         }, [name, xrefPath ?? string.Empty, description ?? string.Empty], all,
             descriptionLength is { } declared ? new[] { name.Length, (xrefPath ?? string.Empty).Length, declared } : null);
