@@ -189,6 +189,43 @@ public class DwgDxfExporterTests
         Assert.Equal(60, double.Parse(written[51].Single(), CultureInfo.InvariantCulture), 10);
     }
 
+    [Theory]
+    [InlineData(1, 0, -7.5, true)]
+    [InlineData(1, 0, 0, true)]
+    [InlineData(1, 0, double.PositiveInfinity, false)]
+    [InlineData(1, double.NaN, 0, false)]
+    [InlineData(0, 1, 3, false)]
+    [InlineData(2, 0, 3, false)]
+    [InlineData(0, 0, 3, false)]
+    public void Write_WorkPlaneKeepsElevationWithItsAxes(double z, double x, double elevation, bool valid)
+    {
+        var header = new DwgHeaderVariables
+        {
+            DecodedVariables = new Dictionary<string, object>
+            {
+                ["$UCSORG"] = new DwgPoint3D(21, -40, 8),
+                ["$UCSXDIR"] = new DwgPoint3D(1, 0, 0),
+                ["$UCSYDIR"] = new DwgPoint3D(x, 0, z),
+                ["$ELEVATION"] = elevation,
+                ["$PELEVATION"] = 101,
+            },
+        };
+        using var stream = new MemoryStream();
+        DwgDxfExporter.Write(CreateDrawing([Entity(DwgEntityKind.Line, [1, 2, 3, 4, 5, 6])], header), stream);
+        string text = Encoding.UTF8.GetString(stream.ToArray());
+        Assert.DoesNotContain("$PELEVATION", text, StringComparison.Ordinal);
+        foreach (string name in new[] { "$UCSORG", "$UCSXDIR", "$UCSYDIR", "$ELEVATION" })
+            Assert.Equal(valid, text.Contains(name, StringComparison.Ordinal));
+        if (valid)
+        {
+            Assert.Contains("$UCSORG\r\n10\r\n21\r\n20\r\n-40\r\n30\r\n8\r\n", text, StringComparison.Ordinal);
+            Assert.Contains("$UCSYDIR\r\n10\r\n0\r\n20\r\n0\r\n30\r\n1\r\n", text, StringComparison.Ordinal);
+            Assert.Contains($"$ELEVATION\r\n40\r\n{elevation.ToString("R", CultureInfo.InvariantCulture)}\r\n", text, StringComparison.Ordinal);
+        }
+        var line = Assert.Single(Entities(text), e => e[0].Single() == "LINE");
+        Assert.Equal(("1", "2", "3"), (line[10].Single(), line[20].Single(), line[30].Single()));
+    }
+
     [Fact]
     public void Write_WithoutHeaderDoesNotInventEditingFlags()
     {
