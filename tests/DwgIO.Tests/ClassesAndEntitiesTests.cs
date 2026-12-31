@@ -235,12 +235,13 @@ public class ClassesAndEntitiesTests : IDisposable
             WritePackedDouble(w, -0.25);
             if (variableWidth)
             {
-                foreach (uint id in new uint[] { 8, 7, 9 })
+                foreach (uint id in new uint[] { uint.MaxValue, 0x80000000, int.MaxValue })
                     WritePackedInt(w, id);
                 foreach (double width in new double[] { 0, 0.4, 0.6, 0, 0.7, 0.9 })
                     WritePackedDouble(w, width);
             }
-        });
+            w.WriteBit(false); // no strings
+        }, writeHandleStream: w => w.WriteHandle(5, 2));
         var info = Assert.Single(ObjectStreamWalker.Walk(stream, r2010Plus: true));
         var entity = Assert.IsType<DwgEntity>(EntityDecoder.Decode(info, stream, 2018));
         Assert.Equal(new double[] { 1, 5, 1, 2, 0.5, 4, 2, 0, 4, 3, -0.25 }, entity.Geometry);
@@ -265,7 +266,7 @@ public class ClassesAndEntitiesTests : IDisposable
         var row = Assert.Single(json.RootElement.GetProperty("entities").EnumerateArray());
         Assert.Equal(variableWidth, row.TryGetProperty("lwPolylineVertexIds", out var ids));
         if (variableWidth)
-            Assert.Equal(new uint[] { 8, 7, 9 }, ids.EnumerateArray().Select(id => id.GetUInt32()));
+            Assert.Equal(new int[] { -1, int.MinValue, int.MaxValue }, ids.EnumerateArray().Select(id => id.GetInt32()));
         Assert.Equal(continuousLinetype, entity.LwPolylineLinetypeGeneration);
         Assert.Equal(continuousLinetype, row.TryGetProperty("lwPolylineLinetypeGeneration", out var continuous));
         if (continuousLinetype)
@@ -358,6 +359,7 @@ public class ClassesAndEntitiesTests : IDisposable
                 WritePackedInt(w, id);
             foreach (double width in pairWidths.Take(storedWidthPairs * 2))
                 WritePackedDouble(w, width);
+            w.WriteBit(false); // no strings
         }, writeHandleStream: trailingHandleBits
             ? w => { for (int i = 0; i < 4; i++) w.WriteRawByte(0x55); }
             : null);
@@ -369,10 +371,47 @@ public class ClassesAndEntitiesTests : IDisposable
         Assert.Equal(-0.3, appearance.Thickness);
         Assert.Equal(0, appearance.ConstantWidth);
         Assert.Null(appearance.VertexWidths);
-        if (storedVertexIds == 3)
-            Assert.Equal(vertexIds, entity.LwPolylineVertexIds);
+        if (storedVertexIds == 3 && trailingHandleBits)
+            Assert.Equal([8, 7, 9], entity.LwPolylineVertexIds!);
         else
             Assert.Null(entity.LwPolylineVertexIds);
+    }
+
+    [Theory]
+    [InlineData(true, true, false)]
+    [InlineData(false, false, false)]
+    [InlineData(false, true, true)]
+    public void LwPolyline_DoesNotInventIdsFromMarkerHandlesOrReservedTag(bool partial, bool handles, bool reserved)
+    {
+        var stream = BuildStream(0x4D, w =>
+        {
+            w.WritePackedShortRaw((ushort)(reserved ? 0x420 : 0x400));
+            WritePackedInt(w, 2);
+            WritePackedInt(w, 2);
+            if (reserved) WritePackedInt(w, 2);
+            w.WriteRawDouble(1);
+            w.WriteRawDouble(2);
+            WriteNewDouble(w, 4);
+            WriteNewDouble(w, 3);
+            WritePackedInt(w, 7);
+            if (partial) w.WriteBit(true);
+            else if (reserved)
+            {
+                w.WriteTwoBits(3);
+                foreach (double width in new double[] { 1, 2, 3, 4 })
+                    WritePackedDouble(w, width);
+            }
+            else w.WriteTwoBits(2);
+            w.WriteBit(false);
+        }, writeHandleStream: handles || reserved ? w => w.WriteHandle(5, 2) : null);
+        var info = Assert.Single(ObjectStreamWalker.Walk(stream, r2010Plus: true));
+        var messages = new List<string>();
+        var entity = Assert.IsType<DwgEntity>(EntityDecoder.Decode(info, stream, 2018, out _, out _, report: messages.Add));
+        Assert.Null(entity.LwPolylineVertexIds);
+        Assert.Contains(messages, message => message.Contains("vertex identifiers", StringComparison.Ordinal));
+        Assert.Equal(new double[] { 0, 0, 1, 2, 0, 4, 3, 0 }, entity.Geometry);
+        if (reserved)
+            Assert.Equal(new DwgPoint2D[] { new(1, 2), new(3, 4) }, entity.PolylineVertexWidths);
     }
 
     [Theory]
@@ -396,7 +435,8 @@ public class ClassesAndEntitiesTests : IDisposable
             if (widths)
                 foreach (double width in new double[] { 1, 2, 3, 4 })
                     WritePackedDouble(w, width);
-        });
+            w.WriteBit(false); // no strings
+        }, writeHandleStream: w => w.WriteHandle(5, 2));
         var info = Assert.Single(ObjectStreamWalker.Walk(stream, r2010Plus: true));
         var entity = Assert.IsType<DwgEntity>(EntityDecoder.Decode(info, stream, 2018));
         if (widths)
@@ -406,7 +446,7 @@ public class ClassesAndEntitiesTests : IDisposable
         }
         else
         {
-            Assert.Equal(new uint[] { 9001, 0 }, entity.LwPolylineVertexIds);
+            Assert.Equal([9001, 0], entity.LwPolylineVertexIds!);
             Assert.Null(entity.PolylineVertexWidths);
         }
     }
