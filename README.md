@@ -160,6 +160,9 @@ background transparency are not reconstructed. Both text types use the Standard 
 MTEXT columns and block attributes are not reconstructed.
 Finite positive global and current-entity linetype scales (`$LTSCALE`, `$CELTSCALE`) and default text height
 (`$TEXTSIZE`) are retained, along with a built-in current linetype (`$CELTYPE`) when unambiguously identified.
+Current indexed colour (`$CECOLOR`, including BYBLOCK and BYLAYER) and standard lineweight
+(`$CELWEIGHT`, including DEFAULT, BYBLOCK and BYLAYER) are retained. A true-colour current
+setting is omitted rather than substituting its fallback index.
 These are editing defaults; existing entity heights and scales are unchanged, and custom linetypes are not reconstructed.
 The finite non-zero signed drawing thickness (`$THICKNESS`) and positive default polyline width
 (`$PLINEWID`) are also retained without applying them to existing entities.
