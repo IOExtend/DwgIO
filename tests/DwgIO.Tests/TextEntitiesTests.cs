@@ -475,6 +475,68 @@ public class TextEntitiesTests
         return data.ToArray();
     }
 
+    [Theory]
+    [InlineData(1u, 0xC3000003u, 1.2, 1, 3, null)]
+    [InlineData(1u, 0xC21765CBu, 1.35, 1, 7, 0x1765CB)]
+    [InlineData(3u, 0xC3000007u, 1.5, 3, 7, null)]
+    [InlineData(16u, 0xC3000004u, 1.7, 0, 0, null)]
+    [InlineData(17u, 0xC3000005u, 1.8, 1, 5, null)]
+    [InlineData(1u, 0xC8000003u, 1.2, 0, 0, null)]
+    [InlineData(1u, 0xC3000003u, double.NaN, 0, 0, null)]
+    [InlineData(0u, 0u, 0, 0, 0, null)]
+    public void MTextBackgroundPreservesStoredDataAndSupportedDxfFill(uint flags, uint color, double scale,
+        int dxfFlags, int aci, int? rgb)
+    {
+        var bytes = BuildSyntheticMTextStream(0x60, 10, 20, 0, 1, 0, 30, 2, 1, "Mask",
+            bgFlags: flags, bgColor: color, bgScale: scale);
+        var info = new DwgObjectInfo
+        {
+            StreamOffset = 0, SizeBytes = (uint)bytes.Length, TypeCode = 0x2C, Handle = 0x60,
+            StreamHandle = new DwgHandle(0, 1, 0x60), BitsStart = 0, BitsLength = bytes.Length,
+        };
+        var entity = Assert.IsType<DwgEntity>(EntityDecoder.Decode(info, bytes, year: 2018));
+        var drawing = DxfDrawingExportTests.Drawing([entity], layers: [new DwgLayerInfo { Handle = 0x3C, Name = "Notes" }]);
+        using var json = JsonDocument.Parse(drawing.ToJson());
+        var item = Assert.Single(json.RootElement.GetProperty("entities").EnumerateArray());
+        if (flags != 0)
+        {
+            var background = Assert.IsType<DwgMTextBackground>(entity.MTextBackground);
+            Assert.Equal(flags, background.Flags);
+            Assert.Equal(color, background.Color.PackedColor);
+            Assert.Equal(scale, background.Scale);
+            var raw = item.GetProperty("mtextBackground");
+            Assert.Equal(flags, raw.GetProperty("flags").GetUInt32());
+            Assert.Equal(color, raw.GetProperty("packedColor").GetUInt32());
+            Assert.Equal(double.IsFinite(scale), raw.TryGetProperty("scale", out _));
+        }
+        else
+        {
+            Assert.Null(entity.MTextBackground);
+            Assert.False(item.TryGetProperty("mtextBackground", out _));
+        }
+
+        foreach (bool whole in new[] { false, true })
+        {
+            using var output = new MemoryStream();
+            if (whole) DwgDxfExporter.WriteDrawing(drawing, output);
+            else DwgDxfExporter.Write(drawing, output);
+            output.Position = 0;
+            var text = Assert.Single(DxfReader.Read(output).Entities, e => e.Type == "MTEXT");
+            if (dxfFlags == 0)
+            {
+                Assert.False(text.Has(90));
+                Assert.False(text.Has(421));
+            }
+            else
+            {
+                Assert.Equal(dxfFlags, text.Int(90));
+                Assert.Equal(scale, text.Double(45));
+                Assert.Equal(aci, text.Int(63));
+                Assert.Equal(rgb, text.Has(421) ? (int?)text.Int(421) : null);
+            }
+        }
+    }
+
     private static byte[] BuildSyntheticMTextStream(
         ulong handle,
         double x,
@@ -486,7 +548,7 @@ public class TextEntitiesTests
         double textHeight,
         ushort attachment,
         string textValue,
-        double xAxisZ = 0)
+        double xAxisZ = 0, uint bgFlags = 0, uint bgColor = 0, double bgScale = 1)
     {
         var data = new RecordBitWriter();
         WriteCommonEntityHeader(data, 2018, 0x2C, handle, isModelSpace: true);
@@ -510,7 +572,25 @@ public class TextEntitiesTests
         WritePackedShort(data, 1); // LinespacingStyle
         WritePackedDouble(data, 1.0); // LinespacingFactor
         data.WriteBit(false); // Unknown
-        data.WriteTwoBits(2); // BackgroundFlags = 0
+        WriteBackgroundInt(bgFlags);
+        if ((bgFlags & 17) != 0)
+        {
+            WritePackedDouble(data, bgScale);
+            WritePackedShort(data, 0);
+            WriteBackgroundInt(bgColor);
+            data.WriteRawByte(0);
+            WriteBackgroundInt(0);
+        }
+
+        void WriteBackgroundInt(uint value)
+        {
+            if (value == 0) data.WriteTwoBits(2);
+            else
+            {
+                data.WriteTwoBits(0);
+                data.WriteRawUInt32(value);
+            }
+        }
 
         return FinalizeR2018Record(data, textValue, layerHandle: 0x3C);
     }
