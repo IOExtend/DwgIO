@@ -263,6 +263,9 @@ public class ClassesAndEntitiesTests : IDisposable
         DwgIO.Json.DwgJsonExporter.Write(doc, jsonOutput, DwgIO.Json.DwgJsonExportOptions.Default);
         using var json = JsonDocument.Parse(jsonOutput.ToArray());
         var row = Assert.Single(json.RootElement.GetProperty("entities").EnumerateArray());
+        Assert.Equal(variableWidth, row.TryGetProperty("lwPolylineVertexIds", out var ids));
+        if (variableWidth)
+            Assert.Equal(new uint[] { 8, 7, 9 }, ids.EnumerateArray().Select(id => id.GetUInt32()));
         Assert.Equal(continuousLinetype, entity.LwPolylineLinetypeGeneration);
         Assert.Equal(continuousLinetype, row.TryGetProperty("lwPolylineLinetypeGeneration", out var continuous));
         if (continuousLinetype)
@@ -366,6 +369,46 @@ public class ClassesAndEntitiesTests : IDisposable
         Assert.Equal(-0.3, appearance.Thickness);
         Assert.Equal(0, appearance.ConstantWidth);
         Assert.Null(appearance.VertexWidths);
+        if (storedVertexIds == 3)
+            Assert.Equal(vertexIds, entity.LwPolylineVertexIds);
+        else
+            Assert.Null(entity.LwPolylineVertexIds);
+    }
+
+    [Theory]
+    [InlineData(2, false)]
+    [InlineData(1, true)]
+    [InlineData(3, true)]
+    public void EntityDecoder_LwPolylineOnlyMapsCompleteIdentifiers(int count, bool widths)
+    {
+        var stream = BuildStream(0x4D, w =>
+        {
+            w.WritePackedShortRaw((ushort)(0x400 | (widths ? 0x20 : 0)));
+            WritePackedInt(w, 2);
+            WritePackedInt(w, (uint)count);
+            if (widths) WritePackedInt(w, 2);
+            w.WriteRawDouble(1);
+            w.WriteRawDouble(2);
+            WriteNewDouble(w, 4);
+            WriteNewDouble(w, 3);
+            foreach (uint id in new uint[] { 9001, 0, 7 }.Take(count))
+                WritePackedInt(w, id);
+            if (widths)
+                foreach (double width in new double[] { 1, 2, 3, 4 })
+                    WritePackedDouble(w, width);
+        });
+        var info = Assert.Single(ObjectStreamWalker.Walk(stream, r2010Plus: true));
+        var entity = Assert.IsType<DwgEntity>(EntityDecoder.Decode(info, stream, 2018));
+        if (widths)
+        {
+            Assert.Null(entity.LwPolylineVertexIds);
+            Assert.Equal(new DwgPoint2D[] { new(1, 2), new(3, 4) }, entity.PolylineVertexWidths);
+        }
+        else
+        {
+            Assert.Equal(new uint[] { 9001, 0 }, entity.LwPolylineVertexIds);
+            Assert.Null(entity.PolylineVertexWidths);
+        }
     }
 
     [Fact]
