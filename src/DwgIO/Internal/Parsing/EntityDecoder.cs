@@ -141,7 +141,7 @@ internal static partial class EntityDecoder
 
         RecordStringStream? strings = null;
         RecordStringStream GetStrings() =>
-            strings ??= RecordStringStream.Open(info, stream, year, codepage, handleStreamBits, reader.PositionBit, info.TypeName);
+            strings ??= RecordStringStream.Open(info, stream, year, codepage, handleStreamBits, reader.PositionBit, info.TypeName, record);
         bool legacySingleLineText = year < 2000 && info.TypeCode is >= 0x01 and <= 0x03;
         if (legacySingleLineText)
         {

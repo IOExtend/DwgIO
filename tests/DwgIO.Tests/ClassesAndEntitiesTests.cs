@@ -432,6 +432,46 @@ public class ClassesAndEntitiesTests : IDisposable
         }
     }
 
+    [Fact]
+    public void EntityDecoder_LwPolylineWidthEndCheckDoesNotCopyTheRecordAgain()
+    {
+        const int stringBytes = 1 << 18;
+        const int stringBits = stringBytes * 8;
+        var stream = BuildStream(0x4D, w =>
+        {
+            w.WritePackedShortRaw(0x20); // widths present, no vertex identifiers
+            WritePackedInt(w, 2);        // point count
+            WritePackedInt(w, 2);        // width pairs
+            w.WriteRawDouble(1);
+            w.WriteRawDouble(2);
+            WriteNewDouble(w, 4);
+            WriteNewDouble(w, 3);
+            foreach (double width in new double[] { 0, 1, 1, 0 })
+                WritePackedDouble(w, width);
+
+            // A large string area with two length words makes the record big and the decoded arrays small.
+            for (int i = 0; i < stringBytes; i++)
+                w.WriteRawByte(0);
+            w.WriteRawByte(stringBits >> 15 & 0xFF);
+            w.WriteRawByte(stringBits >> 23 & 0xFF);
+            w.WriteRawByte(stringBits & 0xFF);
+            w.WriteRawByte((stringBits >> 8 & 0x7F) | 0x80);
+            w.WriteBit(true);
+        }, writeHandleStream: w => w.WriteHandle(5, 2));
+
+        var info = Assert.Single(ObjectStreamWalker.Walk(stream, r2010Plus: true));
+        var messages = new List<string>();
+        _ = EntityDecoder.Decode(info, stream, 2018); // one-time allocations stay out of the measurement
+        long before = GC.GetAllocatedBytesForCurrentThread();
+        var entity = EntityDecoder.Decode(info, stream, 2018, out _, out _, report: messages.Add);
+        long allocated = GC.GetAllocatedBytesForCurrentThread() - before;
+
+        Assert.Equal(new DwgPoint2D[] { new(0, 1), new(1, 0) }, entity!.PolylineVertexWidths);
+        Assert.Empty(messages);
+        // The decoder copies the record once. A second copy would double this.
+        Assert.InRange(allocated, info.BitsLength, info.BitsLength * 3L / 2);
+    }
+
     [Theory]
     [InlineData(true, true, false)]
     [InlineData(false, false, false)]
