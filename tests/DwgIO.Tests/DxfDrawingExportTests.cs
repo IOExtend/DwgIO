@@ -36,6 +36,17 @@ public class DxfDrawingExportTests
     }
 
     [Fact]
+    public void WriteDrawing_DescriptionIsOnTheBlockBeginOnly()
+    {
+        var door = new DwgBlockInfo { Handle = Door, Name = "Door", Description = "Дверь Б – 900", Space = DwgSpace.BlockDefinition };
+        var (dxf, _) = Export(Drawing([], blocks: [Block(Model, "*Model_Space", DwgSpace.Model), door]));
+        var described = Assert.Single(dxf.Records, r => r.Type == "BLOCK" && r.Has(4));
+        Assert.Equal("Door", described[2]);
+        Assert.Equal(door.Description, described[4]);
+        Assert.DoesNotContain(dxf.Records, r => r.Type == "BLOCK_RECORD" && r.Has(4));
+    }
+
+    [Fact]
     public void WriteDrawing_EmptyDrawingHasRequiredSectionsTablesAndSpaces()
     {
         var (dxf, result) = Export(Drawing([]));

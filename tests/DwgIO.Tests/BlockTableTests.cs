@@ -55,6 +55,45 @@ public class BlockTableTests
         }
     }
 
+    [Fact]
+    public void JsonIncludesOnlySavedDescriptions()
+    {
+        var document = OpenDrawing(strict: true,
+            BuildBlock(2018, BlockReferences, name: "A", description: "Window 1200"),
+            BuildBlock(2018, BlockReferences, name: "B", handle: 0x41));
+        using var output = new MemoryStream();
+        DwgIO.Json.DwgJsonExporter.Write(document, output, DwgIO.Json.DwgJsonExportOptions.Default);
+        using var json = System.Text.Json.JsonDocument.Parse(output.ToArray());
+        var blocks = json.RootElement.GetProperty("blocks");
+        Assert.Equal("Window 1200", blocks[0].GetProperty("description").GetString());
+        Assert.False(blocks[1].TryGetProperty("description", out _));
+    }
+
+    [Fact]
+    public void ShortInlineDescriptionCannotConsumeTheBlockHandles()
+    {
+        byte[] payload = BuildBlock(2004, BlockReferences, description: null);
+        var record = BlockRecordParser.Parse(Info(payload, BlockRecordParser.BlockRecordTypeCode, Block),
+            payload, 2004, 30, KnownLayouts);
+        Assert.Null(record.Info.Description);
+        Assert.True(record.Info.HasOwnedEntityList);
+        Assert.Equal(Layout, record.Info.LayoutHandle);
+        Assert.True(record.IsComplete);
+    }
+
+    [Theory]
+    [MemberData(nameof(SupportedYears))]
+    public void DescriptionFollowsTheInsertCountWithoutChangingReferences(int year)
+    {
+        byte[] payload = BuildBlock(year, BlockReferences, description: "Door type B");
+        var record = BlockRecordParser.Parse(Info(payload, BlockRecordParser.BlockRecordTypeCode, Block),
+            payload, year, 30, KnownLayouts);
+        Assert.Equal("Door type B", record.Info.Description);
+        Assert.Equal([0x44UL, 0x45UL], record.Info.OwnedEntityHandles);
+        Assert.Equal(Layout, record.Info.LayoutHandle);
+        Assert.Equal([0x47UL, 0x48UL], record.Inserts.Select(r => r.Target));
+    }
+
     [Theory]
     [MemberData(nameof(RecordLayouts))]
     public void BlockRecordFieldsAndReferencesAreReadInStoredOrder(int year, bool hasExtensionDictionary, bool flag64)
@@ -70,6 +109,7 @@ public class BlockTableTests
         Assert.False(info.IsXrefOverlay);
         Assert.False(info.IsLoaded);
         Assert.Null(info.XrefPath);
+        Assert.Null(info.Description);
         Assert.Equal(new DwgPoint3D(1, -2.5, 0), info.BasePoint);
         Assert.Equal([0x44UL, 0x45UL], info.OwnedEntityHandles);
         Assert.Equal(Layout, info.LayoutHandle);
@@ -643,7 +683,7 @@ public class BlockTableTests
     internal static byte[] BuildBlock(
         int year, (byte, ulong)[] references, bool hasExtensionDictionary = false, bool flag64 = false,
         string? xrefPath = null, byte ownedCount = 2, byte insertCount = 2, string name = "*U", ulong handle = Block,
-        bool overlay = false, bool unloaded = false)
+        bool overlay = false, bool unloaded = false, string? description = "")
     {
         (byte, ulong)[] all = hasExtensionDictionary
             ? [(4, Control), (3, 0x42), .. references]
@@ -680,9 +720,15 @@ public class BlockTableTests
             }
 
             w.WriteRawByte(0);
-            WriteInlineString(w, year, string.Empty); // description
+            if (description is null)
+            {
+                w.WritePackedShortRaw(2); // declares two bytes, only one present before the handles
+                w.WriteRawByte(65);
+                return;
+            }
+            WriteInlineString(w, year, description);
             w.WriteTwoBits(2); // no preview
-        }, [name, xrefPath ?? string.Empty, string.Empty], all);
+        }, [name, xrefPath ?? string.Empty, description ?? string.Empty], all);
     }
 
     private static BlockControl ParseControl(int year, byte count, params (byte, ulong)[] references)
