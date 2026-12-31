@@ -1653,7 +1653,7 @@ public sealed partial class DwgDocument
                     // A complete one-vertex sequence keeps its identifier, but has too little geometry to be drawn.
                     entities[i] = WithGeometry(entity, entity.Geometry,
                         polyline2dChildHandles: [singleHandles[0], singleList.Terminator],
-                        polyline2dVertexIds: verts[0].Id is int singleId ? [singleId] : null);
+                        polyline2dVertexIds: verts[0].Id is int singleId && singleId != 0 ? [singleId] : null);
                     continue;
                 }
 

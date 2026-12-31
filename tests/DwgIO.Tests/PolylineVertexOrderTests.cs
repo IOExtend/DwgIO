@@ -1173,6 +1173,31 @@ public class PolylineVertexOrderTests
         Assert.Equal(expectedIds, first.Polyline2dVertexIds);
     }
 
+    [Theory]
+    [InlineData("AC1027")]
+    [InlineData("AC1032")]
+    public void VerifiedSingleVertexPolylineWithZeroIdentifierHasNoIdentifiers(string magic)
+    {
+        var stream = NewObjectStream();
+        WriteLegacyPolyline2d(stream, 0x50, 0, childHandles: [0x51, 0x54], declaredCount: 1, layer: 0);
+        WriteLegacyVertex2d(stream, 0x51, 0x50, 1, 2, 0.4, vertexId: 0);
+        WriteSeqEnd(stream, 0x54, 0x50);
+
+        var doc = OpenSyntheticObjectStream(stream, strict: true, magic: magic);
+
+        Assert.Empty(doc.Diagnostics);
+        var polyline = Assert.Single(doc.Entities, e => e.TypeCode == 0x0F);
+        Assert.Equal([0x51UL, 0x54UL], polyline.Polyline2dChildHandles!);
+        Assert.Null(polyline.Polyline2dVertexIds);
+
+        using var json = new MemoryStream();
+        DwgIO.Json.DwgJsonExporter.Write(doc, json, DwgIO.Json.DwgJsonExportOptions.Default);
+        using var parsed = System.Text.Json.JsonDocument.Parse(json.ToArray());
+        var row = Assert.Single(parsed.RootElement.GetProperty("entities").EnumerateArray(),
+            e => e.GetProperty("type").GetString() == "POLYLINE_2D");
+        Assert.False(row.TryGetProperty("polyline2dVertexIds", out _));
+    }
+
     private static void AssertRecordOrderReported(DwgDocument doc, params ulong[] handles) =>
         Assert.Equal(
             handles.Select(h => $"entity {h:X}: incomplete or inconsistent 2D polyline vertices, using record order"),
