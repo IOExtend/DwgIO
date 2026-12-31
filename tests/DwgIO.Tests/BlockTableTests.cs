@@ -55,6 +55,23 @@ public class BlockTableTests
         }
     }
 
+    [Theory]
+    [InlineData(2010, 0, 2, true)]
+    [InlineData(2018, 1, 2, true)]
+    [InlineData(2018, 1, 200, false)]
+    [InlineData(2018, 2, 2, false)]
+    public void SettingsFollowThePreviewWithoutChangingReferences(int year, int mode, byte length, bool valid)
+    {
+        byte[] payload = BuildBlock(year, BlockReferences, description: "Door", scaling: mode, previewLength: length);
+        var record = BlockRecordParser.Parse(Info(payload, BlockRecordParser.BlockRecordTypeCode, Block),
+            payload, year, 30, KnownLayouts);
+        Assert.Equal(valid ? 6 : (int?)null, record.Info.InsertionUnits);
+        Assert.Equal(valid ? false : (bool?)null, record.Info.IsExplodable);
+        Assert.Equal(valid ? mode : (int?)null, record.Info.ScalingMode);
+        Assert.Equal("Door", record.Info.Description);
+        Assert.Equal(Layout, record.Info.LayoutHandle);
+    }
+
     [Fact]
     public void JsonIncludesOnlySavedDescriptions()
     {
@@ -807,7 +824,7 @@ public class BlockTableTests
         int year, (byte, ulong)[] references, bool hasExtensionDictionary = false, bool flag64 = false,
         string? xrefPath = null, byte ownedCount = 2, byte insertCount = 2, string name = "*U", ulong handle = Block,
         bool overlay = false, bool unloaded = false, string? description = "", int? descriptionLength = null,
-        bool terminated = true)
+        bool terminated = true, int? scaling = null, byte previewLength = 2)
     {
         (byte, ulong)[] all = hasExtensionDictionary
             ? [(4, Control), (3, 0x42), .. references]
@@ -855,7 +872,18 @@ public class BlockTableTests
                 return;
             }
             WriteInlineString(w, year, description);
-            w.WriteTwoBits(2); // no preview
+            if (scaling is not int mode)
+            {
+                w.WriteTwoBits(2); // no preview
+                return;
+            }
+            w.WriteTwoBits(1);
+            w.WriteRawByte(previewLength);
+            w.WriteRawByte(123);
+            w.WriteRawByte(234);
+            w.WritePackedShortRaw(6);
+            w.WriteBit(false);
+            w.WriteRawByte((byte)mode);
         }, [name, xrefPath ?? string.Empty, description ?? string.Empty], all,
             descriptionLength is { } declared ? new[] { name.Length, (xrefPath ?? string.Empty).Length, declared } : null);
     }
