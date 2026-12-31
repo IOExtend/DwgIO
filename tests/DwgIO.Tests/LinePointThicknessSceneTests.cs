@@ -493,8 +493,8 @@ public class LinePointThicknessSceneTests
 
         var (marks, longestLine) = SheetContent(point, new(dx, dy, dz));
 
-        // In the side view the sheet Y axis is the model Z axis.
-        var anchor = new Vector3d(10, dz == 0 ? 5 + z : 5, 0);
+        // In the side view the sheet Y axis is the model Z axis; the top view case has z = 0.
+        var anchor = new Vector3d(10, 5 + z, 0);
         Assert.Equal(expectMark, marks.Any(v => (v - anchor).Length < 1e-9));
         Assert.Equal(expectLine, longestLine > 1e-6);
     }
