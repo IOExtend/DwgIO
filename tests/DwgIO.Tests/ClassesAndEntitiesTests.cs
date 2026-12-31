@@ -371,10 +371,65 @@ public class ClassesAndEntitiesTests : IDisposable
         Assert.Equal(-0.3, appearance.Thickness);
         Assert.Equal(0, appearance.ConstantWidth);
         Assert.Null(appearance.VertexWidths);
-        if (storedVertexIds == 3 && trailingHandleBits)
-            Assert.Equal([8, 7, 9], entity.LwPolylineVertexIds!);
+        Assert.Null(entity.LwPolylineVertexIds);
+    }
+
+    [Theory]
+    [InlineData(2, true, 199, 170, 2, 4, true)]    // Intact record.
+    [InlineData(0, true, 199, 170, 2, 4, false)]   // Lowered bulge count: the widths start at a reserved tag.
+    [InlineData(0, true, 7, 170, 2, 4, false)]     // Lowered bulge count: the widths run past the body.
+    [InlineData(2, false, 170, 199, 2, 4, false)]  // Raised bulge count: the bulges take identifier bits.
+    [InlineData(2, true, 199, 170, 2, 3, false)]   // Truncated width pairs.
+    [InlineData(0, true, 199, 170, 1, 4, false)]   // Lowered bulge count and widths that are not read at all.
+    public void EntityDecoder_LwPolylinePublishesIdsOnlyWithAVerifiedWidthTail(int bulgeCount, bool bulgesStored,
+        byte firstId, byte secondId, int widthCount, int storedWidths, bool published)
+    {
+        var stream = BuildStream(0x4D, w =>
+        {
+            w.WritePackedShortRaw(0x430); // bulge count, vertex identifiers and widths present
+            WritePackedInt(w, 2);         // point count
+            WritePackedInt(w, (uint)bulgeCount);
+            WritePackedInt(w, 2);         // vertex identifier count
+            WritePackedInt(w, (uint)widthCount);
+            w.WriteRawDouble(1);
+            w.WriteRawDouble(2);
+            WriteNewDouble(w, 4);
+            WriteNewDouble(w, 3);
+            if (bulgesStored)
+            {
+                WritePackedDouble(w, 0);
+                WritePackedDouble(w, 0);
+            }
+
+            foreach (byte id in new[] { firstId, secondId })
+            {
+                w.WriteTwoBits(1); // byte form
+                w.WriteRawByte(id);
+            }
+
+            foreach (double width in new double[] { 0, 1, 1, 0 }.Take(storedWidths))
+                WritePackedDouble(w, width);
+            w.WriteBit(false); // no strings
+        }, writeHandleStream: w => w.WriteHandle(5, 2));
+
+        var info = Assert.Single(ObjectStreamWalker.Walk(stream, r2010Plus: true));
+        var messages = new List<string>();
+        var entity = Assert.IsType<DwgEntity>(EntityDecoder.Decode(info, stream, 2018, out _, out _, report: messages.Add));
+
+        var geometry = entity.Geometry!;
+        Assert.Equal((1.0, 2.0, 4.0, 3.0), (geometry[2], geometry[3], geometry[5], geometry[6]));
+        if (published)
+        {
+            Assert.Equal([firstId, secondId], entity.LwPolylineVertexIds!);
+            Assert.Equal(new DwgPoint2D[] { new(0, 1), new(1, 0) }, entity.PolylineVertexWidths);
+            Assert.Empty(messages);
+        }
         else
+        {
             Assert.Null(entity.LwPolylineVertexIds);
+            Assert.Null(entity.PolylineVertexWidths);
+            Assert.Contains(messages, message => message.Contains("vertex identifiers", StringComparison.Ordinal));
+        }
     }
 
     [Theory]

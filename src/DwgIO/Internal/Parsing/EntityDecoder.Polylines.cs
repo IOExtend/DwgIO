@@ -187,14 +187,14 @@ internal static partial class EntityDecoder
                 }
             }
 
-            vertexIds = ids;
+            // Identifiers are published only after the whole tail is read up to the typed body end.
+            // A width array that fails or is not read leaves their start unverified: a wrong bulge
+            // count moves it.
             if (!readWidths)
             {
-                // With no width tail advertised, the identifiers must be the whole typed body.
-                // Unread bits after them mean the array is not complete, so it is not published.
-                if (!widthTailAdvertised && reader.PositionBit != dataEndBit)
+                if (!widthTailAdvertised && reader.PositionBit == dataEndBit)
                 {
-                    vertexIds = null;
+                    vertexIds = ids;
                 }
 
                 return null;
@@ -218,10 +218,10 @@ internal static partial class EntityDecoder
             if (exactBodyEnd is int end && reader.PositionBit != end)
             {
                 bodyEndDelta = end - reader.PositionBit;
-                vertexIds = null;
                 return null;
             }
 
+            vertexIds = ids;
             return widths;
         }
         catch (DwgException)

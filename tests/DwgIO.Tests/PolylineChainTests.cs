@@ -21,6 +21,8 @@ public class PolylineChainTests
     private const ulong SeqEnd = 0x5F;
 
     private static readonly int[] AllYears = [2004, 2010, 2013, 2018];
+    private const string UnreadVertexIds =
+        "LWPOLYLINE vertex identifiers are incomplete, invalid or do not match the vertex count";
 
     public enum Damage
     {
@@ -487,7 +489,10 @@ public class PolylineChainTests
 
             var entity = LwRecord(year, 3, bulges, widths, storedWidths: Math.Min(widths, 3)).Decode(report: messages.Add);
 
-            Assert.Equal(message, Assert.Single(messages));
+            // From R2010 the record has identifiers, which need the whole width array to be located.
+            bool idsWithheld = year >= 2010 && widths != 3;
+            Assert.Equal(idsWithheld ? [UnreadVertexIds, message] : [message], messages);
+            Assert.Equal(year >= 2010 && !idsWithheld, entity.LwPolylineVertexIds is not null);
             Assert.Equal([1, 5, 1, 2, 0.5, 4, 5, 1.5, 7, 8, bulges < 3 ? 0 : 2.5], entity.Geometry!);
             Assert.Equal(widths == 3, entity.PolylineVertexWidths is not null);
         }
@@ -502,7 +507,9 @@ public class PolylineChainTests
 
             var entity = LwRecord(year, 3, 3, 3, storedWidths: 1).Decode(report: messages.Add);
 
-            Assert.Equal("LWPOLYLINE vertex widths could not be read", Assert.Single(messages));
+            const string widthsUnread = "LWPOLYLINE vertex widths could not be read";
+            Assert.Equal(year >= 2010 ? [UnreadVertexIds, widthsUnread] : [widthsUnread], messages);
+            Assert.Null(entity.LwPolylineVertexIds);
             Assert.Null(entity.PolylineVertexWidths);
             Assert.Equal(11, entity.Geometry!.Length);
         }
