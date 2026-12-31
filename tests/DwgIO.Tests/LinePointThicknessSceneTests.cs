@@ -217,6 +217,66 @@ public class LinePointThicknessSceneTests
         Assert.Equal(SceneSeverity.Warning, diagnostic.Severity);
     }
 
+    [Fact]
+    public void SweptPoint_UnderLargeNegativeTranslation_KeepsShortThickness()
+    {
+        // The local point is 2^52 and the INSERT translates it back by -2^52. The swept end is
+        // 2^52 + 0.49 before the translation, so it must be summed exactly rather than rounded to 2^52 first.
+        const double tail = 4503599627370496.0;
+        var point = new DwgEntity { Handle = 0x101, TypeCode = 0x1B, TypeName = "POINT", Kind = DwgEntityKind.Point,
+            IsModelSpace = false, OwnerHandle = 0x50, Geometry = [0, 0, tail], LinePointThickness = 0.49, ColorIndex = 0 };
+        var result = DwgSceneReader.Read(InsertedInBlock(point, [0, 0, -tail, 1, 1, 1, 0, 0, 0, 1, 1, 1, 0, 0]), Options);
+        var geometry = Geometry(result, 0x101);
+        Assert.Equal(SceneTopology.Lines, geometry.Topology);
+        AssertVertices(geometry, [new(0, 0, 0), new(0, 0, 0.49)]);
+    }
+
+    [Fact]
+    public void SweptPoint_NearTheFiniteLimit_ProducesAFiniteSegment()
+    {
+        var point = new DwgEntity { Handle = 0x101, TypeCode = 0x1B, TypeName = "POINT", Kind = DwgEntityKind.Point,
+            IsModelSpace = true, Geometry = [0, 0, 1e308], LinePointThickness = 1e308 };
+        var options = new DwgSceneOptions { ModelKey = "huge-point", LengthUnit = "mm", IncludePaperSpace = true };
+        var result = DwgSceneReader.Read(new DwgDocument("huge-point.dwg", Header, [point]), options);
+        var geometry = Geometry(result, 0x101);
+        Assert.Equal(SceneTopology.Lines, geometry.Topology);
+        Assert.Equal(2, geometry.Vertices.Count);
+        // 1e308 mm and 2e308 mm are 1e305 m and 2e305 m; both endpoints are finite and must not be dropped.
+        Assert.True(Math.Abs(geometry.Vertices[0].Z / 1e305 - 1) < 1e-12, $"base {geometry.Vertices[0]}");
+        Assert.True(Math.Abs(geometry.Vertices[1].Z / 2e305 - 1) < 1e-12, $"top {geometry.Vertices[1]}");
+        Assert.All(geometry.Vertices, v => Assert.True(double.IsFinite(v.X) && double.IsFinite(v.Y) && double.IsFinite(v.Z)));
+    }
+
+    [Fact]
+    public void DistantLineParallelToItsNormal_SweepsASegmentEvenWhenCornersRound()
+    {
+        // (1, 3, 0) is exactly the stored normal, so the sweep is a segment although the corners round.
+        const double tail = 4503599627370496.0;
+        var line = Line(0x101, [tail, 0, 0, tail + 1, 3, 0], 2, new(1, 3, 0));
+        var result = DwgSceneReader.Read(new DwgDocument("distant-normal.dwg", Header, [line]), Options);
+        var geometry = Geometry(result, 0x101);
+        Assert.Equal(SceneTopology.Lines, geometry.Topology);
+        Assert.Empty(geometry.Indices);
+        Assert.Equal(2, geometry.Vertices.Count);
+    }
+
+    [Fact]
+    public void LineWithOverflowingEndpointDifference_KeepsItsRectangle()
+    {
+        // The difference of the endpoints overflows binary64, but the placed rectangle is finite.
+        var line = Line(0x101, [-1e308, 0, 0, 1e308, 0, 0], 1);
+        var options = new DwgSceneOptions { ModelKey = "wide-line", LengthUnit = "mm", IncludePaperSpace = true };
+        var result = DwgSceneReader.Read(new DwgDocument("wide-line.dwg", Header, [line]), options);
+        var geometry = Geometry(result, 0x101);
+        Assert.Equal(SceneTopology.Triangles, geometry.Topology);
+        Assert.Equal([0, 1, 2, 0, 2, 3], geometry.Indices);
+        var v = geometry.Vertices;
+        Assert.True(Math.Abs(v[0].X / -1e305 - 1) < 1e-12, $"base start {v[0]}");
+        Assert.True(Math.Abs(v[1].X / 1e305 - 1) < 1e-12, $"base end {v[1]}");
+        Assert.True(Math.Abs(v[2].Z / 0.001 - 1) < 1e-12, $"top end {v[2]}");
+        Assert.True(Math.Abs(v[3].Z / 0.001 - 1) < 1e-12, $"top start {v[3]}");
+    }
+
     private static DwgDocument InsertedInBlock(DwgEntity child, double[] insertGeometry) => new(
         "block.dwg", Header, [child, new DwgEntity { Handle = 0x102, TypeCode = 0x07, TypeName = "INSERT", Kind = DwgEntityKind.Insert,
             OwnerHandle = 0x1F, IsModelSpace = true, BlockHeaderHandle = 0x50, Geometry = insertGeometry, ColorIndex = 1 }],

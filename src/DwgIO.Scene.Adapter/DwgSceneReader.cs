@@ -1839,22 +1839,20 @@ public static class DwgSceneReader
         if (!TryUnitDirection(stored, out var unit))
             return (baseTopology, vertices, Array.Empty<int>());
 
+        // Base and swept endpoints share one placement: scale * (M(p + d) + T), evaluated exactly and
+        // rounded once per coordinate. The displacement is added to the local point before the INSERT
+        // transform, so a large translation cannot erase a short thickness and nothing overflows early.
         var displacement = unit * entity.LinePointThickness;
-        // Each swept endpoint is evaluated once from its own local point plus the displacement, so the
-        // placed base is never rounded before the thickness is added. The metre scale is applied before
-        // the linear part, so a large displacement cannot overflow while it is being placed.
-        Vector3d Sweep(Vector3d p) => transform.ApplyScaled(p + displacement, scale);
-
-        var a = vertices[0];
-        var topA = Sweep(local[0]);
+        var a = PlaceExact(transform, local[0], Vector3d.Zero, scale);
+        var topA = PlaceExact(transform, local[0], displacement, scale);
         if (local.Length == 1)
-            return a == topA ? (baseTopology, vertices, Array.Empty<int>())
+            return a == topA ? (baseTopology, [a], Array.Empty<int>())
                 : (SceneTopology.Lines, [a, topA], Array.Empty<int>());
 
-        var b = vertices[1];
-        var topB = Sweep(local[1]);
+        var b = PlaceExact(transform, local[1], Vector3d.Zero, scale);
+        var topB = PlaceExact(transform, local[1], displacement, scale);
         if (a == topA && b == topB)
-            return (baseTopology, vertices, Array.Empty<int>());
+            return (baseTopology, [a, b], Array.Empty<int>());
 
         // Corners in order: base start, base end, top end, top start.
         // The caller reports non-finite positions without attempting exact arithmetic.
@@ -1862,20 +1860,14 @@ public static class DwgSceneReader
         if (!corners.All(IsFinite))
             return (SceneTopology.Triangles, corners, [0, 1, 2, 0, 2, 3]);
 
-        // In exact arithmetic the sweep is a parallelogram with base U and displacement O. Its
-        // orientation comes from these transformed source directions, not from the rounded corners,
-        // so it does not depend on where the INSERT places the sweep.
-        var u = transform.ApplyVector(local[1] - local[0]);
-        var o = transform.ApplyVector(displacement * scale);
-        if (!IsFinite(u) || !IsFinite(o))
-            return OutlineLinePoint(corners, onOutline);
-
-        int exponent = Math.Min(ExactMeshVector.CommonExponent(corners), ExactMeshVector.CommonExponent(u, o));
-        var reference = ExactMeshVector.Cross(ExactMeshVector.From(u, exponent), ExactMeshVector.From(o, exponent));
+        // The sweep's orientation comes from the source endpoints and the signed stored direction, not
+        // from the rounded corners, so neither a distant endpoint nor unit normalisation can change it.
+        var reference = SweepReference(local[0], local[1], transform, stored, entity.LinePointThickness);
         // A line parallel to the thickness direction (or flattened by a block) sweeps a segment, not a surface.
         if (reference.IsZero)
             return ExtendedSegment(corners);
 
+        int exponent = ExactMeshVector.CommonExponent(corners);
         ExactMeshVector Normal(int i, int j, int k) => ExactMeshVector.Normal(
             ExactMeshVector.From(corners[i], exponent),
             ExactMeshVector.From(corners[j], exponent),
@@ -1900,6 +1892,121 @@ public static class DwgSceneReader
             return ExtendedSegment(corners);
 
         return OutlineLinePoint(corners, onOutline);
+    }
+
+    // scale * (M(p + offset) + T), with the sum and products exact and a single rounding per coordinate.
+    private static Vector3d PlaceExact(Affine3d transform, Vector3d p, Vector3d offset, double scale)
+    {
+        var local = new[]
+        {
+            ExactDyadic.Of(p.X) + ExactDyadic.Of(offset.X),
+            ExactDyadic.Of(p.Y) + ExactDyadic.Of(offset.Y),
+            ExactDyadic.Of(p.Z) + ExactDyadic.Of(offset.Z),
+        };
+        var linear = ApplyLinearExact(transform, local);
+        var factor = ExactDyadic.Of(scale);
+        ExactDyadic Placed(int i, double translation) => (linear[i] + ExactDyadic.Of(translation)) * factor;
+        return new Vector3d(
+            Placed(0, transform.Translation.X).ToDouble(),
+            Placed(1, transform.Translation.Y).ToDouble(),
+            Placed(2, transform.Translation.Z).ToDouble());
+    }
+
+    // The INSERT linear part M applied to an exact vector (no translation).
+    private static ExactDyadic[] ApplyLinearExact(Affine3d transform, ExactDyadic[] v) =>
+    [
+        ExactDyadic.Of(transform.XAxis.X) * v[0] + ExactDyadic.Of(transform.YAxis.X) * v[1] + ExactDyadic.Of(transform.ZAxis.X) * v[2],
+        ExactDyadic.Of(transform.XAxis.Y) * v[0] + ExactDyadic.Of(transform.YAxis.Y) * v[1] + ExactDyadic.Of(transform.ZAxis.Y) * v[2],
+        ExactDyadic.Of(transform.XAxis.Z) * v[0] + ExactDyadic.Of(transform.YAxis.Z) * v[1] + ExactDyadic.Of(transform.ZAxis.Z) * v[2],
+    ];
+
+    // Orientation of the sweep: cross(M(p1 - p0), M(stored)) times the thickness sign. The endpoint difference
+    // is not rounded and the stored direction is not normalised, so this is zero exactly when the sweep is a segment.
+    private static ExactMeshVector SweepReference(Vector3d p0, Vector3d p1, Affine3d transform, DwgPoint3D stored, double thickness)
+    {
+        var difference = new[]
+        {
+            ExactDyadic.Of(p1.X) - ExactDyadic.Of(p0.X),
+            ExactDyadic.Of(p1.Y) - ExactDyadic.Of(p0.Y),
+            ExactDyadic.Of(p1.Z) - ExactDyadic.Of(p0.Z),
+        };
+        var direction = new[] { ExactDyadic.Of(stored.X), ExactDyadic.Of(stored.Y), ExactDyadic.Of(stored.Z) };
+        var u = ApplyLinearExact(transform, difference);
+        var n = ApplyLinearExact(transform, direction);
+        var cross = new[]
+        {
+            u[1] * n[2] - u[2] * n[1],
+            u[2] * n[0] - u[0] * n[2],
+            u[0] * n[1] - u[1] * n[0],
+        };
+        if (thickness < 0)
+            cross = [-cross[0], -cross[1], -cross[2]];
+        return ExactDyadic.ToMeshVector(cross);
+    }
+
+    // Exact binary64 value Mantissa * 2^Exponent. Sums and products stay exact until ToDouble rounds once.
+    private readonly record struct ExactDyadic(BigInteger Mantissa, int Exponent)
+    {
+        public bool IsZero => Mantissa.IsZero;
+
+        public static ExactDyadic Of(double value)
+        {
+            if (value == 0) return new ExactDyadic(BigInteger.Zero, 0);
+            var (mantissa, exponent) = ExactMeshVector.Parts(value);
+            return new ExactDyadic(mantissa, exponent);
+        }
+
+        public static ExactDyadic operator -(ExactDyadic a) => new(-a.Mantissa, a.Exponent);
+
+        public static ExactDyadic operator +(ExactDyadic a, ExactDyadic b)
+        {
+            if (a.IsZero) return b;
+            if (b.IsZero) return a;
+            int exponent = Math.Min(a.Exponent, b.Exponent);
+            return new ExactDyadic((a.Mantissa << (a.Exponent - exponent)) + (b.Mantissa << (b.Exponent - exponent)), exponent);
+        }
+
+        public static ExactDyadic operator -(ExactDyadic a, ExactDyadic b) => a + -b;
+
+        public static ExactDyadic operator *(ExactDyadic a, ExactDyadic b) =>
+            new(a.Mantissa * b.Mantissa, a.Exponent + b.Exponent);
+
+        // Round to nearest, ties to even, as one binary64 rounding; values beyond the range become infinite.
+        public double ToDouble()
+        {
+            if (IsZero) return 0;
+            var magnitude = BigInteger.Abs(Mantissa);
+            long bits = (long)magnitude.GetBitLength();
+            // Keep 53 significant bits, but never finer than the subnormal quantum 2^-1074.
+            long drop = Math.Max(bits - 53, -1074L - Exponent);
+            BigInteger q;
+            if (drop > 0)
+            {
+                q = magnitude >> (int)drop;
+                var remainder = magnitude - (q << (int)drop);
+                var half = BigInteger.One << (int)(drop - 1);
+                if (remainder > half || (remainder == half && !q.IsEven)) q += 1;
+            }
+            else
+            {
+                q = magnitude << (int)-drop;
+            }
+
+            double result = Math.ScaleB((double)q, (int)(drop + Exponent));
+            return Mantissa.Sign < 0 ? -result : result;
+        }
+
+        // Integer vector in one common power-of-two unit; the zero vector if every component is zero.
+        public static ExactMeshVector ToMeshVector(ExactDyadic[] v)
+        {
+            int exponent = int.MaxValue;
+            foreach (var c in v)
+                if (!c.IsZero) exponent = Math.Min(exponent, c.Exponent);
+            if (exponent == int.MaxValue) return default;
+
+            BigInteger Scaled(ExactDyadic c) => c.IsZero ? BigInteger.Zero : c.Mantissa << (c.Exponent - exponent);
+            return new ExactMeshVector(Scaled(v[0]), Scaled(v[1]), Scaled(v[2]));
+        }
     }
 
     private static (SceneTopology, Vector3d[], IReadOnlyList<int>) ExtendedSegment(Vector3d[] corners)
@@ -2881,7 +2988,7 @@ public static class DwgSceneReader
         public static ExactMeshVector From(Vector3d point, int exponent) =>
             new(Integer(point.X, exponent), Integer(point.Y, exponent), Integer(point.Z, exponent));
 
-        private static (long Mantissa, int Exponent) Parts(double value)
+        internal static (long Mantissa, int Exponent) Parts(double value)
         {
             int exponent = Math.Max(-1074, Math.ILogB(value) - 52);
             long mantissa = (long)Math.ScaleB(value, -exponent);
