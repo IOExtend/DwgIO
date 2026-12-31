@@ -314,18 +314,26 @@ internal static class BlockRecordParser
         // R2007+ stores the settings after the preview, before the separate string stream.
         // Accept only a complete tail; a bad preview length must not change handle decoding.
         var data = record.Data;
-        uint size = 0;
         try
         {
+            int end = record.BodyEndBit;
+            data.LimitTo(end);
+            if (data.RemainingBits == 0)
+                return default;
+
             uint tag = data.ReadTwoBits();
-            if (tag == 3) return default;
-            size = tag == 0 ? data.ReadRawUInt32() : tag == 1 ? data.ReadRawByte() : 0u;
-            if (size * 8L <= record.BodyEndBit - data.PositionBit)
+            if (tag == 3)
+                return (null, null, null, true);
+
+            uint size = tag == 0 ? data.ReadRawUInt32() : tag == 1 ? data.ReadRawByte() : 0u;
+            if (size == 0 && data.RemainingBits == 0)
+                return default; // a zero length alone is not a settings tail
+
+            if (size * 8L <= data.RemainingBits)
             {
                 int previewStart = data.PositionBit;
                 data.SkipBytes((int)size);
                 int start = data.PositionBit;
-                int end = record.BodyEndBit;
                 if (ReadSettingsTail(data, start, end) is { } settings)
                 {
                     // The record end does not distinguish byte-form units from a preview byte followed by the
@@ -344,10 +352,10 @@ internal static class BlockRecordParser
         }
         catch (DwgException)
         {
-            // The tail ends early; it is unusable like any other.
+            // The preview length is truncated or the preceding fields overran the body.
         }
 
-        return (null, null, null, size > 0);
+        return (null, null, null, true);
     }
 
     private static (int Units, bool Explodable, int Scaling)? ReadSettingsTail(BitReaderMsb data, int start, int end)

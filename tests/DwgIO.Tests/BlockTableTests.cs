@@ -500,6 +500,43 @@ public class BlockTableTests
         AssertInvalidSettings(payload);
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void InvalidSettingsAreReportedAfterAZeroLengthPreview(bool compact)
+    {
+        byte[] Build(int scaling) => BuildBlock(2018, BlockReferences, name: "Door", scaling: scaling, units: 6,
+            preview: [], previewLength: 0, byteUnits: compact, compactPreviewLength: compact);
+
+        var valid = OpenDrawing(strict: true, Build(1));
+        var block = Assert.Single(valid.Blocks);
+        Assert.Equal(6, block.InsertionUnits);
+        Assert.Equal(false, block.IsExplodable);
+        Assert.Equal(1, block.ScalingMode);
+        AssertInvalidSettings(Build(3));
+    }
+
+    [Fact]
+    public void AReservedPreviewLengthTagIsReported()
+    {
+        byte[] Build(uint tag) => BuildBlock(2018, BlockReferences, name: "Door", scaling: 1, previewLengthTag: tag);
+
+        var valid = OpenDrawing(strict: true, Build(1));
+        Assert.Equal(6, Assert.Single(valid.Blocks).InsertionUnits);
+        AssertInvalidSettings(Build(3));
+    }
+
+    [Fact]
+    public void ATruncatedPreviewLengthIsNotAnAbsentTail()
+    {
+        byte[] Build(uint tag) => BuildBlock(2018, BlockReferences, name: "Door", previewLengthTag: tag);
+
+        var absent = OpenDrawing(strict: true, Build(2));
+        Assert.Empty(absent.Diagnostics);
+        Assert.Null(Assert.Single(absent.Blocks).InsertionUnits);
+        AssertInvalidSettings(Build(1)); // the tag announces a length byte, but the body ends immediately after it
+    }
+
     private static void AssertInvalidSettings(byte[] payload)
     {
         const string message = "block 40 @4: the stored block settings cannot be confirmed after the preview and are omitted.";
@@ -1243,7 +1280,7 @@ public class BlockTableTests
         bool overlay = false, bool unloaded = false, string? description = "", int? descriptionLength = null,
         bool terminated = true, int? scaling = null, byte previewLength = 2, int units = 6, bool explodable = false,
         byte[]? preview = null, int? pathLength = null, bool previewWide = false, bool byteUnits = false,
-        bool compactPreviewLength = false)
+        bool compactPreviewLength = false, uint? previewLengthTag = null)
     {
         (byte, ulong)[] all = hasExtensionDictionary
             ? [(4, Control), (3, 0x42), .. references]
@@ -1293,7 +1330,7 @@ public class BlockTableTests
             WriteInlineString(w, year, description);
             if (scaling is not int mode)
             {
-                w.WriteTwoBits(2); // no preview
+                w.WriteTwoBits(previewLengthTag ?? 2); // no preview or settings
                 return;
             }
             if (compactPreviewLength)
@@ -1307,7 +1344,7 @@ public class BlockTableTests
             }
             else
             {
-                w.WriteTwoBits(1);
+                w.WriteTwoBits(previewLengthTag ?? 1);
                 w.WriteRawByte(previewLength);
             }
 
