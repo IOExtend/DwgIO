@@ -3,7 +3,7 @@ using DwgIO.Model;
 namespace DwgIO.Internal.Parsing;
 
 /// <summary>What a reference means for its target: whether it owns it and whether the target must be kept.</summary>
-internal enum HandleReferenceKind
+internal enum HandleReferenceKind : byte
 {
     /// <summary>The record does not say, and the reading field did not supply a kind.</summary>
     Unspecified,

@@ -1,3 +1,6 @@
+using System.Runtime.Versioning;
+using System.Security.AccessControl;
+using System.Security.Principal;
 using System.Text;
 using DwgIO.Cli;
 using DwgIO.Export;
@@ -1478,8 +1481,10 @@ public class BlocksAndSheetsTests
             blocks: original.Blocks, layouts: original.Layouts, layers: original.Layers);
     }
 
-    [Fact]
-    public void PaperSpaceViewport_PolyfaceUsesOnlyVisibleBoundaryEdges()
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)] // two triangles that repeat their third vertex; the fourth index holds the flag of the closing edge
+    public void PaperSpaceViewport_PolyfaceUsesOnlyVisibleBoundaryEdges(bool triangles)
     {
         var original = DrawingWithViewport(singleFace: [-1, -0.75, 1, 1, -0.75, 1, 1, 0, 1, -1, 0, 1]);
         var mesh = new DwgEntity
@@ -1489,7 +1494,7 @@ public class BlocksAndSheetsTests
             PolyfaceMesh = new()
             {
                 Vertices = [new(-1, -0.75, 1), new(1, -0.75, 1), new(1, 0, 1), new(-1, 0, 1)],
-                Faces = [new(1, -2, -3, -4)],
+                Faces = triangles ? [new(1, -2, 3, -3), new(-1, -3, 4, -4)] : [new(1, -2, -3, -4)],
             },
         };
         var drawing = new DwgDocument("sheets.dwg", TestHeader,
@@ -1504,6 +1509,97 @@ public class BlocksAndSheetsTests
         var edges = result.Document.Geometries.Single(g => g.Id == projected.GeometryId);
         Assert.Equal(SceneTopology.Lines, edges.Topology);
         Assert.Equal([new(9, 4.25, 0), new(11, 4.25, 0)], edges.Vertices);
+    }
+
+    [Theory]
+    [InlineData((ushort)0x0C, "VERTEX_MESH")]
+    [InlineData((ushort)0x0D, "VERTEX_PFACE")]
+    [InlineData((ushort)0x0E, "VERTEX_PFACE_FACE")]
+    public void Read_TheRecordsOfAMeshAreNotContentOfAPaperSheet(ushort typeCode, string typeName)
+    {
+        const ulong model = 0x1F, paper = 0x20;
+        var mesh = new DwgEntity
+        {
+            Handle = 0x110, TypeCode = 0x1D, TypeName = "POLYLINE_PFACE", Kind = DwgEntityKind.PolyfaceMesh,
+            IsModelSpace = true, OwnerHandle = model,
+            PolyfaceMesh = new() { Vertices = [new(0, 0, 0), new(1, 0, 0), new(0, 1, 0)], Faces = [new(1, 2, 3, 0)] },
+        };
+        // The mesh owns the record, so it belongs to no space of its own.
+        var record = new DwgEntity
+        {
+            Handle = 0x111, TypeCode = typeCode, TypeName = typeName, Kind = DwgEntityKind.Vertex, OwnerHandle = mesh.Handle,
+            IsModelSpace = false,
+        };
+        var label = new DwgEntity
+        {
+            Handle = 0x112, TypeCode = 0x01, TypeName = "TEXT", Kind = DwgEntityKind.Text, IsModelSpace = true, OwnerHandle = model,
+            Text = "Label", Geometry = [0, 0, 0, 1, 0],
+        };
+        var drawing = new DwgDocument("mesh.dwg", TestHeader, [mesh, record, label],
+            blocks: [new() { Handle = model, Name = "*Model_Space", LayoutHandle = 0x200 }, new() { Handle = paper, Name = "*Paper_Space", LayoutHandle = 0x201 }],
+            layouts:
+            [
+                new() { Handle = 0x200, Name = "Model", BlockHeaderHandle = model, IsModelSpace = true },
+                new() { Handle = 0x201, Name = "Layout1", BlockHeaderHandle = paper },
+            ]);
+
+        var result = DwgSceneReader.Read(drawing, new DwgSceneOptions { ModelKey = "mesh", LengthUnit = "m", IncludePaperSpace = true });
+
+        Assert.DoesNotContain(result.Sheets, sheet => !sheet.IsModelSpace);
+        Assert.Null(Assert.Single(result.Annotations).SheetKey);   // there is no sheet to put it on
+        Assert.DoesNotContain(result.Document.Elements, element => element.SourceId == "111");
+        Assert.Single(result.Document.Instances);
+    }
+
+    [Fact]
+    public void Read_MeshOnlyPaperLayoutWithAnEmptyViewportClearsTheModelAnnotationKey()
+    {
+        const ulong model = 0x1F, paper = 0x20;
+        // The paper layout's only content is the vertex record of a model-space mesh, far from the viewport's view.
+        var mesh = new DwgEntity
+        {
+            Handle = 0x110, TypeCode = 0x1D, TypeName = "POLYLINE_PFACE", Kind = DwgEntityKind.PolyfaceMesh,
+            IsModelSpace = true, OwnerHandle = model,
+            PolyfaceMesh = new() { Vertices = [new(100, 100, 0), new(101, 100, 0), new(100, 101, 0)], Faces = [new(1, 2, 3, 0)] },
+        };
+        var record = new DwgEntity
+        {
+            Handle = 0x111, TypeCode = 0x0D, TypeName = "VERTEX_PFACE", Kind = DwgEntityKind.Vertex, OwnerHandle = mesh.Handle,
+            IsModelSpace = false,
+        };
+        var sheetViewport = new DwgEntity
+        {
+            Handle = 0x102, TypeCode = 0x22, TypeName = "VIEWPORT", Kind = DwgEntityKind.Viewport, IsModelSpace = false, OwnerHandle = paper,
+            Viewport = new DwgViewportData { Center = new DwgPoint3D(10, 5, 0), Width = 30, Height = 20, ViewHeight = 20, StatusFlags = 0 },
+        };
+        var activeViewport = new DwgEntity
+        {
+            Handle = 0x103, TypeCode = 0x22, TypeName = "VIEWPORT", Kind = DwgEntityKind.Viewport, IsModelSpace = false, OwnerHandle = paper,
+            Viewport = new DwgViewportData { Center = new DwgPoint3D(10, 5, 0), Width = 4, Height = 2, ViewHeight = 2, StatusFlags = 0 },
+        };
+        // The text anchor lies far outside the viewport's view of the origin.
+        var label = new DwgEntity
+        {
+            Handle = 0x112, TypeCode = 0x01, TypeName = "TEXT", Kind = DwgEntityKind.Text, IsModelSpace = true, OwnerHandle = model,
+            Text = "Far", Geometry = [100, 100, 0, 1, 0],
+        };
+        var drawing = new DwgDocument("mesh-viewport.dwg", TestHeader, [mesh, record, sheetViewport, activeViewport, label],
+            blocks: [new() { Handle = model, Name = "*Model_Space", LayoutHandle = 0x200 }, new() { Handle = paper, Name = "*Paper_Space", LayoutHandle = 0x201 }],
+            layouts:
+            [
+                new() { Handle = 0x200, Name = "Model", BlockHeaderHandle = model, IsModelSpace = true },
+                new()
+                {
+                    Handle = 0x201, Name = "Layout1", BlockHeaderHandle = paper,
+                    OverallViewportHandle = 0x102, SheetViewportHandle = 0x102, ViewportHandles = [0x102, 0x103],
+                },
+            ]);
+
+        var result = DwgSceneReader.Read(drawing, new DwgSceneOptions { ModelKey = "mesh", LengthUnit = "m", IncludePaperSpace = true });
+
+        Assert.Empty(result.Sheets);
+        Assert.Null(result.InitialSheetKey);
+        Assert.Null(Assert.Single(result.Annotations).SheetKey);   // the "model" sheet was not returned, so its key is cleared
     }
 
     [Theory]
@@ -1853,7 +1949,9 @@ public class BlocksAndSheetsTests
             LengthUnit = "m", ModelKey = "annotation-sheet", IncludePaperSpace = true,
         });
 
-        Assert.Contains(result.Annotations, a => a.SheetKey == "model" && a.Text == "Sheet note");
+        // A "model" key is kept only while a Model sheet is returned; otherwise it names nothing.
+        string? modelKey = result.Sheets.Any(sheet => sheet.Key == "model") ? "model" : null;
+        Assert.Contains(result.Annotations, a => a.SheetKey == modelKey && a.Text == "Sheet note");
         if (!visible)
         {
             Assert.DoesNotContain(result.Sheets, sheet => !sheet.IsModelSpace);
@@ -3025,6 +3123,228 @@ public class BlocksAndSheetsTests
         var result = DwgSceneReader.Read(doc, options);
 
         Assert.Equal(resolveXrefs, result.Diagnostics.Any(d => d.Code == "missing-xref"));
+    }
+
+    [SkippableTheory]
+    [InlineData("Reference.dwg", "Other.dwg")]
+    [InlineData("Reference.dwg", "reference.dwg")]
+    [InlineData("reference.dwg", "Reference.dwg")]
+    [InlineData("Ref?.dwg", "Ref*.dwg")]
+    public void ExternalReferences_ReadDistinctSiblingDrawings(string first, string second)
+    {
+        if (first.IndexOfAny(Path.GetInvalidFileNameChars()) >= 0)
+            throw new SkipException("This platform does not allow literal wildcard characters in filenames.");
+        using var directory = new TemporaryDirectory();
+        string firstPath = Path.Combine(directory.Path, first);
+        string secondPath = Path.Combine(directory.Path, second);
+        File.Copy(TestFiles.PublicDrawing("primitives-ac1032.dwg"), firstPath);
+        if (File.Exists(secondPath))
+            throw new SkipException("The temporary directory does not distinguish these filenames by case.");
+        File.Copy(TestFiles.PublicDrawing("curves-ac1032.dwg"), secondPath);
+
+        // Get the expected geometry without using the XREF resolver as the oracle.
+        var expectedFirst = ReadXrefGeometry(firstPath);
+        var expectedSecond = ReadXrefGeometry(secondPath);
+        Assert.NotEmpty(expectedFirst);
+        Assert.NotEmpty(expectedSecond);
+        Assert.False(expectedFirst.SequenceEqual(expectedSecond));
+        Assert.Equal(expectedFirst, ReadHost(first));
+        Assert.Equal(expectedSecond, ReadHost(second));
+
+        var actual = ReadHost(first, second, first);
+        Assert.Equal(expectedFirst.Concat(expectedSecond).Concat(expectedFirst), actual);
+
+        // Distinct siblings must not be treated as a recursive reference either.
+        WriteXrefHost(firstPath, second);
+        Assert.Equal(expectedSecond, ReadHost(first));
+
+        string[] ReadHost(params string[] references)
+        {
+            string path = Path.Combine(directory.Path, "host.dwg");
+            WriteXrefHost(path, references);
+            var doc = DwgDocument.Open(path);
+            Assert.Equal(references, doc.Blocks.Where(b => b.IsXref).Select(b => b.XrefPath));
+            return ReadXrefGeometry(path);
+        }
+    }
+
+    [SkippableFact]
+    public void ExternalReferences_ReadKnownSiblingsWithoutDirectoryListingAccess()
+    {
+        using var directory = new TemporaryDirectory();
+        string first = Path.Combine(directory.Path, "first.dwg");
+        string second = Path.Combine(directory.Path, "second.dwg");
+        string host = Path.Combine(directory.Path, "host.dwg");
+        File.Copy(TestFiles.PublicDrawing("primitives-ac1032.dwg"), first);
+        File.Copy(TestFiles.PublicDrawing("curves-ac1032.dwg"), second);
+        WriteXrefHost(host, "first.dwg", "second.dwg");
+        var expected = ReadXrefGeometry(first).Concat(ReadXrefGeometry(second)).ToArray();
+        Assert.NotEmpty(expected);
+        using var denial = new DirectoryListingDenial(directory.Path);
+        Assert.Equal(expected, ReadXrefGeometry(host));
+    }
+
+    [SkippableFact]
+    public void ExternalReferences_ReadCaseDistinctSiblingsOfEqualLength()
+    {
+        using var directory = new TemporaryDirectory();
+        string first = Path.Join(directory.Path, "Reference.dwg");
+        string second = Path.Join(directory.Path, "reference.dwg");
+        WriteXrefHost(first, "aaa.dwg");
+        if (File.Exists(second))
+            throw new SkipException("The temporary directory does not distinguish these filenames by case.");
+        WriteXrefHost(second, "bbb.dwg");
+        Assert.Equal(new FileInfo(first).Length, new FileInfo(second).Length);
+        string firstTarget = Path.Join(directory.Path, "aaa.dwg");
+        string secondTarget = Path.Join(directory.Path, "bbb.dwg");
+        File.Copy(TestFiles.PublicDrawing("primitives-ac1032.dwg"), firstTarget);
+        File.Copy(TestFiles.PublicDrawing("curves-ac1032.dwg"), secondTarget);
+        string host = Path.Join(directory.Path, "host.dwg");
+        WriteXrefHost(host, "Reference.dwg", "reference.dwg");
+
+        Assert.Equal(ReadXrefGeometry(firstTarget).Concat(ReadXrefGeometry(secondTarget)), ReadXrefGeometry(host));
+    }
+
+    [SkippableFact]
+    public void ExternalReferences_ExpandByteIdenticalCaseDistinctSiblingBeforeStoppingItsSelfReference()
+    {
+        using var directory = new TemporaryDirectory();
+        string first = Path.Join(directory.Path, "Reference.dwg");
+        string second = Path.Join(directory.Path, "reference.dwg");
+        WriteXrefSibling(first, "reference.dwg", x: 100);
+        if (File.Exists(second))
+            throw new SkipException("The temporary directory does not distinguish these filenames by case.");
+        File.Copy(first, second);
+
+        string host = Path.Join(directory.Path, "host.dwg");
+        WriteXrefHost(host, "Reference.dwg");
+
+        var result = DwgSceneReader.Read(host, new DwgSceneOptions { ResolveXrefs = true, IncludePaperSpace = false });
+        Assert.DoesNotContain(result.Diagnostics, diagnostic => diagnostic.Code is "missing-xref" or "xref-load-failed");
+        Assert.Collection(result.Document.Geometries,
+            g => Assert.Equal(new[] { new Vector3d(1, 2, 0), new Vector3d(3, 2, 0) }, g.Vertices),
+            g => Assert.Equal(new[] { new Vector3d(101, 2, 0), new Vector3d(103, 2, 0) }, g.Vertices));
+    }
+
+    /// <summary>Keeps a directory searchable and its files readable while its entries cannot be listed.</summary>
+    private sealed class DirectoryListingDenial : IDisposable
+    {
+        private readonly Action _restore;
+
+        public DirectoryListingDenial(string path)
+        {
+            _restore = OperatingSystem.IsWindows() ? DenyOnWindows(path) : DenyOnUnix(path);
+            try
+            {
+                Directory.GetFileSystemEntries(path);
+            }
+            catch (UnauthorizedAccessException)
+            {
+                return;
+            }
+
+            _restore();
+            throw new SkipException("The test process can list a directory without permission to do so.");
+        }
+
+        public void Dispose() => _restore();
+
+        [SupportedOSPlatform("windows")]
+        private static Action DenyOnWindows(string path)
+        {
+            var directory = new DirectoryInfo(path);
+            var rule = new FileSystemAccessRule(WindowsIdentity.GetCurrent().User!,
+                FileSystemRights.ListDirectory, AccessControlType.Deny);
+            var security = directory.GetAccessControl();
+            security.AddAccessRule(rule);
+            directory.SetAccessControl(security);
+            return () =>
+            {
+                security.RemoveAccessRule(rule);
+                directory.SetAccessControl(security);
+            };
+        }
+
+        [UnsupportedOSPlatform("windows")]
+        private static Action DenyOnUnix(string path)
+        {
+            var mode = File.GetUnixFileMode(path);
+            File.SetUnixFileMode(path, UnixFileMode.UserExecute);
+            return () => File.SetUnixFileMode(path, mode);
+        }
+    }
+
+    private static void WriteXrefHost(string path, params string[] references)
+    {
+        var builder = new FlatDrawingBuilder("AC1015", 3);
+        builder.AddSection(0, new byte[4]);
+        builder.AddSection(1, new byte[4]);
+        for (int i = 0; i < references.Length; i++)
+            builder.AddInsertRecord((ulong)(0x30 + i), (ulong)(0x50 + i), hasAttributes: false);
+        builder.AddBlockRecord(0x41, "*Model_Space", 0x30, (ulong)(0x30 + references.Length - 1));
+        for (int i = 0; i < references.Length; i++)
+            builder.AddBlockRecord((ulong)(0x50 + i), $"Reference{i}", xrefPath: references[i]);
+        builder.AddMap();
+        File.WriteAllBytes(path, builder.Build());
+    }
+
+    private static string[] ReadXrefGeometry(string path)
+    {
+        var result = DwgSceneReader.Read(path, new DwgSceneOptions { ResolveXrefs = true, IncludePaperSpace = false });
+        Assert.DoesNotContain(result.Diagnostics, diagnostic => diagnostic.Code is "missing-xref" or "xref-load-failed");
+        return result.Document.Geometries.Select(g => $"{g.Topology}:{string.Join(";", g.Vertices)}:{string.Join(",", g.Indices)}").ToArray();
+    }
+
+    [SkippableTheory]
+    [InlineData("Reference.dwg", false)]
+    [InlineData("reference.dwg", false)]
+    [InlineData("Reference.dwg", true)]
+    [InlineData("reference.dwg", true)]
+    public void ExternalReferences_SelfReferenceSpellingDoesNotDuplicateGeometry(string selfReference, bool denyListing)
+    {
+        using var directory = new TemporaryDirectory();
+        string sibling = Path.Combine(directory.Path, "Reference.dwg");
+        bool caseInsensitive = IsCaseInsensitiveVolume(directory.Path);
+        if (selfReference != "Reference.dwg" && !caseInsensitive)
+            throw new SkipException("The temporary directory treats the lowercase spelling as a different file.");
+
+        WriteXrefSibling(sibling, reference: null);
+        var expected = ReadHost("Reference.dwg");
+        Assert.NotEmpty(expected);
+
+        WriteXrefSibling(sibling, reference: selfReference);
+        using var denial = denyListing ? new DirectoryListingDenial(directory.Path) : null;
+        var actual = ReadHost("Reference.dwg");
+        Assert.Equal(expected, actual);
+
+        string[] ReadHost(string reference)
+        {
+            string path = Path.Combine(directory.Path, "host.dwg");
+            WriteXrefHost(path, reference);
+            return ReadXrefGeometry(path);
+        }
+
+        static bool IsCaseInsensitiveVolume(string directoryPath)
+        {
+            string probe = Path.Combine(directoryPath, "case-probe.tmp");
+            File.WriteAllText(probe, "");
+            bool insensitive = File.Exists(Path.Combine(directoryPath, "CASE-PROBE.TMP"));
+            File.Delete(probe);
+            return insensitive;
+        }
+    }
+
+    private static void WriteXrefSibling(string path, string? reference, double x = 0)
+    {
+        var builder = new FlatDrawingBuilder("AC1015", 3);
+        builder.AddSection(0, new byte[4]);
+        builder.AddSection(1, new byte[4]);
+        builder.AddOwnedLineRecord(0x30, owner: 0x41, endX: 3);
+        builder.AddInsertRecord(0x31, 0x50, hasAttributes: false, x: x);
+        builder.AddBlockRecord(0x41, "*Model_Space", 0x30, 0x31);
+        builder.AddBlockRecord(0x50, "Reference0", xrefPath: reference);
+        builder.AddMap();
+        File.WriteAllBytes(path, builder.Build());
     }
 
     [Fact]

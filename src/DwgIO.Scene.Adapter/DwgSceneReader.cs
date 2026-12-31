@@ -129,9 +129,14 @@ public static class DwgSceneReader
         private readonly string? _rootPath;
         private readonly DwgSceneOptions _options;
         private readonly double _rootScale;
-        private readonly Dictionary<string, DwgDocument> _xrefCache = new(StringComparer.OrdinalIgnoreCase);
-        private readonly HashSet<string> _activeXrefPaths = new(StringComparer.OrdinalIgnoreCase);
-        private readonly List<(Vector3d A, Vector3d B, RgbaColor? Color, string? Layer, ViewportLayer? Layers)> _modelSegments = [];
+        // Keys are paths as GetXrefKey chooses them: case aliases of one file share a key, while drawings
+        // whose names differ only by case on a case-sensitive volume stay separate.
+        private readonly Dictionary<string, DwgDocument> _xrefCache = new(StringComparer.Ordinal);
+        private readonly HashSet<string> _activeXrefPaths = new(StringComparer.Ordinal);
+        private readonly Dictionary<string, string> _xrefKeys = new(StringComparer.Ordinal);
+        private readonly Dictionary<string, XrefSpellingGroup> _xrefSpellings = new(StringComparer.OrdinalIgnoreCase);
+        // Pairs of indices into the vertices of the scene geometry; without indices the vertices themselves are the pairs.
+        private readonly List<(Vector3d[] Vertices, IReadOnlyList<int> Indices, RgbaColor? Color, string? Layer, ViewportLayer? Layers)> _modelSegments = [];
         private readonly List<(Vector3d Origin, Vector3d Direction, bool IsRay, RgbaColor? Color, string? Layer, ViewportLayer? Layers)> _constructionLines = [];
         private readonly List<(Vector3d Position, RgbaColor? Color, string? Layer, ViewportLayer? Layers)> _modelPoints = [];
         private readonly List<(SceneGeometry Geometry, RgbaColor? Color, string? Layer, ViewportLayer? Layers, Vector3d PlaneNormal, bool IsHatch)> _modelPlanarFills = [];
@@ -376,12 +381,10 @@ public static class DwgSceneReader
                         var modelBounds = ComputeElementBounds(modelElementIds);
                         Sheets.Add(new DwgSceneSheet("model", "Model", IsModelSpace: true, modelBounds, modelElementIds));
                     }
-                    else
-                    {
-                        // Tag un-sheeted model annotations cleanly if Model sheet isn't separate.
-                    }
                 }
             }
+
+            ClearUnresolvedModelAnnotationKeys();
 
             void FlattenLegacySpace(DwgSpace space, List<long> elementIds)
             {
@@ -547,25 +550,25 @@ public static class DwgSceneReader
             ViewportLayer? viewportLayers,
             DwgLayerInfo? insertionVisibility)
         {
-            string? resolved = ResolveXrefFilePath(xrefRawPath, hostPath);
-            if (resolved is null)
+            if (ResolveXrefFilePath(xrefRawPath, hostPath) is not { } resolved)
             {
                 Diagnostics.Add(new SceneDiagnostic(SceneSeverity.Info, "missing-xref",
                     $"External reference '{xrefRawPath}' could not be found next to the drawing."));
                 return;
             }
 
-            if (!_activeXrefPaths.Add(resolved))
+            string key = GetXrefKey(resolved);
+            if (!_activeXrefPaths.Add(key))
             {
                 return;
             }
 
             try
             {
-                if (!_xrefCache.TryGetValue(resolved, out var xrefDoc))
+                if (!_xrefCache.TryGetValue(key, out var xrefDoc))
                 {
                     xrefDoc = DwgDocument.Open(resolved, new DwgReaderOptions { ReleaseSectionBuffers = true });
-                    _xrefCache[resolved] = xrefDoc;
+                    _xrefCache[key] = xrefDoc;
                 }
 
                 double xrefScale = hostScaleToMetres;
@@ -596,7 +599,7 @@ public static class DwgSceneReader
             }
             finally
             {
-                _activeXrefPaths.Remove(resolved);
+                _activeXrefPaths.Remove(key);
             }
         }
 
@@ -622,6 +625,47 @@ public static class DwgSceneReader
                 : null;
         }
 
+        // Keep literal paths unless two case variants open the same filesystem object. Exact path hits
+        // need no identity query; identify new spellings only after a case collision.
+        private string GetXrefKey(string path)
+        {
+            if (_xrefKeys.TryGetValue(path, out var key))
+            {
+                return key;
+            }
+
+            if (!_xrefSpellings.TryGetValue(path, out var group))
+            {
+                _xrefSpellings[path] = new XrefSpellingGroup(path);
+                return _xrefKeys[path] = path;
+            }
+
+            return _xrefKeys[path] = group.GetKey(path);
+        }
+
+        private sealed class XrefSpellingGroup(string firstPath)
+        {
+            private Dictionary<XrefFileIdentity, string>? _identifiedPaths;
+
+            internal string GetKey(string path)
+            {
+                if (_identifiedPaths is null)
+                {
+                    _identifiedPaths = [];
+                    if (XrefFileIdentity.Read(firstPath) is { } firstIdentity)
+                        _identifiedPaths.Add(firstIdentity, firstPath);
+                }
+
+                if (XrefFileIdentity.Read(path) is not { } identity)
+                    return path;
+                if (_identifiedPaths.TryGetValue(identity, out var key))
+                    return key;
+
+                _identifiedPaths.Add(identity, path);
+                return path;
+            }
+        }
+
         private void EmitEntity(
             DwgDocument ownerDoc,
             DwgEntity entity,
@@ -645,7 +689,7 @@ public static class DwgSceneReader
 
             var layers = recordForViewports ? AddViewportLayer(ownerDoc, entity, viewportLayers) : null;
             if (entity.Kind is DwgEntityKind.Block or DwgEntityKind.EndBlk or DwgEntityKind.SeqEnd or DwgEntityKind.Viewport
-                || entity.TypeCode is 0x04 or 0x05 or 0x06 or 0x0A or 0x0B or 0x22)
+                || IsStructuralRecord(entity))
             {
                 return;
             }
@@ -890,46 +934,26 @@ public static class DwgSceneReader
 
             if (recordForViewports && built.Value.topology == SceneTopology.Lines)
             {
-                var idx = built.Value.indices;
-                var verts = built.Value.vertices;
-                int segVerts = idx.Count > 0 ? idx.Count : verts.Length;
-                for (int k = 0; k + 1 < segVerts; k += 2)
-                {
-                    var a = idx.Count > 0 ? verts[idx[k]] : verts[k];
-                    var b = idx.Count > 0 ? verts[idx[k + 1]] : verts[k + 1];
-                    _modelSegments.Add((a, b, instanceColor, entity.LayerName, layers));
-                }
+                _modelSegments.Add((built.Value.vertices, built.Value.indices, instanceColor, entity.LayerName, layers));
             }
 
             // The wireframe viewport shows the swept LINE's perimeter, not the triangulation diagonal.
             if (recordForViewports && entity.Kind == DwgEntityKind.Line && built.Value.topology == SceneTopology.Triangles)
             {
-                var vertices = built.Value.vertices;
-                for (int edge = 0; edge < 4; edge++)
-                {
-                    var a = vertices[edge];
-                    var b = vertices[(edge + 1) % 4];
-                    if (a != b) _modelSegments.Add((a, b, instanceColor, entity.LayerName, layers));
-                }
+                var edges = FaceEdgePairs(built.Value.vertices, 0);
+                if (edges.Count > 0) _modelSegments.Add((built.Value.vertices, edges, instanceColor, entity.LayerName, layers));
             }
 
             if (recordForViewports && entity.Kind == DwgEntityKind.Face3d)
             {
                 var vertices = built.Value.vertices;
-                for (int edge = 0; edge < 4; edge++)
-                {
-                    if ((entity.FaceInvisibleEdges & (1 << edge)) != 0) continue;
-                    // Triangular faces repeat corner 3. Keep edge 4's flag for the closing edge.
-                    var from = vertices[Math.Min(edge, vertices.Length - 1)];
-                    var to = vertices[Math.Min((edge + 1) % 4, vertices.Length - 1)];
-                    if (from != to) _modelSegments.Add((from, to, instanceColor, entity.LayerName, layers));
-                }
+                var edges = FaceEdgePairs(vertices, entity.FaceInvisibleEdges);
+                if (edges.Count > 0) _modelSegments.Add((vertices, edges, instanceColor, entity.LayerName, layers));
             }
 
-            if (meshEdges is not null)
+            if (meshEdges is { Count: > 0 })
             {
-                foreach (var (from, to) in meshEdges)
-                    _modelSegments.Add((built.Value.vertices[from], built.Value.vertices[to], instanceColor, entity.LayerName, layers));
+                _modelSegments.Add((built.Value.vertices, [.. meshEdges.SelectMany(e => new[] { e.From, e.To })], instanceColor, entity.LayerName, layers));
             }
 
             // SOLID and TRACE are planar fills; 3DFACE remains a boundary-only sheet projection.
@@ -1124,15 +1148,19 @@ public static class DwgSceneReader
                         AddPaperSegment(paperFrom, paperTo, layer, color);
                 });
             }
-            foreach (var seg in _modelSegments)
+            foreach (var (vertices, indices, color, layer, layers) in _modelSegments)
             {
-                if (Hidden(seg.Layers)) continue;
-                var start = ProjectClipOffset(seg.A);
-                var end = ProjectClipOffset(seg.B);
-                var direction = end - start;
-                if (!IsFinite(direction)) direction = end * 0.5 - start * 0.5;
-                if (TryClipViewportLine(start, direction, localMin, localMax, out var from, out var to, segmentEnd: end))
-                    AddClippedSegment(from, to, seg.Layer, seg.Color);
+                if (Hidden(layers)) continue;
+                int count = indices.Count > 0 ? indices.Count : vertices.Length;
+                for (int i = 0; i + 1 < count; i += 2)
+                {
+                    var start = ProjectClipOffset(vertices[indices.Count > 0 ? indices[i] : i]);
+                    var end = ProjectClipOffset(vertices[indices.Count > 0 ? indices[i + 1] : i + 1]);
+                    var direction = end - start;
+                    if (!IsFinite(direction)) direction = end * 0.5 - start * 0.5;
+                    if (TryClipViewportLine(start, direction, localMin, localMax, out var from, out var to, segmentEnd: end))
+                        AddClippedSegment(from, to, layer, color);
+                }
             }
 
             var viewNormal = OcsAxes.IsValidNormal(dir) ? dir : vz;
@@ -1302,6 +1330,19 @@ public static class DwgSceneReader
             }
         }
 
+        // Model annotations are keyed "model" before the sheets are known. Clear the key when no Model sheet is returned.
+        private void ClearUnresolvedModelAnnotationKeys()
+        {
+            if (Sheets.Any(sheet => sheet.Key == "model")) return;
+            for (int i = 0; i < Annotations.Count; i++)
+            {
+                if (Annotations[i].SheetKey == "model")
+                {
+                    Annotations[i] = Annotations[i] with { SheetKey = null };
+                }
+            }
+        }
+
         private SceneElement CreateElement(DwgDocument doc, DwgEntity entity)
         {
             _ = doc;
@@ -1430,7 +1471,7 @@ public static class DwgSceneReader
                 }
             }
 
-            bool hasEntities = byBlock.TryGetValue(bh, out var list) && list.Any(e => e.TypeCode is not (0x04 or 0x05 or 0x22));
+            bool hasEntities = byBlock.TryGetValue(bh, out var list) && list.Any(e => !IsStructuralRecord(e));
             if (hasEntities || vps.Count > 0)
             {
                 paperLayouts.Add((l, bh, vps));
@@ -1439,6 +1480,9 @@ public static class DwgSceneReader
 
         return new DocIndex(doc, modelHandle, blocks, entityByHandle, byBlock, paperLayouts);
     }
+
+    // BLOCK, ENDBLK, SEQEND, the vertex records of polylines and meshes, VIEWPORT: they draw nothing of their own.
+    private static bool IsStructuralRecord(DwgEntity entity) => entity.TypeCode is 0x04 or 0x05 or 0x06 or (>= 0x0A and <= 0x0E) or 0x22;
 
     private static Dictionary<ulong, DwgEntity> IndexEntities(DwgDocument document)
     {
@@ -2289,6 +2333,52 @@ public static class DwgSceneReader
         return (SceneTopology.Lines, vertices, SharedIndices(vertices.Length, closed));
     }
 
+    // Corner pairs of the visible 3DFACE edges, indexed by the four-bit invisible-edge mask.
+    // Triangles repeat corner 3, so their closing edge joins corner 2 to corner 0 and the repeated corner edge is dropped.
+    private static readonly int[][] QuadFaceEdgePairs = BuildFaceEdgePairs(4);
+    private static readonly int[][] TriangleFaceEdgePairs = BuildFaceEdgePairs(3);
+
+    private static int[][] BuildFaceEdgePairs(int corners)
+    {
+        var tables = new int[16][];
+        for (int mask = 0; mask < tables.Length; mask++)
+        {
+            var pairs = new List<int>();
+            for (int edge = 0; edge < 4; edge++)
+            {
+                if ((mask & (1 << edge)) != 0) continue;
+                int from = Math.Min(edge, corners - 1);
+                int to = Math.Min((edge + 1) % 4, corners - 1);
+                if (from != to) pairs.AddRange([from, to]);
+            }
+
+            tables[mask] = [.. pairs];
+        }
+
+        return tables;
+    }
+
+    // Shares the precomputed pairs unless an edge joins two equal points; only those faces allocate a filtered list.
+    private static IReadOnlyList<int> FaceEdgePairs(Vector3d[] vertices, byte invisibleEdges)
+    {
+        int[] pairs = (vertices.Length == 3 ? TriangleFaceEdgePairs : QuadFaceEdgePairs)[invisibleEdges & 0x0F];
+        bool degenerate = false;
+        for (int i = 0; i < pairs.Length && !degenerate; i += 2)
+        {
+            degenerate = vertices[pairs[i]] == vertices[pairs[i + 1]];
+        }
+
+        if (!degenerate) return pairs;
+
+        var kept = new List<int>(pairs.Length);
+        for (int i = 0; i < pairs.Length; i += 2)
+        {
+            if (vertices[pairs[i]] != vertices[pairs[i + 1]]) kept.AddRange([pairs[i], pairs[i + 1]]);
+        }
+
+        return kept;
+    }
+
     private static (SceneTopology, Vector3d[], IReadOnlyList<int>) BuildQuad(double[] g, Affine3d t, double scale, bool bowtieOrder)
     {
         var p0 = t.Apply(new Vector3d(g[0], g[1], g[2])) * scale;
@@ -2315,7 +2405,13 @@ public static class DwgSceneReader
         IReadOnlyList<DwgPolyfaceFace> faces)
     {
         foreach (var face in faces)
-            yield return (face.Vertex1, face.Vertex2, face.Vertex3, face.Vertex4);
+        {
+            // Writers also store a triangle like a 3DFACE, with its third vertex repeated.
+            // The edge between the two is a point, so the fourth index holds the flag of the closing edge.
+            yield return Math.Abs((int)face.Vertex3) == Math.Abs((int)face.Vertex4)
+                ? (face.Vertex1, face.Vertex2, face.Vertex4, 0)
+                : (face.Vertex1, face.Vertex2, face.Vertex3, face.Vertex4);
+        }
     }
 
     private static (SceneTopology, Vector3d[], IReadOnlyList<int>)? BuildPolygonMesh(

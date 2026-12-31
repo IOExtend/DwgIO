@@ -35,7 +35,7 @@ dotnet add package DwgIO
 dotnet add package DwgIO.Scene
 ```
 
-The libraries target .NET 8 and .NET 10. They use managed code without native dependencies or Windows-only APIs and support Windows, Linux and macOS. Tests run on Windows, Linux and macOS.
+The libraries target .NET 8 and .NET 10 and support Windows, Linux and macOS without third-party native dependencies. The DWG reader is managed; the scene adapter uses operating-system file IDs to identify case aliases of external references. When a filesystem does not supply an ID, the adapter keeps the literal path. Tests run on Windows, Linux and macOS.
 
 ## Command line
 

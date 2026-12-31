@@ -83,6 +83,10 @@ public class CoreStandardTests : IDisposable
         Assert.NotEmpty(doc.Entities);
         Assert.True(doc.FileSize > 0);
         Assert.Throws<DwgException>(() => doc.ReadSection("AcDb:Header"));
+        var kept = DwgDocument.Open(path);
+        Assert.All(doc.Entities, e => Assert.Null(e.CommonHandles)); // only the reader needs them
+        Assert.Contains(kept.Entities, e => e.CommonHandles is not null);
+        Assert.Equal(kept.ToJson(), doc.ToJson());
     }
 
     [Fact]
