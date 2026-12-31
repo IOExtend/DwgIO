@@ -297,6 +297,30 @@ public class BlockTableTests
     }
 
     [Theory]
+    [InlineData(21, 0)] // US survey feet exist only from AC1027 on; AC1021 gets the unitless fallback
+    [InlineData(24, 0)]
+    [InlineData(20, 20)]
+    [InlineData(4, 4)]
+    public void DxfBlockUnitsAreLimitedToTheAc1021Codes(int units, int dxfUnits)
+    {
+        byte[] payload = BuildBlock(2018, BlockReferences, name: "Door", description: "Door1", scaling: 1, units: units);
+        var doc = OpenDrawing(payload);
+        var block = Assert.Single(doc.Blocks);
+        Assert.Equal(units, block.InsertionUnits);
+
+        using var json = new MemoryStream();
+        DwgIO.Json.DwgJsonExporter.Write(doc, json, DwgIO.Json.DwgJsonExportOptions.Default);
+        using var parsed = System.Text.Json.JsonDocument.Parse(json.ToArray());
+        Assert.Equal(units, parsed.RootElement.GetProperty("blocks")[0].GetProperty("insertionUnits").GetInt32());
+
+        using var output = new MemoryStream();
+        DwgDxfExporter.WriteDrawing(doc, output);
+        output.Position = 0;
+        var record = Assert.Single(DxfReader.Read(output).Records("BLOCK_RECORD"), r => r.Name == "Door");
+        Assert.Equal(dxfUnits, record.Int(70));
+    }
+
+    [Theory]
     [InlineData(2007)]
     [InlineData(2018)]
     public void AMissingInsertCountTerminatorDoesNotPublishTheTailAsSettings(int year)

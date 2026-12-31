@@ -489,7 +489,13 @@ public static partial class DwgDxfExporter
                 BeginRecord("BLOCK_RECORD", block.Record, _blockTable, "AcDbBlockTableRecord");
                 _dxf.Pair(2, block.Name);
                 _dxf.Handle(340, block.Layout?.Handle ?? 0);
-                if (block.Info?.InsertionUnits is >= 0 and <= 24) _dxf.Pair(70, block.Info.InsertionUnits.Value);
+                if (block.Info?.InsertionUnits is >= 0 and <= 24)
+                {
+                    // AC1021 defines no US survey codes; the unitless code stands in for them, as in $INSUNITS.
+                    _dxf.Pair(70, block.Info.InsertionUnits.Value <= (int)DwgInsUnits.Parsecs
+                        ? block.Info.InsertionUnits.Value
+                        : (int)DwgInsUnits.Unitless);
+                }
                 if (block.Info?.IsExplodable is bool explodable) _dxf.Pair(280, explodable ? 1 : 0);
                 if (block.Info?.ScalingMode is 0 or 1) _dxf.Pair(281, block.Info.ScalingMode.Value);
             }
