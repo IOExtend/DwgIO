@@ -1009,13 +1009,24 @@ public static partial class DwgDxfExporter
 
         // Positive comparisons also reject NaN and overflowing vector products.
         if (Math.Abs(Dot(x, x) - 1) <= tolerance && Math.Abs(Dot(y, y) - 1) <= tolerance
-            && Math.Abs(Dot(x, y)) <= tolerance)
+            && Math.Abs(Dot(x, y)) <= tolerance && IsFiniteElevatedOrigin(origin, x, y, elevation))
         {
             dxf.Pair(9, "$UCSORG"); dxf.Point(10, origin);
             dxf.Pair(9, "$UCSXDIR"); dxf.Point(10, x);
             dxf.Pair(9, "$UCSYDIR"); dxf.Point(10, y);
             dxf.Pair(9, "$ELEVATION"); dxf.Pair(40, elevation);
         }
+    }
+
+    // Readers map UCS points with origin + elevation * (x × y); the elevated origin must stay finite too.
+    private static bool IsFiniteElevatedOrigin(DwgPoint3D origin, DwgPoint3D x, DwgPoint3D y, double elevation)
+    {
+        double nx = x.Y * y.Z - x.Z * y.Y;
+        double ny = x.Z * y.X - x.X * y.Z;
+        double nz = x.X * y.Y - x.Y * y.X;
+        return double.IsFinite(origin.X + elevation * nx)
+            && double.IsFinite(origin.Y + elevation * ny)
+            && double.IsFinite(origin.Z + elevation * nz);
     }
 
     private static void WriteTables(Groups dxf, Dictionary<string, DwgLayerInfo>.ValueCollection layers)

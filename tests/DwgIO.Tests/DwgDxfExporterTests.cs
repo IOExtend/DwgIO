@@ -226,6 +226,28 @@ public class DwgDxfExporterTests
         Assert.Equal(("1", "2", "3"), (line[10].Single(), line[20].Single(), line[30].Single()));
     }
 
+    [Theory]
+    [InlineData(-1e308, 1e308, false)] // Origin Y + elevation * normal Y overflows to -Infinity.
+    [InlineData(-1e308, 1e307, true)]  // The same frame stays finite at -1.1e308.
+    public void Write_WorkPlaneRejectsElevatedOriginOverflow(double originY, double elevation, bool valid)
+    {
+        var header = new DwgHeaderVariables
+        {
+            DecodedVariables = new Dictionary<string, object>
+            {
+                ["$UCSORG"] = new DwgPoint3D(21, originY, 8),
+                ["$UCSXDIR"] = new DwgPoint3D(1, 0, 0),
+                ["$UCSYDIR"] = new DwgPoint3D(0, 0, 1),
+                ["$ELEVATION"] = elevation,
+            },
+        };
+        using var stream = new MemoryStream();
+        DwgDxfExporter.Write(CreateDrawing([Entity(DwgEntityKind.Line, [1, 2, 3, 4, 5, 6])], header), stream);
+        string text = Encoding.UTF8.GetString(stream.ToArray());
+        foreach (string name in new[] { "$UCSORG", "$UCSXDIR", "$UCSYDIR", "$ELEVATION" })
+            Assert.Equal(valid, text.Contains(name, StringComparison.Ordinal));
+    }
+
     [Fact]
     public void Write_WithoutHeaderDoesNotInventEditingFlags()
     {
