@@ -695,8 +695,13 @@ public class TextEntitiesTests
     [InlineData(1, 2, 0, false, null, null, false)] // the body ends after "G"
     [InlineData(2, 0, 3, true, null, null, false)]
     [InlineData(3, 1, 3, true, "G", null, false)]
+    [InlineData(1, 1, 0, true, "G", null, true, 0x020000C2u)]
+    [InlineData(1, 2, 0, true, null, null, false, 0x020000C2u)]
+    [InlineData(2, 0, 1, true, null, "B", true, 0x020000C2u)]
+    [InlineData(2, 0, 2, true, null, null, false, 0x020000C2u)]
     public void MTextBackgroundInlineNameFailureOmitsTheTransparencyAfterIt(byte colorNames, ushort nameLength,
-        ushort bookLength, bool storesTransparency, string? name, string? book, bool readsTransparency)
+        ushort bookLength, bool storesTransparency, string? name, string? book, bool readsTransparency,
+        uint packedTransparency = 0x40)
     {
         var builder = new EntityRecordBuilder(2004, 0x2C, entityMode: 2);
         var body = builder.Body;
@@ -735,8 +740,16 @@ public class TextEntitiesTests
 
         if (storesTransparency)
         {
-            body.WriteTwoBits(1);
-            body.WriteRawByte(0x40);
+            if (packedTransparency <= byte.MaxValue)
+            {
+                body.WriteTwoBits(1);
+                body.WriteRawByte((byte)packedTransparency);
+            }
+            else
+            {
+                body.WriteTwoBits(0);
+                body.WriteRawUInt32(packedTransparency);
+            }
         }
 
         var messages = new List<string>();
@@ -747,7 +760,7 @@ public class TextEntitiesTests
         Assert.Equal(0xC3000003u, background.Color?.PackedColor);
         Assert.Equal(name, background.ColorName);
         Assert.Equal(book, background.ColorBook);
-        Assert.Equal(readsTransparency ? 0x40u : (uint?)null, background.Transparency);
+        Assert.Equal(readsTransparency ? packedTransparency : (uint?)null, background.Transparency);
         Assert.Equal(readsTransparency ? 0 : 1, messages.Count);
 
         var drawing = DxfDrawingExportTests.Drawing([entity],
@@ -755,6 +768,8 @@ public class TextEntitiesTests
         using var json = JsonDocument.Parse(drawing.ToJson());
         var raw = Assert.Single(json.RootElement.GetProperty("entities").EnumerateArray()).GetProperty("mtextBackground");
         Assert.Equal(readsTransparency, raw.TryGetProperty("transparency", out _));
+        Assert.Equal(name is not null, raw.TryGetProperty("colorName", out _));
+        Assert.Equal(book is not null, raw.TryGetProperty("colorBook", out _));
     }
 
     private static byte[] BuildSyntheticMTextStream(

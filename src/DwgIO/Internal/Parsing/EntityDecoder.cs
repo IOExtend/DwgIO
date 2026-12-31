@@ -1193,6 +1193,15 @@ internal static partial class EntityDecoder
             {
                 transparency = reader.ReadPackedInt();
                 EnsureWithinBody(reader, bodyEndBit, "MTEXT background transparency");
+                // The R2004 tail ends at the handle stream. An oversized inline name can consume
+                // part of the transparency and still leave a valid packed integer before that boundary.
+                if (year < 2007 && reader.PositionBit != bodyEndBit)
+                {
+                    report?.Invoke("The MTEXT background tail ends before the record body boundary; " +
+                        "its colour names and transparency are not reported.");
+                    colorName = colorBook = null;
+                    transparency = null;
+                }
             }
 
             return new DwgMTextBackground(flags, scale, new(colorIndex, packedColor, colorNames),

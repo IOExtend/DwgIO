@@ -61,7 +61,8 @@ but retains the two integer codes. `MTextBackground` / `mtextBackground` preserv
 frame flags, scale, packed color, color index, optional color names and raw transparency when present.
 A drawing-window mode stored without those fields keeps only its flags; its scale and color are absent from the JSON.
 Before R2007 the names are stored ahead of the transparency, so a name or book that cannot be read also
-leaves the transparency out.
+leaves the transparency out. If the parsed R2004 tail stops short of the stored body boundary, the reader
+reports a diagnostic and keeps the fill without its names or transparency.
 Whole-drawing and model-space DXF preserve supported indexed and RGB fills and drawing-window fills;
 the output is AC1021, so the later frame flag, named color books and background transparency are not
 exported. SVG and scene previews do not render these masks.
