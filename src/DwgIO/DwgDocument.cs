@@ -1143,6 +1143,11 @@ public sealed partial class DwgDocument
             {
                 var record = BlockRecordParser.Parse(info, _objectStreamBytes, year, codepage, layoutHandles, current);
                 records.Add(record);
+                if (record.XrefPathDamaged)
+                {
+                    AddDiagnostic($"block {info.Handle:X} @{info.StreamOffset}: the stored external reference path cannot be read and is omitted.");
+                }
+
                 if (record.DescriptionDamaged)
                 {
                     AddDiagnostic($"block {info.Handle:X} @{info.StreamOffset}: the stored description cannot be read and is omitted.");

@@ -369,6 +369,62 @@ public class BlockTableTests
     }
 
     [Theory]
+    [InlineData(2007, 256)]
+    [InlineData(2010, 12)] // fits the record but not the string area
+    [InlineData(2013, 256)]
+    [InlineData(2018, 12)]
+    [InlineData(2018, 256)]
+    public void ADamagedExternalPathKeepsTheBlockItsSettingsAndReferences(int year, int pathLength)
+    {
+        (byte, ulong)[] references = [(5, 0), (3, 0x43), (3, 0x46), (4, 0x47), (4, 0x48), (5, 0)];
+        byte[] Build(int? declared) => BuildBlock(year, references, xrefPath: "A.dwg", scaling: 1, units: 6,
+            pathLength: declared);
+
+        byte[] intact = Build(null);
+        var control = BlockRecordParser.Parse(Info(intact, BlockRecordParser.BlockRecordTypeCode, Block),
+            intact, year, 30, KnownLayouts);
+        Assert.False(control.XrefPathDamaged);
+        Assert.Equal("A.dwg", control.Info.XrefPath);
+        Assert.Equal(6, control.Info.InsertionUnits);
+
+        byte[] damaged = Build(pathLength);
+        var record = BlockRecordParser.Parse(Info(damaged, BlockRecordParser.BlockRecordTypeCode, Block),
+            damaged, year, 30, KnownLayouts);
+        Assert.True(record.XrefPathDamaged);
+        Assert.True(record.DescriptionDamaged);
+        Assert.True(record.IsComplete);
+        Assert.True(record.Info.IsXref);
+        Assert.Null(record.Info.XrefPath);
+        Assert.Null(record.Info.Description); // its position is lost: the path characters are not read as text
+        Assert.Equal(6, record.Info.InsertionUnits);
+        Assert.Equal(false, record.Info.IsExplodable);
+        Assert.Equal(1, record.Info.ScalingMode);
+        Assert.Equal([0x47UL, 0x48UL], record.Inserts.Select(r => r.Target));
+    }
+
+    [Fact]
+    public void ADamagedExternalPathIsReportedAndTheBlockReachesJsonAndDxf()
+    {
+        byte[] payload = BuildBlock(2018, [(5, 0), (3, 0x43), (3, 0x46), (4, 0x47), (4, 0x48), (5, 0)],
+            name: "Ref", xrefPath: "A.dwg", scaling: 1, units: 6, pathLength: 256);
+
+        var doc = OpenDrawing(payload);
+
+        Assert.Contains("block 40 @4: the stored external reference path cannot be read and is omitted.",
+            doc.Diagnostics);
+        using var json = new MemoryStream();
+        DwgIO.Json.DwgJsonExporter.Write(doc, json, DwgIO.Json.DwgJsonExportOptions.Default);
+        using var parsed = System.Text.Json.JsonDocument.Parse(json.ToArray());
+        Assert.Equal(6, parsed.RootElement.GetProperty("blocks")[0].GetProperty("insertionUnits").GetInt32());
+        using var output = new MemoryStream();
+        DwgDxfExporter.WriteDrawing(doc, output);
+        output.Position = 0;
+        var record = Assert.Single(DxfReader.Read(output).Records("BLOCK_RECORD"), r => r.Name == "Ref");
+        Assert.Equal(6, record.Int(70));
+        Assert.Throws<DwgException>(() => OpenDrawing(strict: true, payload));
+    }
+
+    [Theory]
     [InlineData(0, false, 0, false, true)] // stored zero and false are written, not omitted
     [InlineData(6, true, 1, false, true)]
     [InlineData(6, false, 1, true, true)] // a damaged description keeps the stored settings and is reported

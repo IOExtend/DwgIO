@@ -36,14 +36,28 @@ internal static class BlockRecordParser
         bool isExternal = isXref || isXrefOverlay;
         uint ownedCount = year < 2004 || isExternal ? 0 : data.ReadPackedInt(); // nor stored for an external reference
         var basePoint = new DwgPoint3D(data.ReadPackedDouble(), data.ReadPackedDouble(), data.ReadPackedDouble());
-        string? xrefPath = isXref || year < 2000 ? record.ReadString() : null;
+        string? xrefPath = null;
+        bool xrefPathDamaged = false;
+        if (isXref || year < 2000)
+        {
+            try
+            {
+                xrefPath = record.ReadString(bounded: year >= 2007);
+            }
+            catch (DwgException) when (year >= 2007)
+            {
+                xrefPathDamaged = true; // the path is in the string stream; the typed body is still readable
+            }
+        }
+
         if (year < 2000 && data.RemainingBits != 0)
             throw new DwgException($"The legacy block body has {data.RemainingBits} unread bits before its handles.");
 
         // The path, insert count and description are in the data and string streams, not the handle stream. They are
         // read before the references, so a damaged reference cannot drop the description and a damaged description
         // cannot drop the references.
-        var (description, descriptionDamaged, insertCount) = ReadDescriptionFields(record, isXref, year);
+        var (description, descriptionDamaged, insertCount) =
+            ReadDescriptionFields(record, isXref, year, xrefPathDamaged);
         var handles = record.Handles;
         HandleReference? beginBlock = null;
         HandleReference? firstEntity = null;
@@ -158,6 +172,7 @@ internal static class BlockRecordParser
             SequenceRejected = legacySequenceRejected,
             IsComplete = year < 2000 ? !legacySequenceRejected : layout is not null,
             DescriptionDamaged = descriptionDamaged,
+            XrefPathDamaged = xrefPathDamaged,
         };
     }
 
@@ -228,14 +243,14 @@ internal static class BlockRecordParser
     /// with it the insert count, readable. Before R2007 an unreadable path loses every position after it.
     /// </summary>
     private static (string? Description, bool Damaged, uint? InsertCount) ReadDescriptionFields(
-        ObjectRecord record, bool isXref, int year)
+        ObjectRecord record, bool isXref, int year, bool xrefPathDamaged)
     {
         if (year < 2000)
         {
             return (null, false, null);
         }
 
-        bool pathDamaged = false;
+        bool pathDamaged = xrefPathDamaged;
         try
         {
             if (!isXref)
