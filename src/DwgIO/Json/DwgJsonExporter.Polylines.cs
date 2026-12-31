@@ -73,6 +73,17 @@ public static partial class DwgJsonExporter
                 writer.WriteNumber("polylineConstantWidth", entity.PolylineConstantWidth);
             }
 
+            if (entity.LwPolylineVertexIds is { } ids)
+            {
+                writer.WriteStartArray("lwPolylineVertexIds");
+                foreach (uint id in ids)
+                {
+                    writer.WriteNumberValue(id);
+                    FlushWhenReady(writer);
+                }
+                writer.WriteEndArray();
+            }
+
             if (entity.LwPolylineLinetypeGeneration)
             {
                 writer.WriteBoolean("lwPolylineLinetypeGeneration", true);
