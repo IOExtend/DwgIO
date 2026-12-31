@@ -1143,9 +1143,29 @@ public sealed partial class DwgDocument
             {
                 var record = BlockRecordParser.Parse(info, _objectStreamBytes, year, codepage, layoutHandles, current);
                 records.Add(record);
+                if (record.XrefPathDamaged)
+                {
+                    AddDiagnostic($"block {info.Handle:X} @{info.StreamOffset}: the stored external reference path cannot be read and is omitted.");
+                }
+
+                if (record.SettingsDamaged)
+                {
+                    AddDiagnostic($"block {info.Handle:X} @{info.StreamOffset}: the stored block settings cannot be confirmed after the preview and are omitted.");
+                }
+
                 if (record.DescriptionDamaged)
                 {
                     AddDiagnostic($"block {info.Handle:X} @{info.StreamOffset}: the stored description cannot be read and is omitted.");
+                }
+
+                if (record.Layout is { IsInvalid: true })
+                {
+                    AddDiagnostic($"block {info.Handle:X} @{info.StreamOffset}: the layout reference is invalid and is ignored.");
+                }
+
+                if (record.Inserts.Any(r => r.IsInvalid))
+                {
+                    AddDiagnostic($"block {info.Handle:X} @{info.StreamOffset}: an insert reference is invalid and is ignored.");
                 }
 
                 if (!record.IsComplete)
