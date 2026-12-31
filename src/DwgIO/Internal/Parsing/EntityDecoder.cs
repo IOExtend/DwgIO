@@ -183,6 +183,7 @@ internal static partial class EntityDecoder
         DwgPoint3D? mtextXAxis = null;
         DwgPoint3D? mtextExtrusion = null;
         DwgMTextLayout? mtextLayout = null;
+        DwgMTextBackground? mtextBackground = null;
         byte faceInvisibleEdges = 0;
         bool polyline3dFitted = false;
         byte vertex3dFlags = 0;
@@ -217,7 +218,7 @@ internal static partial class EntityDecoder
             0x23 => WithNoText(DecodeEllipse(reader, GetStrings().BodyEndBit)),
             0x24 => WithNoText(DecodeSpline(reader, year, GetStrings().BodyEndBit, out splineData)),
             0x28 or 0x29 => WithNoText(DecodeRayOrXLine(reader, info.TypeCode == 0x28 ? DwgEntityKind.Ray : DwgEntityKind.XLine)),
-            0x2C => DecodeMText(reader, GetStrings(), year, out mtextXAxis, out mtextExtrusion, out mtextLayout),
+            0x2C => DecodeMText(reader, GetStrings(), year, out mtextXAxis, out mtextExtrusion, out mtextLayout, out mtextBackground),
             0x2D => WithNoText(DecodeLeader(reader, GetStrings(), year, report, out leaderData)),
             0x4D => WithNoText(DecodeLwPolyline(reader, year, objectDataEndBit, report, out polylineExtrusion, out lwPolylineAppearance)),
             0x4E => DecodeHatch(reader, GetStrings(), year, report, out hatchData),
@@ -386,6 +387,7 @@ internal static partial class EntityDecoder
             MTextXAxis = mtextXAxis,
             MTextExtrusion = mtextExtrusion,
             MTextLayout = mtextLayout,
+            MTextBackground = mtextBackground,
             FaceInvisibleEdges = faceInvisibleEdges,
             Vertex3dFlags = vertex3dFlags,
             MeshFields = meshFields,
@@ -1090,7 +1092,7 @@ internal static partial class EntityDecoder
     }
 
     private static (DwgEntityKind, double[], string) DecodeMText(BitReaderMsb reader, RecordStringStream strings, int year,
-        out DwgPoint3D? xAxis, out DwgPoint3D? extrusion, out DwgMTextLayout? layout)
+        out DwgPoint3D? xAxis, out DwgPoint3D? extrusion, out DwgMTextLayout? layout, out DwgMTextBackground? background)
     {
         double x = reader.ReadPackedDouble();
         double y = reader.ReadPackedDouble();
@@ -1126,27 +1128,22 @@ internal static partial class EntityDecoder
         double lineSpacingFactor = reader.ReadPackedDouble();
         layout = new DwgMTextLayout(drawingDirection, lineSpacingStyle, lineSpacingFactor);
         _ = reader.ReadBit(); // Unknown
+        background = null;
         if (year >= 2004)
         {
             // Bit 1 is a background fill; bit 16 is a text frame (R2018+), which stores the same fields.
             uint bgFlags = reader.ReadPackedInt();
             if ((bgFlags & 0x01) != 0 || (year >= 2018 && (bgFlags & 0x10) != 0))
             {
-                _ = reader.ReadPackedDouble(); // BackgroundScaleFactor
-                _ = reader.ReadPackedShort(); // fill colour index
-                _ = reader.ReadPackedInt(); // fill colour RGB
+                double scale = reader.ReadPackedDouble();
+                ushort colorIndex = (ushort)reader.ReadPackedShort();
+                uint packedColor = reader.ReadPackedInt();
                 byte colorNames = reader.ReadRawByte();
-                if ((colorNames & 0x01) != 0)
-                {
-                    _ = strings.Read(reader, "MTEXT.fillColorName", year);
-                }
-
-                if ((colorNames & 0x02) != 0)
-                {
-                    _ = strings.Read(reader, "MTEXT.fillColorBook", year);
-                }
-
-                _ = reader.ReadPackedInt(); // fill transparency, also stored for the drawing window colour
+                string? colorName = (colorNames & 1) != 0 ? strings.Read(reader, "MTEXT.fillColorName", year) : null;
+                string? colorBook = (colorNames & 2) != 0 ? strings.Read(reader, "MTEXT.fillColorBook", year) : null;
+                uint transparency = reader.ReadPackedInt();
+                background = new DwgMTextBackground(bgFlags, scale, new(colorIndex, packedColor, colorNames),
+                    colorName, colorBook, transparency);
             }
         }
 
@@ -1185,7 +1182,7 @@ internal static partial class EntityDecoder
         _ = reader.ReadPackedShort(); // invisibility
         _ = reader.ReadRawByte(); // lineweight
 
-        (_, _, string text) = DecodeMText(reader, strings, year, out _, out _, out _);
+        (_, _, string text) = DecodeMText(reader, strings, year, out _, out _, out _, out _);
 
         bool isNotAnnotative = reader.ReadBit();
         if (!isNotAnnotative)
