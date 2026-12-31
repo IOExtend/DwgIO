@@ -57,7 +57,11 @@ For MTEXT, the anchor is in drawing coordinates. `MTextExtrusion` / `mtextExtrus
 plane normal; its absence means (0, 0, 1). Model-space SVG projects the glyph plane in top view.
 The optional `MTextLayout` / `mtextLayout` exposes the stored drawing-direction code, line-spacing
 style and relative line-spacing factor (including defaults). The JSON object omits a non-finite factor,
-but retains the two integer codes. These are metadata only; the preview layout is unchanged.
+but retains the two integer codes. `MTextBackground` / `mtextBackground` preserves the raw fill or
+frame flags, scale, packed color, color index, optional color names and raw transparency when present.
+Whole-drawing and model-space DXF preserve supported indexed and RGB fills and drawing-window fills;
+the output is AC1021, so the later frame flag, named color books and background transparency are not
+exported. SVG and scene previews do not render these masks.
 
 For MTEXT, `PlainText` turns `\P`, `\N` and `\X` into line breaks, converts the caret codes `^I` (tab),
 `^J` (line break), `^M` (dropped) and `^ ` (literal caret), strips recognized paragraph properties and
@@ -435,7 +439,7 @@ A 2D POLYLINE with a damaged vertex sequence is still written, with the vertices
 Not kept, because the reader does not decode it: dimension styles and multileader styles (dimensions and leaders refer to
 a style `Standard`, which has the current dimension variables of the drawing, the current arrowhead blocks and the
 dimension text fill colour), multiline styles (so `$CMLSTYLE` is left out), plot settings and plot style objects (so
-`$CEPSNTYPE` is left out when it names a plot style by object), transparency, MTEXT backgrounds and columns, colour
+`$CEPSNTYPE` is left out when it names a plot style by object), transparency, MTEXT columns, colour
 book names, groups and extended data. A multiline attribute value is written on one line, preserving literal percent runs.
 Also not kept, although the reader decodes them: the dimension linetypes `$DIMLTYPE`, `$DIMLTEX1` and `$DIMLTEX2` (in the
 header and in the style `Standard`), and `$DIMJOGANG` in that style.
@@ -507,7 +511,7 @@ valid stored direction (1, 3 or 5) and line-spacing style (1 or 2) settings. Oth
 strike-through codes) and control tokens, fields and undocumented spacing or direction codes are counted as unsupported
 (`UnsupportedByKind[DwgEntityKind.MText]`) rather than truncated; unsafe or non-finite placement and
 invalid layout values are counted as invalid.
-Both text types use the DXF Standard style; original fonts, MTEXT backgrounds/columns and block
+Both text types use the DXF Standard style; original fonts, MTEXT columns and block
 attributes are not exported.
 The finite positive `$LTSCALE`, `$CELTSCALE` and `$TEXTSIZE` header variables are kept.
 The API exposes `Thickness` and `PlineWid`; native JSON writes `thickness` and `plineWid` when nonzero
