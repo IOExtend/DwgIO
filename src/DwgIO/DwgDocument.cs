@@ -1281,7 +1281,7 @@ public sealed partial class DwgDocument
     }
 
     private readonly record struct PolylineVertex(double X, double Y, double Z, double Bulge, ulong Handle,
-        bool OwnerReadFailed, DwgPoint2D? Widths, byte? Flags);
+        bool OwnerReadFailed, DwgPoint2D? Widths, byte? Flags, int? Id);
 
     private List<DwgEntity> ReadOptionalEntities(
         CurrentRecords current,
@@ -1364,7 +1364,7 @@ public sealed partial class DwgDocument
                     else if (entity.TypeCode is 0x0A or 0x0B && entity.Geometry is { Length: >= 4 } vg)
                     {
                         var vertex = new PolylineVertex(vg[0], vg[1], vg[2], vg[3], entity.Handle, ownerReadFailed,
-                            entity.LegacyVertex2dWidths, entity.LegacyVertex2dFlags);
+                            entity.LegacyVertex2dWidths, entity.LegacyVertex2dFlags, entity.LegacyVertex2dId);
                         if (legacyVertices2d is not null)
                         {
                             legacyVertices2d[entity.Handle] = vertex;
@@ -1700,7 +1700,9 @@ public sealed partial class DwgDocument
                     }
                     byte[]? flags = verts.All(v => v.Flags.HasValue) ? verts.Select(v => v.Flags!.Value).ToArray() : null;
                     entities[i] = WithGeometry(entity, payload, legacyPolylineVertexWidths: widths, polyline2dVertexFlags: flags,
-                        polyline2dChildHandles: verifiedChildren);
+                        polyline2dChildHandles: verifiedChildren,
+                        polyline2dVertexIds: verifiedChildren is not null && verts.All(v => v.Id.HasValue) && verts.Any(v => v.Id != 0)
+                            ? verts.Select(v => v.Id!.Value).ToArray() : null);
                     if (verifiedChildren is null)
                     {
                         var handles = verts.Select(v => v.Handle);
@@ -2055,7 +2057,7 @@ public sealed partial class DwgDocument
 
     private static DwgEntity WithGeometry(DwgEntity source, double[]? geometry, bool fitted = false,
         ulong[]? polyline3dChildHandles = null, DwgPoint2D[]? legacyPolylineVertexWidths = null,
-        byte[]? polyline2dVertexFlags = null, ulong[]? polyline2dChildHandles = null) => new()
+        byte[]? polyline2dVertexFlags = null, ulong[]? polyline2dChildHandles = null, int[]? polyline2dVertexIds = null) => new()
     {
         Handle = source.Handle,
         StreamOffset = source.StreamOffset,
@@ -2069,6 +2071,7 @@ public sealed partial class DwgDocument
         Polyline2dFlags = source.Polyline2dFlags,
         Polyline2dCurveType = source.Polyline2dCurveType,
         Polyline2dVertexFlags = polyline2dVertexFlags,
+        Polyline2dVertexIds = polyline2dVertexIds,
         LegacyPolylineVertexWidths = legacyPolylineVertexWidths,
         IsPolyline3dFitted = source.IsPolyline3dFitted || fitted,
         Polyline3dChildHandles = polyline3dChildHandles,
