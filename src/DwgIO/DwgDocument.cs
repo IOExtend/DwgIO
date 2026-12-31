@@ -1520,10 +1520,14 @@ public sealed partial class DwgDocument
         }
 
         // An ownerless vertex named by two 2D headers belongs to neither, so the identifiers of those headers are withheld.
+        // Only a header whose list names each vertex once, and whose SEQEND is not explicitly another polyline's, makes a claim.
         var forwardClaims2d = new Dictionary<ulong, int>();
-        foreach (var references in vertexLists2d.Values)
+        foreach (var (claimantHandle, references) in vertexLists2d)
         {
-            if (references.Failed || references.Handles is null)
+            if (references.Failed || references.Handles is null
+                || references.Handles.ToHashSet().Count != references.Handles.Length
+                || (seqEndsByHandle.TryGetValue(references.Terminator, out ulong? terminatorOwner)
+                    && terminatorOwner is ulong explicitOwner && explicitOwner != claimantHandle))
             {
                 continue;
             }

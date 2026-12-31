@@ -1133,6 +1133,46 @@ public class PolylineVertexOrderTests
         }
     }
 
+    [Fact]
+    public void SecondHeaderWithForeignSeqEndDoesNotWithholdSharedVertexIdentifiers()
+    {
+        var stream = NewObjectStream();
+        WriteLegacyPolyline2d(stream, 0x50, 0, childHandles: [0x51, 0x52, 0x54], declaredCount: 2, layer: 0);
+        WriteLegacyVertex2d(stream, 0x51, 0x50, 1, 2, 0.4, vertexId: 7, omitOwner: true);
+        WriteLegacyVertex2d(stream, 0x52, 0x50, 4, 2, -0.15, vertexId: 0, omitOwner: true);
+        WriteSeqEnd(stream, 0x54, 0x50);
+        // The second header names the same vertices, but its SEQEND belongs to another polyline.
+        WriteLegacyPolyline2d(stream, 0x60, 0, childHandles: [0x52, 0x51, 0x64], declaredCount: 2, layer: 0);
+        WriteSeqEnd(stream, 0x64, 0x70);
+
+        var doc = OpenSyntheticObjectStream(stream);
+
+        var first = Assert.Single(doc.Entities, e => e.Handle == 0x50);
+        Assert.Equal([0x51UL, 0x52UL, 0x54UL], first.Polyline2dChildHandles!);
+        int[] expectedIds = [7, 0];
+        Assert.Equal(expectedIds, first.Polyline2dVertexIds);
+        Assert.Null(Assert.Single(doc.Entities, e => e.Handle == 0x60).Polyline2dVertexIds);
+    }
+
+    [Fact]
+    public void SecondHeaderWithRepeatedVertexReferenceDoesNotWithholdSharedVertexIdentifiers()
+    {
+        var stream = NewObjectStream();
+        WriteLegacyPolyline2d(stream, 0x50, 0, childHandles: [0x51, 0x52, 0x54], declaredCount: 2, layer: 0);
+        WriteLegacyVertex2d(stream, 0x51, 0x50, 1, 2, 0.4, vertexId: 7, omitOwner: true);
+        WriteLegacyVertex2d(stream, 0x52, 0x50, 4, 2, -0.15, vertexId: 0, omitOwner: true);
+        WriteSeqEnd(stream, 0x54, 0x50);
+        // The second list names the first vertex twice, so it does not claim any vertex.
+        WriteLegacyPolyline2d(stream, 0x60, 0, childHandles: [0x51, 0x51, 0x64], declaredCount: 2, layer: 0);
+        WriteSeqEnd(stream, 0x64, 0x60);
+
+        var doc = OpenSyntheticObjectStream(stream);
+
+        var first = Assert.Single(doc.Entities, e => e.Handle == 0x50);
+        int[] expectedIds = [7, 0];
+        Assert.Equal(expectedIds, first.Polyline2dVertexIds);
+    }
+
     private static void AssertRecordOrderReported(DwgDocument doc, params ulong[] handles) =>
         Assert.Equal(
             handles.Select(h => $"entity {h:X}: incomplete or inconsistent 2D polyline vertices, using record order"),
