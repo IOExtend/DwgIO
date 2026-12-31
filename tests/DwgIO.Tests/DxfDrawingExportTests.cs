@@ -46,6 +46,33 @@ public class DxfDrawingExportTests
         Assert.DoesNotContain(dxf.Records, r => r.Type == "BLOCK_RECORD" && r.Has(4));
     }
 
+    [Theory]
+    // Group 4 holds at most 2,049 UTF-8 bytes: 683 three-byte characters fit, 684 do not. With escaping, each
+    // supplementary character becomes 14 bytes, so 146 fit (2,044 bytes) and 147 do not (2,058 bytes).
+    [InlineData(false, 683, true)]
+    [InlineData(false, 684, false)]
+    [InlineData(true, 146, true)]
+    [InlineData(true, 147, false)]
+    public void WriteDrawing_OmitsADescriptionWhoseEncodedGroupIsTooLong(bool escapeSupplementaryCharacters, int count, bool written)
+    {
+        string unit = escapeSupplementaryCharacters ? "\U0001F600" : "門";
+        string description = string.Concat(Enumerable.Repeat(unit, count));
+        var door = new DwgBlockInfo { Handle = Door, Name = "Door", Description = description, Space = DwgSpace.BlockDefinition };
+
+        var (dxf, _) = Export(Drawing([], blocks: [Block(Model, "*Model_Space", DwgSpace.Model), door]),
+            escapeSupplementaryCharacters);
+
+        var block = Assert.Single(dxf.Records, r => r.Type == "BLOCK" && r[2] == "Door");
+        Assert.Equal(written, block.Has(4));
+        if (written)
+        {
+            string stored = escapeSupplementaryCharacters
+                ? string.Concat(Enumerable.Repeat(@"\U+D83D\U+DE00", count)) : description;
+            Assert.Equal(stored, block[4]);
+            Assert.True(Encoding.UTF8.GetByteCount(block[4]) <= 2049);
+        }
+    }
+
     [Fact]
     public void WriteDrawing_EmptyDrawingHasRequiredSectionsTablesAndSpaces()
     {
