@@ -102,6 +102,7 @@ public static partial class DwgDxfExporter
                 _dxf.Pair(73, (int)spacing.LineSpacingStyle);
                 _dxf.Pair(44, spacing.LineSpacingFactor);
             }
+            WriteMTextBackground(_dxf, entity.MTextBackground);
         }
 
         /// <summary>Writes genuine DWG Unicode escapes as UTF-8 without interpreting the MTEXT formatting.
