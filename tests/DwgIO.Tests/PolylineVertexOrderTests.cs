@@ -1173,6 +1173,52 @@ public class PolylineVertexOrderTests
         Assert.Equal(expectedIds, first.Polyline2dVertexIds);
     }
 
+    /// <summary>
+    /// A second header names one of the first polyline's ownerless vertices, then <paramref name="other"/>,
+    /// and ends at <paramref name="terminator"/>. Only a list that could be its own sequence competes for the vertex.
+    /// </summary>
+    [Theory]
+    [InlineData(0x51UL, 0x64UL, true)] // Its own SEQEND and both shared vertices.
+    [InlineData(0x61UL, 0x64UL, true)] // A vertex that names the second header as its owner.
+    [InlineData(0x61UL, 0x65UL, true)] // An ownerless SEQEND that no other header names.
+    [InlineData(0x51UL, 0x99UL, false)] // Missing SEQEND.
+    [InlineData(0x51UL, 0x61UL, false)] // The terminator is a vertex.
+    [InlineData(0x99UL, 0x64UL, false)] // Missing vertex.
+    [InlineData(0x65UL, 0x64UL, false)] // The vertex reference is a SEQEND.
+    [InlineData(0x71UL, 0x64UL, false)] // Another polyline's vertex.
+    [InlineData(0x72UL, 0x64UL, false)] // The vertex owner cannot be read.
+    public void OnlyStructurallyValidSecondHeaderWithholdsSharedVertexIdentifiers(
+        ulong other, ulong terminator, bool competes)
+    {
+        var stream = NewObjectStream();
+        // Written before any header, so record order attaches none of these to the first polyline.
+        WriteLegacyVertex2d(stream, 0x61, 0x60, 6, 1, 0);
+        WriteLegacyVertex2d(stream, 0x71, 0x70, 7, 1, 0);
+        WriteLegacyVertex2d(stream, 0x72, 0x60, 8, 1, 0, badOwnerLength: true);
+        WriteLegacyPolyline2d(stream, 0x50, 0, childHandles: [0x51, 0x52, 0x54], declaredCount: 2, layer: 0);
+        WriteLegacyVertex2d(stream, 0x51, 0x50, 1, 2, 0.4, vertexId: 7, omitOwner: true);
+        WriteLegacyVertex2d(stream, 0x52, 0x50, 4, 2, -0.15, vertexId: 0, omitOwner: true);
+        WriteSeqEnd(stream, 0x54, 0x50);
+        WriteLegacyPolyline2d(stream, 0x60, 0, childHandles: [0x52, other, terminator], declaredCount: 2, layer: 0);
+        WriteSeqEnd(stream, 0x64, 0x60);
+        WriteSeqEnd(stream, 0x65, 0);
+
+        var doc = OpenSyntheticObjectStream(stream);
+
+        var first = Assert.Single(doc.Entities, e => e.Handle == 0x50);
+        Assert.Equal([0x51UL, 0x52UL, 0x54UL], first.Polyline2dChildHandles!);
+        Assert.Equal([1, 5, 1, 2, 0.4, 4, 2, -0.15], first.Geometry!);
+        int[] expectedIds = [7, 0];
+        Assert.Equal(competes ? null : expectedIds, first.Polyline2dVertexIds);
+
+        using var json = new MemoryStream();
+        DwgIO.Json.DwgJsonExporter.Write(doc, json, DwgIO.Json.DwgJsonExportOptions.Default);
+        using var parsed = System.Text.Json.JsonDocument.Parse(json.ToArray());
+        var row = Assert.Single(parsed.RootElement.GetProperty("entities").EnumerateArray(),
+            e => e.GetProperty("handle").GetString() == "50");
+        Assert.Equal(!competes, row.TryGetProperty("polyline2dVertexIds", out _));
+    }
+
     [Theory]
     [InlineData("AC1027")]
     [InlineData("AC1032")]

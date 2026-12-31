@@ -1297,8 +1297,8 @@ public sealed partial class DwgDocument
         int year = FileHeader.Version.Year;
         var entities = new List<DwgEntity>();
         var polylineVerticesByOwner = new Dictionary<ulong, List<PolylineVertex>>();
-        // 2D vertices whose stored owner is absent or unreadable: no header can prove them as its own.
-        var ownerlessVertices2d = new HashSet<ulong>();
+        // Decoded 2D vertices whose owner could be read; null means the record stores none.
+        var vertexOwners2d = new Dictionary<ulong, ulong?>();
         Dictionary<ulong, PolylineVertex>? legacyVertices2d = year < 2004 ? [] : null;
         var vertices3d = new Dictionary<ulong, EntityDecoder.Vertex3d>();
         var meshRecords = new Dictionary<ulong, EntityDecoder.MeshRecord>();
@@ -1371,9 +1371,9 @@ public sealed partial class DwgDocument
                         {
                             legacyVertices2d[entity.Handle] = vertex;
                         }
-                        if (entity.TypeCode == 0x0A && entity.OwnerHandle is null)
+                        if (entity.TypeCode == 0x0A && !ownerReadFailed)
                         {
-                            ownerlessVertices2d.Add(entity.Handle);
+                            vertexOwners2d[entity.Handle] = entity.OwnerHandle;
                         }
                         ulong? owner = entity.OwnerHandle ?? activePolylineHandle;
                         if (owner is ulong ownerKey)
@@ -1519,28 +1519,6 @@ public sealed partial class DwgDocument
             }
         }
 
-        // An ownerless vertex named by two 2D headers belongs to neither, so the identifiers of those headers are withheld.
-        // Only a header whose list names each vertex once, and whose SEQEND is not explicitly another polyline's, makes a claim.
-        var forwardClaims2d = new Dictionary<ulong, int>();
-        foreach (var (claimantHandle, references) in vertexLists2d)
-        {
-            if (references.Failed || references.Handles is null
-                || references.Handles.ToHashSet().Count != references.Handles.Length
-                || (seqEndsByHandle.TryGetValue(references.Terminator, out ulong? terminatorOwner)
-                    && terminatorOwner is ulong explicitOwner && explicitOwner != claimantHandle))
-            {
-                continue;
-            }
-
-            foreach (ulong handle in references.Handles)
-            {
-                forwardClaims2d[handle] = forwardClaims2d.GetValueOrDefault(handle) + 1;
-            }
-        }
-
-        bool IdentifiersContested(ulong[] sequence) =>
-            sequence.Any(handle => ownerlessVertices2d.Contains(handle) && forwardClaims2d.GetValueOrDefault(handle) > 1);
-
         if (hasPolylines)
         {
             // A SEQEND without a stored owner is recoverable only when exactly one polyline references it.
@@ -1578,6 +1556,32 @@ public sealed partial class DwgDocument
                     twoDimensionalTerminatorClaims[references.Terminator] =
                         twoDimensionalTerminatorClaims.GetValueOrDefault(references.Terminator) + 1;
             }
+
+            // An ownerless vertex named by two 2D headers belongs to neither, so the identifiers of those headers are
+            // withheld. Only a list that could be its header's sequence makes a claim: a valid SEQEND and distinct,
+            // decoded vertices that no other polyline owns. Where the records lie in the stream does not matter.
+            var forwardClaims2d = new Dictionary<ulong, int>();
+            foreach (var (claimantHandle, references) in vertexLists2d)
+            {
+                if (references.Failed || references.Handles is null
+                    || !IsPolyline2dTerminatorValid(claimantHandle, references.Terminator, seqEndsByHandle,
+                        twoDimensionalTerminatorClaims, seqEndClaimOwners)
+                    || references.Handles.ToHashSet().Count != references.Handles.Length
+                    || !references.Handles.All(handle => vertexOwners2d.TryGetValue(handle, out ulong? owner)
+                        && (owner is null || owner == claimantHandle)))
+                {
+                    continue;
+                }
+
+                foreach (ulong handle in references.Handles)
+                {
+                    forwardClaims2d[handle] = forwardClaims2d.GetValueOrDefault(handle) + 1;
+                }
+            }
+
+            bool IdentifiersContested(ulong[] sequence) => sequence.Any(handle =>
+                vertexOwners2d.TryGetValue(handle, out ulong? owner) && owner is null
+                && forwardClaims2d.GetValueOrDefault(handle) > 1);
 
             var sharedReferences = MeshAssembler.SharedReferences(vertexLists3d.Values);
             for (int i = 0; i < entities.Count; i++)
