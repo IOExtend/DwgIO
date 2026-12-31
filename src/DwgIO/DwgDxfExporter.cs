@@ -104,6 +104,8 @@ public static partial class DwgDxfExporter
                 dxf.Pair(30, insBase.Z);
             }
 
+            WriteModelWorkPlane(dxf, header.Variables);
+
             // Editing limits are a WCS rectangle, not the extents of the exported geometry.
             // Write the pair atomically; never enable checks against missing or invalid limits.
             var limMin = header.LimMin;
@@ -989,6 +991,32 @@ public static partial class DwgDxfExporter
         value is not { } normal
         || (double.IsFinite(normal.X) && double.IsFinite(normal.Y) && double.IsFinite(normal.Z)
             && (normal.X != 0 || normal.Y != 0 || normal.Z != 0));
+
+    // Elevation is measured along the UCS normal, not necessarily world Z. Keep the
+    // whole frame together and leave existing WCS and object coordinates alone.
+    private static void WriteModelWorkPlane(Groups dxf, IReadOnlyDictionary<string, object> variables)
+    {
+        static double Dot(DwgPoint3D a, DwgPoint3D b) => a.X * b.X + a.Y * b.Y + a.Z * b.Z;
+        const double tolerance = 1e-10;
+        if (variables.GetValueOrDefault("$UCSORG") is not DwgPoint3D origin
+            || !double.IsFinite(origin.X) || !double.IsFinite(origin.Y) || !double.IsFinite(origin.Z)
+            || variables.GetValueOrDefault("$UCSXDIR") is not DwgPoint3D x
+            || variables.GetValueOrDefault("$UCSYDIR") is not DwgPoint3D y
+            || variables.GetValueOrDefault("$ELEVATION") is not double elevation || !double.IsFinite(elevation))
+        {
+            return;
+        }
+
+        // Positive comparisons also reject NaN and overflowing vector products.
+        if (Math.Abs(Dot(x, x) - 1) <= tolerance && Math.Abs(Dot(y, y) - 1) <= tolerance
+            && Math.Abs(Dot(x, y)) <= tolerance)
+        {
+            dxf.Pair(9, "$UCSORG"); dxf.Point(10, origin);
+            dxf.Pair(9, "$UCSXDIR"); dxf.Point(10, x);
+            dxf.Pair(9, "$UCSYDIR"); dxf.Point(10, y);
+            dxf.Pair(9, "$ELEVATION"); dxf.Pair(40, elevation);
+        }
+    }
 
     private static void WriteTables(Groups dxf, Dictionary<string, DwgLayerInfo>.ValueCollection layers)
     {
