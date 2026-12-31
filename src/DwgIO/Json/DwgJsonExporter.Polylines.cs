@@ -76,7 +76,7 @@ public static partial class DwgJsonExporter
             if (entity.LwPolylineVertexIds is { } ids)
             {
                 writer.WriteStartArray("lwPolylineVertexIds");
-                foreach (uint id in ids)
+                foreach (int id in ids)
                 {
                     writer.WriteNumberValue(id);
                     FlushWhenReady(writer);
