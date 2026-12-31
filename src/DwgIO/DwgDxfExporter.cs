@@ -536,6 +536,54 @@ public static partial class DwgDxfExporter
         && TryReadValidMText(entity, geometry, out var layout, out string text)
         && !IsSupportedMTextContent(layout, text);
 
+    // The output is AC1021: preserve confirmed fill settings, not the later text-frame bit.
+    // DXF MTEXT uses group 63 for ACI and 421 for true color, separate from the entity color.
+    // Source: AutoCAD DXF MTEXT group codes (90, 45, 63, 420–429).
+    private static void WriteMTextBackground(Groups dxf, DwgMTextBackground? background)
+    {
+        // Bit 16 alone is a text frame, not a fill. Bit 1 is a fill; bit 2 is the drawing-window fill mode.
+        if (background is not { Flags: var flags } fill || (flags & 0x03) == 0)
+        {
+            return;
+        }
+
+        bool window = (flags & 2) != 0;
+        if (fill.Color is not { } color)
+        {
+            // A drawing-window fill may be stored without its scale and colour: write the default border.
+            if (window)
+            {
+                dxf.Pair(90, 3);
+                dxf.Pair(45, DefaultMTextBorderScale);
+                dxf.Pair(63, 7);
+            }
+
+            return;
+        }
+
+        if (fill.Scale is not (>= 1 and <= 5))
+        {
+            return;
+        }
+
+        uint method = color.PackedColor >> 24;
+        uint indexed = color.Rgb;
+        bool rgb = method == 0xC2;
+        if (!window && !rgb && !(method == 0xC3 && indexed is >= 1 and <= 255))
+            return;
+
+        dxf.Pair(90, window ? 3 : 1);
+        dxf.Pair(45, fill.Scale);
+        // A true-color group overrides the indexed fallback. A window fill ignores its color.
+        dxf.Pair(63, method == 0xC3 && indexed is >= 1 and <= 255 ? (int)indexed
+            : color.ColorIndex is >= 1 and <= 255 ? (int)color.ColorIndex : 7);
+        if (!window && rgb)
+            dxf.Pair(421, (int)color.Rgb);
+    }
+
+    // AutoCAD's default border offset for an MTEXT background fill. Used only when the record stores no scale.
+    private const double DefaultMTextBorderScale = 1.5;
+
     private static bool TryReadValidMText(DwgEntity entity, double[] geometry,
         out DwgMTextLayout layout, out string text)
     {
@@ -1405,6 +1453,7 @@ public static partial class DwgDxfExporter
             var direction = MTextBaseline(entity, geometry);
             WriteUnitDirection(dxf, 11, direction.X, direction.Y, direction.Z);
             dxf.Pair(73, (int)layout.LineSpacingStyle); dxf.Pair(44, layout.LineSpacingFactor);
+            WriteMTextBackground(dxf, entity.MTextBackground);
             return;
         }
 

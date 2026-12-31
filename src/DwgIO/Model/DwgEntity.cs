@@ -129,6 +129,7 @@ public sealed class DwgEntity
         public DwgPoint3D? MTextXAxis;
         public DwgPoint3D? MTextExtrusion;
         public DwgMTextLayout? MTextLayout;
+        public DwgMTextBackground? MTextBackground;
         public short[]? MeshFields;
         public ulong? SeqEndHandle;
         public Internal.Parsing.StoredSequence? StoredSequence;
@@ -290,6 +291,9 @@ public sealed class DwgEntity
 
     /// <summary>Stored MTEXT drawing direction and line spacing, when a standalone MTEXT body was decoded.</summary>
     public DwgMTextLayout? MTextLayout { get => _rare?.MTextLayout; init { if (_rare is not null || value is not null) Rare.MTextLayout = value; } }
+
+    /// <summary>Stored MTEXT background or text-frame settings, when the record contains them.</summary>
+    public DwgMTextBackground? MTextBackground { get => _rare?.MTextBackground; init { if (_rare is not null || value is not null) Rare.MTextBackground = value; } }
 
     /// <summary>Whether the common DWG entity visibility flag hides this entity.</summary>
     public bool IsInvisible { get; init; }
@@ -820,6 +824,17 @@ public sealed class DwgEntity
 /// <param name="LineSpacingStyle">Stored line spacing mode (1: at least; 2: exact).</param>
 /// <param name="LineSpacingFactor">Multiplier of the default line spacing, not a distance in drawing units.</param>
 public readonly record struct DwgMTextLayout(uint DrawingDirection, uint LineSpacingStyle, double LineSpacingFactor);
+
+/// <summary>Raw MTEXT background settings, separate from text color and geometry.</summary>
+/// <param name="Flags">Stored flags: bit 1 fill, bit 2 drawing window color, bit 16 text frame.</param>
+/// <param name="Scale">Stored fill box scale; not finite when the record stores no scale.</param>
+/// <param name="Color">Stored background color, including color method and raw additional byte; null when the
+/// record stores no color, which is the case for a drawing-window mode without its optional fields.</param>
+/// <param name="ColorName">Optional stored color name.</param>
+/// <param name="ColorBook">Optional stored color book name.</param>
+/// <param name="Transparency">Raw stored background transparency; null when the record stores none.</param>
+public sealed record DwgMTextBackground(uint Flags, double Scale, DwgStoredColor? Color,
+    string? ColorName, string? ColorBook, uint? Transparency);
 
 internal sealed record DwgTextPlacement(DwgPoint3D Insert, DwgPoint3D? Alignment, double Thickness, int GenerationFlags);
 

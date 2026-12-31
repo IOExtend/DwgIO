@@ -522,6 +522,27 @@ public static partial class DwgJsonExporter
             writer.WriteEndObject();
         }
 
+        if (entity.Kind == DwgEntityKind.MText && entity.MTextBackground is { } background)
+        {
+            writer.WriteStartObject("mtextBackground");
+            writer.WriteNumber("flags", background.Flags);
+            if (double.IsFinite(background.Scale))
+                writer.WriteNumber("scale", background.Scale);
+            if (background.Color is { } color)
+            {
+                writer.WriteNumber("colorIndex", color.ColorIndex);
+                writer.WriteNumber("packedColor", color.PackedColor);
+                writer.WriteNumber("colorByte", color.ColorByte);
+            }
+            if (background.ColorName is { } name)
+                writer.WriteString("colorName", name);
+            if (background.ColorBook is { } book)
+                writer.WriteString("colorBook", book);
+            if (background.Transparency is { } transparency)
+                writer.WriteNumber("transparency", transparency);
+            writer.WriteEndObject();
+        }
+
         if (entity.Kind == DwgEntityKind.Face3d && entity.FaceInvisibleEdges != 0)
         {
             writer.WriteNumber("faceInvisibleEdges", entity.FaceInvisibleEdges);

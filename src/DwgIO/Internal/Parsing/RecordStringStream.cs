@@ -116,6 +116,59 @@ internal sealed class RecordStringStream
         }
     }
 
+    /// <summary>
+    /// Reads a string whose length is announced by the record, such as an MTEXT colour name. The announced
+    /// characters must lie inside the string area (R2007+) or the record body (R2004). Unlike <see cref="Read"/>,
+    /// a string that is missing or cut short throws instead of being read from the bits that follow it.
+    /// </summary>
+    /// <returns>The string, or null when the announced length is zero.</returns>
+    /// <exception cref="DwgException">The announced string does not fit in its area.</exception>
+    public string? ReadAnnounced(BitReaderMsb dataReader, string context, int year)
+    {
+        if (year < StrictYear)
+        {
+            return ReadBoundedString(dataReader, BodyEndBit, context, utf16: false, _encoding);
+        }
+
+        if (_stringReader is null)
+        {
+            throw new DwgException($"{context} is announced but the record has no string stream.");
+        }
+
+        return ReadBoundedString(_stringReader, _stringEndBit, context, utf16: true, Encoding.Unicode);
+    }
+
+    private static string? ReadBoundedString(BitReaderMsb reader, int endBit, string context, bool utf16,
+        Encoding encoding)
+    {
+        int start = reader.PositionBit;
+        if (start >= endBit)
+        {
+            throw new DwgException($"{context} is announced but no bits are left in its area.");
+        }
+
+        int count = (int)reader.ReadPackedShort();
+        int byteCount = utf16 ? count * 2 : count;
+        if (reader.PositionBit > endBit || reader.PositionBit + byteCount * 8L > endBit)
+        {
+            reader.SeekBit(start);
+            throw new DwgException($"{context} announces {count} characters that do not fit in its area.");
+        }
+
+        if (count == 0)
+        {
+            return null;
+        }
+
+        var raw = new byte[byteCount];
+        for (int i = 0; i < byteCount; i++)
+        {
+            raw[i] = reader.ReadRawByte();
+        }
+
+        return encoding.GetString(raw).TrimEnd('\0');
+    }
+
     public string Read(BitReaderMsb dataReader, string context, int year)
     {
         if (year == StrictYear)

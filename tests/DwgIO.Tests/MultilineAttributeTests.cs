@@ -139,6 +139,35 @@ public class MultilineAttributeTests
         Assert.Throws<DwgException>(() => Decode(AttDef, options, "", "Value", "TAG", "Prompt"));
     }
 
+    [Fact]
+    public void TruncatedEmbeddedFillName_DoesNotBecomeTheAttributeTag()
+    {
+        var options = new MTextOptions { BackgroundFlags = 1, FillColorName = "G" };
+        var intact = OpenDrawing(options);
+        AssertFieldsAfterFill(Assert.Single(intact.Entities), Attrib);
+        Assert.Empty(intact.Diagnostics);
+
+        // Only the name length changes. Six UTF-16 characters would run into the footer and handles.
+        var damaged = OpenDrawing(options with { FillColorNameLength = 6 });
+        Assert.Empty(damaged.Entities);
+        Assert.Contains(damaged.Diagnostics, message =>
+            message.Contains("MTEXT background colour name", StringComparison.Ordinal));
+
+        static DwgDocument OpenDrawing(MTextOptions options)
+        {
+            byte[] record = BuildRecord(Attrib, options, "", "Value", "TAG", "");
+            var stream = new RecordBitWriter();
+            stream.WriteRecord(w =>
+            {
+                foreach (byte value in record)
+                {
+                    w.WriteRawByte(value);
+                }
+            }, handleSizeBytes: (record[0] & 0x80) == 0 ? 1 : 2);
+            return PolylineVertexOrderTests.OpenSyntheticObjectStream(stream);
+        }
+    }
+
     [Theory]
     [InlineData(Attrib)]
     [InlineData(AttDef)]
@@ -160,6 +189,7 @@ public class MultilineAttributeTests
         public uint BackgroundFlags { get; init; }
         public string? FillColorName { get; init; }
         public string? FillColorBook { get; init; }
+        public ushort? FillColorNameLength { get; init; }
         public double[] ColumnHeights { get; init; } = [];
         public uint? ColumnCount { get; init; }
         public bool IsAnnotative { get; init; }
@@ -167,6 +197,23 @@ public class MultilineAttributeTests
     }
 
     private static DwgEntity Decode(ushort typeCode, MTextOptions? mtext, string singleLine, string? multiline, string tag, string prompt)
+    {
+        byte[] record = BuildRecord(typeCode, mtext, singleLine, multiline, tag, prompt);
+        var info = new DwgObjectInfo
+        {
+            StreamOffset = 0,
+            SizeBytes = (uint)record.Length,
+            TypeCode = typeCode,
+            Handle = 0x50,
+            StreamHandle = new DwgHandle(0, 1, 0x50),
+            BitsStart = 0,
+            BitsLength = record.Length,
+        };
+        return EntityDecoder.Decode(info, record, year: 2018)!;
+    }
+
+    private static byte[] BuildRecord(ushort typeCode, MTextOptions? mtext, string singleLine, string? multiline,
+        string tag, string prompt)
     {
         var w = new RecordBitWriter();
         w.WriteTwoBits(0);
@@ -205,18 +252,7 @@ public class MultilineAttributeTests
         string?[] stored = [singleLine, multiline, mtext?.FillColorName, mtext?.FillColorBook, tag,
             typeCode == AttDef ? prompt : null];
         string[] texts = [.. stored.OfType<string>()];
-        byte[] record = Finish(w, texts, mtext is not null);
-        var info = new DwgObjectInfo
-        {
-            StreamOffset = 0,
-            SizeBytes = (uint)record.Length,
-            TypeCode = typeCode,
-            Handle = 0x50,
-            StreamHandle = new DwgHandle(0, 1, 0x50),
-            BitsStart = 0,
-            BitsLength = record.Length,
-        };
-        return EntityDecoder.Decode(info, record, year: 2018)!;
+        return Finish(w, texts, mtext is not null, mtext?.FillColorNameLength);
     }
 
     private static void WriteCommonData(RecordBitWriter w, uint lineTypeAndMaterialFlags, uint? trueColor)
@@ -309,12 +345,14 @@ public class MultilineAttributeTests
         }
     }
 
-    private static byte[] Finish(RecordBitWriter w, string[] texts, bool isMultiline)
+    private static byte[] Finish(RecordBitWriter w, string[] texts, bool isMultiline, ushort? fillColorNameLength)
     {
         int stringStart = w.BitsUsed;
-        foreach (string text in texts)
+        for (int i = 0; i < texts.Length; i++)
         {
-            WriteShort(w, (ushort)text.Length);
+            string text = texts[i];
+            // The fill colour name, when present, follows the single-line and multiline values.
+            WriteShort(w, i == 2 && fillColorNameLength is ushort length ? length : (ushort)text.Length);
             foreach (byte b in Encoding.Unicode.GetBytes(text))
             {
                 w.WriteRawByte(b);
