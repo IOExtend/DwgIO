@@ -95,6 +95,35 @@ public class BlockTableTests
     }
 
     [Theory]
+    [MemberData(nameof(SupportedYears))]
+    public void ADamagedLayoutReferenceDoesNotDropTheDescription(int year)
+    {
+        // Only the final LAYOUT reference is missing; the name and string stream are intact.
+        byte[] payload = BuildBlock(year, BlockReferences[..^1], description: "Door type B");
+        var record = BlockRecordParser.Parse(Info(payload, BlockRecordParser.BlockRecordTypeCode, Block),
+            payload, year, 30, KnownLayouts);
+
+        Assert.False(record.IsComplete);
+        Assert.Equal("Door type B", record.Info.Description);
+        Assert.Null(record.Info.LayoutHandle);
+        Assert.Equal([0x44UL, 0x45UL], record.Info.OwnedEntityHandles);
+        Assert.Equal([0x47UL, 0x48UL], record.Inserts.Select(r => r.Target));
+    }
+
+    [Theory]
+    [MemberData(nameof(SupportedYears))]
+    public void ARestoredLayoutReferenceReturnsTheSameDescription(int year)
+    {
+        byte[] payload = BuildBlock(year, BlockReferences, description: "Door type B");
+        var record = BlockRecordParser.Parse(Info(payload, BlockRecordParser.BlockRecordTypeCode, Block),
+            payload, year, 30, KnownLayouts);
+
+        Assert.True(record.IsComplete);
+        Assert.Equal("Door type B", record.Info.Description);
+        Assert.Equal(Layout, record.Info.LayoutHandle);
+    }
+
+    [Theory]
     [MemberData(nameof(RecordLayouts))]
     public void BlockRecordFieldsAndReferencesAreReadInStoredOrder(int year, bool hasExtensionDictionary, bool flag64)
     {

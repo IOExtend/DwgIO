@@ -96,7 +96,12 @@ internal static class BlockRecordParser
                     _ = record.ReadString(); // the path is stored, empty, for the other blocks too
                 }
 
-                inserts = handles.ReadMany(ReadInsertCount(data), HandleReferenceKind.SoftPointer);
+                // The description follows the insert-count terminator (inline) or the path (string stream). It is in the
+                // data and string streams, not the handle stream, so it is read before the references: a damaged
+                // reference cannot drop it, and an absent or short description cannot invalidate the references.
+                uint insertCount = ReadInsertCount(data);
+                description = ReadOptionalDescription(record);
+                inserts = handles.ReadMany(insertCount, HandleReferenceKind.SoftPointer);
                 layout = handles.Read(HandleReferenceKind.HardPointer);
                 // A short owner count can shift ENDBLK and the references after it without causing a failed read.
                 // Only the final partial byte is padding; an unread full byte means this is not the stored sequence.
@@ -105,10 +110,6 @@ internal static class BlockRecordParser
                     && !endBlock.Value.IsInvalid && !layout.Value.IsInvalid
                     && !Array.Exists(inserts, static reference => reference.IsInvalid)
                     && AreDistinctMemberReferences(owned, info.Handle, beginBlock.Value.Target, endBlock.Value.Target);
-
-                // The description follows the insert-count terminator (inline) or the path (string stream).
-                // An absent optional tail must not invalidate already verified ownership.
-                description = record.ReadString(bounded: true);
             }
         }
         catch (DwgException)
@@ -213,6 +214,19 @@ internal static class BlockRecordParser
         }
 
         return true;
+    }
+
+    /// <summary>Reads the optional description; an absent or unreadable tail yields null and nothing else.</summary>
+    private static string? ReadOptionalDescription(ObjectRecord record)
+    {
+        try
+        {
+            return record.ReadString(bounded: true);
+        }
+        catch (DwgException)
+        {
+            return null;
+        }
     }
 
     /// <summary>The count is stored in unary: one non-zero byte per INSERT, then a zero byte.</summary>
