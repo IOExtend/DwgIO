@@ -263,7 +263,7 @@ internal static partial class EntityDecoder
     }
 
     private static (DwgEntityKind, double[]) DecodeVertex2d(BitReaderMsb reader, int year, int dataEndBit,
-        out DwgPoint2D? widths, out byte? flags)
+        out DwgPoint2D? widths, out byte? flags, out int? vertexId, bool handleStreamUnreadable, Action<string>? report)
     {
         void EnsureWithinBody()
         {
@@ -290,14 +290,27 @@ internal static partial class EntityDecoder
 
         double bulge = reader.ReadPackedDouble();
         EnsureWithinBody();
+        vertexId = null;
         if (year >= 2010)
         {
-            _ = reader.ReadPackedInt(); // vertex id
+            vertexId = reader.ReadTwoBits() switch
+            {
+                0 => unchecked((int)reader.ReadRawUInt32()),
+                1 => reader.ReadRawByte(),
+                2 => 0,
+                _ => null,
+            };
             EnsureWithinBody();
         }
 
         _ = reader.ReadPackedDouble(); // tangent dir
         EnsureWithinBody();
+        // VERTEX_2D has no text: only the no-strings bit follows the tangent.
+        if (year >= 2010 && (!vertexId.HasValue || handleStreamUnreadable || reader.PositionBit != dataEndBit - 1 || reader.ReadBit()))
+        {
+            vertexId = null;
+            report?.Invoke("VERTEX_2D identifier has a reserved encoding or inconsistent body length");
+        }
         return (DwgEntityKind.Vertex, [x, y, z, bulge]);
     }
 

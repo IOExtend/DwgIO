@@ -169,6 +169,7 @@ internal static partial class EntityDecoder
         uint? polyline2dFlags = null;
         uint? polyline2dCurveType = null;
         byte? legacyVertex2dFlags = null;
+        int? legacyVertex2dId = null;
         DwgLwPolylineAppearance? lwPolylineAppearance = null;
         DwgPoint3D? linePointExtrusion = null;
         double linePointThickness = 0;
@@ -198,7 +199,8 @@ internal static partial class EntityDecoder
             0x06 => (DwgEntityKind.SeqEnd, null, null),
             0x07 => WithNoText(DecodeInsert(reader, year, isMInsert: false, out insertData, out ownedAttributeCount)),
             0x08 => WithNoText(DecodeInsert(reader, year, isMInsert: true, out insertData, out ownedAttributeCount)),
-            0x0A => WithNoText(DecodeVertex2d(reader, year, objectDataEndBit, out legacyVertex2dWidths, out legacyVertex2dFlags)),
+            0x0A => WithNoText(DecodeVertex2d(reader, year, objectDataEndBit, out legacyVertex2dWidths, out legacyVertex2dFlags,
+                out legacyVertex2dId, handleStreamUnreadable, report)),
             0x0B => WithNoText(DecodeVertex3d(reader, objectDataEndBit, handleStreamUnreadable, out vertex3dFlags)),
             0x0C or 0x0D => WithNoText(DecodeVertex3d(reader, objectDataEndBit, handleStreamUnreadable, out vertex3dFlags)),
             0x0E => DecodePolyfaceFace(reader, GetStrings().BodyEndBit, out meshFields),
@@ -373,6 +375,7 @@ internal static partial class EntityDecoder
             Polyline2dFlags = polyline2dFlags,
             Polyline2dCurveType = polyline2dCurveType,
             LegacyVertex2dFlags = legacyVertex2dFlags,
+            LegacyVertex2dId = legacyVertex2dId,
             LwPolylineAppearance = lwPolylineAppearance,
             IsPolyline3dFitted = polyline3dFitted,
             LinePointExtrusion = linePointExtrusion,
