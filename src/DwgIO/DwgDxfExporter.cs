@@ -1018,16 +1018,27 @@ public static partial class DwgDxfExporter
         }
     }
 
-    // Readers map UCS points with origin + elevation * (x × y); the elevated origin must stay finite too.
+    // Readers map UCS points with origin + elevation * unit normal, so the elevated origin must stay finite
+    // for the unit normal as well as for the raw cross product that is stored in the axes.
     private static bool IsFiniteElevatedOrigin(DwgPoint3D origin, DwgPoint3D x, DwgPoint3D y, double elevation)
     {
         double nx = x.Y * y.Z - x.Z * y.Y;
         double ny = x.Z * y.X - x.X * y.Z;
         double nz = x.X * y.Y - x.Y * y.X;
-        return double.IsFinite(origin.X + elevation * nx)
-            && double.IsFinite(origin.Y + elevation * ny)
-            && double.IsFinite(origin.Z + elevation * nz);
+        if (!IsFiniteElevatedPoint(origin, nx, ny, nz, elevation))
+        {
+            return false;
+        }
+
+        double length = Math.Sqrt(nx * nx + ny * ny + nz * nz);
+        return length > 0 && double.IsFinite(length)
+            && IsFiniteElevatedPoint(origin, nx / length, ny / length, nz / length, elevation);
     }
+
+    private static bool IsFiniteElevatedPoint(DwgPoint3D origin, double nx, double ny, double nz, double elevation) =>
+        double.IsFinite(origin.X + elevation * nx)
+        && double.IsFinite(origin.Y + elevation * ny)
+        && double.IsFinite(origin.Z + elevation * nz);
 
     private static void WriteTables(Groups dxf, Dictionary<string, DwgLayerInfo>.ValueCollection layers)
     {

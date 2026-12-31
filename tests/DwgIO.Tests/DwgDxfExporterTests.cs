@@ -248,6 +248,29 @@ public class DwgDxfExporterTests
             Assert.Equal(valid, text.Contains(name, StringComparison.Ordinal));
     }
 
+    [Theory]
+    [InlineData(1e308, false)] // Raw Y stays finite, but origin Y + elevation * unit normal Y overflows.
+    [InlineData(1e307, true)]
+    public void Write_WorkPlaneRejectsNearUnitElevatedOriginOverflow(double elevation, bool valid)
+    {
+        double nearUnitX = 1 - Math.Pow(2, -36);
+        var header = new DwgHeaderVariables
+        {
+            DecodedVariables = new Dictionary<string, object>
+            {
+                ["$UCSORG"] = new DwgPoint3D(21, -7.9769313487e307, 8),
+                ["$UCSXDIR"] = new DwgPoint3D(nearUnitX, 0, 0),
+                ["$UCSYDIR"] = new DwgPoint3D(0, 0, 1),
+                ["$ELEVATION"] = elevation,
+            },
+        };
+        using var stream = new MemoryStream();
+        DwgDxfExporter.Write(CreateDrawing([Entity(DwgEntityKind.Line, [1, 2, 3, 4, 5, 6])], header), stream);
+        string text = Encoding.UTF8.GetString(stream.ToArray());
+        foreach (string name in new[] { "$UCSORG", "$UCSXDIR", "$UCSYDIR", "$ELEVATION" })
+            Assert.Equal(valid, text.Contains(name, StringComparison.Ordinal));
+    }
+
     [Fact]
     public void Write_WithoutHeaderDoesNotInventEditingFlags()
     {
