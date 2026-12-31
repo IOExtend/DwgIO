@@ -536,6 +536,30 @@ public static partial class DwgDxfExporter
         && TryReadValidMText(entity, geometry, out var layout, out string text)
         && !IsSupportedMTextContent(layout, text);
 
+    // The output is AC1021: preserve confirmed fill settings, not the later text-frame bit.
+    // DXF MTEXT uses group 63 for ACI and 421 for true color, separate from the entity color.
+    // Source: AutoCAD DXF MTEXT group codes (90, 45, 63, 420–429).
+    private static void WriteMTextBackground(Groups dxf, DwgMTextBackground? background)
+    {
+        if (background is not { Flags: var flags, Scale: >= 1 and <= 5 } fill || (flags & 1) == 0)
+            return;
+
+        bool window = (flags & 2) != 0;
+        uint method = fill.Color.PackedColor >> 24;
+        uint indexed = fill.Color.Rgb;
+        bool rgb = method == 0xC2;
+        if (!window && !rgb && !(method == 0xC3 && indexed is >= 1 and <= 255))
+            return;
+
+        dxf.Pair(90, window ? 3 : 1);
+        dxf.Pair(45, fill.Scale);
+        // A true-color group overrides the indexed fallback. A window fill ignores its color.
+        dxf.Pair(63, method == 0xC3 && indexed is >= 1 and <= 255 ? (int)indexed
+            : fill.Color.ColorIndex is >= 1 and <= 255 ? (int)fill.Color.ColorIndex : 7);
+        if (!window && rgb)
+            dxf.Pair(421, (int)fill.Color.Rgb);
+    }
+
     private static bool TryReadValidMText(DwgEntity entity, double[] geometry,
         out DwgMTextLayout layout, out string text)
     {
@@ -1405,6 +1429,7 @@ public static partial class DwgDxfExporter
             var direction = MTextBaseline(entity, geometry);
             WriteUnitDirection(dxf, 11, direction.X, direction.Y, direction.Z);
             dxf.Pair(73, (int)layout.LineSpacingStyle); dxf.Pair(44, layout.LineSpacingFactor);
+            WriteMTextBackground(dxf, entity.MTextBackground);
             return;
         }
 
