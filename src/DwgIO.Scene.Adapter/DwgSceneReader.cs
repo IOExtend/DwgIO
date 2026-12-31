@@ -1987,7 +1987,13 @@ public static class DwgSceneReader
     // is rounded, so this is zero exactly when the sweep is a segment.
     private static ExactMeshVector SweepReference(Vector3d p0, Vector3d p1, Affine3d transform, ExactDyadic[] displacement)
     {
-        var u = ApplyLinearExact(transform, Difference(p0, p1));
+        var difference = new[]
+        {
+            ExactDyadic.Of(p1.X) - ExactDyadic.Of(p0.X),
+            ExactDyadic.Of(p1.Y) - ExactDyadic.Of(p0.Y),
+            ExactDyadic.Of(p1.Z) - ExactDyadic.Of(p0.Z),
+        };
+        var u = ApplyLinearExact(transform, difference);
         var n = ApplyLinearExact(transform, displacement);
         return ExactDyadic.ToMeshVector(
         [
@@ -1997,22 +2003,13 @@ public static class DwgSceneReader
         ]);
     }
 
-    private static ExactDyadic[] Difference(Vector3d from, Vector3d to)
-    {
-        var a = Exact(from);
-        var b = Exact(to);
-        return [b[0] - a[0], b[1] - a[1], b[2] - a[2]];
-    }
-
     // The source sweep is a segment. Its ends are chosen along the exact transformed line: rounded corners
     // can tie on one axis although the segment goes on along another.
     private static (SceneTopology, Vector3d[], IReadOnlyList<int>) ParallelSweep(
         Affine3d transform, Vector3d[] local, ExactDyadic[] displacement, Vector3d[] corners)
     {
+        // Not zero here: a block that flattens the thickness leaves the tops on the base, which returns earlier.
         var direction = ApplyLinearExact(transform, displacement);
-        // A block can flatten the thickness direction, leaving only the base line.
-        if (Array.TrueForAll(direction, c => c.IsZero))
-            direction = ApplyLinearExact(transform, Difference(local[0], local[1]));
 
         // Point the direction up its first varying axis, so the segment runs in increasing order.
         if (Array.Find(direction, c => !c.IsZero).Mantissa.Sign < 0)

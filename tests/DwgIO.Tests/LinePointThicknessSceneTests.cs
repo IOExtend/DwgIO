@@ -276,18 +276,19 @@ public class LinePointThicknessSceneTests
         // translation and differs from the exact value. Thickness must not move the base away from it.
         const double tail = 4503599627370496.0;
         double join = side * (tail + 1);
-        DwgEntity Child(ulong handle, DwgEntityKind kind, double[] geometry, double thickness) => new()
+        DwgEntity Child(ulong handle, DwgEntityKind kind, double[] geometry, double thickness, DwgPoint3D? normal = null) => new()
         {
             Handle = handle, TypeCode = kind == DwgEntityKind.Line ? (ushort)0x13 : (ushort)0x1B,
             TypeName = kind == DwgEntityKind.Line ? "LINE" : "POINT", Kind = kind, IsModelSpace = false,
-            OwnerHandle = 0x50, Geometry = geometry, LinePointThickness = thickness, ColorIndex = 0,
+            OwnerHandle = 0x50, Geometry = geometry, LinePointThickness = thickness, LinePointExtrusion = normal, ColorIndex = 0,
         };
         var result = DwgSceneReader.Read(InsertedInBlock(
             [-side * 1.25 * tail, 0, 0, 1.25, 1, 1, 0, 0, 0, 1, 1, 1, 0, 0],
             Child(0x101, DwgEntityKind.Line, [side * (tail - 3), 0, 0, join, 0, 0], 2),
             Child(0x103, DwgEntityKind.Line, [join, 0, 0, join, 5, 0], 0),
             Child(0x104, DwgEntityKind.Point, [join, 0, 0], 2),
-            Child(0x105, DwgEntityKind.Point, [join, 0, 0], 0)), Options);
+            Child(0x105, DwgEntityKind.Point, [join, 0, 0], 0),
+            Child(0x106, DwgEntityKind.Point, [join, 0, 0], 2, new(1, 0, 0))), Options);
 
         var shared = Geometry(result, 0x103).Vertices[0];
         var thickLine = Geometry(result, 0x101).Vertices;
@@ -299,6 +300,23 @@ public class LinePointThicknessSceneTests
         AssertVertices(Geometry(result, 0x101),
             [thickLine[0], shared, shared + new Vector3d(0, 0, 2), thickLine[0] + new Vector3d(0, 0, 2)]);
         AssertVertices(Geometry(result, 0x104), [shared, shared + new Vector3d(0, 0, 2)]);
+        // A sweep along the rounded axis keeps its length from the shared base.
+        AssertVertices(Geometry(result, 0x106), [shared, shared + new Vector3d(2.5, 0, 0)]);
+    }
+
+    [Fact]
+    public void SweptPoint_WhosePlacementOverflowsBeforeTheUnitScale_IsStillDrawn()
+    {
+        // 1e308 mm doubled by the INSERT overflows before it is converted to metres; the result is finite.
+        var point = new DwgEntity { Handle = 0x101, TypeCode = 0x1B, TypeName = "POINT", Kind = DwgEntityKind.Point,
+            IsModelSpace = false, OwnerHandle = 0x50, Geometry = [0, 0, 1e308], LinePointThickness = 1e307, ColorIndex = 0 };
+        var options = new DwgSceneOptions { ModelKey = "overflow", LengthUnit = "mm", IncludePaperSpace = true };
+        var result = DwgSceneReader.Read(InsertedInBlock(point, [0, 0, 0, 1, 1, 2, 0, 0, 0, 1, 1, 1, 0, 0]), options);
+        var geometry = Geometry(result, 0x101);
+        Assert.Equal(SceneTopology.Lines, geometry.Topology);
+        Assert.Equal(2, geometry.Vertices.Count);
+        Assert.True(Math.Abs(geometry.Vertices[0].Z / 2e305 - 1) < 1e-12, $"base {geometry.Vertices[0]}");
+        Assert.True(Math.Abs(geometry.Vertices[1].Z / 2.2e305 - 1) < 1e-12, $"top {geometry.Vertices[1]}");
     }
 
     [Theory]
