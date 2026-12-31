@@ -192,15 +192,65 @@ public class LinePointThicknessSceneTests
     }
 
     [Fact]
-    public void DistantParallelSweep_ProducesTheSegmentNotASurface()
+    public void DistantParallelSweep_ProducesConnectedLineworkNotASurface()
     {
         const double tail = 4503599627370496.0;
         var line = Line(0x101, [tail, 0, 0, tail + 1, 1, 0], 2, new(1, 1, 0));
         var result = DwgSceneReader.Read(new DwgDocument("distant-parallel.dwg", Header, [line]), Options);
         var geometry = Geometry(result, 0x101);
         Assert.Equal(SceneTopology.Lines, geometry.Topology);
-        Assert.Empty(geometry.Indices);
-        Assert.Equal(2, geometry.Vertices.Count);
+        Assert.Equal([0, 1, 1, 2], geometry.Indices);
+        Assert.Equal(new Vector3d(tail, 0, 0), geometry.Vertices[0]);
+        Assert.Equal(new Vector3d(tail + 1, 1, 0), geometry.Vertices[1]);
+    }
+
+    [Theory]
+    [InlineData(1, true, 2)]
+    [InlineData(-1, true, 2)]
+    [InlineData(0, true, 1)]
+    [InlineData(1, false, 1)]
+    [InlineData(-1, false, 1)]
+    public void ParallelInsertSweep_KeepsBothPlainLineJoins(double sign, bool distant, int segmentCount)
+    {
+        double x = distant ? 4503599627370496.0 : 0;
+        DwgEntity Child(ulong handle, double[] geometry, double thickness = 0) => new()
+        {
+            Handle = handle, TypeCode = 0x13, TypeName = "LINE", Kind = DwgEntityKind.Line,
+            IsModelSpace = false, OwnerHandle = 0x50, Geometry = geometry, LinePointThickness = thickness,
+            LinePointExtrusion = new(1, 1, 0),
+        };
+        var result = DwgSceneReader.Read(InsertedInBlock(
+            [-1.25 * x, 0, 0, 1.25, 1, 1, 0, 0, 0, 1, 1, 1, 0, 0],
+            Child(0x101, [x, 0, 0, x + 2, 2, 0], sign * Math.Sqrt(2)),
+            Child(0x103, [x, 0, 0, x, 0, 1]),
+            Child(0x104, [x + 2, 2, 0, x + 2, 2, 1])), Options);
+
+        var sweep = Geometry(result, 0x101);
+        Assert.Equal(SceneTopology.Lines, sweep.Topology);
+        var segments = (sweep.Indices.Count > 0 ? sweep.Indices.Select(i => sweep.Vertices[i]) : sweep.Vertices).Chunk(2).ToArray();
+        var start = Geometry(result, 0x103).Vertices[0];
+        var end = Geometry(result, 0x104).Vertices[0];
+        Assert.Equal(Vector3d.Zero, start);
+        Assert.Equal(new Vector3d(distant ? 2 : 2.5, 2, 0), end);
+        foreach (var join in new[] { start, end })
+        {
+            double gap = segments.Min(segment =>
+            {
+                var delta = segment[1] - segment[0];
+                double t = Math.Clamp(Vector3d.Dot(join - segment[0], delta) / Vector3d.Dot(delta, delta), 0, 1);
+                return (join - (segment[0] + t * delta)).Length;
+            });
+            Assert.InRange(gap, 0, 1e-12);
+        }
+        Assert.Equal(segmentCount, segments.Length);
+        if (segmentCount == 2)
+        {
+            Assert.Contains(segments, s => s.Contains(start) && s.Contains(end));
+            var top = sign > 0 ? new Vector3d(3.25, 3, 0) : new Vector3d(-1.25, -1, 0);
+            var attached = sign > 0 ? end : start;
+            Assert.Contains(segments, s => s.Contains(top) && s.Contains(attached));
+        }
+        Assert.DoesNotContain(result.Diagnostics, d => d.Code == "line-point-sweep-outline");
     }
 
     [Fact]
@@ -251,7 +301,7 @@ public class LinePointThicknessSceneTests
     [InlineData(1)]
     [InlineData(-1)]
     [InlineData(2)]
-    public void DistantLineParallelToItsNormal_SweepsASegmentEvenWhenCornersRound(double thickness)
+    public void DistantLineParallelToItsNormal_ExtendsTheRoundedBaseEdge(double thickness)
     {
         // (1, 3, 0) is exactly the stored normal, so the sweep is a segment although the corners round.
         // At 2^52 the swept X coordinates can tie with the base ones while Y still extends.
@@ -260,11 +310,17 @@ public class LinePointThicknessSceneTests
         var result = DwgSceneReader.Read(new DwgDocument("distant-normal.dwg", Header, [line]), Options);
         var geometry = Geometry(result, 0x101);
         Assert.Equal(SceneTopology.Lines, geometry.Topology);
-        Assert.Empty(geometry.Indices);
+        int[] expectedEdges = thickness > 0 ? [0, 1, 1, 2] : [0, 1, 3, 0];
+        Assert.Equal(expectedEdges, geometry.Indices);
+        Assert.Equal(new Vector3d(tail, 0, 0), geometry.Vertices[0]);
+        Assert.Equal(new Vector3d(tail + 1, 3, 0), geometry.Vertices[1]);
         double x = thickness / Math.Sqrt(10), y = 3 * x;
-        AssertVertices(geometry, thickness > 0
-            ? [new(tail, 0, 0), new(tail + 1 + x, 3 + y, 0)]
-            : [new(tail + x, y, 0), new(tail + 1, 3, 0)]);
+        var (index, top) = thickness > 0
+            ? (2, new Vector3d(tail + 1 + x, 3 + y, 0))
+            : (3, new Vector3d(tail + x, y, 0));
+        Assert.Equal(top.X, geometry.Vertices[index].X);
+        Assert.Equal(top.Y, geometry.Vertices[index].Y, 12);
+        Assert.Equal(0, geometry.Vertices[index].Z);
     }
 
     [Theory]

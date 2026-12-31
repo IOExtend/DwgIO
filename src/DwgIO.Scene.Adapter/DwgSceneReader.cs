@@ -2032,9 +2032,37 @@ public static class DwgSceneReader
             if ((positions[i] - positions[high]).Mantissa.Sign > 0) high = i;
         }
 
-        return corners[low] == corners[high]
-            ? (SceneTopology.Points, [corners[low]], Array.Empty<int>())
-            : (SceneTopology.Lines, [corners[low], corners[high]], Array.Empty<int>());
+        var first = corners[low];
+        var last = corners[high];
+        int exponent = ExactMeshVector.CommonExponent(corners);
+        var origin = ExactMeshVector.From(first, exponent);
+        var span = ExactMeshVector.From(last, exponent) - origin;
+        bool Contains(Vector3d point)
+        {
+            if (point == first || point == last) return true;
+            if (span.IsZero) return false;
+            var offset = ExactMeshVector.From(point, exponent) - origin;
+            var along = ExactMeshVector.Dot(offset, span);
+            return along.Sign >= 0 && along <= ExactMeshVector.Dot(span, span)
+                && ExactMeshVector.Cross(span, offset).IsZero;
+        }
+
+        if (Contains(corners[0]) && Contains(corners[1]))
+            return first == last
+                ? (SceneTopology.Points, [first], Array.Empty<int>())
+                : (SceneTopology.Lines, [first, last], Array.Empty<int>());
+
+        // Rounding can bend the exact segment. Keep the shared base edge and attach each
+        // selected top extreme to its own base endpoint instead of bypassing the join.
+        var indices = new List<int>(6);
+        void AddEdge(int a, int b)
+        {
+            if (corners[a] != corners[b]) indices.AddRange([a, b]);
+        }
+        AddEdge(0, 1);
+        if (low >= 2) AddEdge(low, 3 - low);
+        if (high >= 2) AddEdge(3 - high, high);
+        return (SceneTopology.Lines, corners, indices);
     }
 
     // Exact binary64 value Mantissa * 2^Exponent. Sums and products stay exact until ToDouble rounds once.

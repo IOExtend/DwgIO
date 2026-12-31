@@ -96,6 +96,7 @@ in the DXF export. The 3D scene sweeps nonzero LINE thickness into a surface and
 into a segment, including block transforms; wireframe paper-space views project the swept edges.
 A LINE sweep whose rounded corners cannot be triangulated with the source winding is drawn as its
 outline and reported by the `line-point-sweep-outline` diagnostic.
+When a sweep along the LINE would lose a join after rounding, the scene keeps the base edge and attaches the extension to its endpoint.
 The model-space SVG preview still shows the centerline or point.
 A non-finite thickness is omitted. An unusable (zero or non-finite) extrusion omits both
 the thickness and the extrusion, while the coordinates are still written.
