@@ -113,6 +113,19 @@ public static partial class DwgJsonExporter
                 writer.WriteEndArray();
             }
 
+            if (entity.Polyline2dVertexIds is { } vertexIds && entity.Geometry is { Length: >= 2 } idGeometry
+                && (idGeometry.Length - 2) % 3 == 0 && vertexIds.Count == (idGeometry.Length - 2) / 3
+                && vertexIds.Any(f => f != 0))
+            {
+                writer.WriteStartArray("polyline2dVertexIds");
+                foreach (int id in vertexIds)
+                {
+                    writer.WriteNumberValue(id);
+                    FlushWhenReady(writer);
+                }
+                writer.WriteEndArray();
+            }
+
             if (entity.PolylineDefaultWidths is { } defaults &&
                 double.IsFinite(defaults.X) && double.IsFinite(defaults.Y))
             {
