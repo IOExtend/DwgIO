@@ -261,6 +261,8 @@ is retained within a nonzero array. Legacy widths describe stored values, not a 
 mesh. Legacy 2D polyline JSON also includes the raw header flags (`polyline2dFlags`) when
 flags other than closure are set, nonzero stored curve type (`polyline2dCurveType`) and complete
 vertex-role arrays (`polyline2dVertexFlags`) when any role is nonzero, in assembled vertex order.
+For R2010 and later, `polyline2dVertexIds` retains signed identifiers in verified child order,
+including zero entries. Incomplete, unverified and all-zero arrays are omitted.
 These are stored flags, not a reconstruction
 of curve-fit or spline-fit geometry. Polyface and polygon meshes have their stored vertices and faces
 in `polyfaceMesh` and `polygonMesh`. DXF exports plain legacy 2D polylines with complete stored sequences; fitted or unverified sequences remain unsupported.

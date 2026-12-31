@@ -8,6 +8,8 @@ API between minor releases.
 
 ### Added
 
+- Preserve R2010+ legacy 2D polyline vertex identifiers in the native model and JSON.
+
 - Preserve stored MTEXT background and frame settings in native JSON and supported background fills in DXF.
 
 ### Changed
