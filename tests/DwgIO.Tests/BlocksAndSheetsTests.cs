@@ -1,3 +1,6 @@
+using System.Runtime.Versioning;
+using System.Security.AccessControl;
+using System.Security.Principal;
 using System.Text;
 using DwgIO.Cli;
 using DwgIO.Export;
@@ -3067,6 +3070,228 @@ public class BlocksAndSheetsTests
         var result = DwgSceneReader.Read(doc, options);
 
         Assert.Equal(resolveXrefs, result.Diagnostics.Any(d => d.Code == "missing-xref"));
+    }
+
+    [SkippableTheory]
+    [InlineData("Reference.dwg", "Other.dwg")]
+    [InlineData("Reference.dwg", "reference.dwg")]
+    [InlineData("reference.dwg", "Reference.dwg")]
+    [InlineData("Ref?.dwg", "Ref*.dwg")]
+    public void ExternalReferences_ReadDistinctSiblingDrawings(string first, string second)
+    {
+        if (first.IndexOfAny(Path.GetInvalidFileNameChars()) >= 0)
+            throw new SkipException("This platform does not allow literal wildcard characters in filenames.");
+        using var directory = new TemporaryDirectory();
+        string firstPath = Path.Combine(directory.Path, first);
+        string secondPath = Path.Combine(directory.Path, second);
+        File.Copy(TestFiles.PublicDrawing("primitives-ac1032.dwg"), firstPath);
+        if (File.Exists(secondPath))
+            throw new SkipException("The temporary directory does not distinguish these filenames by case.");
+        File.Copy(TestFiles.PublicDrawing("curves-ac1032.dwg"), secondPath);
+
+        // Get the expected geometry without using the XREF resolver as the oracle.
+        var expectedFirst = ReadXrefGeometry(firstPath);
+        var expectedSecond = ReadXrefGeometry(secondPath);
+        Assert.NotEmpty(expectedFirst);
+        Assert.NotEmpty(expectedSecond);
+        Assert.False(expectedFirst.SequenceEqual(expectedSecond));
+        Assert.Equal(expectedFirst, ReadHost(first));
+        Assert.Equal(expectedSecond, ReadHost(second));
+
+        var actual = ReadHost(first, second, first);
+        Assert.Equal(expectedFirst.Concat(expectedSecond).Concat(expectedFirst), actual);
+
+        // Distinct siblings must not be treated as a recursive reference either.
+        WriteXrefHost(firstPath, second);
+        Assert.Equal(expectedSecond, ReadHost(first));
+
+        string[] ReadHost(params string[] references)
+        {
+            string path = Path.Combine(directory.Path, "host.dwg");
+            WriteXrefHost(path, references);
+            var doc = DwgDocument.Open(path);
+            Assert.Equal(references, doc.Blocks.Where(b => b.IsXref).Select(b => b.XrefPath));
+            return ReadXrefGeometry(path);
+        }
+    }
+
+    [SkippableFact]
+    public void ExternalReferences_ReadKnownSiblingsWithoutDirectoryListingAccess()
+    {
+        using var directory = new TemporaryDirectory();
+        string first = Path.Combine(directory.Path, "first.dwg");
+        string second = Path.Combine(directory.Path, "second.dwg");
+        string host = Path.Combine(directory.Path, "host.dwg");
+        File.Copy(TestFiles.PublicDrawing("primitives-ac1032.dwg"), first);
+        File.Copy(TestFiles.PublicDrawing("curves-ac1032.dwg"), second);
+        WriteXrefHost(host, "first.dwg", "second.dwg");
+        var expected = ReadXrefGeometry(first).Concat(ReadXrefGeometry(second)).ToArray();
+        Assert.NotEmpty(expected);
+        using var denial = new DirectoryListingDenial(directory.Path);
+        Assert.Equal(expected, ReadXrefGeometry(host));
+    }
+
+    [SkippableFact]
+    public void ExternalReferences_ReadCaseDistinctSiblingsOfEqualLength()
+    {
+        using var directory = new TemporaryDirectory();
+        string first = Path.Join(directory.Path, "Reference.dwg");
+        string second = Path.Join(directory.Path, "reference.dwg");
+        WriteXrefHost(first, "aaa.dwg");
+        if (File.Exists(second))
+            throw new SkipException("The temporary directory does not distinguish these filenames by case.");
+        WriteXrefHost(second, "bbb.dwg");
+        Assert.Equal(new FileInfo(first).Length, new FileInfo(second).Length);
+        string firstTarget = Path.Join(directory.Path, "aaa.dwg");
+        string secondTarget = Path.Join(directory.Path, "bbb.dwg");
+        File.Copy(TestFiles.PublicDrawing("primitives-ac1032.dwg"), firstTarget);
+        File.Copy(TestFiles.PublicDrawing("curves-ac1032.dwg"), secondTarget);
+        string host = Path.Join(directory.Path, "host.dwg");
+        WriteXrefHost(host, "Reference.dwg", "reference.dwg");
+
+        Assert.Equal(ReadXrefGeometry(firstTarget).Concat(ReadXrefGeometry(secondTarget)), ReadXrefGeometry(host));
+    }
+
+    [SkippableFact]
+    public void ExternalReferences_ExpandByteIdenticalCaseDistinctSiblingBeforeStoppingItsSelfReference()
+    {
+        using var directory = new TemporaryDirectory();
+        string first = Path.Join(directory.Path, "Reference.dwg");
+        string second = Path.Join(directory.Path, "reference.dwg");
+        WriteXrefSibling(first, "reference.dwg", x: 100);
+        if (File.Exists(second))
+            throw new SkipException("The temporary directory does not distinguish these filenames by case.");
+        File.Copy(first, second);
+
+        string host = Path.Join(directory.Path, "host.dwg");
+        WriteXrefHost(host, "Reference.dwg");
+
+        var result = DwgSceneReader.Read(host, new DwgSceneOptions { ResolveXrefs = true, IncludePaperSpace = false });
+        Assert.DoesNotContain(result.Diagnostics, diagnostic => diagnostic.Code is "missing-xref" or "xref-load-failed");
+        Assert.Collection(result.Document.Geometries,
+            g => Assert.Equal(new[] { new Vector3d(1, 2, 0), new Vector3d(3, 2, 0) }, g.Vertices),
+            g => Assert.Equal(new[] { new Vector3d(101, 2, 0), new Vector3d(103, 2, 0) }, g.Vertices));
+    }
+
+    /// <summary>Keeps a directory searchable and its files readable while its entries cannot be listed.</summary>
+    private sealed class DirectoryListingDenial : IDisposable
+    {
+        private readonly Action _restore;
+
+        public DirectoryListingDenial(string path)
+        {
+            _restore = OperatingSystem.IsWindows() ? DenyOnWindows(path) : DenyOnUnix(path);
+            try
+            {
+                Directory.GetFileSystemEntries(path);
+            }
+            catch (UnauthorizedAccessException)
+            {
+                return;
+            }
+
+            _restore();
+            throw new SkipException("The test process can list a directory without permission to do so.");
+        }
+
+        public void Dispose() => _restore();
+
+        [SupportedOSPlatform("windows")]
+        private static Action DenyOnWindows(string path)
+        {
+            var directory = new DirectoryInfo(path);
+            var rule = new FileSystemAccessRule(WindowsIdentity.GetCurrent().User!,
+                FileSystemRights.ListDirectory, AccessControlType.Deny);
+            var security = directory.GetAccessControl();
+            security.AddAccessRule(rule);
+            directory.SetAccessControl(security);
+            return () =>
+            {
+                security.RemoveAccessRule(rule);
+                directory.SetAccessControl(security);
+            };
+        }
+
+        [UnsupportedOSPlatform("windows")]
+        private static Action DenyOnUnix(string path)
+        {
+            var mode = File.GetUnixFileMode(path);
+            File.SetUnixFileMode(path, UnixFileMode.UserExecute);
+            return () => File.SetUnixFileMode(path, mode);
+        }
+    }
+
+    private static void WriteXrefHost(string path, params string[] references)
+    {
+        var builder = new FlatDrawingBuilder("AC1015", 3);
+        builder.AddSection(0, new byte[4]);
+        builder.AddSection(1, new byte[4]);
+        for (int i = 0; i < references.Length; i++)
+            builder.AddInsertRecord((ulong)(0x30 + i), (ulong)(0x50 + i), hasAttributes: false);
+        builder.AddBlockRecord(0x41, "*Model_Space", 0x30, (ulong)(0x30 + references.Length - 1));
+        for (int i = 0; i < references.Length; i++)
+            builder.AddBlockRecord((ulong)(0x50 + i), $"Reference{i}", xrefPath: references[i]);
+        builder.AddMap();
+        File.WriteAllBytes(path, builder.Build());
+    }
+
+    private static string[] ReadXrefGeometry(string path)
+    {
+        var result = DwgSceneReader.Read(path, new DwgSceneOptions { ResolveXrefs = true, IncludePaperSpace = false });
+        Assert.DoesNotContain(result.Diagnostics, diagnostic => diagnostic.Code is "missing-xref" or "xref-load-failed");
+        return result.Document.Geometries.Select(g => $"{g.Topology}:{string.Join(";", g.Vertices)}:{string.Join(",", g.Indices)}").ToArray();
+    }
+
+    [SkippableTheory]
+    [InlineData("Reference.dwg", false)]
+    [InlineData("reference.dwg", false)]
+    [InlineData("Reference.dwg", true)]
+    [InlineData("reference.dwg", true)]
+    public void ExternalReferences_SelfReferenceSpellingDoesNotDuplicateGeometry(string selfReference, bool denyListing)
+    {
+        using var directory = new TemporaryDirectory();
+        string sibling = Path.Combine(directory.Path, "Reference.dwg");
+        bool caseInsensitive = IsCaseInsensitiveVolume(directory.Path);
+        if (selfReference != "Reference.dwg" && !caseInsensitive)
+            throw new SkipException("The temporary directory treats the lowercase spelling as a different file.");
+
+        WriteXrefSibling(sibling, reference: null);
+        var expected = ReadHost("Reference.dwg");
+        Assert.NotEmpty(expected);
+
+        WriteXrefSibling(sibling, reference: selfReference);
+        using var denial = denyListing ? new DirectoryListingDenial(directory.Path) : null;
+        var actual = ReadHost("Reference.dwg");
+        Assert.Equal(expected, actual);
+
+        string[] ReadHost(string reference)
+        {
+            string path = Path.Combine(directory.Path, "host.dwg");
+            WriteXrefHost(path, reference);
+            return ReadXrefGeometry(path);
+        }
+
+        static bool IsCaseInsensitiveVolume(string directoryPath)
+        {
+            string probe = Path.Combine(directoryPath, "case-probe.tmp");
+            File.WriteAllText(probe, "");
+            bool insensitive = File.Exists(Path.Combine(directoryPath, "CASE-PROBE.TMP"));
+            File.Delete(probe);
+            return insensitive;
+        }
+    }
+
+    private static void WriteXrefSibling(string path, string? reference, double x = 0)
+    {
+        var builder = new FlatDrawingBuilder("AC1015", 3);
+        builder.AddSection(0, new byte[4]);
+        builder.AddSection(1, new byte[4]);
+        builder.AddOwnedLineRecord(0x30, owner: 0x41, endX: 3);
+        builder.AddInsertRecord(0x31, 0x50, hasAttributes: false, x: x);
+        builder.AddBlockRecord(0x41, "*Model_Space", 0x30, 0x31);
+        builder.AddBlockRecord(0x50, "Reference0", xrefPath: reference);
+        builder.AddMap();
+        File.WriteAllBytes(path, builder.Build());
     }
 
     [Fact]
