@@ -162,6 +162,33 @@ public class DwgDxfExporterTests
         Assert.Equal("1.5", label[40].Single());
     }
 
+    [Theory]
+    [InlineData(0.0, false, 0)]
+    [InlineData(Math.PI / 2, true, 90)]
+    [InlineData(-Math.PI / 4, false, -45)]
+    [InlineData(double.NaN, true, null)]
+    [InlineData(double.PositiveInfinity, false, null)]
+    [InlineData(1e308, false, null)]
+    public void Write_AngleBaseInDegreesDoesNotRotateArcs(double radians, bool clockwise, int? degrees)
+    {
+        var header = new DwgHeaderVariables
+        {
+            AngDir = clockwise,
+            DecodedVariables = new Dictionary<string, object> { ["$ANGBASE"] = radians },
+        };
+        var arc = Entity(DwgEntityKind.Arc, [1, 2, 0, 4, Math.PI / 6, Math.PI / 3]);
+        using var stream = new MemoryStream();
+        DwgDxfExporter.Write(CreateDrawing([arc], header), stream);
+        string text = Encoding.UTF8.GetString(stream.ToArray());
+        if (degrees.HasValue)
+            Assert.Contains($"9\r\n$ANGBASE\r\n50\r\n{degrees.Value.ToString(CultureInfo.InvariantCulture)}\r\n", text, StringComparison.Ordinal);
+        else
+            Assert.DoesNotContain("$ANGBASE", text, StringComparison.Ordinal);
+        var written = Assert.Single(Entities(text), e => e[0].Single() == "ARC");
+        Assert.Equal(30, double.Parse(written[50].Single(), CultureInfo.InvariantCulture), 10);
+        Assert.Equal(60, double.Parse(written[51].Single(), CultureInfo.InvariantCulture), 10);
+    }
+
     [Fact]
     public void Write_WithoutHeaderDoesNotInventEditingFlags()
     {
