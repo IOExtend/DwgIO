@@ -912,16 +912,7 @@ public static class DwgSceneReader
             if (recordForViewports && entity.Kind == DwgEntityKind.Face3d)
             {
                 var vertices = built.Value.vertices;
-                var edges = new List<int>();
-                for (int edge = 0; edge < 4; edge++)
-                {
-                    if ((entity.FaceInvisibleEdges & (1 << edge)) != 0) continue;
-                    // Triangular faces repeat corner 3. Keep edge 4's flag for the closing edge.
-                    int from = Math.Min(edge, vertices.Length - 1);
-                    int to = Math.Min((edge + 1) % 4, vertices.Length - 1);
-                    if (vertices[from] != vertices[to]) edges.AddRange([from, to]);
-                }
-
+                var edges = FaceEdgePairs(vertices, entity.FaceInvisibleEdges);
                 if (edges.Count > 0) _modelSegments.Add((vertices, edges, instanceColor, entity.LayerName, layers));
             }
 
@@ -2013,6 +2004,52 @@ public static class DwgSceneReader
         }
 
         return (SceneTopology.Lines, vertices, SharedIndices(vertices.Length, closed));
+    }
+
+    // Corner pairs of the visible 3DFACE edges, indexed by the four-bit invisible-edge mask.
+    // Triangles repeat corner 3, so their closing edge joins corner 2 to corner 0 and the repeated corner edge is dropped.
+    private static readonly int[][] QuadFaceEdgePairs = BuildFaceEdgePairs(4);
+    private static readonly int[][] TriangleFaceEdgePairs = BuildFaceEdgePairs(3);
+
+    private static int[][] BuildFaceEdgePairs(int corners)
+    {
+        var tables = new int[16][];
+        for (int mask = 0; mask < tables.Length; mask++)
+        {
+            var pairs = new List<int>();
+            for (int edge = 0; edge < 4; edge++)
+            {
+                if ((mask & (1 << edge)) != 0) continue;
+                int from = Math.Min(edge, corners - 1);
+                int to = Math.Min((edge + 1) % 4, corners - 1);
+                if (from != to) pairs.AddRange([from, to]);
+            }
+
+            tables[mask] = [.. pairs];
+        }
+
+        return tables;
+    }
+
+    // Shares the precomputed pairs unless an edge joins two equal points; only those faces allocate a filtered list.
+    private static IReadOnlyList<int> FaceEdgePairs(Vector3d[] vertices, byte invisibleEdges)
+    {
+        int[] pairs = (vertices.Length == 3 ? TriangleFaceEdgePairs : QuadFaceEdgePairs)[invisibleEdges & 0x0F];
+        bool degenerate = false;
+        for (int i = 0; i < pairs.Length && !degenerate; i += 2)
+        {
+            degenerate = vertices[pairs[i]] == vertices[pairs[i + 1]];
+        }
+
+        if (!degenerate) return pairs;
+
+        var kept = new List<int>(pairs.Length);
+        for (int i = 0; i < pairs.Length; i += 2)
+        {
+            if (vertices[pairs[i]] != vertices[pairs[i + 1]]) kept.AddRange([pairs[i], pairs[i + 1]]);
+        }
+
+        return kept;
     }
 
     private static (SceneTopology, Vector3d[], IReadOnlyList<int>) BuildQuad(double[] g, Affine3d t, double scale, bool bowtieOrder)
