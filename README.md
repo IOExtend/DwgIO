@@ -163,6 +163,8 @@ Finite positive global and current-entity linetype scales (`$LTSCALE`, `$CELTSCA
 These are editing defaults; existing entity heights and scales are unchanged, and custom linetypes are not reconstructed.
 The finite non-zero signed drawing thickness (`$THICKNESS`) and positive default polyline width
 (`$PLINEWID`) are also retained without applying them to existing entities.
+The angle base (`$ANGBASE`) is converted from radians to degrees when the result is finite.
+It sets the zero direction for angle input without rotating existing geometry.
 The angular direction, mirrored-text and default continuous polyline linetype settings
 (`$ANGDIR`, `$MIRRTEXT`, `$PLINEGEN`) retain their explicit on/off values, without changing existing entities.
 The stored orthogonal input, fill, quick-text and paper-space linetype-scaling flags

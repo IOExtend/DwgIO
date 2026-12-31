@@ -8,6 +8,8 @@ API between minor releases.
 
 ### Added
 
+- Preserve the drawing’s angle base in model-space DXF export, matching whole-drawing conversion.
+
 - Preserve stored MTEXT background and frame settings in native JSON and supported background fills in DXF.
 
 ### Changed
