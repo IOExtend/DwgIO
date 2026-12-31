@@ -129,8 +129,12 @@ public static class DwgSceneReader
         private readonly string? _rootPath;
         private readonly DwgSceneOptions _options;
         private readonly double _rootScale;
-        private readonly Dictionary<string, DwgDocument> _xrefCache = new(StringComparer.OrdinalIgnoreCase);
-        private readonly HashSet<string> _activeXrefPaths = new(StringComparer.OrdinalIgnoreCase);
+        // Keys are paths as GetXrefKey chooses them: case aliases of one file share a key, while drawings
+        // whose names differ only by case on a case-sensitive volume stay separate.
+        private readonly Dictionary<string, DwgDocument> _xrefCache = new(StringComparer.Ordinal);
+        private readonly HashSet<string> _activeXrefPaths = new(StringComparer.Ordinal);
+        private readonly Dictionary<string, string> _xrefKeys = new(StringComparer.Ordinal);
+        private readonly Dictionary<string, XrefSpellingGroup> _xrefSpellings = new(StringComparer.OrdinalIgnoreCase);
         private readonly List<(Vector3d A, Vector3d B, RgbaColor? Color, string? Layer, ViewportLayer? Layers)> _modelSegments = [];
         private readonly List<(Vector3d Origin, Vector3d Direction, bool IsRay, RgbaColor? Color, string? Layer, ViewportLayer? Layers)> _constructionLines = [];
         private readonly List<(Vector3d Position, RgbaColor? Color, string? Layer, ViewportLayer? Layers)> _modelPoints = [];
@@ -533,25 +537,25 @@ public static class DwgSceneReader
             ViewportLayer? viewportLayers,
             DwgLayerInfo? insertionVisibility)
         {
-            string? resolved = ResolveXrefFilePath(xrefRawPath, hostPath);
-            if (resolved is null)
+            if (ResolveXrefFilePath(xrefRawPath, hostPath) is not { } resolved)
             {
                 Diagnostics.Add(new SceneDiagnostic(SceneSeverity.Info, "missing-xref",
                     $"External reference '{xrefRawPath}' could not be found next to the drawing."));
                 return;
             }
 
-            if (!_activeXrefPaths.Add(resolved))
+            string key = GetXrefKey(resolved);
+            if (!_activeXrefPaths.Add(key))
             {
                 return;
             }
 
             try
             {
-                if (!_xrefCache.TryGetValue(resolved, out var xrefDoc))
+                if (!_xrefCache.TryGetValue(key, out var xrefDoc))
                 {
                     xrefDoc = DwgDocument.Open(resolved, new DwgReaderOptions { ReleaseSectionBuffers = true });
-                    _xrefCache[resolved] = xrefDoc;
+                    _xrefCache[key] = xrefDoc;
                 }
 
                 double xrefScale = hostScaleToMetres;
@@ -582,7 +586,7 @@ public static class DwgSceneReader
             }
             finally
             {
-                _activeXrefPaths.Remove(resolved);
+                _activeXrefPaths.Remove(key);
             }
         }
 
@@ -606,6 +610,47 @@ public static class DwgSceneReader
             return sibling.Exists && (sibling.Attributes & FileAttributes.ReparsePoint) == 0
                 ? sibling.FullName
                 : null;
+        }
+
+        // Keep literal paths unless two case variants open the same filesystem object. Exact path hits
+        // need no identity query; identify new spellings only after a case collision.
+        private string GetXrefKey(string path)
+        {
+            if (_xrefKeys.TryGetValue(path, out var key))
+            {
+                return key;
+            }
+
+            if (!_xrefSpellings.TryGetValue(path, out var group))
+            {
+                _xrefSpellings[path] = new XrefSpellingGroup(path);
+                return _xrefKeys[path] = path;
+            }
+
+            return _xrefKeys[path] = group.GetKey(path);
+        }
+
+        private sealed class XrefSpellingGroup(string firstPath)
+        {
+            private Dictionary<XrefFileIdentity, string>? _identifiedPaths;
+
+            internal string GetKey(string path)
+            {
+                if (_identifiedPaths is null)
+                {
+                    _identifiedPaths = [];
+                    if (XrefFileIdentity.Read(firstPath) is { } firstIdentity)
+                        _identifiedPaths.Add(firstIdentity, firstPath);
+                }
+
+                if (XrefFileIdentity.Read(path) is not { } identity)
+                    return path;
+                if (_identifiedPaths.TryGetValue(identity, out var key))
+                    return key;
+
+                _identifiedPaths.Add(identity, path);
+                return path;
+            }
         }
 
         private void EmitEntity(
