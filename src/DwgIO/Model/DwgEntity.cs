@@ -100,6 +100,52 @@ public enum DwgEntityKind
 /// </summary>
 public sealed class DwgEntity
 {
+    // Data that few entities have. A drawing can hold a million entities, so it takes space only in those that set it.
+    private RareData? _rare;
+
+    private RareData Rare => _rare ??= new RareData();
+
+    private sealed class RareData
+    {
+        public DwgPoint3D? PolylineExtrusion;
+        public DwgPoint2D? PolylineDefaultWidths;
+        public uint? Polyline2dFlags;
+        public uint? Polyline2dCurveType;
+        public IReadOnlyList<byte>? Polyline2dVertexFlags;
+        public byte? LegacyVertex2dFlags;
+        public DwgPoint2D? LegacyVertex2dWidths;
+        public DwgPoint2D[]? LegacyPolylineVertexWidths;
+        public double LegacyPolylineThickness;
+        public DwgPolyfaceMeshData? PolyfaceMesh;
+        public DwgPolygonMeshData? PolygonMesh;
+        public DwgPoint3D? LinePointExtrusion;
+        public double LinePointThickness;
+        public double PointRotation;
+        public DwgPoint3D? CircularExtrusion;
+        public double CircularThickness;
+        public DwgPoint3D? SolidExtrusion;
+        public double SolidThickness;
+        public DwgPoint3D? TextExtrusion;
+        public DwgPoint3D? MTextXAxis;
+        public DwgPoint3D? MTextExtrusion;
+        public DwgMTextLayout? MTextLayout;
+        public short[]? MeshFields;
+        public ulong? SeqEndHandle;
+        public Internal.Parsing.StoredSequence? StoredSequence;
+        public ulong[]? Polyline3dChildHandles;
+        public ulong[]? Polyline2dChildHandles;
+        public ulong[]? AssembledChildHandles;
+        public ulong? ColorBookHandle;
+        public ulong? AttributeOwnerHandle;
+        public ulong? ResolvedOwnerHandle;
+        public DwgViewportData? Viewport;
+        public DwgDimensionData? Dimension;
+        public DwgHatchData? Hatch;
+        public DwgLeaderData? Leader;
+        public DwgMultiLeaderData? MultiLeader;
+        public DwgSplineData? Spline;
+    }
+
     /// <summary>Handle of the entity.</summary>
     public required ulong Handle { get; init; }
 
@@ -133,7 +179,7 @@ public sealed class DwgEntity
     public double[]? Geometry { get; init; }
 
     /// <summary>The stored POLYLINE_2D or LWPOLYLINE extrusion normal. Null indicates the default normal (0, 0, 1).</summary>
-    public DwgPoint3D? PolylineExtrusion { get; init; }
+    public DwgPoint3D? PolylineExtrusion { get => _rare?.PolylineExtrusion; init { if (_rare is not null || value is not null) Rare.PolylineExtrusion = value; } }
 
     /// <summary>Signed 2D polyline thickness along its extrusion direction, in drawing units.</summary>
     public double PolylineThickness => LwPolylineAppearance?.Thickness ?? LegacyPolylineThickness;
@@ -145,26 +191,26 @@ public sealed class DwgEntity
     public bool LwPolylineLinetypeGeneration => LwPolylineAppearance?.LinetypeGeneration ?? false;
 
     /// <summary>Legacy POLYLINE_2D stored default start/end widths (X/Y), or null when both are zero.</summary>
-    public DwgPoint2D? PolylineDefaultWidths { get; init; }
+    public DwgPoint2D? PolylineDefaultWidths { get => _rare?.PolylineDefaultWidths; init { if (_rare is not null || value is not null) Rare.PolylineDefaultWidths = value; } }
 
     /// <summary>Complete stored 2D polyline width pairs in vertex order (X = start, Y = end), or null.</summary>
     public IReadOnlyList<DwgPoint2D>? PolylineVertexWidths => LwPolylineAppearance?.VertexWidths ?? LegacyPolylineVertexWidths;
 
     /// <summary>Raw stored POLYLINE_2D header flags, including closure, fitting and linetype generation; null for other entity types.</summary>
-    public uint? Polyline2dFlags { get; init; }
+    public uint? Polyline2dFlags { get => _rare?.Polyline2dFlags; init { if (_rare is not null || value is not null) Rare.Polyline2dFlags = value; } }
 
     /// <summary>Raw stored POLYLINE_2D curve type, including zero for no fit; null for other entity types.</summary>
-    public uint? Polyline2dCurveType { get; init; }
+    public uint? Polyline2dCurveType { get => _rare?.Polyline2dCurveType; init { if (_rare is not null || value is not null) Rare.Polyline2dCurveType = value; } }
 
     /// <summary>Complete stored VERTEX_2D role flags in assembled vertex order, including zero entries; null when unavailable.</summary>
-    public IReadOnlyList<byte>? Polyline2dVertexFlags { get; init; }
+    public IReadOnlyList<byte>? Polyline2dVertexFlags { get => _rare?.Polyline2dVertexFlags; init { if (_rare is not null || value is not null) Rare.Polyline2dVertexFlags = value; } }
 
-    internal byte? LegacyVertex2dFlags { get; init; }
+    internal byte? LegacyVertex2dFlags { get => _rare?.LegacyVertex2dFlags; init { if (_rare is not null || value is not null) Rare.LegacyVertex2dFlags = value; } }
 
-    internal DwgPoint2D? LegacyVertex2dWidths { get; init; }
-    internal DwgPoint2D[]? LegacyPolylineVertexWidths { get; init; }
+    internal DwgPoint2D? LegacyVertex2dWidths { get => _rare?.LegacyVertex2dWidths; init { if (_rare is not null || value is not null) Rare.LegacyVertex2dWidths = value; } }
+    internal DwgPoint2D[]? LegacyPolylineVertexWidths { get => _rare?.LegacyPolylineVertexWidths; init { if (_rare is not null || value is not null) Rare.LegacyPolylineVertexWidths = value; } }
 
-    internal double LegacyPolylineThickness { get; init; }
+    internal double LegacyPolylineThickness { get => _rare?.LegacyPolylineThickness ?? 0; init { if (_rare is not null || BitConverter.DoubleToInt64Bits(value) != 0) Rare.LegacyPolylineThickness = value; } }
 
     /// <summary>Whether a stored <c>POLYLINE_3D</c> carries a curve-fit or spline-fit marker, from its stored curve
     /// type or a fitted child vertex role. Fitted 3D polylines keep their stored vertices but are reported as
@@ -175,41 +221,41 @@ public sealed class DwgEntity
     /// Vertices and faces of a <c>POLYLINE_PFACE</c>. Null for other types and when its vertex sequence is incomplete
     /// or inconsistent, which is reported in <see cref="DwgDocument.Diagnostics"/>.
     /// </summary>
-    public DwgPolyfaceMeshData? PolyfaceMesh { get; internal set; }
+    public DwgPolyfaceMeshData? PolyfaceMesh { get => _rare?.PolyfaceMesh; internal set { if (_rare is not null || value is not null) Rare.PolyfaceMesh = value; } }
 
     /// <summary>
     /// Vertex grid of a <c>POLYLINE_MESH</c>. Null for other types and when its vertex sequence is incomplete or
     /// inconsistent, which is reported in <see cref="DwgDocument.Diagnostics"/>.
     /// </summary>
-    public DwgPolygonMeshData? PolygonMesh { get; internal set; }
+    public DwgPolygonMeshData? PolygonMesh { get => _rare?.PolygonMesh; internal set { if (_rare is not null || value is not null) Rare.PolygonMesh = value; } }
 
     /// <summary>LINE/POINT extrusion direction. Null is the default (0, 0, 1); their stored positions remain in WCS.</summary>
-    public DwgPoint3D? LinePointExtrusion { get; init; }
+    public DwgPoint3D? LinePointExtrusion { get => _rare?.LinePointExtrusion; init { if (_rare is not null || value is not null) Rare.LinePointExtrusion = value; } }
 
     /// <summary>LINE/POINT signed thickness in drawing units along the extrusion direction.</summary>
-    public double LinePointThickness { get; init; }
+    public double LinePointThickness { get => _rare?.LinePointThickness ?? 0; init { if (_rare is not null || BitConverter.DoubleToInt64Bits(value) != 0) Rare.LinePointThickness = value; } }
 
     /// <summary>Stored POINT display rotation in radians, relative to the UCS at creation. Its position remains in WCS.</summary>
-    public double PointRotation { get; init; }
+    public double PointRotation { get => _rare?.PointRotation ?? 0; init { if (_rare is not null || BitConverter.DoubleToInt64Bits(value) != 0) Rare.PointRotation = value; } }
 
     /// <summary>ARC/CIRCLE extrusion normal. A non-default value puts the center and angles in that object's coordinate system;
     /// null indicates the default normal (0, 0, 1). The geometry array retains its stored coordinates.</summary>
-    public DwgPoint3D? CircularExtrusion { get; init; }
+    public DwgPoint3D? CircularExtrusion { get => _rare?.CircularExtrusion; init { if (_rare is not null || value is not null) Rare.CircularExtrusion = value; } }
 
     /// <summary>ARC/CIRCLE signed thickness in drawing units along the extrusion direction.</summary>
-    public double CircularThickness { get; init; }
+    public double CircularThickness { get => _rare?.CircularThickness ?? 0; init { if (_rare is not null || BitConverter.DoubleToInt64Bits(value) != 0) Rare.CircularThickness = value; } }
 
     /// <summary>SOLID/TRACE extrusion normal. Null indicates default (0, 0, 1); stored corners remain in OCS.</summary>
-    public DwgPoint3D? SolidExtrusion { get; init; }
+    public DwgPoint3D? SolidExtrusion { get => _rare?.SolidExtrusion; init { if (_rare is not null || value is not null) Rare.SolidExtrusion = value; } }
 
     /// <summary>SOLID/TRACE signed thickness along the extrusion direction, in drawing units.</summary>
-    public double SolidThickness { get; init; }
+    public double SolidThickness { get => _rare?.SolidThickness ?? 0; init { if (_rare is not null || BitConverter.DoubleToInt64Bits(value) != 0) Rare.SolidThickness = value; } }
 
     /// <summary>3DFACE invisible-edge mask: bits 0–3 hide edges 1→2, 2→3, 3→4 and 4→1, respectively.</summary>
     public byte FaceInvisibleEdges { get; init; }
 
     /// <summary>TEXT/ATTRIB/ATTDEF extrusion normal. Null indicates default (0, 0, 1); stored anchor remains in OCS.</summary>
-    public DwgPoint3D? TextExtrusion { get; init; }
+    public DwgPoint3D? TextExtrusion { get => _rare?.TextExtrusion; init { if (_rare is not null || value is not null) Rare.TextExtrusion = value; } }
 
     // Retain lightweight polyline width and thickness separately from the centerline geometry.
     internal DwgLwPolylineAppearance? LwPolylineAppearance { get; init; }
@@ -233,17 +279,17 @@ public sealed class DwgEntity
 
     /// <summary>The shorts of a mesh header or face record in stored order, from which the document builds
     /// <see cref="PolyfaceMesh"/> and <see cref="PolygonMesh"/>. Null for other types.</summary>
-    internal short[]? MeshFields { get; init; }
+    internal short[]? MeshFields { get => _rare?.MeshFields; init { if (_rare is not null || value is not null) Rare.MeshFields = value; } }
 
     /// <summary>Stored MTEXT baseline direction in drawing coordinates when it has a nonzero Z component.
     /// The MTEXT anchor is already in drawing coordinates, not OCS.</summary>
-    public DwgPoint3D? MTextXAxis { get; init; }
+    public DwgPoint3D? MTextXAxis { get => _rare?.MTextXAxis; init { if (_rare is not null || value is not null) Rare.MTextXAxis = value; } }
 
     /// <summary>Stored MTEXT plane normal. Null indicates (0, 0, 1); the anchor remains in drawing coordinates.</summary>
-    public DwgPoint3D? MTextExtrusion { get; init; }
+    public DwgPoint3D? MTextExtrusion { get => _rare?.MTextExtrusion; init { if (_rare is not null || value is not null) Rare.MTextExtrusion = value; } }
 
     /// <summary>Stored MTEXT drawing direction and line spacing, when a standalone MTEXT body was decoded.</summary>
-    public DwgMTextLayout? MTextLayout { get; init; }
+    public DwgMTextLayout? MTextLayout { get => _rare?.MTextLayout; init { if (_rare is not null || value is not null) Rare.MTextLayout = value; } }
 
     /// <summary>Stored MTEXT background or text-frame settings, when the record contains them.</summary>
     public DwgMTextBackground? MTextBackground { get; init; }
@@ -273,19 +319,20 @@ public sealed class DwgEntity
         init => _explicitOwnerHandle = value;
     }
 
-    internal ulong? AttributeOwnerHandle { get; set; }
+    internal ulong? AttributeOwnerHandle { get => _rare?.AttributeOwnerHandle; set { if (_rare is not null || value is not null) Rare.AttributeOwnerHandle = value; } }
 
     /// <summary>Whether the entity decoder accepted an explicit null owner from the stored references.</summary>
     internal bool HasVerifiedNullOwner { get; init; }
 
     /// <summary>The block record resolved for a legacy entity whose stored owner is null.</summary>
-    internal ulong? ResolvedOwnerHandle { get; set; }
+    internal ulong? ResolvedOwnerHandle { get => _rare?.ResolvedOwnerHandle; set { if (_rare is not null || value is not null) Rare.ResolvedOwnerHandle = value; } }
 
     /// <summary>The model or active paper space record of an entity that states its space instead of an owner.</summary>
     internal ulong? SpaceOwnerHandle { get; set; }
 
-    /// <summary>The common references of the record with their kinds. Null when the entity was not decoded from a record.</summary>
-    internal Internal.Parsing.EntityHandles? CommonHandles { get; init; }
+    /// <summary>The common references of the record with their kinds. Null when the entity was not decoded from a record,
+    /// and after <see cref="DwgDocument.ReleaseSectionBuffers"/>, because only the reader uses them.</summary>
+    internal Internal.Parsing.EntityHandles? CommonHandles { get; set; }
 
     internal ulong[]? OwnedAttributeHandles { get; set; }
     /// <summary>Whether every stored attribute reference and the trailing SEQEND reference were read as non-null handles.</summary>
@@ -298,21 +345,21 @@ public sealed class DwgEntity
 
     /// <summary>Referenced <c>SEQEND</c> that closes the attributes of an <c>INSERT</c> or <c>MINSERT</c>, or before
     /// R2004 the vertices of a <c>POLYLINE</c>.</summary>
-    internal ulong? SeqEndHandle { get; init; }
+    internal ulong? SeqEndHandle { get => _rare?.SeqEndHandle; init { if (_rare is not null || value is not null) Rare.SeqEndHandle = value; } }
 
     /// <summary>The ends of the vertex or attribute sequence in a release before R2004, which lists no other member.</summary>
-    internal Internal.Parsing.StoredSequence? StoredSequence { get; init; }
+    internal Internal.Parsing.StoredSequence? StoredSequence { get => _rare?.StoredSequence; init { if (_rare is not null || value is not null) Rare.StoredSequence = value; } }
 
     /// <summary>For a <c>POLYLINE_3D</c> assembled from its owned records: the validated <c>VERTEX_3D</c> handles in
     /// stored order, then the trailing <c>SEQEND</c> handle. Null when the polyline was not assembled.</summary>
-    internal ulong[]? Polyline3dChildHandles { get; init; }
+    internal ulong[]? Polyline3dChildHandles { get => _rare?.Polyline3dChildHandles; init { if (_rare is not null || value is not null) Rare.Polyline3dChildHandles = value; } }
 
     /// <summary>Exact referenced VERTEX_2D sequence and SEQEND, with complete stored widths.
     /// Null when geometry is only assembled from record order or widths are unknown.</summary>
-    internal ulong[]? Polyline2dChildHandles { get; init; }
+    internal ulong[]? Polyline2dChildHandles { get => _rare?.Polyline2dChildHandles; init { if (_rare is not null || value is not null) Rare.Polyline2dChildHandles = value; } }
 
     /// <summary>Source vertices, faces and any validated terminator used to assemble a mesh or a fallback polyline.</summary>
-    internal ulong[]? AssembledChildHandles { get; set; }
+    internal ulong[]? AssembledChildHandles { get => _rare?.AssembledChildHandles; set { if (_rare is not null || value is not null) Rare.AssembledChildHandles = value; } }
 
     /// <summary>Referenced <c>BLOCK_RECORD</c> handle when the entity is an <c>INSERT</c>, <c>MINSERT</c> or dimension.</summary>
     public ulong? BlockHeaderHandle
@@ -347,25 +394,25 @@ public sealed class DwgEntity
     public IReadOnlyList<DwgEntity> Attributes { get; internal set; } = [];
 
     /// <summary>Decoded Paper Space viewport portal data when the entity is a <c>VIEWPORT</c>.</summary>
-    public DwgViewportData? Viewport { get; init; }
+    public DwgViewportData? Viewport { get => _rare?.Viewport; init { if (_rare is not null || value is not null) Rare.Viewport = value; } }
 
     /// <summary>Decoded attribute metadata when the entity is an <c>ATTRIB</c> or <c>ATTDEF</c>.</summary>
     public DwgAttribData? Attrib { get; init; }
 
     /// <summary>Stored control points and knots, or fit points, when the entity is a <c>SPLINE</c>.</summary>
-    public DwgSplineData? Spline { get; init; }
+    public DwgSplineData? Spline { get => _rare?.Spline; init { if (_rare is not null || value is not null) Rare.Spline = value; } }
 
     /// <summary>Decoded dimension data when the entity is a <c>DIMENSION_*</c> or <c>ARC_DIMENSION</c>.</summary>
-    public DwgDimensionData? Dimension { get; init; }
+    public DwgDimensionData? Dimension { get => _rare?.Dimension; init { if (_rare is not null || value is not null) Rare.Dimension = value; } }
 
     /// <summary>Decoded boundary paths and fill metadata when the entity is a <c>HATCH</c>.</summary>
-    public DwgHatchData? Hatch { get; init; }
+    public DwgHatchData? Hatch { get => _rare?.Hatch; init { if (_rare is not null || value is not null) Rare.Hatch = value; } }
 
     /// <summary>Decoded path, annotation reference and style when the entity is a <c>LEADER</c>.</summary>
-    public DwgLeaderData? Leader { get; init; }
+    public DwgLeaderData? Leader { get => _rare?.Leader; init { if (_rare is not null || value is not null) Rare.Leader = value; } }
 
     /// <summary>Decoded leader lines, content and style values when the entity is a <c>MULTILEADER</c>.</summary>
-    public DwgMultiLeaderData? MultiLeader { get; init; }
+    public DwgMultiLeaderData? MultiLeader { get => _rare?.MultiLeader; init { if (_rare is not null || value is not null) Rare.MultiLeader = value; } }
 
     /// <summary>DXF 62 colour index from the common preamble: the low 9 bits of the stored colour value,
     /// so 0 is BYBLOCK, 1 to 255 are indexed colours and 256 is BYLAYER.</summary>
@@ -375,7 +422,7 @@ public sealed class DwgEntity
     public uint? TrueColorRgb { get; init; }
 
     /// <summary>Handle of the referenced colour-book DBCOLOR object when present. Its RGB value is not decoded here.</summary>
-    public ulong? ColorBookHandle { get; init; }
+    public ulong? ColorBookHandle { get => _rare?.ColorBookHandle; init { if (_rare is not null || value is not null) Rare.ColorBookHandle = value; } }
 
     /// <summary>Where the entity takes its linetype from; null when the entity was not read from a drawing.</summary>
     public DwgLinetypeSource? LinetypeSource { get; internal set; }

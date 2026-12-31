@@ -1481,8 +1481,10 @@ public class BlocksAndSheetsTests
             blocks: original.Blocks, layouts: original.Layouts, layers: original.Layers);
     }
 
-    [Fact]
-    public void PaperSpaceViewport_PolyfaceUsesOnlyVisibleBoundaryEdges()
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)] // two triangles that repeat their third vertex; the fourth index holds the flag of the closing edge
+    public void PaperSpaceViewport_PolyfaceUsesOnlyVisibleBoundaryEdges(bool triangles)
     {
         var original = DrawingWithViewport(singleFace: [-1, -0.75, 1, 1, -0.75, 1, 1, 0, 1, -1, 0, 1]);
         var mesh = new DwgEntity
@@ -1492,7 +1494,7 @@ public class BlocksAndSheetsTests
             PolyfaceMesh = new()
             {
                 Vertices = [new(-1, -0.75, 1), new(1, -0.75, 1), new(1, 0, 1), new(-1, 0, 1)],
-                Faces = [new(1, -2, -3, -4)],
+                Faces = triangles ? [new(1, -2, 3, -3), new(-1, -3, 4, -4)] : [new(1, -2, -3, -4)],
             },
         };
         var drawing = new DwgDocument("sheets.dwg", TestHeader,
@@ -1507,6 +1509,97 @@ public class BlocksAndSheetsTests
         var edges = result.Document.Geometries.Single(g => g.Id == projected.GeometryId);
         Assert.Equal(SceneTopology.Lines, edges.Topology);
         Assert.Equal([new(9, 4.25, 0), new(11, 4.25, 0)], edges.Vertices);
+    }
+
+    [Theory]
+    [InlineData((ushort)0x0C, "VERTEX_MESH")]
+    [InlineData((ushort)0x0D, "VERTEX_PFACE")]
+    [InlineData((ushort)0x0E, "VERTEX_PFACE_FACE")]
+    public void Read_TheRecordsOfAMeshAreNotContentOfAPaperSheet(ushort typeCode, string typeName)
+    {
+        const ulong model = 0x1F, paper = 0x20;
+        var mesh = new DwgEntity
+        {
+            Handle = 0x110, TypeCode = 0x1D, TypeName = "POLYLINE_PFACE", Kind = DwgEntityKind.PolyfaceMesh,
+            IsModelSpace = true, OwnerHandle = model,
+            PolyfaceMesh = new() { Vertices = [new(0, 0, 0), new(1, 0, 0), new(0, 1, 0)], Faces = [new(1, 2, 3, 0)] },
+        };
+        // The mesh owns the record, so it belongs to no space of its own.
+        var record = new DwgEntity
+        {
+            Handle = 0x111, TypeCode = typeCode, TypeName = typeName, Kind = DwgEntityKind.Vertex, OwnerHandle = mesh.Handle,
+            IsModelSpace = false,
+        };
+        var label = new DwgEntity
+        {
+            Handle = 0x112, TypeCode = 0x01, TypeName = "TEXT", Kind = DwgEntityKind.Text, IsModelSpace = true, OwnerHandle = model,
+            Text = "Label", Geometry = [0, 0, 0, 1, 0],
+        };
+        var drawing = new DwgDocument("mesh.dwg", TestHeader, [mesh, record, label],
+            blocks: [new() { Handle = model, Name = "*Model_Space", LayoutHandle = 0x200 }, new() { Handle = paper, Name = "*Paper_Space", LayoutHandle = 0x201 }],
+            layouts:
+            [
+                new() { Handle = 0x200, Name = "Model", BlockHeaderHandle = model, IsModelSpace = true },
+                new() { Handle = 0x201, Name = "Layout1", BlockHeaderHandle = paper },
+            ]);
+
+        var result = DwgSceneReader.Read(drawing, new DwgSceneOptions { ModelKey = "mesh", LengthUnit = "m", IncludePaperSpace = true });
+
+        Assert.DoesNotContain(result.Sheets, sheet => !sheet.IsModelSpace);
+        Assert.Null(Assert.Single(result.Annotations).SheetKey);   // there is no sheet to put it on
+        Assert.DoesNotContain(result.Document.Elements, element => element.SourceId == "111");
+        Assert.Single(result.Document.Instances);
+    }
+
+    [Fact]
+    public void Read_MeshOnlyPaperLayoutWithAnEmptyViewportClearsTheModelAnnotationKey()
+    {
+        const ulong model = 0x1F, paper = 0x20;
+        // The paper layout's only content is the vertex record of a model-space mesh, far from the viewport's view.
+        var mesh = new DwgEntity
+        {
+            Handle = 0x110, TypeCode = 0x1D, TypeName = "POLYLINE_PFACE", Kind = DwgEntityKind.PolyfaceMesh,
+            IsModelSpace = true, OwnerHandle = model,
+            PolyfaceMesh = new() { Vertices = [new(100, 100, 0), new(101, 100, 0), new(100, 101, 0)], Faces = [new(1, 2, 3, 0)] },
+        };
+        var record = new DwgEntity
+        {
+            Handle = 0x111, TypeCode = 0x0D, TypeName = "VERTEX_PFACE", Kind = DwgEntityKind.Vertex, OwnerHandle = mesh.Handle,
+            IsModelSpace = false,
+        };
+        var sheetViewport = new DwgEntity
+        {
+            Handle = 0x102, TypeCode = 0x22, TypeName = "VIEWPORT", Kind = DwgEntityKind.Viewport, IsModelSpace = false, OwnerHandle = paper,
+            Viewport = new DwgViewportData { Center = new DwgPoint3D(10, 5, 0), Width = 30, Height = 20, ViewHeight = 20, StatusFlags = 0 },
+        };
+        var activeViewport = new DwgEntity
+        {
+            Handle = 0x103, TypeCode = 0x22, TypeName = "VIEWPORT", Kind = DwgEntityKind.Viewport, IsModelSpace = false, OwnerHandle = paper,
+            Viewport = new DwgViewportData { Center = new DwgPoint3D(10, 5, 0), Width = 4, Height = 2, ViewHeight = 2, StatusFlags = 0 },
+        };
+        // The text anchor lies far outside the viewport's view of the origin.
+        var label = new DwgEntity
+        {
+            Handle = 0x112, TypeCode = 0x01, TypeName = "TEXT", Kind = DwgEntityKind.Text, IsModelSpace = true, OwnerHandle = model,
+            Text = "Far", Geometry = [100, 100, 0, 1, 0],
+        };
+        var drawing = new DwgDocument("mesh-viewport.dwg", TestHeader, [mesh, record, sheetViewport, activeViewport, label],
+            blocks: [new() { Handle = model, Name = "*Model_Space", LayoutHandle = 0x200 }, new() { Handle = paper, Name = "*Paper_Space", LayoutHandle = 0x201 }],
+            layouts:
+            [
+                new() { Handle = 0x200, Name = "Model", BlockHeaderHandle = model, IsModelSpace = true },
+                new()
+                {
+                    Handle = 0x201, Name = "Layout1", BlockHeaderHandle = paper,
+                    OverallViewportHandle = 0x102, SheetViewportHandle = 0x102, ViewportHandles = [0x102, 0x103],
+                },
+            ]);
+
+        var result = DwgSceneReader.Read(drawing, new DwgSceneOptions { ModelKey = "mesh", LengthUnit = "m", IncludePaperSpace = true });
+
+        Assert.Empty(result.Sheets);
+        Assert.Null(result.InitialSheetKey);
+        Assert.Null(Assert.Single(result.Annotations).SheetKey);   // the "model" sheet was not returned, so its key is cleared
     }
 
     [Theory]
@@ -1856,7 +1949,9 @@ public class BlocksAndSheetsTests
             LengthUnit = "m", ModelKey = "annotation-sheet", IncludePaperSpace = true,
         });
 
-        Assert.Contains(result.Annotations, a => a.SheetKey == "model" && a.Text == "Sheet note");
+        // A "model" key is kept only while a Model sheet is returned; otherwise it names nothing.
+        string? modelKey = result.Sheets.Any(sheet => sheet.Key == "model") ? "model" : null;
+        Assert.Contains(result.Annotations, a => a.SheetKey == modelKey && a.Text == "Sheet note");
         if (!visible)
         {
             Assert.DoesNotContain(result.Sheets, sheet => !sheet.IsModelSpace);

@@ -643,7 +643,6 @@ public class DwgSceneReaderTests
     [Theory]
     [InlineData(1, 1, 2, 3)]
     [InlineData(1, 2, 2, 3)]
-    [InlineData(1, 2, 3, 3)]
     [InlineData(1, 2, 3, -1)]
     [InlineData(1, 2, -1, 3)]
     public void Read_PolyfaceRejectsRepeatedQuadIndicesConsistently(int a, int b, int c, int d)
@@ -659,6 +658,24 @@ public class DwgSceneReaderTests
         };
         var result = DwgSceneReader.Read(CreateDocument(mesh), new DwgSceneOptions { ModelKey = "repeat", LengthUnit = "m" });
         Assert.Empty(result.Document.Geometries);
+    }
+
+    [Theory]
+    [InlineData(3, 3)]
+    [InlineData(-3, -3)]
+    public void Read_PolyfaceFaceThatRepeatsItsThirdVertexIsATriangle(short third, short fourth)
+    {
+        var mesh = new DwgEntity
+        {
+            Handle = 0x52, TypeCode = 0x1D, TypeName = "POLYLINE_PFACE", Kind = DwgEntityKind.PolyfaceMesh,
+            PolyfaceMesh = new()
+            {
+                Vertices = [new(0, 0, 0), new(1, 0, 0), new(1, 1, 0), new(0, 1, 0)],
+                Faces = [new(1, 2, third, fourth), new(-1, 3, 4, 4)],
+            },
+        };
+        var result = DwgSceneReader.Read(CreateDocument(mesh), new DwgSceneOptions { ModelKey = "repeat", LengthUnit = "m" });
+        Assert.Equal([0, 1, 2, 0, 2, 3], Assert.Single(result.Document.Geometries).Indices);
     }
 
     [Theory]

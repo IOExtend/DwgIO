@@ -10,7 +10,15 @@ API between minor releases.
 
 - Preserve stored MTEXT background and frame settings in native JSON and supported background fills in DXF.
 
+### Changed
+
+- Use about half the memory for drawings with hundreds of thousands of entities: `ReleaseSectionBuffers` also drops the references only the reader needs, rarely used entity data takes space only where it is set, and sheet viewports project the lines of the scene instead of a copy of every segment.
+
 ### Fixed
+
+- Draw polyface meshes whose triangles repeat the third vertex index in the fourth one, as `3DFACE` does. The scene adapter left such a mesh without geometry.
+
+- Leave the vertex and face records of polyface and polygon meshes out of the scene, as those of other polylines. They counted as content of the paper layout, so a viewer opened an empty sheet instead of the model.
 
 - Keep 2D polyline and HATCH entities with invalid stored extrusion normals in scene metadata without drawing them on an invented default plane; report the omitted geometry.
 
