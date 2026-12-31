@@ -41,7 +41,8 @@ internal sealed class RecordStringStream
         ushort codepage,
         ulong handleStreamBits,
         int minDataBit,
-        string recordLabel)
+        string recordLabel,
+        byte[]? record = null)
     {
         Encoding encoding = MetadataByteCursor.GetEncoding(codepage);
         long totalPayloadBits = info.BitsLength * 8L;
@@ -62,7 +63,8 @@ internal sealed class RecordStringStream
             throw new DwgException($"{recordLabel} {info.Handle:X}: the object size does not fit the record.");
         }
 
-        var slice = stream[info.BitsStart..(info.BitsStart + info.BitsLength)];
+        // A caller that already holds the record payload passes it, so it is not copied a second time.
+        var slice = record ?? stream[info.BitsStart..(info.BitsStart + info.BitsLength)];
         var tailReader = new BitReaderMsb(slice);
         tailReader.SeekBit(dataEndBit - 1);
         if (!tailReader.ReadBit())

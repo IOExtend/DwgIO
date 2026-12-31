@@ -7,7 +7,8 @@ namespace DwgIO.Internal.Parsing;
 internal static partial class EntityDecoder
 {
     internal static (DwgEntityKind, double[]) DecodeLwPolyline(BitReaderMsb reader, int year, int dataEndBit,
-        Action<string>? report, out DwgPoint3D? extrusion, out DwgLwPolylineAppearance? appearance)
+        Action<string>? report, out DwgPoint3D? extrusion, out DwgLwPolylineAppearance? appearance,
+        Func<int>? typedBodyEnd = null)
     {
         uint flags = reader.ReadPackedShort();
         double constantWidth = (flags & 0x04) != 0 ? reader.ReadPackedDouble() : 0;
@@ -17,9 +18,19 @@ internal static partial class EntityDecoder
         extrusion = (flags & 0x01) != 0 ? ReadPackedPoint3d(reader) : null;
 
         int pointCount = ReadCount(reader, "LWPOLYLINE vertex", minBitsPerItem: 4, MaxPolylineVertices, dataEndBit);
-        int bulgeCount = (flags & 0x10) != 0
-            ? ReadCount(reader, "LWPOLYLINE bulge", minBitsPerItem: 2, MaxPolylineVertices, dataEndBit)
-            : 0;
+        // A reserved bulge-count tag has no payload, so the vertex positions stay aligned, but the
+        // bulge, identifier and width bytes that follow cannot be located.
+        int bulgeCount = 0;
+        bool bulgeCountReadable = true;
+        if ((flags & 0x10) != 0)
+        {
+            bulgeCountReadable = TryReadPackedCount(reader, out uint storedBulgeCount);
+            if (bulgeCountReadable)
+            {
+                bulgeCount = CheckCount(reader, storedBulgeCount, "LWPOLYLINE bulge", minBitsPerItem: 2,
+                    MaxPolylineVertices, dataEndBit);
+            }
+        }
         // The widths are optional: a count that does not fit costs the widths, not the centerline.
         uint vertexIdCount = (flags & 0x400) != 0 && year >= 2010 ? reader.ReadPackedInt() : 0;
         uint widthCount = (flags & 0x20) != 0 ? reader.ReadPackedInt() : 0;
@@ -56,7 +67,11 @@ internal static partial class EntityDecoder
         }
 
         EnsureWithinBody(reader, dataEndBit, "LWPOLYLINE vertex data");
-        if (bulgeCount != 0 && bulgeCount != pointCount)
+        if (!bulgeCountReadable)
+        {
+            report?.Invoke("LWPOLYLINE bulge count uses a reserved encoding; bulges, vertex identifiers and widths are not read");
+        }
+        else if (bulgeCount != 0 && bulgeCount != pointCount)
         {
             report?.Invoke($"LWPOLYLINE stores {bulgeCount} bulges for {pointCount} vertices");
         }
@@ -64,10 +79,24 @@ internal static partial class EntityDecoder
         // Vertex identifiers follow the bulges, then come start/end width pairs. The DXF
         // writer needs the full width array to keep each pair attached to its own vertex.
         DwgPoint2D[]? widths = null;
-        if (widthCount != 0 && widthCount == pointCount)
+        int[]? vertexIds = null;
+        bool readWidths = bulgeCountReadable && widthCount != 0 && widthCount == pointCount;
+        if (bulgeCountReadable && (readWidths || (vertexIdCount != 0 && vertexIdCount == pointCount)))
         {
-            widths = TryReadLwPolylineWidths(reader, (int)vertexIdCount, pointCount, dataEndBit);
+            widths = TryReadLwPolylineData(reader, (int)vertexIdCount, pointCount, dataEndBit, readWidths,
+                widthTailAdvertised: widthCount != 0, out vertexIds, typedBodyEnd, out int bodyEndDelta);
+            if (bodyEndDelta > 0)
+            {
+                report?.Invoke($"LWPOLYLINE leaves {bodyEndDelta} unread bits after its vertex identifiers and width pairs; neither array was published");
+            }
+            else if (bodyEndDelta < 0)
+            {
+                report?.Invoke($"LWPOLYLINE vertex identifiers and width pairs run {-bodyEndDelta} bits past the body end; neither array was published");
+            }
         }
+
+        if (vertexIdCount != 0 && vertexIds is null)
+            report?.Invoke("LWPOLYLINE vertex identifiers are incomplete, invalid or do not match the vertex count");
 
         if (widthCount != 0 && widths is null)
         {
@@ -80,8 +109,8 @@ internal static partial class EntityDecoder
         if (widthCount != 0 && widths is null)
             constantWidth = 0;
         bool linetypeGeneration = (flags & 0x100) != 0;
-        appearance = constantWidth != 0 || thickness != 0 || widths is not null || linetypeGeneration
-            ? new(constantWidth, thickness, widths, linetypeGeneration) : null;
+        appearance = constantWidth != 0 || thickness != 0 || widths is not null || linetypeGeneration || vertexIds is not null
+            ? new(constantWidth, thickness, widths, linetypeGeneration, vertexIds) : null;
 
         bool isClosed = (flags & 0x200) != 0;
         var payload = new double[2 + pointCount * 3];
@@ -98,23 +127,77 @@ internal static partial class EntityDecoder
         return (DwgEntityKind.Polyline, payload);
     }
 
-    private static DwgPoint2D[]? TryReadLwPolylineWidths(BitReaderMsb reader, int vertexIdCount, int pointCount,
-        int dataEndBit)
+    // Reads a packed count like ReadPackedInt, but reports reserved tag 11 instead of returning zero.
+    private static bool TryReadPackedCount(BitReaderMsb reader, out uint count)
     {
+        uint tag = reader.ReadTwoBits();
+        count = tag switch
+        {
+            0 => reader.ReadRawUInt32(),
+            1 => (uint)reader.ReadBits(8),
+            _ => 0,
+        };
+        return tag != 3;
+    }
+
+    private static DwgPoint2D[]? TryReadLwPolylineData(BitReaderMsb reader, int vertexIdCount, int pointCount,
+        int dataEndBit, bool readWidths, bool widthTailAdvertised, out int[]? vertexIds, Func<int>? typedBodyEnd,
+        out int bodyEndDelta)
+    {
+        vertexIds = null;
+        bodyEndDelta = 0;
         try
         {
-            if (reader.PositionBit > dataEndBit)
+            // The handle boundary includes the string area and its marker. Direct body
+            // callers already pass the typed end. Never infer IDs from payload padding.
+            // A complete record must end exactly at the typed body end; null means it is unknown.
+            int? exactBodyEnd = null;
+            if (vertexIdCount > 0)
+            {
+                dataEndBit = typedBodyEnd?.Invoke() ?? dataEndBit;
+                reader.LimitTo(dataEndBit);
+                exactBodyEnd = dataEndBit;
+            }
+            else if (readWidths && typedBodyEnd?.Invoke() is int typedEnd && typedEnd >= 0)
+            {
+                exactBodyEnd = typedEnd;
+            }
+            if (dataEndBit - reader.PositionBit < 2 * vertexIdCount)
             {
                 return null;
             }
 
+            // Consume mismatched counts to reach the widths, but never guess which vertices they identify.
+            var ids = vertexIdCount > 0 && vertexIdCount == pointCount ? new int[pointCount] : null;
             for (int i = 0; i < vertexIdCount; i++)
             {
-                _ = reader.ReadPackedInt();
+                // BL has a signed full-width form. Reserved tag 11 is not a stored zero.
+                uint tag = reader.ReadTwoBits();
+                if (tag == 3) ids = null;
+                int id = tag switch
+                {
+                    0 => unchecked((int)reader.ReadRawUInt32()),
+                    1 => reader.ReadRawByte(),
+                    _ => 0,
+                };
+                if (ids is not null) ids[i] = id;
                 if (reader.PositionBit > dataEndBit)
                 {
                     return null;
                 }
+            }
+
+            // Identifiers are published only after the whole tail is read up to the typed body end.
+            // A width array that fails or is not read leaves their start unverified: a wrong bulge
+            // count moves it.
+            if (!readWidths)
+            {
+                if (!widthTailAdvertised && reader.PositionBit == dataEndBit)
+                {
+                    vertexIds = ids;
+                }
+
+                return null;
             }
 
             var widths = new DwgPoint2D[pointCount];
@@ -130,6 +213,15 @@ internal static partial class EntityDecoder
                 widths[i] = new(startWidth, endWidth);
             }
 
+            // Identifiers and widths are published only when they account for the whole typed body.
+            // Otherwise the bits belong to a layout this reader does not understand; keep the centerline.
+            if (exactBodyEnd is int end && reader.PositionBit != end)
+            {
+                bodyEndDelta = end - reader.PositionBit;
+                return null;
+            }
+
+            vertexIds = ids;
             return widths;
         }
         catch (DwgException)

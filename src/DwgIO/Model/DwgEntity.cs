@@ -188,6 +188,9 @@ public sealed class DwgEntity
     /// <summary>LWPOLYLINE constant width in drawing units, or zero when not stored.</summary>
     public double PolylineConstantWidth => LwPolylineAppearance?.ConstantWidth ?? 0;
 
+    /// <summary>Stored signed R2010+ LWPOLYLINE vertex identifiers in vertex order, or null without a complete array.</summary>
+    public IReadOnlyList<int>? LwPolylineVertexIds => LwPolylineAppearance?.VertexIds;
+
     /// <summary>Whether the stored LWPOLYLINE linetype pattern continues across vertices.</summary>
     public bool LwPolylineLinetypeGeneration => LwPolylineAppearance?.LinetypeGeneration ?? false;
 
@@ -838,4 +841,4 @@ public sealed record DwgMTextBackground(uint Flags, double Scale, DwgStoredColor
 
 internal sealed record DwgTextPlacement(DwgPoint3D Insert, DwgPoint3D? Alignment, double Thickness, int GenerationFlags);
 
-internal sealed record DwgLwPolylineAppearance(double ConstantWidth, double Thickness, DwgPoint2D[]? VertexWidths, bool LinetypeGeneration = false);
+internal sealed record DwgLwPolylineAppearance(double ConstantWidth, double Thickness, DwgPoint2D[]? VertexWidths, bool LinetypeGeneration = false, int[]? VertexIds = null);

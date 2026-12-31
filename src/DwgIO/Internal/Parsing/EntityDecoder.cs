@@ -141,7 +141,7 @@ internal static partial class EntityDecoder
 
         RecordStringStream? strings = null;
         RecordStringStream GetStrings() =>
-            strings ??= RecordStringStream.Open(info, stream, year, codepage, handleStreamBits, reader.PositionBit, info.TypeName);
+            strings ??= RecordStringStream.Open(info, stream, year, codepage, handleStreamBits, reader.PositionBit, info.TypeName, record);
         bool legacySingleLineText = year < 2000 && info.TypeCode is >= 0x01 and <= 0x03;
         if (legacySingleLineText)
         {
@@ -220,7 +220,8 @@ internal static partial class EntityDecoder
             0x28 or 0x29 => WithNoText(DecodeRayOrXLine(reader, info.TypeCode == 0x28 ? DwgEntityKind.Ray : DwgEntityKind.XLine)),
             0x2C => DecodeMText(reader, GetStrings(), year, out mtextXAxis, out mtextExtrusion, out mtextLayout, out mtextBackground, report),
             0x2D => WithNoText(DecodeLeader(reader, GetStrings(), year, report, out leaderData)),
-            0x4D => WithNoText(DecodeLwPolyline(reader, year, objectDataEndBit, report, out polylineExtrusion, out lwPolylineAppearance)),
+            0x4D => WithNoText(DecodeLwPolyline(reader, year, objectDataEndBit, report, out polylineExtrusion, out lwPolylineAppearance,
+                () => handleStreamUnreadable ? -1 : GetStrings().BodyEndBit)),
             0x4E => DecodeHatch(reader, GetStrings(), year, report, out hatchData),
             >= 500 when info.ClassName == MultiLeaderClass => DecodeMultiLeader(reader, GetStrings(), year, out multiLeaderData),
             >= 500 when info.ClassName == ArcDimensionClass =>
