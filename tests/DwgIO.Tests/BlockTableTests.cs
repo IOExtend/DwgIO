@@ -385,10 +385,12 @@ public class BlockTableTests
         byte[] intact = Build(44);
         var control = BlockRecordParser.Parse(Info(intact, BlockRecordParser.BlockRecordTypeCode, Block),
             intact, year, 30, KnownLayouts);
-        Assert.False(control.SettingsDamaged);
-        Assert.Equal(units, control.Info.InsertionUnits);
-        Assert.Equal(false, control.Info.IsExplodable);
-        Assert.Equal(1, control.Info.ScalingMode);
+        // When the byte-form value ends in 10, it could be a preview byte followed by compact unitless units.
+        bool ambiguous = units % 4 == 2;
+        Assert.Equal(ambiguous, control.SettingsDamaged);
+        Assert.Equal(ambiguous ? null : (int?)units, control.Info.InsertionUnits);
+        Assert.Equal(ambiguous ? null : (bool?)false, control.Info.IsExplodable);
+        Assert.Equal(ambiguous ? null : (int?)1, control.Info.ScalingMode);
 
         // Only the last preview byte is missing; the skip now takes the first eight bits of the units.
         byte[] truncated = Build(43);
@@ -421,25 +423,105 @@ public class BlockTableTests
         Assert.Equal(published ? 0 : (int?)null, record.Info.InsertionUnits);
     }
 
+    [Theory]
+    [InlineData(2007)]
+    [InlineData(2018)]
+    public void APreviewLongerThanItsLengthPublishesNoSettings(int year)
+    {
+        var preview = new byte[45];
+        preview[^1] = 0x41;
+        byte[] Build(byte length) => BuildBlock(year, BlockReferences, name: "Door", scaling: 1, units: 0,
+            preview: preview, previewLength: length, byteUnits: true);
+
+        // The same bytes are ambiguous from either boundary: the final preview byte and compact unitless tag also
+        // spell byte-form metres. The explodability bit and scaling byte are unchanged.
+        foreach (byte length in new byte[] { 45, 44 })
+        {
+            byte[] payload = Build(length);
+            var record = BlockRecordParser.Parse(Info(payload, BlockRecordParser.BlockRecordTypeCode, Block),
+                payload, year, 30, KnownLayouts);
+            Assert.Null(record.Info.InsertionUnits);
+            Assert.Null(record.Info.IsExplodable);
+            Assert.Null(record.Info.ScalingMode);
+            Assert.True(record.SettingsDamaged);
+            Assert.Equal([0x47UL, 0x48UL], record.Inserts.Select(r => r.Target));
+            if (year == 2018)
+                AssertInvalidSettings(payload);
+        }
+    }
+
+    [Fact]
+    public void ACompactZeroPreviewLengthKeepsByteFormMetres()
+    {
+        var doc = OpenDrawing(strict: true, BuildBlock(2018, BlockReferences, name: "Door", scaling: 1,
+            units: 6, preview: [], byteUnits: true, compactPreviewLength: true));
+        var block = Assert.Single(doc.Blocks);
+        Assert.Equal(6, block.InsertionUnits);
+        Assert.Equal(false, block.IsExplodable);
+        Assert.Equal(1, block.ScalingMode);
+    }
+
+    [Theory]
+    [InlineData(6, 44, true)]
+    [InlineData(6, 45, false)]
+    [InlineData(0, 44, true)]
+    [InlineData(0, 43, false)]
+    public void AnUncompressedBitmapCorroboratesThePreviewBoundary(int units, byte length, bool valid)
+    {
+        // BITMAPINFOHEADER followed by one 24-bit pixel on a four-byte row. The last row byte can also
+        // be read as part of byte-form units when the preview ends one byte early.
+        var preview = new byte[44];
+        preview[0] = 40;
+        preview[4] = preview[8] = preview[12] = 1;
+        preview[14] = 24;
+        preview[20] = 4;
+        preview[^1] = 0x41;
+        byte[] payload = BuildBlock(2018, BlockReferences, name: "Door", scaling: 1, units: units,
+            preview: preview, previewLength: length, byteUnits: true);
+
+        if (!valid)
+        {
+            AssertInvalidSettings(payload);
+            return;
+        }
+
+        var doc = OpenDrawing(strict: true, payload);
+        var block = Assert.Single(doc.Blocks);
+        Assert.Equal(units, block.InsertionUnits);
+        Assert.Equal(false, block.IsExplodable);
+        Assert.Equal(1, block.ScalingMode);
+    }
+
     [Fact]
     public void AShortPreviewIsReportedAndKeepsSettingsOutOfJsonAndDxf()
     {
         byte[] payload = BuildBlock(2018, BlockReferences, name: "Door", scaling: 1, units: 6,
             preview: new byte[43], previewLength: 44, byteUnits: true);
+        AssertInvalidSettings(payload);
+    }
 
+    private static void AssertInvalidSettings(byte[] payload)
+    {
+        const string message = "block 40 @4: the stored block settings cannot be confirmed after the preview and are omitted.";
         var doc = OpenDrawing(payload);
 
-        Assert.Equal("block 40 @4: the stored block settings cannot be confirmed after the preview and are omitted.",
-            Assert.Single(doc.Diagnostics));
+        Assert.Equal(message, Assert.Single(doc.Diagnostics));
         using var json = new MemoryStream();
         DwgIO.Json.DwgJsonExporter.Write(doc, json, DwgIO.Json.DwgJsonExportOptions.Default);
         using var parsed = System.Text.Json.JsonDocument.Parse(json.ToArray());
-        Assert.False(parsed.RootElement.GetProperty("blocks")[0].TryGetProperty("insertionUnits", out _));
+        var block = parsed.RootElement.GetProperty("blocks")[0];
+        Assert.False(block.TryGetProperty("insertionUnits", out _));
+        Assert.False(block.TryGetProperty("isExplodable", out _));
+        Assert.False(block.TryGetProperty("scalingMode", out _));
         using var output = new MemoryStream();
         DwgDxfExporter.WriteDrawing(doc, output);
         output.Position = 0;
-        Assert.False(Assert.Single(DxfReader.Read(output).Records("BLOCK_RECORD"), r => r.Name == "Door").Has(70));
-        Assert.Throws<DwgException>(() => OpenDrawing(strict: true, payload));
+        var record = Assert.Single(DxfReader.Read(output).Records("BLOCK_RECORD"), r => r.Name == "Door");
+        Assert.False(record.Has(70));
+        Assert.False(record.Has(280));
+        Assert.False(record.Has(281));
+        Assert.Contains(message, Assert.Throws<DwgException>(() => OpenDrawing(strict: true, payload)).Message,
+            StringComparison.Ordinal);
     }
 
     [Theory]
@@ -1160,7 +1242,8 @@ public class BlockTableTests
         string? xrefPath = null, byte ownedCount = 2, byte insertCount = 2, string name = "*U", ulong handle = Block,
         bool overlay = false, bool unloaded = false, string? description = "", int? descriptionLength = null,
         bool terminated = true, int? scaling = null, byte previewLength = 2, int units = 6, bool explodable = false,
-        byte[]? preview = null, int? pathLength = null, bool previewWide = false, bool byteUnits = false)
+        byte[]? preview = null, int? pathLength = null, bool previewWide = false, bool byteUnits = false,
+        bool compactPreviewLength = false)
     {
         (byte, ulong)[] all = hasExtensionDictionary
             ? [(4, Control), (3, 0x42), .. references]
@@ -1213,7 +1296,11 @@ public class BlockTableTests
                 w.WriteTwoBits(2); // no preview
                 return;
             }
-            if (previewWide)
+            if (compactPreviewLength)
+            {
+                w.WriteTwoBits(2); // compact zero has no length payload
+            }
+            else if (previewWide)
             {
                 w.WriteTwoBits(0); // full-width length
                 w.WriteRawUInt32(previewLength);

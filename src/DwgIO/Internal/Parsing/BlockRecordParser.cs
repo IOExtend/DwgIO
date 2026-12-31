@@ -1,3 +1,5 @@
+using System.Buffers.Binary;
+using DwgIO.Internal.Container;
 using DwgIO.Model;
 
 namespace DwgIO.Internal.Parsing;
@@ -320,27 +322,23 @@ internal static class BlockRecordParser
             size = tag == 0 ? data.ReadRawUInt32() : tag == 1 ? data.ReadRawByte() : 0u;
             if (size * 8L <= record.BodyEndBit - data.PositionBit)
             {
-                byte lastPreviewByte = 0;
-                if (size > 0)
+                int previewStart = data.PositionBit;
+                data.SkipBytes((int)size);
+                int start = data.PositionBit;
+                int end = record.BodyEndBit;
+                if (ReadSettingsTail(data, start, end) is { } settings)
                 {
-                    data.SkipBytes((int)size - 1);
-                    lastPreviewByte = data.ReadRawByte();
-                }
+                    // The record end does not distinguish byte-form units from a preview byte followed by the
+                    // compact unitless tag. Check both adjacent preview ends before publishing either reading.
+                    // The compact zero preview length has no payload that could be off by one.
+                    if (tag != 2 && ((size > 0 && HasConflictingUnits(start - 8)) || HasConflictingUnits(start + 8))
+                        && !MatchesUncompressedBitmapExtent(data, previewStart, size))
+                        return (null, null, null, true);
 
-                int? units = ReadCanonicalShort(data);
-                if (units is >= 0 and <= 24)
-                {
-                    bool explodable = data.ReadBit();
-                    int scaling = data.ReadRawByte();
+                    return (settings.Units, settings.Explodable, settings.Scaling, false);
 
-                    // A preview one byte short of its stored length makes the skip take the tag and high bits of
-                    // byte-form units, and the two bits left read as unitless. A stored unitless value after a
-                    // preview that ends in such a byte has the same bits, so it cannot be published either.
-                    bool ambiguous = units == 0 && lastPreviewByte is >= 0x40 and <= 0x45;
-                    if (!ambiguous && data.PositionBit == record.BodyEndBit && scaling <= 1)
-                    {
-                        return (units, explodable, scaling, false);
-                    }
+                    bool HasConflictingUnits(int alternative) =>
+                        ReadSettingsTail(data, alternative, end) is { } other && other.Units != settings.Units;
                 }
             }
         }
@@ -352,25 +350,70 @@ internal static class BlockRecordParser
         return (null, null, null, size > 0);
     }
 
-    /// <summary>
-    /// Reads a packed 16-bit value. A zero has its own tag, so a zero stored as a byte is never written; a tail read
-    /// one bit off the stored position can produce it, and it is rejected.
-    /// </summary>
-    private static int? ReadCanonicalShort(Container.BitReaderMsb data)
+    private static (int Units, bool Explodable, int Scaling)? ReadSettingsTail(BitReaderMsb data, int start, int end)
     {
+        // The packed short consumes 2, 10 or 18 bits; the flag and scaling byte consume another nine.
+        int width = end - start;
+        if (width is not (11 or 19 or 27))
+            return null;
+
+        data.SeekBit(start);
         uint tag = data.ReadTwoBits();
-        switch (tag)
+        int units = (tag, width) switch
         {
-            case 0:
-                return (int)(data.ReadRawByte() | (uint)data.ReadRawByte() << 8); // low byte first
-            case 1:
-                int small = data.ReadRawByte();
-                return small == 0 ? null : small;
-            case 2:
-                return 0;
-            default:
-                return 256;
+            (0, 27) => data.ReadRawByte() | data.ReadRawByte() << 8,
+            (1, 19) => data.ReadRawByte(),
+            (2, 11) => 0,
+            _ => -1,
+        };
+        if (units is < 0 or > 24 || (tag == 1 && units == 0)) // zero has its own tag
+            return null;
+
+        bool explodable = data.ReadBit();
+        int scaling = data.ReadRawByte();
+        return scaling <= 1 ? (units, explodable, scaling) : null;
+    }
+
+    private static bool MatchesUncompressedBitmapExtent(BitReaderMsb data, int start, uint size)
+    {
+        // A bare uncompressed BITMAPINFOHEADER gives an independent end: header, palette and padded pixel rows.
+        // An unrecognized preview does not break a tie, and we never recover settings from a different boundary.
+        const int headerSize = 40;
+        if (size < headerSize)
+            return false;
+
+        data.SeekBit(start);
+        if (data.ReadRawUInt32() != headerSize)
+            return false;
+
+        Span<byte> fields = stackalloc byte[headerSize - 4];
+        for (int i = 0; i < fields.Length; i++)
+            fields[i] = data.ReadRawByte();
+
+        int width = BinaryPrimitives.ReadInt32LittleEndian(fields);
+        int height = BinaryPrimitives.ReadInt32LittleEndian(fields[4..]);
+        ushort planes = BinaryPrimitives.ReadUInt16LittleEndian(fields[8..]);
+        ushort bitsPerPixel = BinaryPrimitives.ReadUInt16LittleEndian(fields[10..]);
+        uint compression = BinaryPrimitives.ReadUInt32LittleEndian(fields[12..]);
+        if (width <= 0 || height == 0 || planes != 1 || compression != 0
+            || bitsPerPixel is not (1 or 4 or 8 or 16 or 24 or 32))
+            return false;
+
+        uint imageSize = BinaryPrimitives.ReadUInt32LittleEndian(fields[16..]);
+        uint colours = BinaryPrimitives.ReadUInt32LittleEndian(fields[28..]);
+        if (bitsPerPixel <= 8)
+        {
+            uint paletteCapacity = 1u << bitsPerPixel;
+            if (colours > paletteCapacity)
+                return false;
+            if (colours == 0)
+                colours = paletteCapacity;
         }
+
+        ulong prefix = headerSize + 4UL * colours;
+        ulong rowBytes = (((ulong)width * bitsPerPixel + 31) / 32) * 4;
+        ulong pixelBytes = rowBytes * (ulong)Math.Abs((long)height);
+        return prefix <= size && pixelBytes == size - prefix && (imageSize == 0 || imageSize == pixelBytes);
     }
 
     /// <summary>The count is stored in unary: one non-zero byte per INSERT, then a zero byte.</summary>
