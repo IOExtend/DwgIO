@@ -64,9 +64,11 @@ internal static partial class EntityDecoder
         // Vertex identifiers follow the bulges, then come start/end width pairs. The DXF
         // writer needs the full width array to keep each pair attached to its own vertex.
         DwgPoint2D[]? widths = null;
-        if (widthCount != 0 && widthCount == pointCount)
+        uint[]? vertexIds = null;
+        bool readWidths = widthCount != 0 && widthCount == pointCount;
+        if (readWidths || (vertexIdCount != 0 && vertexIdCount == pointCount))
         {
-            widths = TryReadLwPolylineWidths(reader, (int)vertexIdCount, pointCount, dataEndBit);
+            widths = TryReadLwPolylineData(reader, (int)vertexIdCount, pointCount, dataEndBit, readWidths, out vertexIds);
         }
 
         if (widthCount != 0 && widths is null)
@@ -80,8 +82,8 @@ internal static partial class EntityDecoder
         if (widthCount != 0 && widths is null)
             constantWidth = 0;
         bool linetypeGeneration = (flags & 0x100) != 0;
-        appearance = constantWidth != 0 || thickness != 0 || widths is not null || linetypeGeneration
-            ? new(constantWidth, thickness, widths, linetypeGeneration) : null;
+        appearance = constantWidth != 0 || thickness != 0 || widths is not null || linetypeGeneration || vertexIds is not null
+            ? new(constantWidth, thickness, widths, linetypeGeneration, vertexIds) : null;
 
         bool isClosed = (flags & 0x200) != 0;
         var payload = new double[2 + pointCount * 3];
@@ -98,24 +100,31 @@ internal static partial class EntityDecoder
         return (DwgEntityKind.Polyline, payload);
     }
 
-    private static DwgPoint2D[]? TryReadLwPolylineWidths(BitReaderMsb reader, int vertexIdCount, int pointCount,
-        int dataEndBit)
+    private static DwgPoint2D[]? TryReadLwPolylineData(BitReaderMsb reader, int vertexIdCount, int pointCount,
+        int dataEndBit, bool readWidths, out uint[]? vertexIds)
     {
+        vertexIds = null;
         try
         {
-            if (reader.PositionBit > dataEndBit)
+            if (dataEndBit - reader.PositionBit < 2 * vertexIdCount)
             {
                 return null;
             }
 
+            // Consume mismatched counts to reach the widths, but never guess which vertices they identify.
+            var ids = vertexIdCount > 0 && vertexIdCount == pointCount ? new uint[pointCount] : null;
             for (int i = 0; i < vertexIdCount; i++)
             {
-                _ = reader.ReadPackedInt();
+                uint id = reader.ReadPackedInt();
+                if (ids is not null) ids[i] = id;
                 if (reader.PositionBit > dataEndBit)
                 {
                     return null;
                 }
             }
+
+            vertexIds = ids;
+            if (!readWidths) return null;
 
             var widths = new DwgPoint2D[pointCount];
             for (int i = 0; i < widths.Length; i++)
