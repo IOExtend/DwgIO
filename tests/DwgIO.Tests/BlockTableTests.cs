@@ -369,6 +369,80 @@ public class BlockTableTests
     }
 
     [Theory]
+    [InlineData(2007, 6)]
+    [InlineData(2010, 2)]
+    [InlineData(2013, 10)]
+    [InlineData(2018, 14)]
+    [InlineData(2018, 18)]
+    [InlineData(2018, 22)]
+    [InlineData(2007, 1)] // the bits left after these units do not form a tail at all
+    [InlineData(2018, 4)]
+    public void APreviewShorterThanItsLengthPublishesNoSettings(int year, int units)
+    {
+        byte[] Build(int stored) => BuildBlock(year, BlockReferences, description: "Door", scaling: 1, units: units,
+            preview: new byte[stored], previewLength: 44, byteUnits: true);
+
+        byte[] intact = Build(44);
+        var control = BlockRecordParser.Parse(Info(intact, BlockRecordParser.BlockRecordTypeCode, Block),
+            intact, year, 30, KnownLayouts);
+        Assert.False(control.SettingsDamaged);
+        Assert.Equal(units, control.Info.InsertionUnits);
+        Assert.Equal(false, control.Info.IsExplodable);
+        Assert.Equal(1, control.Info.ScalingMode);
+
+        // Only the last preview byte is missing; the skip now takes the first eight bits of the units.
+        byte[] truncated = Build(43);
+        var record = BlockRecordParser.Parse(Info(truncated, BlockRecordParser.BlockRecordTypeCode, Block),
+            truncated, year, 30, KnownLayouts);
+        Assert.True(record.SettingsDamaged);
+        Assert.Null(record.Info.InsertionUnits);
+        Assert.Null(record.Info.IsExplodable);
+        Assert.Null(record.Info.ScalingMode);
+        Assert.Equal("Door", record.Info.Description);
+        Assert.Equal([0x47UL, 0x48UL], record.Inserts.Select(r => r.Target));
+        Assert.Equal(Layout, record.Info.LayoutHandle);
+    }
+
+    [Theory]
+    [InlineData(0x00, true)]
+    [InlineData(0x3F, true)]
+    [InlineData(0x40, false)]
+    [InlineData(0x45, false)]
+    [InlineData(0x46, true)]
+    [InlineData(0xFF, true)]
+    public void UnitlessIsPublishedOnlyWhenAShortPreviewCannotProduceIt(int lastByte, bool published)
+    {
+        byte[] payload = BuildBlock(2018, BlockReferences, scaling: 1, units: 0, preview: [0x28, (byte)lastByte],
+            previewLength: 2, byteUnits: true);
+        var record = BlockRecordParser.Parse(Info(payload, BlockRecordParser.BlockRecordTypeCode, Block),
+            payload, 2018, 30, KnownLayouts);
+
+        Assert.Equal(!published, record.SettingsDamaged);
+        Assert.Equal(published ? 0 : (int?)null, record.Info.InsertionUnits);
+    }
+
+    [Fact]
+    public void AShortPreviewIsReportedAndKeepsSettingsOutOfJsonAndDxf()
+    {
+        byte[] payload = BuildBlock(2018, BlockReferences, name: "Door", scaling: 1, units: 6,
+            preview: new byte[43], previewLength: 44, byteUnits: true);
+
+        var doc = OpenDrawing(payload);
+
+        Assert.Equal("block 40 @4: the stored block settings cannot be confirmed after the preview and are omitted.",
+            Assert.Single(doc.Diagnostics));
+        using var json = new MemoryStream();
+        DwgIO.Json.DwgJsonExporter.Write(doc, json, DwgIO.Json.DwgJsonExportOptions.Default);
+        using var parsed = System.Text.Json.JsonDocument.Parse(json.ToArray());
+        Assert.False(parsed.RootElement.GetProperty("blocks")[0].TryGetProperty("insertionUnits", out _));
+        using var output = new MemoryStream();
+        DwgDxfExporter.WriteDrawing(doc, output);
+        output.Position = 0;
+        Assert.False(Assert.Single(DxfReader.Read(output).Records("BLOCK_RECORD"), r => r.Name == "Door").Has(70));
+        Assert.Throws<DwgException>(() => OpenDrawing(strict: true, payload));
+    }
+
+    [Theory]
     [InlineData(2007, 256)]
     [InlineData(2010, 12)] // fits the record but not the string area
     [InlineData(2013, 256)]
@@ -1086,7 +1160,7 @@ public class BlockTableTests
         string? xrefPath = null, byte ownedCount = 2, byte insertCount = 2, string name = "*U", ulong handle = Block,
         bool overlay = false, bool unloaded = false, string? description = "", int? descriptionLength = null,
         bool terminated = true, int? scaling = null, byte previewLength = 2, int units = 6, bool explodable = false,
-        byte[]? preview = null, int? pathLength = null, bool previewWide = false)
+        byte[]? preview = null, int? pathLength = null, bool previewWide = false, bool byteUnits = false)
     {
         (byte, ulong)[] all = hasExtensionDictionary
             ? [(4, Control), (3, 0x42), .. references]
@@ -1155,7 +1229,20 @@ public class BlockTableTests
                 w.WriteRawByte(value);
             }
 
-            w.WritePackedShortRaw((ushort)units);
+            if (!byteUnits)
+            {
+                w.WritePackedShortRaw((ushort)units);
+            }
+            else if (units == 0)
+            {
+                w.WriteTwoBits(2); // the shortest form, as stored by AutoCAD
+            }
+            else
+            {
+                w.WriteTwoBits(1);
+                w.WriteRawByte((byte)units);
+            }
+
             w.WriteBit(explodable);
             w.WriteRawByte((byte)mode);
         }, [name, xrefPath ?? string.Empty, description ?? string.Empty], all,

@@ -39,6 +39,9 @@ internal sealed class BlockRecord
     /// <summary>Whether the stored external reference path of an R2007 or later record could not be read.</summary>
     public bool XrefPathDamaged { get; init; }
 
+    /// <summary>Whether a preview is declared but the block settings after it cannot be established.</summary>
+    public bool SettingsDamaged { get; init; }
+
     /// <summary>Whether the stored legacy sequence failed reference framing or delimiter checks.</summary>
     public bool SequenceRejected { get; init; }
 

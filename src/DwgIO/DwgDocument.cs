@@ -1148,6 +1148,11 @@ public sealed partial class DwgDocument
                     AddDiagnostic($"block {info.Handle:X} @{info.StreamOffset}: the stored external reference path cannot be read and is omitted.");
                 }
 
+                if (record.SettingsDamaged)
+                {
+                    AddDiagnostic($"block {info.Handle:X} @{info.StreamOffset}: the stored block settings cannot be confirmed after the preview and are omitted.");
+                }
+
                 if (record.DescriptionDamaged)
                 {
                     AddDiagnostic($"block {info.Handle:X} @{info.StreamOffset}: the stored description cannot be read and is omitted.");

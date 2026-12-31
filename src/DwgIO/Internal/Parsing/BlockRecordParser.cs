@@ -173,6 +173,7 @@ internal static class BlockRecordParser
             IsComplete = year < 2000 ? !legacySequenceRejected : layout is not null,
             DescriptionDamaged = descriptionDamaged,
             XrefPathDamaged = xrefPathDamaged,
+            SettingsDamaged = settings.Damaged,
         };
     }
 
@@ -306,29 +307,49 @@ internal static class BlockRecordParser
         }
     }
 
-    private static (int? Units, bool? Explodable, int? Scaling) ReadBlockSettings(ObjectRecord record)
+    private static (int? Units, bool? Explodable, int? Scaling, bool Damaged) ReadBlockSettings(ObjectRecord record)
     {
         // R2007+ stores the settings after the preview, before the separate string stream.
         // Accept only a complete tail; a bad preview length must not change handle decoding.
         var data = record.Data;
+        uint size = 0;
         try
         {
             uint tag = data.ReadTwoBits();
             if (tag == 3) return default;
-            uint size = tag == 0 ? data.ReadRawUInt32() : tag == 1 ? data.ReadRawByte() : 0u;
-            if (size * 8L > record.BodyEndBit - data.PositionBit) return default;
-            data.SkipBytes((int)size);
-            int? units = ReadCanonicalShort(data);
-            if (units is null) return default;
-            bool explodable = data.ReadBit();
-            int scaling = data.ReadRawByte();
-            if (data.PositionBit != record.BodyEndBit || units > 24 || scaling > 1) return default;
-            return (units, explodable, scaling);
+            size = tag == 0 ? data.ReadRawUInt32() : tag == 1 ? data.ReadRawByte() : 0u;
+            if (size * 8L <= record.BodyEndBit - data.PositionBit)
+            {
+                byte lastPreviewByte = 0;
+                if (size > 0)
+                {
+                    data.SkipBytes((int)size - 1);
+                    lastPreviewByte = data.ReadRawByte();
+                }
+
+                int? units = ReadCanonicalShort(data);
+                if (units is >= 0 and <= 24)
+                {
+                    bool explodable = data.ReadBit();
+                    int scaling = data.ReadRawByte();
+
+                    // A preview one byte short of its stored length makes the skip take the tag and high bits of
+                    // byte-form units, and the two bits left read as unitless. A stored unitless value after a
+                    // preview that ends in such a byte has the same bits, so it cannot be published either.
+                    bool ambiguous = units == 0 && lastPreviewByte is >= 0x40 and <= 0x45;
+                    if (!ambiguous && data.PositionBit == record.BodyEndBit && scaling <= 1)
+                    {
+                        return (units, explodable, scaling, false);
+                    }
+                }
+            }
         }
         catch (DwgException)
         {
-            return default;
+            // The tail ends early; it is unusable like any other.
         }
+
+        return (null, null, null, size > 0);
     }
 
     /// <summary>
