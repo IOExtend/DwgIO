@@ -1093,7 +1093,7 @@ internal static partial class EntityDecoder
 
     private static (DwgEntityKind, double[], string) DecodeMText(BitReaderMsb reader, RecordStringStream strings, int year,
         out DwgPoint3D? xAxis, out DwgPoint3D? extrusion, out DwgMTextLayout? layout, out DwgMTextBackground? background,
-        Action<string>? report = null)
+        Action<string>? report = null, bool embedded = false)
     {
         int bodyEndBit = strings.BodyEndBit;
         double x = reader.ReadPackedDouble();
@@ -1137,6 +1137,10 @@ internal static partial class EntityDecoder
             // Bit 2 is the drawing-window mode, which may be stored without those fields.
             if (!TryReadPackedIntWithin(reader, bodyEndBit, out uint bgFlags))
             {
+                if (embedded)
+                {
+                    throw new DwgException("The embedded MTEXT background flags extend past the end of the record body.");
+                }
                 report?.Invoke("The MTEXT background flags extend past the end of the record body and are not reported.");
             }
             else
@@ -1144,7 +1148,7 @@ internal static partial class EntityDecoder
                 bool storesFields = (bgFlags & 0x01) != 0 || (year >= 2018 && (bgFlags & 0x10) != 0);
                 if (storesFields)
                 {
-                    background = ReadMTextBackgroundFields(reader, strings, year, bgFlags, bodyEndBit, report);
+                    background = ReadMTextBackgroundFields(reader, strings, year, bgFlags, bodyEndBit, report, embedded);
                 }
                 else if ((bgFlags & 0x02) != 0)
                 {
@@ -1158,11 +1162,11 @@ internal static partial class EntityDecoder
     }
 
     /// <summary>
-    /// Reads the optional scale, colour and names of an MTEXT background. The tail belongs to the record body:
-    /// a tail that runs past it is reported and dropped, so no borrowed bits are published as a fill.
+    /// Reads the optional scale, colour and names of an MTEXT background. Standalone MTEXT can keep the text
+    /// after a damaged fill tail; an embedded tail must be readable before the attribute fields can be located.
     /// </summary>
     private static DwgMTextBackground? ReadMTextBackgroundFields(BitReaderMsb reader, RecordStringStream strings,
-        int year, uint flags, int bodyEndBit, Action<string>? report)
+        int year, uint flags, int bodyEndBit, Action<string>? report, bool embedded)
     {
         try
         {
@@ -1178,12 +1182,12 @@ internal static partial class EntityDecoder
             bool namesIntact = true;
             if ((colorNames & 1) != 0)
             {
-                namesIntact = TryReadMTextName(strings, reader, year, "MTEXT background colour name", report, out colorName);
+                namesIntact = TryReadMTextName(strings, reader, year, "MTEXT background colour name", report, embedded, out colorName);
             }
 
             if (namesIntact && (colorNames & 2) != 0)
             {
-                namesIntact = TryReadMTextName(strings, reader, year, "MTEXT background colour book", report, out colorBook);
+                namesIntact = TryReadMTextName(strings, reader, year, "MTEXT background colour book", report, embedded, out colorBook);
             }
 
             // Before R2007 the names are inline, ahead of the transparency: a failed one leaves the cursor at its
@@ -1207,7 +1211,7 @@ internal static partial class EntityDecoder
             return new DwgMTextBackground(flags, scale, new(colorIndex, packedColor, colorNames),
                 colorName, colorBook, transparency);
         }
-        catch (DwgException ex)
+        catch (DwgException ex) when (!embedded)
         {
             report?.Invoke($"The MTEXT background fill was not read completely and is not reported: {ex.Message}");
             return null;
@@ -1245,18 +1249,18 @@ internal static partial class EntityDecoder
     }
 
     /// <summary>
-    /// Reads one announced MTEXT colour name or book. An incomplete name is reported and returns false; an
-    /// announced name with no characters is not published.
+    /// Reads one announced MTEXT colour name or book. An incomplete standalone name is reported and returns
+    /// false; an embedded one throws because the tag follows it in the same string stream.
     /// </summary>
     private static bool TryReadMTextName(RecordStringStream strings, BitReaderMsb reader, int year, string what,
-        Action<string>? report, out string? value)
+        Action<string>? report, bool embedded, out string? value)
     {
         try
         {
             value = strings.ReadAnnounced(reader, what, year);
             return true;
         }
-        catch (DwgException ex)
+        catch (DwgException ex) when (!embedded)
         {
             report?.Invoke($"The {what} was not read completely and is not reported: {ex.Message}");
             value = null;
@@ -1295,7 +1299,7 @@ internal static partial class EntityDecoder
         _ = reader.ReadPackedShort(); // invisibility
         _ = reader.ReadRawByte(); // lineweight
 
-        (_, _, string text) = DecodeMText(reader, strings, year, out _, out _, out _, out _);
+        (_, _, string text) = DecodeMText(reader, strings, year, out _, out _, out _, out _, embedded: true);
 
         bool isNotAnnotative = reader.ReadBit();
         if (!isNotAnnotative)
