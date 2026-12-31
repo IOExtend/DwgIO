@@ -6,6 +6,10 @@ API between minor releases.
 
 ## [Unreleased]
 
+### Added
+
+- Preserve stored MTEXT background and frame settings in native JSON and supported background fills in DXF.
+
 ### Changed
 
 - Use about half the memory for drawings with hundreds of thousands of entities: `ReleaseSectionBuffers` also drops the references only the reader needs, rarely used entity data takes space only where it is set, and sheet viewports project the lines of the scene instead of a copy of every segment.
