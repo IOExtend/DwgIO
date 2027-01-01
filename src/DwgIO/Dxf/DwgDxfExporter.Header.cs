@@ -123,6 +123,11 @@ public static partial class DwgDxfExporter
             WriteName("$TEXTSTYLE", 7, StyleOf(header.Handles.CurrentTextStyle).Name);
             WriteName("$DIMTXSTY", 7, StyleOf(header.Variables.GetValueOrDefault("$DIMTXSTY") is ulong dimTextStyle ? dimTextStyle : 0).Name);
             WriteName("$DIMSTYLE", 2, Standard);
+            foreach (var (variable, _, name, _) in DimensionLinetypes())
+            {
+                WriteName(variable, 6, name);
+            }
+
             // The arrowhead blocks are written by name. A handle that is not a block in the file is left out.
             foreach ((string name, string source) in (ReadOnlySpan<(string, string)>)
                 [("$DIMLDRBLK", "$DIMLDRBLK"), ("$DIMBLK", "$DIMBLK"), ("$DIMBLK1", "$DIMBLK1"), ("$DIMBLK2", "$DIMBLK2")])
@@ -200,6 +205,27 @@ public static partial class DwgDxfExporter
             }
         }
 
+        private static readonly (string Variable, int Code)[] DimensionLinetypeCodes =
+            [("$DIMLTYPE", 345), ("$DIMLTEX1", 346), ("$DIMLTEX2", 347)];
+
+        // HEADER uses the exported name, DIMSTYLE the matching LTYPE record handle.
+        // Built-ins may have been consolidated and source handles can be reassigned.
+        private IEnumerable<(string Variable, int Code, string Name, ulong Handle)> DimensionLinetypes()
+        {
+            if (_header is null)
+                yield break;
+
+            foreach (var (variable, code) in DimensionLinetypeCodes)
+            {
+                if (_header.Variables.GetValueOrDefault(variable) is ulong source && source != 0
+                    && _linetypesByHandle.TryGetValue(source, out var name))
+                {
+                    var record = _linetypes.Find(l => l.Name == name);
+                    yield return (variable, code, name, record.Handle);
+                }
+            }
+        }
+
         /// <summary>
         /// The only dimension style. The reader does not decode DIMSTYLE records, so it gets the current dimension
         /// variables of the drawing.
@@ -228,6 +254,11 @@ public static partial class DwgDxfExporter
                 {
                     _dxf.Handle(code, block.Record);
                 }
+            }
+
+            foreach (var (_, code, _, linetype) in DimensionLinetypes())
+            {
+                _dxf.Handle(code, linetype);
             }
 
             // DXF stores the fill colour as group 70 after the style flags, which also use group 70.
