@@ -96,6 +96,8 @@ A finite, ordered model-space grid rectangle (`$LIMMIN`, `$LIMMAX`) and its limi
 Valid linear and angular display formats and precisions are retained, as is the current layer
 when its non-default name resolves to an exported, thawed layer. These settings do not change
 entity coordinates, DXF angles or insertion units.
+The partial export also preserves the drawing’s user variables (`$USERI1` through `$USERI5` and
+`$USERR1` through `$USERR5`) without unit conversion. Missing slots and non-finite real values are omitted.
 LINE and POINT retain their world coordinates, signed thickness and extrusion direction
 in the DXF export. The 3D scene sweeps nonzero LINE thickness into a surface and POINT thickness
 into a segment, including block transforms; wireframe paper-space views project the swept edges.

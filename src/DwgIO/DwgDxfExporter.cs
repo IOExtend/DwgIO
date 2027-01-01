@@ -144,6 +144,22 @@ public static partial class DwgDxfExporter
                 dxf.Pair(9, "$LIMCHECK"); dxf.Pair(70, header.LimCheck ? 1 : 0);
             }
 
+            // These slots hold application data, not drawing lengths. Keep their original
+            // indices and values even when a slot is zero or its neighbors are absent.
+            for (int i = 1; i <= 5; i++)
+            {
+                string integerName = FormattableString.Invariant($"$USERI{i}");
+                if (header.Variables.GetValueOrDefault(integerName) is short integer)
+                {
+                    dxf.Pair(9, integerName); dxf.Pair(70, integer);
+                }
+                string realName = FormattableString.Invariant($"$USERR{i}");
+                if (header.Variables.GetValueOrDefault(realName) is double real && double.IsFinite(real))
+                {
+                    dxf.Pair(9, realName); dxf.Pair(40, real);
+                }
+            }
+
             // Display formats and precision are independent of stored drawing coordinates and INSUNITS.
             if (header.LUnits is >= 1 and <= 5)
             {
