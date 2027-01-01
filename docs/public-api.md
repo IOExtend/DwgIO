@@ -453,7 +453,9 @@ book names, groups and extended data. A multiline attribute value is written on 
 
 The dimension line and its two extension lines retain their linetypes when the references resolve.
 The header uses the exported names in `$DIMLTYPE`, `$DIMLTEX1` and `$DIMLTEX2`; the style `Standard` uses the
-matching LTYPE handles (345, 346 and 347). Unresolved references are omitted. The style still omits `$DIMJOGANG`.
+matching LTYPE handles (345, 346 and 347). Unresolved references are omitted. For jogged radius dimensions, the
+header stores `$DIMJOGANG` in radians and the style stores group 50 in degrees. Missing angles and values
+outside the 5–90 degree range are omitted from both.
 
 A spline that has only fit points is written as fit points and tangents. AC1021 has no place for the knot
 parameterization that AutoCAD 2013 and later store. The DXF reader of Navisworks assumes chord length, so it

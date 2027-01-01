@@ -44,7 +44,9 @@ public static partial class DwgDxfExporter
         [
             ("$DIMPOST", 1, 3), ("$DIMAPOST", 1, 4), ("$DIMSCALE", 40, 40), ("$DIMASZ", 40, 41), ("$DIMEXO", 40, 42),
             ("$DIMDLI", 40, 43), ("$DIMEXE", 40, 44), ("$DIMRND", 40, 45), ("$DIMDLE", 40, 46), ("$DIMTP", 40, 47),
-            ("$DIMTM", 40, 48), ("$DIMFXL", 40, 49), ("$DIMTFILL", 70, 69), ("$DIMTOL", 70, 71), ("$DIMLIM", 70, 72), ("$DIMTIH", 70, 73),
+            ("$DIMTM", 40, 48), ("$DIMFXL", 40, 49),
+            // The jog angle is in radians in HEADER but in degrees in DIMSTYLE.
+            ("$DIMJOGANG", 40, 50), ("$DIMTFILL", 70, 69), ("$DIMTOL", 70, 71), ("$DIMLIM", 70, 72), ("$DIMTIH", 70, 73),
             ("$DIMTOH", 70, 74), ("$DIMSE1", 70, 75), ("$DIMSE2", 70, 76), ("$DIMTAD", 70, 77), ("$DIMZIN", 70, 78),
             ("$DIMAZIN", 70, 79), ("$DIMARCSYM", 70, 90), ("$DIMTXT", 40, 140), ("$DIMCEN", 40, 141), ("$DIMTSZ", 40, 142),
             ("$DIMALTF", 40, 143), ("$DIMLFAC", 40, 144), ("$DIMTVP", 40, 145), ("$DIMTFAC", 40, 146), ("$DIMGAP", 40, 147),
@@ -102,7 +104,6 @@ public static partial class DwgDxfExporter
                 WriteVariable(name, name, code);
             }
 
-            WriteVariable("$DIMJOGANG", "$DIMJOGANG", 40);
             // The drawing stores universal time only, so it also stands in for the local time.
             WriteTime("$TDCREATE", header.CreatedUtc);
             WriteTime("$TDUCREATE", header.CreatedUtc);
@@ -166,7 +167,7 @@ public static partial class DwgDxfExporter
 
             void WriteVariable(string source, string name, int code)
             {
-                if (header.Variables.TryGetValue(source, out object? value) && IsWritable(value, code))
+                if (header.Variables.TryGetValue(source, out object? value) && IsWritable(source, value, code))
                 {
                     _dxf.Pair(9, name);
                     WriteValue(code, value);
@@ -179,8 +180,10 @@ public static partial class DwgDxfExporter
 
         private static double WritableAngle(double radians) => IsFiniteAngle(radians) ? radians : 0;
 
-        private static bool IsWritable(object value, int code) => value switch
+        private static bool IsWritable(string name, object value, int code) => value switch
         {
+            // AutoCAD accepts jog angles from 5 through 90 degrees.
+            double angle when name == "$DIMJOGANG" => angle >= Math.PI / 36 && angle <= Math.PI / 2,
             double number => double.IsFinite(number) && (code == 40 || (code == 50 && IsFiniteAngle(number))),
             DwgPoint2D point => double.IsFinite(point.X) && double.IsFinite(point.Y) && code == 10,
             DwgPoint3D point => double.IsFinite(point.X) && double.IsFinite(point.Y) && double.IsFinite(point.Z) && code == 10,
@@ -237,7 +240,7 @@ public static partial class DwgDxfExporter
             _dxf.Pair(70, 0);
             foreach (var (name, headerCode, code) in DimensionVariables)
             {
-                if (_header?.Variables.TryGetValue(name, out object? value) == true && IsWritable(value, headerCode))
+                if (_header?.Variables.TryGetValue(name, out object? value) == true && IsWritable(name, value, headerCode))
                 {
                     WriteValue(code, value);
                 }
