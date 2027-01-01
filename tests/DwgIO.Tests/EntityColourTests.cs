@@ -159,6 +159,38 @@ public class EntityColourTests
         }
     }
 
+    [Theory]
+    [InlineData(0x03000080u, "33554560")]
+    [InlineData(0x03000000u, "33554432")]
+    [InlineData(0x02000080u, "33554560")]
+    [InlineData(0u, null)]
+    public void Exports_TranslateDwgLineAlphaToDxfWithoutChangingJson(uint word, string? group440)
+    {
+        var layer = new DwgLayerInfo { Handle = 0x22, Name = "Walls", ColorIndex = 3 };
+        var entity = DecodeLine(writer => writer.WritePackedShortRaw(0x2100), expectTransparency: true,
+            layers: new Dictionary<ulong, DwgLayerInfo> { [layer.Handle] = layer }, withHandles: true, word: word,
+            modelSpace: true);
+        var document = DxfDrawingExportTests.Drawing([entity], layers: [layer]);
+
+        using var jsonOutput = new MemoryStream();
+        DwgJsonExporter.Write(document, jsonOutput, DwgJsonExportOptions.Default);
+        using var json = JsonDocument.Parse(jsonOutput.ToArray());
+        Assert.Equal(word, json.RootElement.GetProperty("entities")[0].GetProperty("transparency").GetUInt32());
+
+        foreach (bool whole in new[] { false, true })
+        {
+            using var output = new MemoryStream();
+            if (whole) DwgDxfExporter.WriteDrawing(document, output);
+            else DwgDxfExporter.Write(document, output);
+            output.Position = 0;
+            var line = Assert.Single(DxfReader.Read(output).Entities);
+            Assert.Equal("LINE", line.Type);
+            Assert.Equal("Walls", line.Value(8));
+            Assert.Equal(new DxfPoint(1, 2, 0), line.Point());
+            Assert.Equal(group440 is null ? [] : new[] { group440 }, line.Values(440));
+        }
+    }
+
     [Fact]
     public void Exports_TakeRebuiltVertexTransparencyFromItsOwnSourceRecord()
     {
@@ -284,7 +316,7 @@ public class EntityColourTests
 
     private static DwgEntity DecodeLine(Action<RecordBitWriter> writeColour, bool expectTransparency,
         bool withBookReference = false, IReadOnlyDictionary<ulong, DwgLayerInfo>? layers = null, bool withHandles = false, uint? word = null,
-        uint transparencyTag = 2, Action<string>? report = null)
+        uint transparencyTag = 2, Action<string>? report = null, bool modelSpace = false)
     {
         var writer = new RecordBitWriter();
         writer.WriteRawByte(0x00);              // R2010+ record-size VarUInt placeholder
@@ -293,7 +325,7 @@ public class EntityColourTests
         writer.WriteHandle(code: 0, count: 0);  // handle 0
         writer.WriteTwoBits(2);                 // extended data: packed short tag 10 → 0 (end)
         writer.WriteBit(false);                 // no graphics preview
-        writer.WriteTwoBits(0);                 // entity mode
+        writer.WriteTwoBits(modelSpace ? 2u : 0u); // direct model space or explicit owner
         writer.WriteTwoBits(2);                 // reactors: packed int tag 10 → 0
         writer.WriteBit(withBookReference || withHandles); // no extension dictionary for the complete handle stream
         writer.WriteBit(false);                 // no AcDs data (R2013+)
@@ -332,7 +364,10 @@ public class EntityColourTests
         {
             writer.WriteBit(false); // R2010+ record string-stream marker (no strings)
             int start = writer.BitsUsed;
-            writer.WriteRawByte(0x41); writer.WriteRawByte(0x20); // owner pointer
+            if (!modelSpace)
+            {
+                writer.WriteRawByte(0x41); writer.WriteRawByte(0x20); // owner pointer
+            }
             if (withBookReference)
             {
                 writer.WriteRawByte(0x51); writer.WriteRawByte(0x21); // color book pointer

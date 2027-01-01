@@ -1481,6 +1481,12 @@ public static partial class DwgDxfExporter
 
     private static void WriteTransparency(Groups dxf, uint? stored)
     {
+        // DWG ENC method 3 has the same opacity byte as DXF method 2.
+        if (stored is >= 0x03000000 and <= 0x030000FF)
+        {
+            stored = 0x02000000u | (stored.Value & 0xFFu);
+        }
+
         // BYLAYER is the absence of group 440. A literal zero can render as fully transparent.
         // Preserve BYBLOCK and explicit alpha, including explicit alpha zero.
         if (stored is uint transparency && transparency is 0x01000000 or >= 0x02000000 and <= 0x020000FF)

@@ -84,6 +84,8 @@ entity planes are kept, along with supported insertion units, layer names, colou
 and explicit decoded layer lineweights (for example 0.50 mm). Layers with the default or an
 inherited lineweight use the DXF default. Decoded per-entity lineweights preserve explicit values
 and the standard inheritance settings.
+Both DXF exports preserve BYBLOCK and explicit entity opacity, translating DWG ENC method 3 to DXF group 440's
+explicit-alpha encoding. BYLAYER omits group 440; JSON keeps the original DWG word.
 A finite non-zero model-space insertion base (`$INSBASE`) is kept in the DXF header
 without translating the entities; paper-space insertion data is not exported.
 The model-space UCS origin and orthonormal X and Y axes are written together with the default
