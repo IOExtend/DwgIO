@@ -159,6 +159,129 @@ public class EntityColourTests
         }
     }
 
+    [Fact]
+    public void Exports_TakeRebuiltVertexTransparencyFromItsOwnSourceRecord()
+    {
+        static DwgEntity Vertex(ulong handle, ushort type, ulong owner, uint? transparency) => new()
+        {
+            Handle = handle,
+            TypeCode = type,
+            TypeName = "VERTEX",
+            Kind = DwgEntityKind.Vertex,
+            OwnerHandle = owner,
+            Transparency = transparency,
+        };
+
+        var polyline2d = new DwgEntity
+        {
+            Handle = 0x10,
+            TypeCode = 0x0F,
+            TypeName = "POLYLINE_2D",
+            Kind = DwgEntityKind.Polyline,
+            Geometry = [0, 0, 1, 0, 0, 2, 0, 0, 3, 0, 0],
+            Transparency = 0x02000096,
+            Polyline2dFlags = 0,
+            Polyline2dCurveType = 0,
+            Polyline2dVertexFlags = [0, 0, 0],
+            Polyline2dChildHandles = [0x11, 0x12, 0x13, 0x19],
+        };
+        var polyline3d = new DwgEntity
+        {
+            Handle = 0x20,
+            TypeCode = 0x10,
+            TypeName = "POLYLINE_3D",
+            Kind = DwgEntityKind.Polyline3d,
+            Geometry = [0, 1, 0, 0, 2, 0, 0, 3, 0, 0],
+            Transparency = 0x02000096,
+            Polyline3dChildHandles = [0x21, 0x22, 0x23, 0x29],
+        };
+        var polyface = new DwgEntity
+        {
+            Handle = 0x30,
+            TypeCode = 0x1D,
+            TypeName = "POLYLINE_PFACE",
+            Kind = DwgEntityKind.PolyfaceMesh,
+            Transparency = 0x02000096,
+            AssembledChildHandles = [0x31, 0x32, 0x33, 0x34, 0x39],
+            PolyfaceMesh = new DwgPolyfaceMeshData
+            {
+                Vertices = [new(0, 0, 0), new(1, 0, 0), new(0, 1, 0)],
+                Faces = [new DwgPolyfaceFace(1, 2, 3, 0)],
+            },
+        };
+        DwgEntity PolygonMesh(ulong handle, ulong[] children) => new()
+        {
+            Handle = handle,
+            TypeCode = 0x1E,
+            TypeName = "POLYLINE_MESH",
+            Kind = DwgEntityKind.PolygonMesh,
+            Transparency = 0x02000096,
+            AssembledChildHandles = children,
+            PolygonMesh = new DwgPolygonMeshData
+            {
+                MVertexCount = 2,
+                NVertexCount = 1,
+                Vertices = [new(0, 0, 0), new(1, 0, 0)],
+                VertexFlags = [0, 0],
+            },
+        };
+
+        var document = new DwgDocument(
+            "synthetic.dwg",
+            new DwgFileHeader
+            {
+                Version = new DwgVersionInfo
+                {
+                    Magic = "AC1032",
+                    Release = "R2018",
+                    Family = DwgContainerFamily.R2004Family,
+                    Year = 2018,
+                },
+                MaintenanceVersion = 0,
+                PreviewOffset = 0,
+                Codepage = 30,
+            },
+            [
+                polyline2d, polyline3d, polyface,
+                PolygonMesh(0x40, [0x41, 0x42, 0x49]),
+                PolygonMesh(0x50, [0x51, 0x52, 0x59]), // 0x51 is not in the drawing.
+                Vertex(0x11, 0x0A, 0x10, 0x02000010), Vertex(0x12, 0x0A, 0x10, null), Vertex(0x13, 0x0A, 0x10, 0),
+                // 0x21 is not in the drawing and 0x22 belongs to another polyline.
+                Vertex(0x22, 0x0B, 0x10, 0x02000020), Vertex(0x23, 0x0B, 0x20, 0x02000030),
+                Vertex(0x31, 0x0D, 0x30, 0x02000040), Vertex(0x32, 0x0E, 0x30, 0x02000050),
+                Vertex(0x33, 0x0D, 0x30, null), Vertex(0x34, 0x0D, 0x30, 0x02000060),
+                Vertex(0x41, 0x0C, 0x40, null), Vertex(0x42, 0x0C, 0x40, 0x01000000),
+                Vertex(0x52, 0x0C, 0x50, 0x02000070),
+            ]);
+
+        string?[] polylines = ["33554448", null, null, null, null, "33554480"];
+        string?[] meshes = ["33554496", null, "33554528", "33554512", null, "16777216", null, null];
+        foreach (bool whole in new[] { false, true })
+        {
+            using var output = new MemoryStream();
+            if (whole) DwgDxfExporter.WriteDrawing(document, output);
+            else DwgDxfExporter.Write(document, output);
+            string[] lines = System.Text.Encoding.UTF8.GetString(output.ToArray()).Split("\r\n");
+            var values = new List<string?>();
+            bool inVertex = false;
+            foreach (var pair in lines.Chunk(2).Where(pair => pair.Length == 2))
+            {
+                if (pair[0].Trim() == "0")
+                {
+                    inVertex = pair[1] == "VERTEX";
+                    if (inVertex) values.Add(null);
+                }
+                else if (inVertex && pair[0].Trim() == "440")
+                {
+                    values[^1] = pair[1];
+                }
+            }
+
+            // Only the whole-drawing export writes meshes.
+            Assert.Equal(whole ? [.. polylines, .. meshes] : polylines, values);
+        }
+    }
+
     private static DwgEntity DecodeLine(Action<RecordBitWriter> writeColour, bool expectTransparency,
         bool withBookReference = false, IReadOnlyDictionary<ulong, DwgLayerInfo>? layers = null, bool withHandles = false, uint? word = null,
         uint transparencyTag = 2, Action<string>? report = null)

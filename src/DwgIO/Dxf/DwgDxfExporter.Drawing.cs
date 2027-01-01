@@ -181,7 +181,12 @@ public static partial class DwgDxfExporter
             _writtenByType.Clear();
             _mergedChildren.Clear();
             LinkHatches();
-            _dxf = new Groups(output) { NextHandle = _nextPreparedHandle, EscapeSupplementaryCharacters = _escapeSupplementaryCharacters };
+            _dxf = new Groups(output)
+            {
+                NextHandle = _nextPreparedHandle,
+                EscapeSupplementaryCharacters = _escapeSupplementaryCharacters,
+                Entities = _entitiesByHandle,
+            };
             WriteHeader();
             WriteClasses();
             _dxf.Section("TABLES");

@@ -248,6 +248,8 @@ including flags and explicit zero. An absent word is omitted. This is not an opa
 the separate MTEXT background transparency. No layer or block inheritance is applied to this value.
 Both DXF exports omit group 440 for BYLAYER (0) to preserve layer inheritance. They write BYBLOCK
 (0x01000000) and explicit alpha (0x02000000 through 0x020000FF), including fully transparent alpha zero.
+Each VERTEX of a rebuilt polyline or mesh takes the word of its own source record, not that of the POLYLINE header,
+and has no group 440 when that record or its word is unknown.
 Unknown words are omitted from DXF. A reserved packed integer tag is diagnosed and supplies no value.
 
 A LINE from `primitives-ac1032.dwg`. It has no type-specific members because its thickness and extrusion

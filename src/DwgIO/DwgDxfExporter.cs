@@ -2,6 +2,7 @@ using System.Buffers;
 using System.Collections.ObjectModel;
 using System.Globalization;
 using System.Text;
+using DwgIO.Internal.Parsing;
 using DwgIO.Model;
 
 namespace DwgIO.Dxf;
@@ -81,7 +82,11 @@ public static partial class DwgDxfExporter
         }
 
         using var writer = new StreamWriter(output, Utf8, bufferSize: 8192, leaveOpen: true) { NewLine = "\r\n" };
-        var dxf = new Groups(writer);
+        var dxf = new Groups(writer)
+        {
+            Entities = CurrentRecords.SelectEntities(
+                document.Entities.Where(e => e.Kind == DwgEntityKind.Vertex), document.HandleMap),
+        };
 
         dxf.Section("HEADER");
         dxf.Pair(9, "$ACADVER"); dxf.Pair(1, "AC1021");
@@ -1410,9 +1415,11 @@ public static partial class DwgDxfExporter
         if (normal is { } extrusion)
             dxf.Vector(210, extrusion.X, extrusion.Y, extrusion.Z);
 
+        var children = entity.Polyline2dChildHandles ?? entity.AssembledChildHandles;
         for (int i = 2; i < geometry.Length; i += 3)
         {
-            BeginOwnedEntity(dxf, "VERTEX", polylineHandle, layer);
+            BeginOwnedEntity(dxf, "VERTEX", polylineHandle, layer,
+                SourceVertex(dxf, entity, children, (i - 2) / 3)?.Transparency);
             dxf.Pair(100, "AcDbVertex"); dxf.Pair(100, "AcDb2dVertex");
             dxf.Vector(10, geometry[i], geometry[i + 1], 0);
             var widths = entity.PolylineVertexWidths?[(i - 2) / 3] ?? default;
@@ -1435,9 +1442,11 @@ public static partial class DwgDxfExporter
         dxf.Vector(10, 0, 0, 0);
         dxf.Pair(70, 8 | (int)geometry[0]);
 
+        var children = entity.Polyline3dChildHandles ?? entity.AssembledChildHandles;
         for (int i = 1; i < geometry.Length; i += 3)
         {
-            BeginOwnedEntity(dxf, "VERTEX", polylineHandle, layer);
+            BeginOwnedEntity(dxf, "VERTEX", polylineHandle, layer,
+                SourceVertex(dxf, entity, children, (i - 1) / 3)?.Transparency);
             dxf.Pair(100, "AcDbVertex"); dxf.Pair(100, "AcDb3dPolylineVertex");
             dxf.Vector(10, geometry[i], geometry[i + 1], geometry[i + 2]);
             dxf.Pair(70, 32);
@@ -1447,7 +1456,7 @@ public static partial class DwgDxfExporter
     }
 
     /// <summary>Starts a VERTEX, ATTRIB or SEQEND record that belongs to another entity.</summary>
-    private static void BeginOwnedEntity(Groups dxf, string type, ulong owner, string layer)
+    private static void BeginOwnedEntity(Groups dxf, string type, ulong owner, string layer, uint? transparency = null)
     {
         dxf.Pair(0, type); dxf.Handle(5, dxf.NewHandle()); dxf.Handle(330, owner);
         dxf.Pair(100, "AcDbEntity");
@@ -1457,6 +1466,27 @@ public static partial class DwgDxfExporter
         }
 
         dxf.Pair(8, layer);
+        WriteTransparency(dxf, transparency);
+    }
+
+    /// <summary>
+    /// The VERTEX record at <paramref name="index"/> of the child list of <paramref name="parent"/>,
+    /// or null when it is not known.
+    /// </summary>
+    private static DwgEntity? SourceVertex(Groups dxf, DwgEntity parent, ulong[]? children, int index) =>
+        children is not null && index < children.Length && dxf.Entities.TryGetValue(children[index], out var child)
+            && child.Kind == DwgEntityKind.Vertex && (child.OwnerHandle is null || child.OwnerHandle == parent.Handle)
+            ? child
+            : null;
+
+    private static void WriteTransparency(Groups dxf, uint? stored)
+    {
+        // BYLAYER is the absence of group 440. A literal zero can render as fully transparent.
+        // Preserve BYBLOCK and explicit alpha, including explicit alpha zero.
+        if (stored is uint transparency && transparency is 0x01000000 or >= 0x02000000 and <= 0x020000FF)
+        {
+            dxf.Pair(440, (int)transparency);
+        }
     }
 
     private static void BeginModelEntity(Groups dxf, DwgEntity entity, string layer, ulong handle, string type)
@@ -1511,12 +1541,7 @@ public static partial class DwgDxfExporter
             dxf.Pair(420, (int)rgb);
         }
 
-        // BYLAYER is the absence of group 440. A literal zero can render as fully transparent.
-        // Preserve BYBLOCK and explicit alpha, including explicit alpha zero.
-        if (entity.Transparency is uint transparency && transparency is 0x01000000 or >= 0x02000000 and <= 0x020000FF)
-        {
-            dxf.Pair(440, (int)transparency);
-        }
+        WriteTransparency(dxf, entity.Transparency);
 
         if (entity.LineWeight is short weight && weight != -1)
         {
@@ -2291,6 +2316,9 @@ public static partial class DwgDxfExporter
 
         public EntityPlacement? Placement { get; set; }
         public bool EscapeSupplementaryCharacters { get; init; }
+
+        /// <summary>The source entities by handle, for the VERTEX records of an assembled polyline or mesh.</summary>
+        public required Dictionary<ulong, DwgEntity> Entities { get; init; }
 
         public ulong NewHandle()
         {
