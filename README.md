@@ -209,6 +209,8 @@ dwgio preview drawing.dwg thumbnail
 Export a neutral IOScene scene document (geometry in metres, supported entity colours and source handles). Use
 `--unit mm|cm|m|ft|in` to set the drawing unit. With `--unit auto`, a supported `$INSUNITS` provides the unit.
 The default and the fallback for missing or unsupported drawing units are both metres.
+Resolved scene colours carry explicit entity opacity. BYBLOCK opacity follows the enclosing INSERT independently
+of colour, including nested blocks. Layer opacity is not decoded. Entities without a resolved colour remain uncoloured.
 
 ```sh
 dwgio scene drawing.dwg drawing.scene.json --unit mm

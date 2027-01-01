@@ -28,6 +28,50 @@ public class BlocksAndSheetsTests
         Codepage = 30,
     };
 
+    [Theory]
+    [InlineData(0x01000000, 0x01000000, 64)]
+    [InlineData(0x02000080, 0x01000000, 128)]
+    [InlineData(0x01000000, 0x02000000, 0)]
+    [InlineData(0x01000000, 0x030000FF, 255)]
+    [InlineData(0, 0x01000000, 255)]
+    [InlineData(0x01000000, 0, 255)]
+    [InlineData(0x01000000, 0x02000140, 255)]
+    public void NestedInserts_ResolveOpacityIndependentlyOfColor(int inner, int leaf, int expected)
+    {
+        DwgBlockInfo[] blocks =
+        [
+            new() { Handle = 1, Name = "*Model_Space", OwnedEntityHandles = [11] },
+            new() { Handle = 2, Name = "Outer", OwnedEntityHandles = [12] },
+            new() { Handle = 3, Name = "Inner", OwnedEntityHandles = [13] },
+        ];
+        DwgEntity Insert(ulong owner, uint transparency) => new()
+        {
+            Handle = 10 + owner, TypeCode = 7, TypeName = "INSERT", Kind = DwgEntityKind.Insert,
+            OwnerHandle = owner, BlockHeaderHandle = owner + 1, IsModelSpace = owner == 1,
+            ColorIndex = 1, Transparency = transparency,
+            Geometry = [0, 0, 0, 1, 1, 1, 0, 0, 0, 1, 1, 1, 0, 0],
+        };
+        var line = new DwgEntity
+        {
+            Handle = 13, TypeCode = 0x13, TypeName = "LINE", Kind = DwgEntityKind.Line,
+            OwnerHandle = 3, IsModelSpace = false, ColorIndex = 3, Transparency = (uint)leaf,
+            Geometry = [0, 0, 0, 1, 0, 0],
+        };
+        var doc = new DwgDocument("opacity.dwg", TestHeader,
+            [Insert(1, 0x03000040), Insert(2, (uint)inner), line], blocks: blocks);
+        var scene = DwgSceneReader.Read(doc, new DwgSceneOptions { LengthUnit = "m", ModelKey = "opacity" }).Document;
+        Assert.Equal(new RgbaColor(0, 255, 0, (byte)expected), Assert.Single(scene.Instances).Color);
+    }
+
+    [Fact]
+    public void Scene_PreservesPublicTrueColorLineOpacity()
+    {
+        var doc = DwgDocument.Open(TestFiles.PublicDrawing("ac1021/basic-entities-ac1021.dwg"));
+        var scene = DwgSceneReader.Read(doc, new DwgSceneOptions { LengthUnit = "m", ModelKey = "opacity" }).Document;
+        var line = Assert.Single(scene.Instances, i => i.Color is { R: 23, G: 145, B: 201 });
+        Assert.Equal(new RgbaColor(23, 145, 201, 150), line.Color);
+    }
+
     [Fact]
     public void Insert_ExpandsBlockGeometry_WithTransformBasePointAndByBlockColor()
     {
