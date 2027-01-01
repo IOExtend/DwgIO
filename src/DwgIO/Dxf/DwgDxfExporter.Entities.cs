@@ -324,6 +324,7 @@ public static partial class DwgDxfExporter
             IsInvisible = source.IsInvisible,
             ColorIndex = source.ColorIndex,
             TrueColorRgb = source.TrueColorRgb,
+            Transparency = source.Transparency,
             LineWeight = source.LineWeight,
             LineTypeScale = source.LineTypeScale,
         };
