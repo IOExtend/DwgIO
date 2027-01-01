@@ -1018,7 +1018,7 @@ public static partial class DwgDxfExporter
         }
     }
 
-    // Readers map UCS points with origin + elevation * unit normal, so the elevated origin must stay finite
+    // Readers map UCS points with origin + elevation * unit normal, so the elevated origin must be safe
     // for the unit normal as well as for the raw cross product that is stored in the axes.
     private static bool IsFiniteElevatedOrigin(DwgPoint3D origin, DwgPoint3D x, DwgPoint3D y, double elevation)
     {
@@ -1035,10 +1035,15 @@ public static partial class DwgDxfExporter
             && IsFiniteElevatedPoint(origin, nx / length, ny / length, nz / length, elevation);
     }
 
-    private static bool IsFiniteElevatedPoint(DwgPoint3D origin, double nx, double ny, double nz, double elevation) =>
-        double.IsFinite(origin.X + elevation * nx)
-        && double.IsFinite(origin.Y + elevation * ny)
-        && double.IsFinite(origin.Z + elevation * nz);
+    // Readers round the normalization differently, so keep the WorldLimit room instead of trying each
+    // rounding. The offset needs it too: an origin of the opposite sign can hide an offset at the limit.
+    private static bool IsFiniteElevatedPoint(DwgPoint3D origin, double nx, double ny, double nz, double elevation)
+    {
+        static bool Fits(double start, double offset) =>
+            Math.Abs(offset) <= WorldLimit && Math.Abs(start + offset) <= WorldLimit;
+
+        return Fits(origin.X, elevation * nx) && Fits(origin.Y, elevation * ny) && Fits(origin.Z, elevation * nz);
+    }
 
     private static void WriteTables(Groups dxf, Dictionary<string, DwgLayerInfo>.ValueCollection layers)
     {

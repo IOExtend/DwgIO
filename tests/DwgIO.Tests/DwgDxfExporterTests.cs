@@ -271,6 +271,38 @@ public class DwgDxfExporterTests
             Assert.Equal(valid, text.Contains(name, StringComparison.Ordinal));
     }
 
+    [Theory]
+    // A reader that multiplies by the reciprocal length rounds the unit normal up, and X overflows.
+    [InlineData(1.1076936335331292e308, 0.9139254639240532, 0.40588205958555834, 1.7e308, false)]
+    // The offset is at the limit even though the origin of the opposite sign brings the sum back.
+    [InlineData(-1e308, 0, 1, double.MaxValue, false)]
+    [InlineData(1.1e308, 0.9139254639240532, 0.40588205958555834, 1.7e308, true)]
+    public void Write_WorkPlaneLeavesRoomForReaderRounding(double originX, double axisX, double axisY, double elevation, bool valid)
+    {
+        var header = new DwgHeaderVariables
+        {
+            DecodedVariables = new Dictionary<string, object>
+            {
+                ["$UCSORG"] = new DwgPoint3D(originX, 0, 0),
+                ["$UCSXDIR"] = new DwgPoint3D(axisX, axisY, 0),
+                ["$UCSYDIR"] = new DwgPoint3D(0, 0, 1),
+                ["$ELEVATION"] = elevation,
+            },
+        };
+        using var stream = new MemoryStream();
+        DwgDxfExporter.Write(CreateDrawing([Entity(DwgEntityKind.Line, [1, 2, 3, 4, 5, 6])], header), stream);
+        var written = DxfReader.Parse(Encoding.UTF8.GetString(stream.ToArray())).Header;
+        foreach (string name in new[] { "$UCSORG", "$UCSXDIR", "$UCSYDIR", "$ELEVATION" })
+            Assert.Equal(valid, written.ContainsKey(name));
+        if (valid)
+        {
+            DxfPoint origin = written["$UCSORG"].Point(), x = written["$UCSXDIR"].Point(), y = written["$UCSYDIR"].Point();
+            double nx = x.Y * y.Z - x.Z * y.Y, ny = x.Z * y.X - x.X * y.Z, nz = x.X * y.Y - x.Y * y.X;
+            double inverseLength = 1 / Math.Sqrt(nx * nx + ny * ny + nz * nz);
+            Assert.True(double.IsFinite(origin.X + written["$ELEVATION"].Double(40) * (nx * inverseLength)));
+        }
+    }
+
     [Fact]
     public void Write_WithoutHeaderDoesNotInventEditingFlags()
     {
