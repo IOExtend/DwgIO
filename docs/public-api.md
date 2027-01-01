@@ -243,6 +243,12 @@ Native JSON adds three members to each `INSERT` and `MINSERT` entry (`dwgio enti
 member. A single type-specific value, including a point, is a top-level member. Grouped data is one nested object
 named after its API property. The examples come from `DwgJsonExporter`, with line breaks changed.
 
+When present, `DwgEntity.Transparency` is exported as the unsigned top-level `transparency` word,
+including flags and explicit zero. An absent word is omitted. This is not an opacity percentage or
+the separate MTEXT background transparency. No layer or block inheritance is applied to this value.
+Both DXF exports write group 440 for stored BYLAYER (0), BYBLOCK (0x01000000) and explicit alpha
+(0x02000000 through 0x020000FF) on exported entities. Unknown words are omitted from DXF.
+
 A LINE from `primitives-ac1032.dwg`. It has no type-specific members because its thickness and extrusion
 are the defaults:
 
@@ -448,7 +454,7 @@ A 2D POLYLINE with a damaged vertex sequence is still written, with the vertices
 Not kept, because the reader does not decode it: dimension styles and multileader styles (dimensions and leaders refer to
 a style `Standard`, which has the current dimension variables of the drawing, the current arrowhead blocks and the
 dimension text fill colour), multiline styles (so `$CMLSTYLE` is left out), plot settings and plot style objects (so
-`$CEPSNTYPE` is left out when it names a plot style by object), entity transparency, MTEXT columns, colour
+`$CEPSNTYPE` is left out when it names a plot style by object), MTEXT columns, colour
 book names, groups and extended data. A multiline attribute value is written on one line, preserving literal percent runs.
 
 The dimension line and its two extension lines retain their linetypes when the references resolve.
