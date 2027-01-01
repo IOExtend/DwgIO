@@ -252,10 +252,13 @@ internal static partial class EntityDecoder
         {
             ownedVertexCount = reader.ReadPackedInt();
             // From R2007 the last bit before the handle stream is the strings flag, which is not part of the count.
+            // A polyline has no text, so that flag must be clear. The count is certified only when it ends exactly
+            // at the typed body end: an extra bit or a borrowed flag means the layout is not one this reader knows.
             int typedBodyEnd = year >= 2007 ? dataEndBit - 1 : dataEndBit;
-            if (reader.PositionBit > typedBodyEnd)
+            bool clearFraming = reader.PositionBit == typedBodyEnd && (year < 2007 || !reader.ReadBit());
+            if (!clearFraming)
             {
-                // An incomplete count can borrow bits from the handle stream or the flag; keep record order as the fallback.
+                // Keep record order as the fallback.
                 ownedVertexCount = 0;
                 ownedVertexCountComplete = false;
             }

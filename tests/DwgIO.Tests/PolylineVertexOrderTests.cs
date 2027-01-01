@@ -1262,6 +1262,48 @@ public class PolylineVertexOrderTests
     }
 
     [Theory]
+    [InlineData("AC1027", true, false)]
+    [InlineData("AC1032", true, false)]
+    [InlineData("AC1027", false, true)]
+    [InlineData("AC1032", false, true)]
+    public void PolylineBodyWithoutClearStringsMarkerIsNotCertifiedForIdentifiers(string magic, bool extraBit, bool stringsFlag)
+    {
+        var stream = NewObjectStream();
+        WriteLegacyPolyline2d(stream, 0x50, 0, childHandles: [0x51, 0x52, 0x54], declaredCount: 2, layer: 0,
+            extraBodyBit: extraBit, stringsFlag: stringsFlag);
+        WriteLegacyVertex2d(stream, 0x51, 0x50, 1, 2, 0.4, vertexId: 7);
+        WriteLegacyVertex2d(stream, 0x52, 0x50, 4, 2, -0.15, vertexId: 0);
+        WriteSeqEnd(stream, 0x54, 0x50);
+
+        var doc = OpenSyntheticObjectStream(stream, magic: magic);
+
+        var polyline = Assert.Single(doc.Entities, e => e.TypeCode == 0x0F);
+        // The geometry keeps its record-order fallback; the unverified identifiers and list are withheld.
+        Assert.Equal([1, 5, 1, 2, 0.4, 4, 2, -0.15], polyline.Geometry!);
+        Assert.Null(polyline.Polyline2dChildHandles);
+        Assert.Null(polyline.Polyline2dVertexIds);
+        AssertRecordOrderReported(doc, 0x50);
+        AssertJsonVertexIds(doc, null);
+    }
+
+    [Theory]
+    [InlineData("AC1027")]
+    [InlineData("AC1032")]
+    public void IntactPolylineBodyWithClearMarkerKeepsItsIdentifiers(string magic)
+    {
+        var stream = NewObjectStream();
+        WriteLegacyPolyline2d(stream, 0x50, 0, childHandles: [0x51, 0x52, 0x54], declaredCount: 2, layer: 0);
+        WriteLegacyVertex2d(stream, 0x51, 0x50, 1, 2, 0.4, vertexId: 7);
+        WriteLegacyVertex2d(stream, 0x52, 0x50, 4, 2, -0.15, vertexId: 0);
+        WriteSeqEnd(stream, 0x54, 0x50);
+
+        var doc = OpenSyntheticObjectStream(stream, magic: magic);
+
+        Assert.Empty(doc.Diagnostics);
+        AssertVerifiedFirstPolyline(doc, [7, 0]);
+    }
+
+    [Theory]
     [InlineData(false, false, true)] // The omitted vertex is attached by record order only.
     [InlineData(true, false, false)] // B omits a vertex whose stored owner is B.
     [InlineData(true, true, true)] // B lists its explicitly owned vertex.
@@ -1337,7 +1379,7 @@ public class PolylineVertexOrderTests
         ulong[]? childHandles = null, ulong owner = 0, bool omitOwner = true,
         ushort storedFlags = 1, ushort curveType = 0, byte declaredCount = 3,
         (double Start, double End)? defaultWidths = null, double? thickness = null, ulong layer = 0x22,
-        bool omitLastCountBit = false)
+        bool omitLastCountBit = false, bool extraBodyBit = false, bool stringsFlag = false)
     {
         childHandles ??= [0x51, 0x52, 0x53, 0x54];
         WriteEntityRecord(stream, 0x0F, handle, owner, layer, p =>
@@ -1377,7 +1419,8 @@ public class PolylineVertexOrderTests
             {
                 p.WriteRawByte(declaredCount); // Owned vertex count is a byte.
             }
-        }, childHandles, omitOwner: omitOwner, lineWeight: lineWeight);
+            if (extraBodyBit) p.WriteBit(false); // A surplus typed-body bit before the strings flag.
+        }, childHandles, omitOwner: omitOwner, lineWeight: lineWeight, stringsFlag: stringsFlag);
     }
 
     internal static void WriteLegacyVertex2d(RecordBitWriter stream, ulong handle, ulong owner,
@@ -1630,7 +1673,8 @@ public class PolylineVertexOrderTests
         byte layerCode = 5,
         byte lineWeight = 0,
         byte ownerCode = 4,
-        uint? transparency = null)
+        uint? transparency = null,
+        bool stringsFlag = false)
     {
         int handleCount = (omitOwner ? 0 : 1) + 1 + extraHandles.Length;
         int handleSizeBytes = handleCount * 16 < 0x80 ? 1 : 2;
@@ -1672,7 +1716,8 @@ public class PolylineVertexOrderTests
             p.WriteTwoBits(2);
             p.WriteRawByte(lineWeight);
             writeBody(p);
-            if (typeCode is 0x0A or 0x0F) p.WriteBit(false); // No string stream; from R2007 this flag ends the typed body.
+            // No string stream; from R2007 this flag ends the typed body. Only a malformed test record sets it.
+            if (typeCode is 0x0A or 0x0F) p.WriteBit(stringsFlag);
             int handleStart = p.BitsUsed;
             if (!omitOwner)
             {
