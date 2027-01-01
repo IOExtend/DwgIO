@@ -621,6 +621,11 @@ public static partial class DwgDxfExporter
             : color.ColorIndex is >= 1 and <= 255 ? (int)color.ColorIndex : 7);
         if (!window && rgb)
             dxf.Pair(421, (int)color.Rgb);
+
+        // Group 441 stores the background value, not entity transparency (440).
+        // Preserve all 32 bits and distinguish an explicit zero from an unread tail.
+        if (fill.Transparency is uint transparency)
+            dxf.Pair(441, unchecked((int)transparency));
     }
 
     // AutoCAD's default border offset for an MTEXT background fill. Used only when the record stores no scale.
