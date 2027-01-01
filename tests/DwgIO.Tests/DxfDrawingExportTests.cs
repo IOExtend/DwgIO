@@ -529,6 +529,46 @@ public class DxfDrawingExportTests
         Assert.Null(dxf.Header("$TEXTSIZE")); // zero is not a valid size
     }
 
+    [Theory]
+    [InlineData("dimensions-ac1032.dwg", 45)]
+    [InlineData("ac1021/basic-entities-ac1021.dwg", 90)]
+    public void WriteDrawing_RadiusJogAngleUsesRadiansInHeaderAndDegreesInStyle(string file, double degrees)
+    {
+        var (dxf, _) = Export(DwgDocument.Open(TestFiles.PublicDrawing(file)));
+        double radians = double.Parse(dxf.Header("$DIMJOGANG")!, CultureInfo.InvariantCulture);
+        Assert.Equal(degrees * Math.PI / 180, radians, 10);
+        Assert.Equal(degrees, dxf.Single("DIMSTYLE").Number(50), 10);
+    }
+
+    [Theory]
+    [InlineData(Math.PI / 36, 5)]
+    [InlineData(Math.PI / 3, 60)]
+    [InlineData(Math.PI / 2, 90)]
+    [InlineData(0, null)]
+    [InlineData(Math.PI / 40, null)]
+    [InlineData(Math.PI, null)]
+    [InlineData(double.MaxValue, null)]
+    [InlineData(double.NaN, null)]
+    public void WriteDrawing_OnlyWritesValidJogAngles(double radians, int? degrees)
+    {
+        var (dxf, _) = Export(Drawing([], header: new DwgHeaderVariables
+        {
+            DecodedVariables = new Dictionary<string, object> { ["$DIMJOGANG"] = radians },
+        }));
+
+        var style = dxf.Single("DIMSTYLE");
+        if (degrees is int expected)
+        {
+            Assert.Equal(radians, double.Parse(dxf.Header("$DIMJOGANG")!, CultureInfo.InvariantCulture), 12);
+            Assert.Equal(expected, style.Number(50), 10);
+        }
+        else
+        {
+            Assert.Null(dxf.Header("$DIMJOGANG"));
+            Assert.False(style.Has(50));
+        }
+    }
+
     [Fact]
     public void WriteDrawing_DimensionLinetypesReferToExportedRecords()
     {
