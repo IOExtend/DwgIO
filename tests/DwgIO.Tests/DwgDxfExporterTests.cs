@@ -258,6 +258,46 @@ public class DwgDxfExporterTests
         Assert.DoesNotContain("$LWDISPLAY", text, StringComparison.Ordinal);
     }
 
+    [Theory]
+    [InlineData(2004)]
+    [InlineData(2018)]
+    public void Write_PreservesAllDecodedUserVariableSlotsEvenAtZero(int year)
+    {
+        var bytes = HeaderLayoutTests.BuildHeader(year, new HeaderLayoutTests.HeaderSample());
+        string text = WriteHeaderText(HeaderParser.Parse(bytes, year, codepage: 30, maintenanceVersion: 6));
+        for (int i = 1; i <= 5; i++)
+        {
+            Assert.Contains($"9\r\n$USERI{i}\r\n70\r\n0\r\n", text, StringComparison.Ordinal);
+            Assert.Contains($"9\r\n$USERR{i}\r\n40\r\n0\r\n", text, StringComparison.Ordinal);
+        }
+    }
+
+    [Fact]
+    public void Write_PreservesSparseSignedAndRealUserVariablesWithoutInventingNeighbors()
+    {
+        string text = WriteHeaderText(new DwgHeaderVariables
+        {
+            DecodedVariables = new Dictionary<string, object>
+            {
+                ["$USERI1"] = short.MinValue,
+                ["$USERI5"] = short.MaxValue,
+                ["$USERR2"] = -1.2345678901234567,
+                ["$USERR3"] = double.NaN,
+                ["$USERR4"] = double.PositiveInfinity,
+                ["$USERR5"] = 0.125,
+            },
+        });
+
+        Assert.Contains("9\r\n$USERI1\r\n70\r\n-32768\r\n", text, StringComparison.Ordinal);
+        Assert.Contains("9\r\n$USERI5\r\n70\r\n32767\r\n", text, StringComparison.Ordinal);
+        Assert.Contains("9\r\n$USERR2\r\n40\r\n-1.2345678901234567\r\n", text, StringComparison.Ordinal);
+        Assert.Contains("9\r\n$USERR5\r\n40\r\n0.125\r\n", text, StringComparison.Ordinal);
+        Assert.DoesNotContain("$USERI2", text, StringComparison.Ordinal);
+        Assert.DoesNotContain("$USERR1", text, StringComparison.Ordinal);
+        Assert.DoesNotContain("$USERR3", text, StringComparison.Ordinal);
+        Assert.DoesNotContain("$USERR4", text, StringComparison.Ordinal);
+    }
+
     private static string WriteHeaderText(DwgHeaderVariables header)
     {
         using var stream = new MemoryStream();
