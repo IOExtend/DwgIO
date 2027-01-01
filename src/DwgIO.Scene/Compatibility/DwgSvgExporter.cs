@@ -162,21 +162,21 @@ public static class DwgSvgExporter
                         && (double)ParseSvgFloat(lineTokens.Y2) - ParseSvgFloat(lineTokens.Y1) is 0
                         && line.End.RelativeTo(line.Start) is var delta
                         && IsUsable(delta.X, delta.Y) && (SvgDelta(0, delta.X) is not 0 || SvgDelta(0, delta.Y) is not 0))
-                        WriteLine(FormatEndpoints((0, 0, delta.X, delta.Y)), stroke, start);
+                        WriteLine(shape, FormatEndpoints((0, 0, delta.X, delta.Y)), stroke, start);
                     else
-                        WriteLine(lineTokens, stroke);
+                        WriteLine(shape, lineTokens, stroke);
                     break;
                 case SvgConstructionLine construction:
                     if (ClipConstructionLine(construction, frame, minX - margin, minY - margin,
                         minX + width + margin, minY + height + margin) is { } clipped)
                     {
-                        WriteLine(FormatEndpoints(clipped), stroke);
+                        WriteLine(shape, FormatEndpoints(clipped), stroke);
                     }
 
                     break;
                 case SvgCircle circle:
                     var center = circle.Center.RelativeTo(frame);
-                    writer.WriteStartElement("circle");
+                    StartShape("circle", shape);
                     writer.WriteAttributeString("cx", Num(center.X));
                     writer.WriteAttributeString("cy", Num(center.Y));
                     writer.WriteAttributeString("r", Num(circle.Radius));
@@ -213,7 +213,7 @@ public static class DwgSvgExporter
                         pathData = FormattableString.Invariant(
                             $"M {sx1} {sy1} A {radius} {radius} 0 {(arc.Span > Math.PI ? 1 : 0):D} 0 {sx2} {sy2}");
                     }
-                    writer.WriteStartElement("path");
+                    StartShape("path", shape);
                     writer.WriteAttributeString("d", pathData);
                     WriteTranslation(translation);
                     writer.WriteAttributeString("stroke", stroke);
@@ -227,7 +227,7 @@ public static class DwgSvgExporter
                         WriteHatchGradient(writer, id, gradient);
                         fillColor = $"url(#{id})";
                     }
-                    writer.WriteStartElement("path");
+                    StartShape("path", shape);
                     writer.WriteAttributeString("d", path.Data);
                     var (tx, ty) = path.Position.RelativeTo(frame);
                     if (tx != 0 || ty != 0)
@@ -251,7 +251,7 @@ public static class DwgSvgExporter
                     break;
                 case SvgPoint point:
                     var marker = point.Position.RelativeTo(frame);
-                    writer.WriteStartElement("circle");
+                    StartShape("circle", shape);
                     writer.WriteAttributeString("cx", Num(marker.X));
                     writer.WriteAttributeString("cy", Num(marker.Y));
                     writer.WriteAttributeString("r", Num(markerRadius));
@@ -260,7 +260,7 @@ public static class DwgSvgExporter
                     writer.WriteEndElement();
                     break;
                 case SvgText label:
-                    writer.WriteStartElement("text");
+                    StartShape("text", shape);
                     var (labelX, labelY) = label.Position.RelativeTo(frame);
                     string textX = Num(label.Projection is null ? labelX : 0);
                     writer.WriteAttributeString("x", textX);
@@ -343,10 +343,18 @@ public static class DwgSvgExporter
                 writer.WriteAttributeString("transform", FormattableString.Invariant($"matrix(1 0 0 1 {shift.X:R} {shift.Y:R})"));
         }
 
-        void WriteLine((string X1, string Y1, string X2, string Y2) endpoints, string stroke,
+        void StartShape(string name, SvgShape shape)
+        {
+            writer.WriteStartElement(name);
+            // Composite fill and stroke together, including the outline of a filled hatch.
+            if (shape.Opacity != byte.MaxValue)
+                writer.WriteAttributeString("opacity", XmlConvert.ToString(shape.Opacity / 255d));
+        }
+
+        void WriteLine(SvgShape shape, (string X1, string Y1, string X2, string Y2) endpoints, string stroke,
             (double X, double Y) shift = default)
         {
-            writer.WriteStartElement("line");
+            StartShape("line", shape);
             writer.WriteAttributeString("x1", endpoints.X1);
             writer.WriteAttributeString("y1", endpoints.Y1);
             writer.WriteAttributeString("x2", endpoints.X2);
@@ -385,7 +393,10 @@ public static class DwgSvgExporter
 
     private sealed record SvgGradient(double Start, double End, uint StartRgb, uint EndRgb, string Transform);
 
-    private abstract record SvgShape(int ColorIndex, uint? TrueColorRgb);
+    private abstract record SvgShape(int ColorIndex, uint? TrueColorRgb)
+    {
+        public byte Opacity { get; init; } = byte.MaxValue;
+    }
 
     private readonly record struct SvgPosition(double X, double Y, double Scale = 1)
     {
@@ -521,6 +532,7 @@ public static class DwgSvgExporter
                 continue;
             }
 
+            int firstShape = shapes.Count;
             switch (entity.Kind, entity.Geometry)
             {
                 case (DwgEntityKind.Line, [var x1, var y1, _, var x2, var y2, _]):
@@ -775,6 +787,17 @@ public static class DwgSvgExporter
                     }
 
                     break;
+            }
+
+            // Only a BYBLOCK attribute takes its owning INSERT's transparency. A missing
+            // or BYLAYER value has no decoded layer opacity to resolve here.
+            var word = entity.Transparency == 0x01000000 ? insert?.Transparency : entity.Transparency;
+            if (word is >= 0x02000000 and <= 0x020000FF or >= 0x03000000 and <= 0x030000FF)
+            {
+                byte opacity = (byte)(word.Value & 0xFF);
+                if (opacity != byte.MaxValue)
+                    for (int i = firstShape; i < shapes.Count; i++)
+                        shapes[i] = shapes[i] with { Opacity = opacity };
             }
         }
 
