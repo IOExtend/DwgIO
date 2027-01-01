@@ -66,8 +66,11 @@ reports a diagnostic and keeps the fill without its names or transparency.
 For multiline ATTRIB and ATTDEF, an incomplete embedded MTEXT fill is diagnosed and the attribute is
 not decoded, since the tag and any prompt follow the embedded text fields.
 Whole-drawing and model-space DXF preserve supported indexed and RGB fills and drawing-window fills;
-the output is AC1021, so the later frame flag, named color books and background transparency are not
-exported. SVG and scene previews do not render these masks.
+a decoded background transparency is written as a signed 32-bit group 441, including explicit zero.
+Missing values stay absent. This preserves data, not a rendering guarantee:
+[Autodesk lists group 441 as unimplemented](https://help.autodesk.com/cloudhelp/2020/ENU/AutoCAD-DXF/files/GUID-5E5DB93B-F8D3-4433-ADF7-E92E250D2BAB.htm).
+The AC1021 output omits the later frame flag and named color books.
+SVG and scene previews do not render these masks.
 
 For MTEXT, `PlainText` turns `\P`, `\N` and `\X` into line breaks, converts the caret codes `^I` (tab),
 `^J` (line break), `^M` (dropped) and `^ ` (literal caret), strips recognized paragraph properties and
@@ -445,7 +448,7 @@ A 2D POLYLINE with a damaged vertex sequence is still written, with the vertices
 Not kept, because the reader does not decode it: dimension styles and multileader styles (dimensions and leaders refer to
 a style `Standard`, which has the current dimension variables of the drawing, the current arrowhead blocks and the
 dimension text fill colour), multiline styles (so `$CMLSTYLE` is left out), plot settings and plot style objects (so
-`$CEPSNTYPE` is left out when it names a plot style by object), transparency, MTEXT columns, colour
+`$CEPSNTYPE` is left out when it names a plot style by object), entity transparency, MTEXT columns, colour
 book names, groups and extended data. A multiline attribute value is written on one line, preserving literal percent runs.
 Also not kept, although the reader decodes them: the dimension linetypes `$DIMLTYPE`, `$DIMLTEX1` and `$DIMLTEX2` (in the
 header and in the style `Standard`), and `$DIMJOGANG` in that style.

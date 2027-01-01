@@ -158,8 +158,9 @@ its world-coordinate insertion, baseline, normal, character height, reference wi
 valid stored direction (1, 3 or 5) and line-spacing style (1 or 2) settings.
 Other rich formatting (including the newer strike-through codes), fields, other control tokens and undocumented layout codes
 are skipped and reported as unsupported rather than truncated; unsafe placement is counted as invalid.
-Supported indexed, RGB and drawing-window MTEXT background fills are preserved in DXF. Text frames and
-background transparency are not reconstructed. Both text types use the Standard style; original fonts,
+Supported indexed, RGB and drawing-window MTEXT background fills are preserved in DXF. When present, the raw
+background transparency is written as group 441; viewers may ignore it. Text frames are not
+reconstructed. Both text types use the Standard style; original fonts,
 MTEXT columns and block attributes are not reconstructed.
 Finite positive global and current-entity linetype scales (`$LTSCALE`, `$CELTSCALE`) and default text height
 (`$TEXTSIZE`) are retained, along with a built-in current linetype (`$CELTYPE`) when unambiguously identified.
