@@ -246,8 +246,9 @@ named after its API property. The examples come from `DwgJsonExporter`, with lin
 When present, `DwgEntity.Transparency` is exported as the unsigned top-level `transparency` word,
 including flags and explicit zero. An absent word is omitted. This is not an opacity percentage or
 the separate MTEXT background transparency. No layer or block inheritance is applied to this value.
-Both DXF exports write group 440 for stored BYLAYER (0), BYBLOCK (0x01000000) and explicit alpha
-(0x02000000 through 0x020000FF) on exported entities. Unknown words are omitted from DXF.
+Both DXF exports omit group 440 for BYLAYER (0) to preserve layer inheritance. They write BYBLOCK
+(0x01000000) and explicit alpha (0x02000000 through 0x020000FF), including fully transparent alpha zero.
+Unknown words are omitted from DXF. A reserved packed integer tag is diagnosed and supplies no value.
 
 A LINE from `primitives-ac1032.dwg`. It has no type-specific members because its thickness and extrusion
 are the defaults:
