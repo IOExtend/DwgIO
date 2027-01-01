@@ -53,7 +53,8 @@ internal static partial class EntityDecoder
         bool IsInvisible,
         short? LineWeight,
         EntityLinkPlacement Links = EntityLinkPlacement.None,
-        uint? ObjectSizeBits = null);
+        uint? ObjectSizeBits = null,
+        uint? Transparency = null);
 
     /// <summary>Name for a fixed type code, via <see cref="DwgObjectTypes.Name"/>.</summary>
     public static string TypeName(ushort typeCode) => DwgObjectTypes.Name(typeCode);
@@ -395,6 +396,7 @@ internal static partial class EntityDecoder
             Text = body?.text,
             ColorIndex = common.ColorIndex,
             TrueColorRgb = common.TrueColorRgb,
+            Transparency = common.Transparency,
             ColorBookHandle = commonHandles.BookColor?.TargetOrNull,
             LineTypeScale = common.LineTypeScale,
             LineWeight = common.LineWeight,
@@ -981,10 +983,7 @@ internal static partial class EntityDecoder
             trueColorRgb = reader.ReadPackedInt() & 0x00FFFFFF;
         }
 
-        if ((colorValue & 0x2000) != 0)
-        {
-            reader.ReadPackedInt(); // transparency
-        }
+        uint? transparency = (colorValue & 0x2000) != 0 ? reader.ReadPackedInt() : null;
 
         // ENC has no inline colour-name strings; those belong to CMC.
         double lineTypeScale = reader.ReadPackedDouble();
@@ -1019,7 +1018,7 @@ internal static partial class EntityDecoder
 
         return new CommonEntityData(entityMode, reactorCount, noXdic, colorIndex, hasBookColor, trueColorRgb,
             lineTypeScale, ltypeFlags, plotFlags, materialFlags, hasFullVisualStyle, hasFaceVisualStyle,
-            hasEdgeVisualStyle, isInvisible, lineWeight, links, objectSizeBits);
+            hasEdgeVisualStyle, isInvisible, lineWeight, links, objectSizeBits, transparency);
     }
 
     internal static void SkipExtendedData(BitReaderMsb reader)
