@@ -183,6 +183,28 @@ public class HeaderLayoutTests
 
     [Theory]
     [InlineData(2004)]
+    [InlineData(2018)]
+    public void SyntheticHeader_ReservedLineWeightCodesFallBackToDefaultAsUndecoded(int year)
+    {
+        // Codes 24 and 28 are not in the lineweight table; the fallback must not look like a stored DEFAULT.
+        foreach (byte reserved in (byte[])[24, 28])
+        {
+            var parsed = HeaderParser.Parse(
+                BuildHeader(year, Sample with { CeLWeight = reserved }), year, codepage: 30, maintenanceVersion: 6);
+            Assert.Equal((short)-3, parsed.CeLWeight);
+            Assert.Equal((short)-3, parsed.Variables["$CELWEIGHT"]);
+            Assert.False(parsed.CeLWeightDecoded);
+        }
+
+        var genuine = HeaderParser.Parse(
+            BuildHeader(year, Sample with { CeLWeight = 31 }), year, codepage: 30, maintenanceVersion: 6);
+        Assert.Equal((short)-3, genuine.CeLWeight);
+        Assert.Equal((short)-3, genuine.Variables["$CELWEIGHT"]);
+        Assert.True(genuine.CeLWeightDecoded);
+    }
+
+    [Theory]
+    [InlineData(2004)]
     [InlineData(2007)]
     [InlineData(2010)]
     [InlineData(2013)]

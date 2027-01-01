@@ -182,8 +182,9 @@ public static partial class DwgDxfExporter
                 dxf.Pair(9, "$CECOLOR"); dxf.Pair(62, header.CeColorIndex);
             }
 
-            // DXF uses hundredths of a millimetre or a sentinel, not the packed DWG lineweight index.
-            if (header.CeLWeight is -3 or -2 or -1 or 0 or 5 or 9 or 13 or 15 or 18 or 20 or 25 or 30 or 35
+            // DXF uses hundredths of a millimetre or a sentinel, not the packed DWG lineweight index. A reserved
+            // packed code is not the DEFAULT it falls back to, so the variable is left out and BYLAYER applies.
+            if (header.CeLWeightDecoded && header.CeLWeight is -3 or -2 or -1 or 0 or 5 or 9 or 13 or 15 or 18 or 20 or 25 or 30 or 35
                 or 40 or 50 or 53 or 60 or 70 or 80 or 90 or 100 or 106 or 120 or 140 or 158 or 200 or 211)
             {
                 dxf.Pair(9, "$CELWEIGHT"); dxf.Pair(370, header.CeLWeight);

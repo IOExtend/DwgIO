@@ -311,7 +311,8 @@ internal static class HeaderParser
         }
 
         uint flags = f.Bl();
-        short ceLWeight = LayerParser.DecodeEntityLineWeight((byte)(flags & 0x001F)) ?? -3;
+        short? decodedLineWeight = LayerParser.DecodeEntityLineWeight((byte)(flags & 0x001F));
+        short ceLWeight = decodedLineWeight ?? -3;
         f.Record("$CELWEIGHT", ceLWeight);
         f.Record("$ENDCAPS", (short)((flags & 0x0060) >> 5));
         f.Record("$JOINSTYLE", (short)((flags & 0x0180) >> 7));
@@ -393,6 +394,7 @@ internal static class HeaderParser
             CeColorIndex = ceColorIndex,
             CeTrueColorRgb = ceColorRgb,
             CeLWeight = ceLWeight,
+            CeLWeightDecoded = decodedLineWeight is not null,
             CreatedUtc = created,
             ModifiedUtc = modified,
             Handseed = handseed,

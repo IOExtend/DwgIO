@@ -256,6 +256,10 @@ public sealed class DwgHeaderVariables
     /// -1=BYLAYER, -2=BYBLOCK, -3=DEFAULT.</summary>
     public short CeLWeight { get; init; }
 
+    /// <summary>False when the stored lineweight code is reserved and did not decode; <see cref="CeLWeight"/> then
+    /// holds the DEFAULT fallback that the file does not store.</summary>
+    internal bool CeLWeightDecoded { get; init; } = true;
+
     /// <summary>Drawing creation timestamp in UTC (<c>$TDCREATE</c>), when valid.</summary>
     public DateTime? CreatedUtc { get; init; }
 

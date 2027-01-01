@@ -184,6 +184,33 @@ public class DwgDxfExporterTests
     }
 
     [Theory]
+    [InlineData(2004)]
+    [InlineData(2018)]
+    public void Write_ReaderHeaderOmitsCurrentLineWeightOnlyWhenTheCodeIsReserved(int year)
+    {
+        // The packed code in the header decodes through the reader, so the exporter sees what the file stores.
+        byte[] reserved = HeaderLayoutTests.BuildHeader(year, new HeaderLayoutTests.HeaderSample { CeLWeight = 24 });
+        byte[] reservedOther = HeaderLayoutTests.BuildHeader(year, new HeaderLayoutTests.HeaderSample { CeLWeight = 28 });
+        byte[] genuineDefault = HeaderLayoutTests.BuildHeader(year, new HeaderLayoutTests.HeaderSample { CeLWeight = 31 });
+
+        foreach (byte[] bytes in (byte[][])[reserved, reservedOther])
+        {
+            string text = WriteHeaderText(HeaderParser.Parse(bytes, year, codepage: 30, maintenanceVersion: 6));
+            Assert.DoesNotContain("$CELWEIGHT", text, StringComparison.Ordinal);
+        }
+
+        string defaultText = WriteHeaderText(HeaderParser.Parse(genuineDefault, year, codepage: 30, maintenanceVersion: 6));
+        Assert.Contains("9\r\n$CELWEIGHT\r\n370\r\n-3\r\n", defaultText, StringComparison.Ordinal);
+    }
+
+    private static string WriteHeaderText(DwgHeaderVariables header)
+    {
+        using var stream = new MemoryStream();
+        DwgDxfExporter.Write(CreateDrawing([], header), stream);
+        return Encoding.UTF8.GetString(stream.ToArray());
+    }
+
+    [Theory]
     [InlineData(7, true, 25, false, true)]
     [InlineData(-1, false, -4, false, false)]
     [InlineData(257, false, 0, false, true)]
