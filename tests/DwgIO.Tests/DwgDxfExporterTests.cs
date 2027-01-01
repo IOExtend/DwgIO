@@ -163,6 +163,95 @@ public class DwgDxfExporterTests
     }
 
     [Theory]
+    [InlineData(0, -2)]
+    [InlineData(256, -1)]
+    [InlineData(1, -3)]
+    [InlineData(255, 211)]
+    [InlineData(142, 25)]
+    [InlineData(7, 0)]
+    public void Write_CurrentAppearanceDoesNotOverrideByLayerEntities(short color, short weight)
+    {
+        var header = new DwgHeaderVariables { CeColorIndex = color, CeLWeight = weight };
+        var line = Entity(DwgEntityKind.Line, [0, 0, 0, 3, 4, 5]);
+        using var stream = new MemoryStream();
+        DwgDxfExporter.Write(CreateDrawing([line], header), stream);
+        string text = Encoding.UTF8.GetString(stream.ToArray());
+        Assert.Contains($"9\r\n$CECOLOR\r\n62\r\n{color}\r\n", text, StringComparison.Ordinal);
+        Assert.Contains($"9\r\n$CELWEIGHT\r\n370\r\n{weight}\r\n", text, StringComparison.Ordinal);
+        var written = Assert.Single(Entities(text));
+        Assert.Empty(written[62]);
+        Assert.Empty(written[370]);
+    }
+
+    [Theory]
+    [InlineData(2004)]
+    [InlineData(2018)]
+    public void Write_ReaderHeaderOmitsCurrentLineWeightOnlyWhenTheCodeIsReserved(int year)
+    {
+        // The packed code in the header decodes through the reader, so the exporter sees what the file stores.
+        byte[] reserved = HeaderLayoutTests.BuildHeader(year, new HeaderLayoutTests.HeaderSample { CeLWeight = 24 });
+        byte[] reservedOther = HeaderLayoutTests.BuildHeader(year, new HeaderLayoutTests.HeaderSample { CeLWeight = 28 });
+        byte[] genuineDefault = HeaderLayoutTests.BuildHeader(year, new HeaderLayoutTests.HeaderSample { CeLWeight = 31 });
+
+        foreach (byte[] bytes in (byte[][])[reserved, reservedOther])
+        {
+            string text = WriteHeaderText(HeaderParser.Parse(bytes, year, codepage: 30, maintenanceVersion: 6));
+            Assert.DoesNotContain("$CELWEIGHT", text, StringComparison.Ordinal);
+        }
+
+        string defaultText = WriteHeaderText(HeaderParser.Parse(genuineDefault, year, codepage: 30, maintenanceVersion: 6));
+        Assert.Contains("9\r\n$CELWEIGHT\r\n370\r\n-3\r\n", defaultText, StringComparison.Ordinal);
+    }
+
+    [Theory]
+    [InlineData(2004)]
+    [InlineData(2018)]
+    public void Write_ReaderHeaderOmitsCurrentColorOnlyWhenTheColorMethodIsUnrecognized(int year)
+    {
+        // An unknown method (foreground 0xC5, 0xFF) stores index 0, which is BYBLOCK; it must not be written as BYBLOCK.
+        foreach (uint unknown in (uint[])[0xC5000000, 0xFF000000])
+        {
+            byte[] bytes = HeaderLayoutTests.BuildHeader(year, new HeaderLayoutTests.HeaderSample { CeColor = unknown, CeColorIndex = 0 });
+            string text = WriteHeaderText(HeaderParser.Parse(bytes, year, codepage: 30, maintenanceVersion: 6));
+            Assert.DoesNotContain("$CECOLOR", text, StringComparison.Ordinal);
+        }
+
+        // Genuine BYBLOCK (0xC1) and an indexed colour (0xC3) keep their group 62 value.
+        byte[] byBlock = HeaderLayoutTests.BuildHeader(year, new HeaderLayoutTests.HeaderSample { CeColor = 0xC1000000, CeColorIndex = 0 });
+        Assert.Contains("9\r\n$CECOLOR\r\n62\r\n0\r\n", WriteHeaderText(HeaderParser.Parse(byBlock, year, codepage: 30, maintenanceVersion: 6)), StringComparison.Ordinal);
+
+        byte[] indexed = HeaderLayoutTests.BuildHeader(year, new HeaderLayoutTests.HeaderSample { CeColor = 0xC3000001, CeColorIndex = 0 });
+        Assert.Contains("9\r\n$CECOLOR\r\n62\r\n1\r\n", WriteHeaderText(HeaderParser.Parse(indexed, year, codepage: 30, maintenanceVersion: 6)), StringComparison.Ordinal);
+    }
+
+    private static string WriteHeaderText(DwgHeaderVariables header)
+    {
+        using var stream = new MemoryStream();
+        DwgDxfExporter.Write(CreateDrawing([], header), stream);
+        return Encoding.UTF8.GetString(stream.ToArray());
+    }
+
+    [Theory]
+    [InlineData(7, true, 25, false, true)]
+    [InlineData(-1, false, -4, false, false)]
+    [InlineData(257, false, 0, false, true)]
+    [InlineData(42, false, 26, true, false)]
+    [InlineData(256, false, 212, true, false)]
+    public void Write_OmitsUnrepresentableCurrentAppearanceIndependently(
+        short color, bool rgb, short weight, bool writesColor, bool writesWeight)
+    {
+        var header = new DwgHeaderVariables
+        {
+            CeColorIndex = color, CeTrueColorRgb = rgb ? 0x172C37u : null, CeLWeight = weight,
+        };
+        using var stream = new MemoryStream();
+        DwgDxfExporter.Write(CreateDrawing([], header), stream);
+        string text = Encoding.UTF8.GetString(stream.ToArray());
+        Assert.Equal(writesColor, text.Contains("$CECOLOR", StringComparison.Ordinal));
+        Assert.Equal(writesWeight, text.Contains("$CELWEIGHT", StringComparison.Ordinal));
+    }
+
+    [Theory]
     [InlineData(0.0, false, 0)]
     [InlineData(Math.PI / 2, true, 90)]
     [InlineData(-Math.PI / 4, false, -45)]
@@ -1668,8 +1757,8 @@ public class DwgDxfExporterTests
         Assert.Contains("2\r\nПлан_01\r\n70\r\n5\r\n62\r\n-31\r\n", text, StringComparison.Ordinal);
         Assert.Contains("420\r\n1193046\r\n290\r\n0\r\n", text, StringComparison.Ordinal);
         Assert.Contains("420\r\n1193046\r\n290\r\n0\r\n370\r\n50\r\n", text, StringComparison.Ordinal);
-        Assert.Equal(1, text.Split("\r\n370\r\n", StringSplitOptions.None).Length - 1);
         var groups = Entities(text);
+        Assert.Equal("50", Assert.Single(Records(text, "TABLES").Concat(groups).SelectMany(record => record[370])));
         Assert.Equal(PrimitiveKinds, groups.Select(g => g[0].Single()));
         Assert.Equal("План_01", groups[0][8].Single());
         Assert.Equal("1", groups[0][60].Single());
