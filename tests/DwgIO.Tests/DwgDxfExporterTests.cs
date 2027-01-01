@@ -203,6 +203,27 @@ public class DwgDxfExporterTests
         Assert.Contains("9\r\n$CELWEIGHT\r\n370\r\n-3\r\n", defaultText, StringComparison.Ordinal);
     }
 
+    [Theory]
+    [InlineData(2004)]
+    [InlineData(2018)]
+    public void Write_ReaderHeaderOmitsCurrentColorOnlyWhenTheColorMethodIsUnrecognized(int year)
+    {
+        // An unknown method (foreground 0xC5, 0xFF) stores index 0, which is BYBLOCK; it must not be written as BYBLOCK.
+        foreach (uint unknown in (uint[])[0xC5000000, 0xFF000000])
+        {
+            byte[] bytes = HeaderLayoutTests.BuildHeader(year, new HeaderLayoutTests.HeaderSample { CeColor = unknown, CeColorIndex = 0 });
+            string text = WriteHeaderText(HeaderParser.Parse(bytes, year, codepage: 30, maintenanceVersion: 6));
+            Assert.DoesNotContain("$CECOLOR", text, StringComparison.Ordinal);
+        }
+
+        // Genuine BYBLOCK (0xC1) and an indexed colour (0xC3) keep their group 62 value.
+        byte[] byBlock = HeaderLayoutTests.BuildHeader(year, new HeaderLayoutTests.HeaderSample { CeColor = 0xC1000000, CeColorIndex = 0 });
+        Assert.Contains("9\r\n$CECOLOR\r\n62\r\n0\r\n", WriteHeaderText(HeaderParser.Parse(byBlock, year, codepage: 30, maintenanceVersion: 6)), StringComparison.Ordinal);
+
+        byte[] indexed = HeaderLayoutTests.BuildHeader(year, new HeaderLayoutTests.HeaderSample { CeColor = 0xC3000001, CeColorIndex = 0 });
+        Assert.Contains("9\r\n$CECOLOR\r\n62\r\n1\r\n", WriteHeaderText(HeaderParser.Parse(indexed, year, codepage: 30, maintenanceVersion: 6)), StringComparison.Ordinal);
+    }
+
     private static string WriteHeaderText(DwgHeaderVariables header)
     {
         using var stream = new MemoryStream();

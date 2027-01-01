@@ -176,8 +176,9 @@ public static partial class DwgDxfExporter
                 dxf.Pair(9, "$PDSIZE"); dxf.Pair(40, header.PdSize);
             }
 
-            // Group 62 cannot represent true colour. Do not advertise its fallback index as the actual colour.
-            if (header.CeTrueColorRgb is null && header.CeColorIndex is >= 0 and <= 256)
+            // Group 62 cannot represent true colour, and an unrecognized colour method leaves an index the file does
+            // not store. Only a decoded index or BYBLOCK/BYLAYER setting is written as the current colour.
+            if (header.CeColorDecoded && header.CeTrueColorRgb is null && header.CeColorIndex is >= 0 and <= 256)
             {
                 dxf.Pair(9, "$CECOLOR"); dxf.Pair(62, header.CeColorIndex);
             }
