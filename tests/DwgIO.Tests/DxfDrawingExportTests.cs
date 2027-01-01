@@ -530,6 +530,58 @@ public class DxfDrawingExportTests
     }
 
     [Fact]
+    public void WriteDrawing_DimensionLinetypesReferToExportedRecords()
+    {
+        var (dxf, _) = Export(Drawing([],
+            linetypes:
+            [
+                new DwgLinetypeInfo { Handle = 0x51, Name = "Dash" },
+                new DwgLinetypeInfo { Handle = 0x52, Name = "Dot" },
+                new DwgLinetypeInfo { Handle = 0x53, Name = "ByLayer" },
+                new DwgLinetypeInfo { Handle = 0x54, Name = "BYLAYER" },
+            ],
+            header: new DwgHeaderVariables
+            {
+                DecodedVariables = new Dictionary<string, object>
+                {
+                    ["$DIMLTYPE"] = 0x51UL,
+                    ["$DIMLTEX1"] = 0x52UL,
+                    ["$DIMLTEX2"] = 0x54UL, // consolidated with the first ByLayer
+                },
+            }));
+
+        AssertStructure(dxf);
+        var style = dxf.Single("DIMSTYLE");
+        foreach (var (variable, code, name) in new[] { ("$DIMLTYPE", 345, "Dash"), ("$DIMLTEX1", 346, "Dot"), ("$DIMLTEX2", 347, "ByLayer") })
+        {
+            Assert.Equal(name, dxf.Header(variable));
+            var record = dxf.Records.Single(r => r.Type == "LTYPE" && r[2] == name);
+            Assert.Equal(record.Handle.ToString("X", CultureInfo.InvariantCulture), Assert.Single(style.Values(code)));
+        }
+    }
+
+    [Fact]
+    public void WriteDrawing_DoesNotInventDimensionLinetypesForMissingReferences()
+    {
+        var (dxf, _) = Export(Drawing([], header: new DwgHeaderVariables
+        {
+            DecodedVariables = new Dictionary<string, object>
+            {
+                ["$DIMLTYPE"] = 0UL,
+                ["$DIMLTEX1"] = 0xFFFFUL,
+            },
+        }));
+
+        var style = dxf.Single("DIMSTYLE");
+        Assert.Null(dxf.Header("$DIMLTYPE"));
+        Assert.Null(dxf.Header("$DIMLTEX1"));
+        Assert.Null(dxf.Header("$DIMLTEX2"));
+        Assert.False(style.Has(345));
+        Assert.False(style.Has(346));
+        Assert.False(style.Has(347));
+    }
+
+    [Fact]
     public void WriteDrawing_WritesDimensionReferencesFillColorAndHeaderVariables()
     {
         const ulong TextStyle = 0x16, LeaderArrow = 0x64, Arrow1 = 0x61, Arrow2 = 0x62, Arrow3 = 0x63;
