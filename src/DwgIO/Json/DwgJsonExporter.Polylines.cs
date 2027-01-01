@@ -113,6 +113,19 @@ public static partial class DwgJsonExporter
                 writer.WriteEndArray();
             }
 
+            // Identifiers are stored per verified vertex, including a single one that is too short to be drawn.
+            if (entity.Polyline2dVertexIds is { } vertexIds && entity.Polyline2dChildHandles is { Length: > 1 } idChildren
+                && vertexIds.Count == idChildren.Length - 1 && vertexIds.Any(f => f != 0))
+            {
+                writer.WriteStartArray("polyline2dVertexIds");
+                foreach (int id in vertexIds)
+                {
+                    writer.WriteNumberValue(id);
+                    FlushWhenReady(writer);
+                }
+                writer.WriteEndArray();
+            }
+
             if (entity.PolylineDefaultWidths is { } defaults &&
                 double.IsFinite(defaults.X) && double.IsFinite(defaults.Y))
             {

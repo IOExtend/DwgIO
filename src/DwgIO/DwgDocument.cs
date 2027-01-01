@@ -1301,7 +1301,7 @@ public sealed partial class DwgDocument
     }
 
     private readonly record struct PolylineVertex(double X, double Y, double Z, double Bulge, ulong Handle,
-        bool OwnerReadFailed, DwgPoint2D? Widths, byte? Flags);
+        bool OwnerReadFailed, DwgPoint2D? Widths, byte? Flags, int? Id);
 
     private List<DwgEntity> ReadOptionalEntities(
         CurrentRecords current,
@@ -1317,6 +1317,12 @@ public sealed partial class DwgDocument
         int year = FileHeader.Version.Year;
         var entities = new List<DwgEntity>();
         var polylineVerticesByOwner = new Dictionary<ulong, List<PolylineVertex>>();
+        // Decoded 2D vertices whose owner could be read; null means the record stores none.
+        var vertexOwners2d = new Dictionary<ulong, ulong?>();
+        // Owners of VERTEX_2D records whose body could not be decoded. Their stored ownership is still a backlink.
+        var undecodedVertexOwners2d = new List<ulong>();
+        // VERTEX_2D and SEQEND records in reserved entity mode 3 state neither an owner nor that none is stored.
+        var reservedModeChildren = new HashSet<ulong>();
         Dictionary<ulong, PolylineVertex>? legacyVertices2d = year < 2004 ? [] : null;
         var vertices3d = new Dictionary<ulong, EntityDecoder.Vertex3d>();
         var meshRecords = new Dictionary<ulong, EntityDecoder.MeshRecord>();
@@ -1360,6 +1366,10 @@ public sealed partial class DwgDocument
                 if (entity is not null)
                 {
                     hasPolylines |= entity.TypeCode is 0x0F or 0x10 or 0x1D or 0x1E;
+                    if (entity.TypeCode is 0x06 or 0x0A && entity.CommonHandles?.Flags.EntityMode == 3)
+                    {
+                        reservedModeChildren.Add(entity.Handle);
+                    }
                     if (entity.TypeCode is 0x0F or 0x10)
                     {
                         activePolylineHandle = entity.Handle;
@@ -1384,10 +1394,14 @@ public sealed partial class DwgDocument
                     else if (entity.TypeCode is 0x0A or 0x0B && entity.Geometry is { Length: >= 4 } vg)
                     {
                         var vertex = new PolylineVertex(vg[0], vg[1], vg[2], vg[3], entity.Handle, ownerReadFailed,
-                            entity.LegacyVertex2dWidths, entity.LegacyVertex2dFlags);
+                            entity.LegacyVertex2dWidths, entity.LegacyVertex2dFlags, entity.LegacyVertex2dId);
                         if (legacyVertices2d is not null)
                         {
                             legacyVertices2d[entity.Handle] = vertex;
+                        }
+                        if (entity.TypeCode == 0x0A && !ownerReadFailed)
+                        {
+                            vertexOwners2d[entity.Handle] = entity.OwnerHandle;
                         }
                         ulong? owner = entity.OwnerHandle ?? activePolylineHandle;
                         if (owner is ulong ownerKey)
@@ -1441,6 +1455,8 @@ public sealed partial class DwgDocument
                         continue;
                     }
                     (_undecodedEntityOwners ??= [])[info.Handle] = owner;
+                    if (info.TypeCode == 0x0A && owner.Owner is ulong vertexOwner && vertexOwner != 0)
+                        undecodedVertexOwners2d.Add(vertexOwner);
                 }
                 catch (Exception ownerError) when (IsParseFailure(ownerError))
                 {
@@ -1571,6 +1587,70 @@ public sealed partial class DwgDocument
                         twoDimensionalTerminatorClaims.GetValueOrDefault(references.Terminator) + 1;
             }
 
+            // For identifiers, count even the stored backlinks of vertices whose bodies failed.
+            // They are not valid forward targets, but omitting them makes the ownership evidence incomplete.
+            var explicitVertexCounts = new Dictionary<ulong, int>();
+            foreach (ulong? owner in vertexOwners2d.Values)
+            {
+                if (owner is ulong handle)
+                    explicitVertexCounts[handle] = explicitVertexCounts.GetValueOrDefault(handle) + 1;
+            }
+            foreach (ulong owner in undecodedVertexOwners2d)
+                explicitVertexCounts[owner] = explicitVertexCounts.GetValueOrDefault(owner) + 1;
+
+            var identifierCandidates = new List<(ulong Owner, ulong[] Handles, ulong Terminator)>();
+            var identifierTerminatorClaims = new Dictionary<ulong, int>();
+            foreach (var (claimantHandle, references) in vertexLists2d)
+            {
+                if (references.Failed || references.Handles is not { } handles || references.Terminator == 0
+                    || !HasConsistentIdentifierEvidence(claimantHandle, handles)
+                    || NamesReservedModeChild([.. handles, references.Terminator]))
+                {
+                    continue;
+                }
+
+                identifierCandidates.Add((claimantHandle, handles, references.Terminator));
+                identifierTerminatorClaims[references.Terminator] =
+                    identifierTerminatorClaims.GetValueOrDefault(references.Terminator) + 1;
+            }
+
+            bool HasConsistentIdentifierEvidence(ulong claimant, ReadOnlySpan<ulong> handles)
+            {
+                var distinct = new HashSet<ulong>(handles.Length);
+                int explicitCount = 0;
+                foreach (ulong handle in handles)
+                {
+                    if (handle == 0 || !vertexOwners2d.TryGetValue(handle, out ulong? owner)
+                        || (owner is not null && owner != claimant) || !distinct.Add(handle))
+                        return false;
+                    if (owner.HasValue)
+                        explicitCount++;
+                }
+                // A forward list cannot omit a stored backlink, but record-order attachments are not evidence.
+                return explicitCount == explicitVertexCounts.GetValueOrDefault(claimant);
+            }
+
+            // An ownerless vertex named by two valid sequences belongs to neither for identifier purposes.
+            var forwardClaims2d = new Dictionary<ulong, int>();
+            foreach (var (owner, handles, terminator) in identifierCandidates)
+            {
+                if (!IsPolyline2dTerminatorValid(owner, terminator, seqEndsByHandle,
+                    identifierTerminatorClaims, seqEndClaimOwners))
+                    continue;
+
+                foreach (ulong handle in handles)
+                {
+                    if (vertexOwners2d[handle] is null)
+                        forwardClaims2d[handle] = forwardClaims2d.GetValueOrDefault(handle) + 1;
+                }
+            }
+
+            bool NamesReservedModeChild(ulong[] sequence) => sequence.Any(reservedModeChildren.Contains);
+
+            // Identifiers are withheld for a shared vertex and for a sequence without readable ownership.
+            bool IdentifiersWithheld(ulong[] sequence) => NamesReservedModeChild(sequence)
+                || sequence.Any(handle => forwardClaims2d.GetValueOrDefault(handle) > 1);
+
             var sharedReferences = MeshAssembler.SharedReferences(vertexLists3d.Values);
             for (int i = 0; i < entities.Count; i++)
             {
@@ -1632,6 +1712,22 @@ public sealed partial class DwgDocument
                 else
                 {
                     polylineVerticesByOwner.TryGetValue(entity.Handle, out verts);
+                }
+
+                if (verts is { Count: 1 } && entity.TypeCode == 0x0F && legacyOrder is null
+                    && vertexLists2d.TryGetValue(entity.Handle, out var singleList) && !singleList.Failed
+                    && singleList.Handles is { Length: 1 } singleHandles && singleHandles[0] == verts[0].Handle
+                    && IsPolyline2dTerminatorValid(entity.Handle, singleList.Terminator, seqEndsByHandle,
+                        twoDimensionalTerminatorClaims, seqEndClaimOwners)
+                    && !verts[0].OwnerReadFailed && verts[0].Widths.HasValue && verts[0].Flags.HasValue
+                    && !IdentifiersWithheld([singleHandles[0], singleList.Terminator])
+                    && HasConsistentIdentifierEvidence(entity.Handle, singleHandles))
+                {
+                    // A complete one-vertex sequence keeps its identifier, but has too little geometry to be drawn.
+                    entities[i] = WithGeometry(entity, entity.Geometry,
+                        polyline2dChildHandles: [singleHandles[0], singleList.Terminator],
+                        polyline2dVertexIds: verts[0].Id is int singleId && singleId != 0 ? [singleId] : null);
+                    continue;
                 }
 
                 if (verts is null || verts.Count < 2)
@@ -1720,7 +1816,11 @@ public sealed partial class DwgDocument
                     }
                     byte[]? flags = verts.All(v => v.Flags.HasValue) ? verts.Select(v => v.Flags!.Value).ToArray() : null;
                     entities[i] = WithGeometry(entity, payload, legacyPolylineVertexWidths: widths, polyline2dVertexFlags: flags,
-                        polyline2dChildHandles: verifiedChildren);
+                        polyline2dChildHandles: verifiedChildren,
+                        polyline2dVertexIds: verifiedChildren is not null && !IdentifiersWithheld(verifiedChildren)
+                            && verts.All(v => v.Id.HasValue) && verts.Any(v => v.Id != 0)
+                            && HasConsistentIdentifierEvidence(entity.Handle, verifiedChildren.AsSpan(0, verts.Count))
+                            ? verts.Select(v => v.Id!.Value).ToArray() : null);
                     if (verifiedChildren is null)
                     {
                         var handles = verts.Select(v => v.Handle);
@@ -2075,7 +2175,7 @@ public sealed partial class DwgDocument
 
     private static DwgEntity WithGeometry(DwgEntity source, double[]? geometry, bool fitted = false,
         ulong[]? polyline3dChildHandles = null, DwgPoint2D[]? legacyPolylineVertexWidths = null,
-        byte[]? polyline2dVertexFlags = null, ulong[]? polyline2dChildHandles = null) => new()
+        byte[]? polyline2dVertexFlags = null, ulong[]? polyline2dChildHandles = null, int[]? polyline2dVertexIds = null) => new()
     {
         Handle = source.Handle,
         StreamOffset = source.StreamOffset,
@@ -2089,6 +2189,7 @@ public sealed partial class DwgDocument
         Polyline2dFlags = source.Polyline2dFlags,
         Polyline2dCurveType = source.Polyline2dCurveType,
         Polyline2dVertexFlags = polyline2dVertexFlags,
+        Polyline2dVertexIds = polyline2dVertexIds,
         LegacyPolylineVertexWidths = legacyPolylineVertexWidths,
         IsPolyline3dFitted = source.IsPolyline3dFitted || fitted,
         Polyline3dChildHandles = polyline3dChildHandles,

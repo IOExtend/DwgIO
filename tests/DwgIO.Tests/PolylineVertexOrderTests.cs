@@ -589,10 +589,12 @@ public class PolylineVertexOrderTests
     }
 
     [Theory]
-    [InlineData(false, true)]
-    [InlineData(true, true)]
-    [InlineData(true, false)]
-    public void LegacyPolylineReadsOnlyCompleteStoredReferenceOrder(bool reverseRecords, bool validTerminator)
+    [InlineData(false, true, 0)]
+    [InlineData(true, true, 0)]
+    [InlineData(true, false, 0)]
+    [InlineData(true, true, 1)]
+    [InlineData(true, true, 2)]
+    public void LegacyPolylineReadsOnlyCompleteStoredReferenceOrder(bool reverseRecords, bool validTerminator, int invalidId)
     {
         var stream = NewObjectStream();
         WriteEntityRecord(stream, 0x0F, 0x50, 0, 0, p =>
@@ -625,14 +627,24 @@ public class PolylineVertexOrderTests
                 p.WriteTwoBits(0); p.WriteRawDouble(v.WidthStart);
                 if (v.WidthStart >= 0) { p.WriteTwoBits(0); p.WriteRawDouble(v.WidthEnd); }
                 p.WriteTwoBits(0); p.WriteRawDouble(v.Bulge);
-                p.WriteTwoBits(2); // Vertex ID.
+                if (v.Handle == 0x51)
+                {
+                    p.WriteTwoBits(0);
+                    foreach (byte part in BitConverter.GetBytes(-50000)) p.WriteRawByte(part);
+                }
+                else if (v.Handle == 0x52) p.WriteTwoBits(invalidId == 1 ? 3u : 2u);
+                else { p.WriteTwoBits(1); p.WriteRawByte(7); }
                 p.WriteTwoBits(2); // No tangent.
+                if (invalidId == 2 && v.Handle == 0x52) p.WriteBit(false); // Surplus body bit.
             }, []);
         }
         WriteSeqEnd(stream, 0x54, validTerminator ? 0x50UL : 0x60UL);
 
-        var doc = OpenSyntheticObjectStream(stream, strict: validTerminator);
-        AssertRecordOrderReported(doc, validTerminator ? [] : [0x50]);
+        var doc = OpenSyntheticObjectStream(stream, strict: validTerminator && invalidId == 0);
+        if (invalidId == 0)
+            AssertRecordOrderReported(doc, validTerminator ? [] : [0x50]);
+        else
+            Assert.Contains("VERTEX_2D identifier", Assert.Single(doc.Diagnostics), StringComparison.Ordinal);
         var poly = Assert.Single(doc.Entities, e => e.TypeCode == 0x0F);
         double[] expected = validTerminator
             ? [1, 5, 1, 2, 0.4, 4, 2, -0.15, 4, 3, 0.25]
@@ -643,6 +655,18 @@ public class PolylineVertexOrderTests
             ? [new(0.5, 0.5), new(0.125, 0.875), new(0, 0)]
             : [new(0, 0), new(0.125, 0.875), new(0.5, 0.5)];
         Assert.Equal(expectedWidths, poly.PolylineVertexWidths);
+        using var output = new MemoryStream();
+        DwgIO.Json.DwgJsonExporter.Write(doc, output, DwgIO.Json.DwgJsonExportOptions.Default);
+        using var json = System.Text.Json.JsonDocument.Parse(output.ToArray());
+        var row = Assert.Single(json.RootElement.GetProperty("entities").EnumerateArray(),
+            e => e.GetProperty("type").GetString() == "POLYLINE_2D");
+        Assert.Equal(validTerminator && invalidId == 0, row.TryGetProperty("polyline2dVertexIds", out var ids));
+        if (validTerminator && invalidId == 0)
+        {
+            Assert.Equal(new int[] { -50000, 0, 7 }, poly.Polyline2dVertexIds);
+            Assert.Equal(poly.Polyline2dVertexIds, ids.EnumerateArray().Select(id => id.GetInt32()));
+        }
+        else Assert.Null(poly.Polyline2dVertexIds);
         Assert.Equal(133u, poly.Polyline2dFlags);
         Assert.Equal(6u, poly.Polyline2dCurveType);
         Assert.Equal(validTerminator ? new byte[] { 16, 8, 0 } : new byte[] { 0, 8, 16 }, poly.Polyline2dVertexFlags);
@@ -1043,6 +1067,498 @@ public class PolylineVertexOrderTests
         Assert.Equal(children, polyline.Polyline2dChildHandles);
     }
 
+    [Theory]
+    [InlineData("AC1027")]
+    [InlineData("AC1032")]
+    public void VerifiedSingleVertexPolylineKeepsItsIdentifierWithoutBeingDrawable(string magic)
+    {
+        var stream = NewObjectStream();
+        WriteLegacyPolyline2d(stream, 0x50, 0, childHandles: [0x51, 0x54], declaredCount: 1, layer: 0);
+        WriteLegacyVertex2d(stream, 0x51, 0x50, 1, 2, 0.4, vertexId: 7);
+        WriteSeqEnd(stream, 0x54, 0x50);
+
+        var doc = OpenSyntheticObjectStream(stream, strict: true, magic: magic);
+
+        Assert.Empty(doc.Diagnostics);
+        var polyline = Assert.Single(doc.Entities, e => e.TypeCode == 0x0F);
+        Assert.Equal([1, 5], polyline.Geometry!);
+        Assert.Equal([0x51UL, 0x54UL], polyline.Polyline2dChildHandles!);
+        int[] expectedIds = [7];
+        Assert.Equal(expectedIds, polyline.Polyline2dVertexIds);
+
+        using var json = new MemoryStream();
+        DwgIO.Json.DwgJsonExporter.Write(doc, json, DwgIO.Json.DwgJsonExportOptions.Default);
+        using var parsed = System.Text.Json.JsonDocument.Parse(json.ToArray());
+        var row = Assert.Single(parsed.RootElement.GetProperty("entities").EnumerateArray(),
+            e => e.GetProperty("type").GetString() == "POLYLINE_2D");
+        Assert.Equal([7], row.GetProperty("polyline2dVertexIds").EnumerateArray().Select(id => id.GetInt32()));
+
+        using var output = new MemoryStream();
+        var result = DwgDxfExporter.Write(doc, output);
+        Assert.Equal(0, result.Written);
+        Assert.Empty(DxfEntities(Encoding.UTF8.GetString(output.ToArray())));
+    }
+
+    [Theory]
+    [InlineData("AC1027")]
+    [InlineData("AC1032")]
+    public void CountBorrowingTheStringsFlagIsNotCertifiedAsChildEvidence(string magic)
+    {
+        DwgDocument Open(bool omitLastCountBit)
+        {
+            var stream = NewObjectStream();
+            WriteLegacyPolyline2d(stream, 0x50, 0, childHandles: [0x51, 0x52, 0x54], declaredCount: 2, layer: 0,
+                omitLastCountBit: omitLastCountBit);
+            WriteLegacyVertex2d(stream, 0x51, 0x50, 1, 2, 0.4, vertexId: 7);
+            WriteLegacyVertex2d(stream, 0x52, 0x50, 4, 2, -0.15, vertexId: 0);
+            WriteSeqEnd(stream, 0x54, 0x50);
+            return OpenSyntheticObjectStream(stream, magic: magic);
+        }
+
+        var control = Open(omitLastCountBit: false);
+        Assert.Empty(control.Diagnostics);
+        var intact = Assert.Single(control.Entities, e => e.TypeCode == 0x0F);
+        Assert.Equal([0x51UL, 0x52UL, 0x54UL], intact.Polyline2dChildHandles!);
+        int[] expectedIds = [7, 0];
+        Assert.Equal(expectedIds, intact.Polyline2dVertexIds);
+
+        var doc = Open(omitLastCountBit: true);
+        AssertRecordOrderReported(doc, 0x50);
+        var polyline = Assert.Single(doc.Entities, e => e.TypeCode == 0x0F);
+        Assert.Equal([1, 5, 1, 2, 0.4, 4, 2, -0.15], polyline.Geometry!);
+        Assert.Null(polyline.Polyline2dChildHandles);
+        Assert.Null(polyline.Polyline2dVertexIds);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void OwnerlessVerticesClaimedByTwoHeadersWithholdTheirIdentifiers(bool explicitOwner)
+    {
+        var stream = NewObjectStream();
+        WriteLegacyPolyline2d(stream, 0x50, 0, childHandles: [0x51, 0x52, 0x54], declaredCount: 2, layer: 0);
+        WriteLegacyVertex2d(stream, 0x51, 0x50, 1, 2, 0.4, vertexId: 7, omitOwner: !explicitOwner);
+        WriteLegacyVertex2d(stream, 0x52, 0x50, 4, 2, -0.15, vertexId: 0, omitOwner: !explicitOwner);
+        WriteSeqEnd(stream, 0x54, 0x50);
+        WriteLegacyPolyline2d(stream, 0x60, 0, childHandles: [0x52, 0x51, 0x64], declaredCount: 2, layer: 0);
+        WriteSeqEnd(stream, 0x64, 0x60);
+
+        var doc = OpenSyntheticObjectStream(stream);
+
+        var first = Assert.Single(doc.Entities, e => e.Handle == 0x50);
+        var second = Assert.Single(doc.Entities, e => e.Handle == 0x60);
+        Assert.Null(second.Polyline2dVertexIds);
+        if (explicitOwner)
+        {
+            // The vertices name the first header as their owner, which settles the competing claim.
+            int[] expectedIds = [7, 0];
+            Assert.Equal(expectedIds, first.Polyline2dVertexIds);
+        }
+        else
+        {
+            Assert.Null(first.Polyline2dVertexIds);
+        }
+    }
+
+    [Fact]
+    public void SecondHeaderWithForeignSeqEndDoesNotWithholdSharedVertexIdentifiers()
+    {
+        var stream = NewObjectStream();
+        WriteLegacyPolyline2d(stream, 0x50, 0, childHandles: [0x51, 0x52, 0x54], declaredCount: 2, layer: 0);
+        WriteLegacyVertex2d(stream, 0x51, 0x50, 1, 2, 0.4, vertexId: 7, omitOwner: true);
+        WriteLegacyVertex2d(stream, 0x52, 0x50, 4, 2, -0.15, vertexId: 0, omitOwner: true);
+        WriteSeqEnd(stream, 0x54, 0x50);
+        // The second header names the same vertices, but its SEQEND belongs to another polyline.
+        WriteLegacyPolyline2d(stream, 0x60, 0, childHandles: [0x52, 0x51, 0x64], declaredCount: 2, layer: 0);
+        WriteSeqEnd(stream, 0x64, 0x70);
+
+        var doc = OpenSyntheticObjectStream(stream);
+
+        var first = Assert.Single(doc.Entities, e => e.Handle == 0x50);
+        Assert.Equal([0x51UL, 0x52UL, 0x54UL], first.Polyline2dChildHandles!);
+        int[] expectedIds = [7, 0];
+        Assert.Equal(expectedIds, first.Polyline2dVertexIds);
+        Assert.Null(Assert.Single(doc.Entities, e => e.Handle == 0x60).Polyline2dVertexIds);
+    }
+
+    [Fact]
+    public void SecondHeaderWithRepeatedVertexReferenceDoesNotWithholdSharedVertexIdentifiers()
+    {
+        var stream = NewObjectStream();
+        WriteLegacyPolyline2d(stream, 0x50, 0, childHandles: [0x51, 0x52, 0x54], declaredCount: 2, layer: 0);
+        WriteLegacyVertex2d(stream, 0x51, 0x50, 1, 2, 0.4, vertexId: 7, omitOwner: true);
+        WriteLegacyVertex2d(stream, 0x52, 0x50, 4, 2, -0.15, vertexId: 0, omitOwner: true);
+        WriteSeqEnd(stream, 0x54, 0x50);
+        // The second list names the first vertex twice, so it does not claim any vertex.
+        WriteLegacyPolyline2d(stream, 0x60, 0, childHandles: [0x51, 0x51, 0x64], declaredCount: 2, layer: 0);
+        WriteSeqEnd(stream, 0x64, 0x60);
+
+        var doc = OpenSyntheticObjectStream(stream);
+
+        var first = Assert.Single(doc.Entities, e => e.Handle == 0x50);
+        int[] expectedIds = [7, 0];
+        Assert.Equal(expectedIds, first.Polyline2dVertexIds);
+    }
+
+    /// <summary>
+    /// A second header names one of the first polyline's ownerless vertices, then <paramref name="other"/>,
+    /// and ends at <paramref name="terminator"/>. Only a list that could be its own sequence competes for the vertex.
+    /// </summary>
+    [Theory]
+    [InlineData(0x51UL, 0x64UL, true)] // Its own SEQEND and both shared vertices.
+    [InlineData(0x61UL, 0x64UL, true)] // A vertex that names the second header as its owner.
+    [InlineData(0x61UL, 0x65UL, true)] // An ownerless SEQEND that no other header names.
+    [InlineData(0x51UL, 0x99UL, false)] // Missing SEQEND.
+    [InlineData(0x51UL, 0x61UL, false)] // The terminator is a vertex.
+    [InlineData(0x99UL, 0x64UL, false)] // Missing vertex.
+    [InlineData(0x65UL, 0x64UL, false)] // The vertex reference is a SEQEND.
+    [InlineData(0x71UL, 0x64UL, false)] // Another polyline's vertex.
+    [InlineData(0x72UL, 0x64UL, false)] // The vertex owner cannot be read.
+    public void OnlyStructurallyValidSecondHeaderWithholdsSharedVertexIdentifiers(
+        ulong other, ulong terminator, bool competes)
+    {
+        var stream = NewObjectStream();
+        // Written before any header, so record order attaches none of these to the first polyline.
+        if (other == 0x61 || terminator == 0x61)
+            WriteLegacyVertex2d(stream, 0x61, 0x60, 6, 1, 0);
+        WriteLegacyVertex2d(stream, 0x71, 0x70, 7, 1, 0);
+        WriteLegacyVertex2d(stream, 0x72, 0x60, 8, 1, 0, badOwnerLength: true);
+        WriteLegacyPolyline2d(stream, 0x50, 0, childHandles: [0x51, 0x52, 0x54], declaredCount: 2, layer: 0);
+        WriteLegacyVertex2d(stream, 0x51, 0x50, 1, 2, 0.4, vertexId: 7, omitOwner: true);
+        WriteLegacyVertex2d(stream, 0x52, 0x50, 4, 2, -0.15, vertexId: 0, omitOwner: true);
+        WriteSeqEnd(stream, 0x54, 0x50);
+        WriteLegacyPolyline2d(stream, 0x60, 0, childHandles: [0x52, other, terminator], declaredCount: 2, layer: 0);
+        WriteSeqEnd(stream, 0x64, 0x60);
+        WriteSeqEnd(stream, 0x65, 0);
+
+        var doc = OpenSyntheticObjectStream(stream);
+
+        AssertVerifiedFirstPolyline(doc, competes ? null : [7, 0]);
+    }
+
+    [Theory]
+    [InlineData(null, true)] // B is the only claimant of its SEQEND.
+    [InlineData(0x99UL, true)] // C names B's SEQEND but its vertex is missing.
+    [InlineData(0x71UL, false)] // C has a valid vertex list, so B's SEQEND is disputed.
+    public void OnlyValidVertexListsDisputeAnOwnerlessSeqEnd(ulong? thirdVertex, bool competes)
+    {
+        var stream = NewObjectStream();
+        WriteLegacyPolyline2d(stream, 0x50, 0, childHandles: [0x51, 0x52, 0x54], declaredCount: 2, layer: 0);
+        WriteLegacyVertex2d(stream, 0x51, 0x50, 1, 2, 0.4, vertexId: 7, omitOwner: true);
+        WriteLegacyVertex2d(stream, 0x52, 0x50, 4, 2, -0.15, vertexId: 0, omitOwner: true);
+        WriteSeqEnd(stream, 0x54, 0x50);
+        WriteLegacyPolyline2d(stream, 0x60, 0, childHandles: [0x52, 0x61, 0x64], declaredCount: 2, layer: 0);
+        WriteLegacyVertex2d(stream, 0x61, 0x60, 6, 1, 0);
+        WriteSeqEnd(stream, 0x64, 0);
+        if (thirdVertex is ulong handle)
+        {
+            WriteLegacyPolyline2d(stream, 0x70, 0, childHandles: [handle, 0x64], declaredCount: 1, layer: 0);
+            WriteLegacyVertex2d(stream, 0x71, 0x70, 7, 1, 0);
+        }
+
+        var doc = OpenSyntheticObjectStream(stream);
+        int[]? expectedIds = competes ? null : [7, 0];
+        AssertVerifiedFirstPolyline(doc, expectedIds);
+    }
+
+    [Theory]
+    [InlineData("AC1027", true, false)]
+    [InlineData("AC1032", true, false)]
+    [InlineData("AC1027", false, true)]
+    [InlineData("AC1032", false, true)]
+    public void PolylineBodyWithoutClearStringsMarkerIsNotCertifiedForIdentifiers(string magic, bool extraBit, bool stringsFlag)
+    {
+        var stream = NewObjectStream();
+        WriteLegacyPolyline2d(stream, 0x50, 0, childHandles: [0x51, 0x52, 0x54], declaredCount: 2, layer: 0,
+            extraBodyBit: extraBit, stringsFlag: stringsFlag);
+        WriteLegacyVertex2d(stream, 0x51, 0x50, 1, 2, 0.4, vertexId: 7);
+        WriteLegacyVertex2d(stream, 0x52, 0x50, 4, 2, -0.15, vertexId: 0);
+        WriteSeqEnd(stream, 0x54, 0x50);
+
+        var doc = OpenSyntheticObjectStream(stream, magic: magic);
+
+        var polyline = Assert.Single(doc.Entities, e => e.TypeCode == 0x0F);
+        // The geometry keeps its record-order fallback; the unverified identifiers and list are withheld.
+        Assert.Equal([1, 5, 1, 2, 0.4, 4, 2, -0.15], polyline.Geometry!);
+        Assert.Null(polyline.Polyline2dChildHandles);
+        Assert.Null(polyline.Polyline2dVertexIds);
+        AssertRecordOrderReported(doc, 0x50);
+        AssertJsonVertexIds(doc, null);
+    }
+
+    [Theory]
+    [InlineData("AC1027")]
+    [InlineData("AC1032")]
+    public void IntactPolylineBodyWithClearMarkerKeepsItsIdentifiers(string magic)
+    {
+        var stream = NewObjectStream();
+        WriteLegacyPolyline2d(stream, 0x50, 0, childHandles: [0x51, 0x52, 0x54], declaredCount: 2, layer: 0);
+        WriteLegacyVertex2d(stream, 0x51, 0x50, 1, 2, 0.4, vertexId: 7);
+        WriteLegacyVertex2d(stream, 0x52, 0x50, 4, 2, -0.15, vertexId: 0);
+        WriteSeqEnd(stream, 0x54, 0x50);
+
+        var doc = OpenSyntheticObjectStream(stream, magic: magic);
+
+        Assert.Empty(doc.Diagnostics);
+        AssertVerifiedFirstPolyline(doc, [7, 0]);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void TruncatedVertexStillCountsAsBacklinkAgainstCompetingList(bool truncated)
+    {
+        var stream = NewObjectStream();
+        WriteLegacyPolyline2d(stream, 0x50, 0, childHandles: [0x51, 0x52, 0x54], declaredCount: 2, layer: 0);
+        WriteLegacyVertex2d(stream, 0x51, 0x50, 1, 2, 0.4, vertexId: 7, omitOwner: true);
+        WriteLegacyVertex2d(stream, 0x52, 0x50, 4, 2, -0.15, vertexId: 0, omitOwner: true);
+        WriteSeqEnd(stream, 0x54, 0x50);
+        // The second header lists one explicitly owned vertex and omits the other one it owns.
+        WriteLegacyPolyline2d(stream, 0x60, 0, childHandles: [0x52, 0x61, 0x64], declaredCount: 2, layer: 0);
+        WriteLegacyVertex2d(stream, 0x61, 0x60, 6, 1, 0);
+        WriteLegacyVertex2d(stream, 0x62, 0x60, 8, 1, 0.5, shortBulge: truncated);
+        WriteSeqEnd(stream, 0x64, 0x60);
+
+        var doc = OpenSyntheticObjectStream(stream);
+
+        if (truncated)
+            Assert.Equal(0x60UL, Assert.NotNull(doc.UndecodedEntityOwner(0x62)).Owner);
+        Assert.Null(Assert.Single(doc.Entities, e => e.Handle == 0x60).Polyline2dVertexIds);
+        AssertVerifiedFirstPolyline(doc, [7, 0]);
+    }
+
+    [Theory]
+    [InlineData(false, 0x50UL)]
+    [InlineData(true, 0x50UL)]
+    [InlineData(true, 0x60UL)]
+    public void UnlistedVertexWithholdsIdentifiersWithoutChangingStoredOrderOfReadableVertices(bool truncated, ulong owner)
+    {
+        var stream = NewObjectStream();
+        WriteLegacyPolyline2d(stream, 0x50, 0, childHandles: [0x51, 0x52, 0x54], storedFlags: 0, declaredCount: 2, layer: 0);
+        // The two listed vertices appear in reverse physical order.
+        WriteLegacyVertex2d(stream, 0x52, 0x50, 4, 2, -0.15, vertexId: 0);
+        WriteLegacyVertex2d(stream, 0x51, 0x50, 1, 2, 0.4, vertexId: 7);
+        WriteLegacyVertex2d(stream, 0x62, owner, 8, 1, 0.5, shortBulge: truncated);
+        WriteSeqEnd(stream, 0x54, 0x50);
+
+        var doc = OpenSyntheticObjectStream(stream);
+        var first = Assert.Single(doc.Entities, e => e.Handle == 0x50);
+        int[]? expectedIds = owner == 0x50 ? null : [7, 0];
+        Assert.Equal(expectedIds, first.Polyline2dVertexIds);
+        AssertJsonVertexIds(doc, expectedIds);
+        if (!truncated)
+        {
+            Assert.Null(first.Polyline2dChildHandles);
+            AssertRecordOrderReported(doc, 0x50);
+            return;
+        }
+
+        Assert.Equal(owner, Assert.NotNull(doc.UndecodedEntityOwner(0x62)).Owner);
+        double[] expectedGeometry = [0, 5, 1, 2, 0.4, 4, 2, -0.15];
+        Assert.Equal(expectedGeometry, first.Geometry!);
+        Assert.StartsWith("entity 62 @", Assert.Single(doc.Diagnostics), StringComparison.Ordinal);
+        Assert.Equal([0x51UL, 0x52UL, 0x54UL], first.Polyline2dChildHandles!);
+
+        using var json = new MemoryStream();
+        DwgIO.Json.DwgJsonExporter.Write(doc, json, DwgIO.Json.DwgJsonExportOptions.Default);
+        using var parsed = System.Text.Json.JsonDocument.Parse(json.ToArray());
+        var row = Assert.Single(parsed.RootElement.GetProperty("entities").EnumerateArray(),
+            e => e.GetProperty("handle").GetString() == "50");
+        Assert.Equal(expectedGeometry, row.GetProperty("geometry").EnumerateArray().Select(n => n.GetDouble()));
+
+        foreach (bool whole in new[] { false, true })
+        {
+            using var output = new MemoryStream();
+            if (whole) DwgDxfExporter.WriteDrawing(doc, output);
+            else DwgDxfExporter.Write(doc, output);
+            var records = DxfEntities(Encoding.UTF8.GetString(output.ToArray()));
+            Assert.Single(records, record => record[0].Single() == "POLYLINE");
+            var vertices = records.Where(record => record[0].Single() == "VERTEX").ToArray();
+            Assert.Equal(["1", "4"], vertices.Select(vertex => vertex[10].Single()));
+            Assert.Equal(["2", "2"], vertices.Select(vertex => vertex[20].Single()));
+            Assert.Equal(0.4, double.Parse(Assert.Single(vertices[0][42]), CultureInfo.InvariantCulture));
+        }
+    }
+
+    [Theory]
+    [InlineData(false, false, true)] // The omitted vertex is attached by record order only.
+    [InlineData(true, false, false)] // B omits a vertex whose stored owner is B.
+    [InlineData(true, true, true)] // B lists its explicitly owned vertex.
+    public void CompetingVertexListMustIncludeExplicitBacklinks(bool explicitOwner, bool listed, bool competes)
+    {
+        var stream = NewObjectStream();
+        WriteLegacyPolyline2d(stream, 0x50, 0, childHandles: [0x51, 0x52, 0x54], declaredCount: 2, layer: 0);
+        WriteLegacyVertex2d(stream, 0x51, 0x50, 1, 2, 0.4, vertexId: 7, omitOwner: true);
+        WriteLegacyVertex2d(stream, 0x52, 0x50, 4, 2, -0.15, vertexId: 0, omitOwner: true);
+        WriteSeqEnd(stream, 0x54, 0x50);
+        WriteLegacyPolyline2d(stream, 0x60, 0, childHandles: listed ? [0x52, 0x61, 0x64] : [0x52, 0x64],
+            declaredCount: listed ? (byte)2 : (byte)1, layer: 0);
+        WriteLegacyVertex2d(stream, 0x61, 0x60, 6, 1, 0, omitOwner: !explicitOwner);
+        WriteSeqEnd(stream, 0x64, 0x60);
+
+        var doc = OpenSyntheticObjectStream(stream);
+        int[]? expectedIds = competes ? null : [7, 0];
+        AssertVerifiedFirstPolyline(doc, expectedIds);
+    }
+
+    [Theory]
+    [InlineData((ushort)0x0F)] // POLYLINE_2D
+    [InlineData((ushort)0x10)] // POLYLINE_3D
+    [InlineData((ushort)0x1D)] // POLYLINE_PFACE
+    [InlineData((ushort)0x1E)] // POLYLINE_MESH
+    public void ReservedOwnedCountTagDoesNotClaimASeqEnd(ushort type)
+    {
+        foreach (bool reserved in new[] { false, true })
+        {
+            var stream = NewObjectStream();
+            WriteLegacyPolyline2d(stream, 0x50, 0, childHandles: [0x51, 0x52, 0x54], declaredCount: 2, layer: 0);
+            WriteLegacyVertex2d(stream, 0x51, 0x50, 1, 2, 0.4, vertexId: 7, omitOwner: true);
+            WriteLegacyVertex2d(stream, 0x52, 0x50, 4, 2, -0.15, vertexId: 0, omitOwner: true);
+            WriteSeqEnd(stream, 0x54, 0x50);
+            // The second header competes for a vertex of the first one and ends at an ownerless SEQEND.
+            WriteLegacyPolyline2d(stream, 0x60, 0, childHandles: [0x52, 0x61, 0x64], declaredCount: 2, layer: 0);
+            WriteLegacyVertex2d(stream, 0x61, 0x60, 6, 1, 0);
+            WriteSeqEnd(stream, 0x64, 0);
+            // The third one owns nothing. An empty count (tag 10) claims that SEQEND too; tag 11 is not a count.
+            uint countTag = reserved ? 3u : 2u;
+            if (type == 0x0F)
+            {
+                WriteLegacyPolyline2d(stream, 0x70, 0, childHandles: [0x64], layer: 0, countTag: countTag);
+            }
+            else
+            {
+                WriteEntityRecord(stream, type, 0x70, 0, 0, p =>
+                {
+                    // Spline and closure flags, or the mesh fields, all zero.
+                    if (type == 0x10)
+                    {
+                        p.WriteRawByte(0);
+                        p.WriteRawByte(0);
+                    }
+
+                    int meshFields = type == 0x1D ? 2 : type == 0x1E ? 6 : 0;
+                    for (int i = 0; i < meshFields; i++) p.WriteTwoBits(2);
+                    p.WriteTwoBits(countTag);
+                }, [0x64], omitOwner: true);
+            }
+
+            var doc = OpenSyntheticObjectStream(stream);
+
+            AssertVerifiedFirstPolyline(doc, reserved ? null : [7, 0]);
+        }
+    }
+
+    [Theory]
+    [InlineData(0x51UL)] // First vertex.
+    [InlineData(0x52UL)] // Second vertex.
+    [InlineData(0x54UL)] // SEQEND.
+    public void ReservedEntityModeIsNotIdentifierOwnershipEvidence(ulong record)
+    {
+        foreach (bool reserved in new[] { false, true })
+        {
+            var stream = NewObjectStream();
+            WriteLegacyPolyline2d(stream, 0x50, 0, childHandles: [0x51, 0x52, 0x54], declaredCount: 2, layer: 0);
+            // The control stores a null owner in mode 0; mode 3 stores no owner slot at all.
+            WriteLegacyVertex2d(stream, 0x51, record == 0x51 ? 0UL : 0x50, 1, 2, 0.4, vertexId: 7,
+                reservedMode: reserved && record == 0x51);
+            WriteLegacyVertex2d(stream, 0x52, record == 0x52 ? 0UL : 0x50, 4, 2, -0.15, vertexId: 0,
+                reservedMode: reserved && record == 0x52);
+            WriteSeqEnd(stream, 0x54, record == 0x54 ? 0UL : 0x50, reservedMode: reserved && record == 0x54);
+
+            var doc = OpenSyntheticObjectStream(stream, strict: true);
+
+            Assert.Empty(doc.Diagnostics);
+            AssertVerifiedFirstPolyline(doc, reserved ? null : [7, 0]);
+        }
+    }
+
+    [Theory]
+    [InlineData(0x61UL)] // The competing list's own vertex.
+    [InlineData(0x64UL)] // Its SEQEND.
+    public void ListWithAReservedEntityModeRecordDoesNotWithholdSharedVertexIdentifiers(ulong record)
+    {
+        foreach (bool reserved in new[] { false, true })
+        {
+            var stream = NewObjectStream();
+            WriteLegacyPolyline2d(stream, 0x50, 0, childHandles: [0x51, 0x52, 0x54], declaredCount: 2, layer: 0);
+            WriteLegacyVertex2d(stream, 0x51, 0x50, 1, 2, 0.4, vertexId: 7, omitOwner: true);
+            WriteLegacyVertex2d(stream, 0x52, 0x50, 4, 2, -0.15, vertexId: 0, omitOwner: true);
+            WriteSeqEnd(stream, 0x54, 0x50);
+            WriteLegacyPolyline2d(stream, 0x60, 0, childHandles: [0x52, 0x61, 0x64], declaredCount: 2, layer: 0);
+            WriteLegacyVertex2d(stream, 0x61, record == 0x61 ? 0UL : 0x60, 6, 1, 0, vertexId: 9,
+                reservedMode: reserved && record == 0x61);
+            WriteSeqEnd(stream, 0x64, record == 0x64 ? 0UL : 0x60, reservedMode: reserved && record == 0x64);
+
+            var doc = OpenSyntheticObjectStream(stream);
+
+            AssertVerifiedFirstPolyline(doc, reserved ? [7, 0] : null);
+            Assert.Null(Assert.Single(doc.Entities, e => e.Handle == 0x60).Polyline2dVertexIds);
+        }
+    }
+
+    [Theory]
+    [InlineData(0x51UL)] // The vertex.
+    [InlineData(0x54UL)] // SEQEND.
+    public void SingleVertexPolylineWithAReservedEntityModeRecordHasNoIdentifiers(ulong record)
+    {
+        var stream = NewObjectStream();
+        WriteLegacyPolyline2d(stream, 0x50, 0, childHandles: [0x51, 0x54], declaredCount: 1, layer: 0);
+        WriteLegacyVertex2d(stream, 0x51, 0x50, 1, 2, 0.4, vertexId: 7, reservedMode: record == 0x51);
+        WriteSeqEnd(stream, 0x54, 0x50, reservedMode: record == 0x54);
+
+        var doc = OpenSyntheticObjectStream(stream, strict: true);
+
+        Assert.Empty(doc.Diagnostics);
+        Assert.Null(Assert.Single(doc.Entities, e => e.TypeCode == 0x0F).Polyline2dVertexIds);
+        AssertJsonVertexIds(doc, null);
+    }
+
+    private static void AssertVerifiedFirstPolyline(DwgDocument doc, int[]? expectedIds)
+    {
+        var first = Assert.Single(doc.Entities, e => e.Handle == 0x50);
+        Assert.Equal([0x51UL, 0x52UL, 0x54UL], first.Polyline2dChildHandles!);
+        Assert.Equal([1, 5, 1, 2, 0.4, 4, 2, -0.15], first.Geometry!);
+        Assert.Equal(expectedIds, first.Polyline2dVertexIds);
+        AssertJsonVertexIds(doc, expectedIds);
+    }
+
+    private static void AssertJsonVertexIds(DwgDocument doc, int[]? expectedIds)
+    {
+        using var json = new MemoryStream();
+        DwgIO.Json.DwgJsonExporter.Write(doc, json, DwgIO.Json.DwgJsonExportOptions.Default);
+        using var parsed = System.Text.Json.JsonDocument.Parse(json.ToArray());
+        var row = Assert.Single(parsed.RootElement.GetProperty("entities").EnumerateArray(),
+            e => e.GetProperty("handle").GetString() == "50");
+        Assert.Equal(expectedIds is not null, row.TryGetProperty("polyline2dVertexIds", out var ids));
+        if (expectedIds is not null)
+            Assert.Equal(expectedIds, ids.EnumerateArray().Select(id => id.GetInt32()));
+    }
+
+    [Theory]
+    [InlineData("AC1027")]
+    [InlineData("AC1032")]
+    public void VerifiedSingleVertexPolylineWithZeroIdentifierHasNoIdentifiers(string magic)
+    {
+        var stream = NewObjectStream();
+        WriteLegacyPolyline2d(stream, 0x50, 0, childHandles: [0x51, 0x54], declaredCount: 1, layer: 0);
+        WriteLegacyVertex2d(stream, 0x51, 0x50, 1, 2, 0.4, vertexId: 0);
+        WriteSeqEnd(stream, 0x54, 0x50);
+
+        var doc = OpenSyntheticObjectStream(stream, strict: true, magic: magic);
+
+        Assert.Empty(doc.Diagnostics);
+        var polyline = Assert.Single(doc.Entities, e => e.TypeCode == 0x0F);
+        Assert.Equal([0x51UL, 0x54UL], polyline.Polyline2dChildHandles!);
+        Assert.Null(polyline.Polyline2dVertexIds);
+
+        using var json = new MemoryStream();
+        DwgIO.Json.DwgJsonExporter.Write(doc, json, DwgIO.Json.DwgJsonExportOptions.Default);
+        using var parsed = System.Text.Json.JsonDocument.Parse(json.ToArray());
+        var row = Assert.Single(parsed.RootElement.GetProperty("entities").EnumerateArray(),
+            e => e.GetProperty("type").GetString() == "POLYLINE_2D");
+        Assert.False(row.TryGetProperty("polyline2dVertexIds", out _));
+    }
+
     private static void AssertRecordOrderReported(DwgDocument doc, params ulong[] handles) =>
         Assert.Equal(
             handles.Select(h => $"entity {h:X}: incomplete or inconsistent 2D polyline vertices, using record order"),
@@ -1051,7 +1567,8 @@ public class PolylineVertexOrderTests
     internal static void WriteLegacyPolyline2d(RecordBitWriter stream, ulong handle, byte lineWeight,
         ulong[]? childHandles = null, ulong owner = 0, bool omitOwner = true,
         ushort storedFlags = 1, ushort curveType = 0, byte declaredCount = 3,
-        (double Start, double End)? defaultWidths = null, double? thickness = null, ulong layer = 0x22)
+        (double Start, double End)? defaultWidths = null, double? thickness = null, ulong layer = 0x22,
+        bool omitLastCountBit = false, bool extraBodyBit = false, bool stringsFlag = false, uint? countTag = null)
     {
         childHandles ??= [0x51, 0x52, 0x53, 0x54];
         WriteEntityRecord(stream, 0x0F, handle, owner, layer, p =>
@@ -1081,13 +1598,28 @@ public class PolylineVertexOrderTests
 
             p.WriteTwoBits(0); p.WriteRawDouble(5); // Elevation.
             p.WriteBit(true); // Default OCS normal.
-            p.WriteTwoBits(1); p.WriteRawByte(declaredCount); // Owned vertex count is a byte.
-        }, childHandles, omitOwner: omitOwner, lineWeight: lineWeight);
+            p.WriteTwoBits(countTag ?? 1);
+            if (countTag.HasValue)
+            {
+                // A bare tag without a payload.
+            }
+            else if (omitLastCountBit)
+            {
+                // The count's low bit is absent; the reader takes the strings flag bit in its place.
+                p.WriteBits((ulong)(declaredCount >> 1), 7);
+            }
+            else
+            {
+                p.WriteRawByte(declaredCount); // Owned vertex count is a byte.
+            }
+            if (extraBodyBit) p.WriteBit(false); // A surplus typed-body bit before the strings flag.
+        }, childHandles, omitOwner: omitOwner, lineWeight: lineWeight, stringsFlag: stringsFlag);
     }
 
     internal static void WriteLegacyVertex2d(RecordBitWriter stream, ulong handle, ulong owner,
         double x, double y, double bulge, byte flags = 0, double startWidth = 0, double endWidth = 0,
-        bool badOwnerLength = false, bool omitOwner = false, bool shortBulge = false)
+        bool badOwnerLength = false, bool omitOwner = false, bool shortBulge = false, int? vertexId = 0,
+        bool reservedMode = false)
     {
         WriteEntityRecord(stream, 0x0A, handle, owner, 0, p =>
         {
@@ -1119,9 +1651,24 @@ public class PolylineVertexOrderTests
                 p.WriteRawDouble(bulge);
             }
 
-            p.WriteTwoBits(2); // Vertex ID.
+            if (vertexId is int id)
+            {
+                // Tag 0 is a full signed word, tag 1 a byte; zero uses tag 2.
+                if (id == 0)
+                {
+                    p.WriteTwoBits(2);
+                }
+                else
+                {
+                    p.WriteTwoBits(1); p.WriteRawByte((byte)id);
+                }
+            }
+            else
+            {
+                p.WriteTwoBits(3); // Reserved encoding.
+            }
             p.WriteTwoBits(2); // No tangent.
-        }, [], badOwnerLength: badOwnerLength, omitOwner: omitOwner);
+        }, [], badOwnerLength: badOwnerLength, omitOwner: omitOwner || reservedMode, reservedMode: reservedMode);
     }
 
     private static List<ILookup<int, string>> DxfEntities(string text)
@@ -1320,7 +1867,9 @@ public class PolylineVertexOrderTests
         byte layerCode = 5,
         byte lineWeight = 0,
         byte ownerCode = 4,
-        uint? transparency = null)
+        uint? transparency = null,
+        bool stringsFlag = false,
+        bool reservedMode = false)
     {
         int handleCount = (omitOwner ? 0 : 1) + 1 + extraHandles.Length;
         int handleSizeBytes = handleCount * 16 < 0x80 ? 1 : 2;
@@ -1336,7 +1885,7 @@ public class PolylineVertexOrderTests
             p.WriteHandle(0, 1, handle);
             p.WriteTwoBits(2); // No extended data.
             p.WriteBit(false); // No graphics.
-            p.WriteTwoBits(omitOwner ? 2u : 0u); // Model space or explicit owner.
+            p.WriteTwoBits(reservedMode ? 3u : omitOwner ? 2u : 0u); // Reserved, model space or explicit owner.
             p.WriteTwoBits(2); // No reactors.
             p.WriteBit(true); // No extension dictionary.
             p.WriteBit(false); // No AcDs data.
@@ -1362,6 +1911,8 @@ public class PolylineVertexOrderTests
             p.WriteTwoBits(2);
             p.WriteRawByte(lineWeight);
             writeBody(p);
+            // No string stream; from R2007 this flag ends the typed body. Only a malformed test record sets it.
+            if (typeCode is 0x0A or 0x0F or 0x1D or 0x1E) p.WriteBit(stringsFlag);
             int handleStart = p.BitsUsed;
             if (!omitOwner)
             {
@@ -1444,8 +1995,9 @@ public class PolylineVertexOrderTests
         }, [], zeroHandleStream, badOwnerLength, omitOwner, ownerCode: ownerCode, transparency: transparency);
     }
 
-    internal static void WriteSeqEnd(RecordBitWriter stream, ulong handle, ulong owner) =>
-        WriteEntityRecord(stream, 0x06, handle, owner, 0x22, _ => { }, []);
+    internal static void WriteSeqEnd(RecordBitWriter stream, ulong handle, ulong owner, bool reservedMode = false) =>
+        WriteEntityRecord(stream, 0x06, handle, owner, 0x22, _ => { }, [], omitOwner: reservedMode,
+            reservedMode: reservedMode);
 
     /// <summary>Opens a drawing with the object stream and optional handle map and header sections.</summary>
     internal static DwgDocument OpenSyntheticObjectStream(

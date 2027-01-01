@@ -112,6 +112,8 @@ public sealed class DwgEntity
         public uint? Polyline2dFlags;
         public uint? Polyline2dCurveType;
         public IReadOnlyList<byte>? Polyline2dVertexFlags;
+        public int? LegacyVertex2dId;
+        public IReadOnlyList<int>? Polyline2dVertexIds;
         public byte? LegacyVertex2dFlags;
         public DwgPoint2D? LegacyVertex2dWidths;
         public DwgPoint2D[]? LegacyPolylineVertexWidths;
@@ -209,6 +211,11 @@ public sealed class DwgEntity
 
     /// <summary>Complete stored VERTEX_2D role flags in assembled vertex order, including zero entries; null when unavailable.</summary>
     public IReadOnlyList<byte>? Polyline2dVertexFlags { get => _rare?.Polyline2dVertexFlags; init { if (_rare is not null || value is not null) Rare.Polyline2dVertexFlags = value; } }
+
+    /// <summary>Stored R2010+ VERTEX_2D identifiers in verified vertex order, or null if incomplete, unverified or all zero.</summary>
+    public IReadOnlyList<int>? Polyline2dVertexIds { get => _rare?.Polyline2dVertexIds; init { if (_rare is not null || value is not null) Rare.Polyline2dVertexIds = value; } }
+
+    internal int? LegacyVertex2dId { get => _rare?.LegacyVertex2dId; init { if (_rare is not null || value is not null) Rare.LegacyVertex2dId = value; } }
 
     internal byte? LegacyVertex2dFlags { get => _rare?.LegacyVertex2dFlags; init { if (_rare is not null || value is not null) Rare.LegacyVertex2dFlags = value; } }
 
