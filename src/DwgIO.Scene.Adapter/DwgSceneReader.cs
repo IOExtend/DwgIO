@@ -224,7 +224,7 @@ public static class DwgSceneReader
 
                     var (aci, rgb) = owner is null ? (256, (uint?)null) : ResolveColor(owner, 256, null, null);
                     var layer = owner is null ? ((int Aci, uint? Rgb)?)null : LayerColor(owner, null);
-                    EmitEntity(_rootDoc, entity, Affine3d.Identity, _rootScale, aci, rgb,
+                    EmitEntity(_rootDoc, entity, Affine3d.Identity, _rootScale, aci, rgb, ResolveOpacity(owner),
                         sheetKey: null, recordForViewports: false, ids, insertionLayer: layer);
                 }
             }
@@ -290,7 +290,7 @@ public static class DwgSceneReader
             var modelElementIds = new List<long>();
             if (docIndex.ModelBlockHandle is ulong modelHandle)
             {
-                FlattenBlock(docIndex, modelHandle, Affine3d.Identity, _rootScale, 256, null,
+                FlattenBlock(docIndex, modelHandle, Affine3d.Identity, _rootScale, 256, null, byte.MaxValue,
                     sheetKey: hasPaperLayouts ? "model" : null,
                     recordForViewports: needModelForViewports,
                     depth: 0,
@@ -312,7 +312,7 @@ public static class DwgSceneReader
                     var owner = FindOwningInsert(entity, docIndex.EntitiesByHandle);
                     if ((owner ?? entity) is { Space: DwgSpace.Unknown, OwnerHandle: null }
                         && (!_options.HideInvisibleEntities || (!entity.IsInvisible && owner?.IsInvisible != true)))
-                        EmitEntity(_rootDoc, entity, Affine3d.Identity, _rootScale, 256, null,
+                        EmitEntity(_rootDoc, entity, Affine3d.Identity, _rootScale, 256, null, ResolveOpacity(owner),
                             sheetKey: null, recordForViewports: false, unassignedIds);
                 }
             }
@@ -332,7 +332,7 @@ public static class DwgSceneReader
                     string sheetKey = $"sheet:{layout.Layout.Handle:X}";
                     string sheetName = layout.Layout.Name;
 
-                    FlattenBlock(docIndex, layout.BlockHandle, Affine3d.Identity, _rootScale, 256, null,
+                    FlattenBlock(docIndex, layout.BlockHandle, Affine3d.Identity, _rootScale, 256, null, byte.MaxValue,
                         sheetKey: sheetKey,
                         recordForViewports: false,
                         depth: 0,
@@ -390,7 +390,7 @@ public static class DwgSceneReader
             void FlattenLegacySpace(DwgSpace space, List<long> elementIds)
             {
                 var entities = _rootDoc.Entities.Where(e => (FindOwningInsert(e, docIndex.EntitiesByHandle) ?? e).Space == space);
-                FlattenBlock(docIndex, null, Affine3d.Identity, _rootScale, 256, null,
+                FlattenBlock(docIndex, null, Affine3d.Identity, _rootScale, 256, null, byte.MaxValue,
                     sheetKey: null, recordForViewports: false, depth: 0, visitedBlocks: [], elementIds,
                     rootEntities: entities);
             }
@@ -403,6 +403,7 @@ public static class DwgSceneReader
             double scaleToMetres,
             int byBlockAci,
             uint? byBlockRgb,
+            byte byBlockOpacity,
             string? sheetKey,
             bool recordForViewports,
             int depth,
@@ -433,7 +434,8 @@ public static class DwgSceneReader
                         if (_options.ResolveXrefs && !string.IsNullOrWhiteSpace(block.XrefPath))
                         {
                             ResolveAndFlattenXref(block.XrefPath, index.Document.SourcePath ?? _rootPath, transform,
-                                scaleToMetres, byBlockAci, byBlockRgb, sheetKey, recordForViewports, depth + 1, elementIds, viewportLayers, insertionVisibility);
+                                scaleToMetres, byBlockAci, byBlockRgb, byBlockOpacity,
+                                sheetKey, recordForViewports, depth + 1, elementIds, viewportLayers, insertionVisibility);
                         }
 
                         return;
@@ -483,7 +485,7 @@ public static class DwgSceneReader
                             {
                                 var local = Affine3d.FromInsert(ig, targetBase, c * colSp, r * rowSp);
                                 var composed = Affine3d.Multiply(transform, local);
-                                FlattenBlock(index, targetHandle, composed, scaleToMetres, nextAci, nextRgb,
+                                FlattenBlock(index, targetHandle, composed, scaleToMetres, nextAci, nextRgb, ResolveOpacity(entity, byBlockOpacity),
                                     sheetKey, recordForViewports, depth + 1, visitedBlocks, elementIds, nextLayer, nextViewportLayers, entityLayer);
                             }
                         }
@@ -510,7 +512,7 @@ public static class DwgSceneReader
                         int geometryBefore = ElementsWithGeometry;
                         int annotationsBefore = Annotations.Count;
                         var (nextAci, nextRgb) = ResolveColor(entity, byBlockAci, byBlockRgb, insertionLayer);
-                        FlattenBlock(index, dimBlockHandle, transform, scaleToMetres, nextAci, nextRgb,
+                        FlattenBlock(index, dimBlockHandle, transform, scaleToMetres, nextAci, nextRgb, ResolveOpacity(entity, byBlockOpacity),
                             sheetKey, recordForViewports, depth + 1, visitedBlocks, elementIds, insertionLayer,
                             recordForViewports ? AddViewportLayer(index.Document, entity, viewportLayers) : null, entityLayer);
                         if (ElementsWithGeometry != geometryBefore || Annotations.Count != annotationsBefore)
@@ -526,7 +528,8 @@ public static class DwgSceneReader
                         ? AddViewportLayer(index.Document, owner, viewportLayers)
                         : viewportLayers;
                     double[]? attributeArray = _options.ExpandBlocks && owner?.TypeCode == 0x08 ? owner.Geometry : null;
-                    EmitEntity(index.Document, entity, transform, scaleToMetres, aci, rgb, sheetKey, recordForViewports,
+                    EmitEntity(index.Document, entity, transform, scaleToMetres, aci, rgb,
+                        ResolveOpacity(owner, byBlockOpacity), sheetKey, recordForViewports,
                         elementIds, layer, parentLayers, attributeArray);
                 }
             }
@@ -544,6 +547,7 @@ public static class DwgSceneReader
             double hostScaleToMetres,
             int byBlockAci,
             uint? byBlockRgb,
+            byte byBlockOpacity,
             string? sheetKey,
             bool recordForViewports,
             int depth,
@@ -589,7 +593,7 @@ public static class DwgSceneReader
                 var xIndex = IndexDocument(xrefDoc);
                 if (xIndex.ModelBlockHandle is ulong modelHandle)
                 {
-                    FlattenBlock(xIndex, modelHandle, scaledTransform, xrefScale, byBlockAci, byBlockRgb,
+                    FlattenBlock(xIndex, modelHandle, scaledTransform, xrefScale, byBlockAci, byBlockRgb, byBlockOpacity,
                         sheetKey, recordForViewports, depth, [], elementIds, viewportLayers: viewportLayers, insertionVisibility: insertionVisibility);
                 }
             }
@@ -674,6 +678,7 @@ public static class DwgSceneReader
             double scale,
             int byBlockAci,
             uint? byBlockRgb,
+            byte byBlockOpacity,
             string? sheetKey,
             bool recordForViewports,
             List<long> elementIds,
@@ -737,7 +742,7 @@ public static class DwgSceneReader
                 double rot = Math.Atan2(xDir.Y, xDir.X);
                 double width = entity.Kind == DwgEntityKind.MText && tg.Length >= 6 ? tg[5] * scale * transform.UniformScaleXY : 0;
                 int att = MapAttachment(entity, tg);
-                RgbaColor? col = ColourOf(entity, byBlockAci, byBlockRgb, insertionLayer);
+                RgbaColor? col = ColourOf(entity, byBlockAci, byBlockRgb, byBlockOpacity, insertionLayer);
 
                 ElementCount++;
                 var el = CreateElement(ownerDoc, entity);
@@ -837,7 +842,7 @@ public static class DwgSceneReader
                 return;
             }
 
-            var instanceColor = ColourOf(entity, byBlockAci, byBlockRgb, insertionLayer);
+            var instanceColor = ColourOf(entity, byBlockAci, byBlockRgb, byBlockOpacity, insertionLayer);
             if (recordForViewports && entity.Kind is DwgEntityKind.Ray or DwgEntityKind.XLine &&
                 entity.Geometry is [var x, var y, var z, var dx, var dy, var dz])
             {
@@ -1652,13 +1657,25 @@ public static class DwgSceneReader
         return (entity.ColorIndex, entity.TrueColorRgb);
     }
 
+    // BYBLOCK opacity is independent of BYBLOCK colour. An absent owner passes through
+    // the current block context; an actual BYLAYER insert resets it to opaque.
+    private static byte ResolveOpacity(DwgEntity? entity, byte inherited = byte.MaxValue)
+    {
+        if (entity is null || entity.Transparency == 0x01000000) return inherited;
+        var word = entity.Transparency;
+        return word is >= 0x02000000 and <= 0x020000FF or >= 0x03000000 and <= 0x030000FF
+            ? (byte)(word.Value & 0xFF)
+            : byte.MaxValue;
+    }
+
     private static RgbaColor? ColourOf(
-        DwgEntity entity, int byBlockAci, uint? byBlockRgb, (int Aci, uint? Rgb)? insertionLayer)
+        DwgEntity entity, int byBlockAci, uint? byBlockRgb, byte byBlockOpacity, (int Aci, uint? Rgb)? insertionLayer)
     {
         var (colorIndex, trueColor) = ResolveColor(entity, byBlockAci, byBlockRgb, insertionLayer);
+        byte opacity = ResolveOpacity(entity, byBlockOpacity);
         if (trueColor is { } rgb)
         {
-            return new RgbaColor((byte)(rgb >> 16), (byte)(rgb >> 8), (byte)rgb);
+            return new RgbaColor((byte)(rgb >> 16), (byte)(rgb >> 8), (byte)rgb, opacity);
         }
 
         if (colorIndex is <= 0 or >= 256)
@@ -1667,7 +1684,7 @@ public static class DwgSceneReader
         }
 
         (byte r, byte g, byte b) = DwgAciPalette.RgbOf(colorIndex);
-        return new RgbaColor(r, g, b);
+        return new RgbaColor(r, g, b, opacity);
     }
 
     private static int MapAttachment(DwgEntity entity, double[] g)
