@@ -450,8 +450,10 @@ a style `Standard`, which has the current dimension variables of the drawing, th
 dimension text fill colour), multiline styles (so `$CMLSTYLE` is left out), plot settings and plot style objects (so
 `$CEPSNTYPE` is left out when it names a plot style by object), entity transparency, MTEXT columns, colour
 book names, groups and extended data. A multiline attribute value is written on one line, preserving literal percent runs.
-Also not kept, although the reader decodes them: the dimension linetypes `$DIMLTYPE`, `$DIMLTEX1` and `$DIMLTEX2` (in the
-header and in the style `Standard`), and `$DIMJOGANG` in that style.
+
+The dimension line and its two extension lines retain their linetypes when the references resolve.
+The header uses the exported names in `$DIMLTYPE`, `$DIMLTEX1` and `$DIMLTEX2`; the style `Standard` uses the
+matching LTYPE handles (345, 346 and 347). Unresolved references are omitted. The style still omits `$DIMJOGANG`.
 
 A spline that has only fit points is written as fit points and tangents. AC1021 has no place for the knot
 parameterization that AutoCAD 2013 and later store. The DXF reader of Navisworks assumes chord length, so it
