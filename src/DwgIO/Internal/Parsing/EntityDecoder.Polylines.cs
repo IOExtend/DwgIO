@@ -140,6 +140,11 @@ internal static partial class EntityDecoder
         return tag != 3;
     }
 
+    // The owned count of a polyline or mesh header. Reserved tag 11 is not a stored zero: it yields a count
+    // above the cap, so the header names no records.
+    private static uint ReadOwnedCount(BitReaderMsb reader) =>
+        TryReadPackedCount(reader, out uint count) ? count : uint.MaxValue;
+
     private static DwgPoint2D[]? TryReadLwPolylineData(BitReaderMsb reader, int vertexIdCount, int pointCount,
         int dataEndBit, bool readWidths, bool widthTailAdvertised, out int[]? vertexIds, Func<int>? typedBodyEnd,
         out int bodyEndDelta)
@@ -250,7 +255,7 @@ internal static partial class EntityDecoder
         ownedVertexCountComplete = true;
         if (year >= 2004)
         {
-            ownedVertexCount = reader.ReadPackedInt();
+            ownedVertexCount = ReadOwnedCount(reader);
             // From R2007 the last bit before the handle stream is the strings flag, which is not part of the count.
             // A polyline has no text, so that flag must be clear. The count is certified only when it ends exactly
             // at the typed body end: an extra bit or a borrowed flag means the layout is not one this reader knows.
@@ -326,7 +331,7 @@ internal static partial class EntityDecoder
         byte flags = reader.ReadRawByte();
         // The stored curve type bits mark curve-fit (5) and spline-fit (6) paths.
         fitted = (splineFlags & 0x03) != 0;
-        ownedVertexCount = year >= 2004 ? reader.ReadPackedInt() : 0;
+        ownedVertexCount = year >= 2004 ? ReadOwnedCount(reader) : 0;
         if (year >= 2004 && reader.PositionBit > dataEndBit)
         {
             throw new DwgException("POLYLINE_3D owned vertex count crosses the handle stream boundary.");
@@ -362,7 +367,7 @@ internal static partial class EntityDecoder
         out short[] meshFields, out uint ownedVertexCount)
     {
         meshFields = ReadShorts(reader, 2); // vertex count, face count
-        ownedVertexCount = year >= 2004 ? reader.ReadPackedInt() : 0;
+        ownedVertexCount = year >= 2004 ? ReadOwnedCount(reader) : 0;
         EnsureWithinBody(reader, bodyEndBit, "POLYLINE_PFACE header");
         return (DwgEntityKind.PolyfaceMesh, null, null);
     }
@@ -371,7 +376,7 @@ internal static partial class EntityDecoder
         out short[] meshFields, out uint ownedVertexCount)
     {
         meshFields = ReadShorts(reader, 6); // flags, curve type, M and N vertex count, M and N density
-        ownedVertexCount = year >= 2004 ? reader.ReadPackedInt() : 0;
+        ownedVertexCount = year >= 2004 ? ReadOwnedCount(reader) : 0;
         EnsureWithinBody(reader, bodyEndBit, "POLYLINE_MESH header");
         return (DwgEntityKind.PolygonMesh, null, null);
     }

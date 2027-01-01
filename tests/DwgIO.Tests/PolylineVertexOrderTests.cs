@@ -1369,6 +1369,53 @@ public class PolylineVertexOrderTests
         AssertVerifiedFirstPolyline(doc, expectedIds);
     }
 
+    [Theory]
+    [InlineData((ushort)0x0F)] // POLYLINE_2D
+    [InlineData((ushort)0x10)] // POLYLINE_3D
+    [InlineData((ushort)0x1D)] // POLYLINE_PFACE
+    [InlineData((ushort)0x1E)] // POLYLINE_MESH
+    public void ReservedOwnedCountTagDoesNotClaimASeqEnd(ushort type)
+    {
+        foreach (bool reserved in new[] { false, true })
+        {
+            var stream = NewObjectStream();
+            WriteLegacyPolyline2d(stream, 0x50, 0, childHandles: [0x51, 0x52, 0x54], declaredCount: 2, layer: 0);
+            WriteLegacyVertex2d(stream, 0x51, 0x50, 1, 2, 0.4, vertexId: 7, omitOwner: true);
+            WriteLegacyVertex2d(stream, 0x52, 0x50, 4, 2, -0.15, vertexId: 0, omitOwner: true);
+            WriteSeqEnd(stream, 0x54, 0x50);
+            // The second header competes for a vertex of the first one and ends at an ownerless SEQEND.
+            WriteLegacyPolyline2d(stream, 0x60, 0, childHandles: [0x52, 0x61, 0x64], declaredCount: 2, layer: 0);
+            WriteLegacyVertex2d(stream, 0x61, 0x60, 6, 1, 0);
+            WriteSeqEnd(stream, 0x64, 0);
+            // The third one owns nothing. An empty count (tag 10) claims that SEQEND too; tag 11 is not a count.
+            uint countTag = reserved ? 3u : 2u;
+            if (type == 0x0F)
+            {
+                WriteLegacyPolyline2d(stream, 0x70, 0, childHandles: [0x64], layer: 0, countTag: countTag);
+            }
+            else
+            {
+                WriteEntityRecord(stream, type, 0x70, 0, 0, p =>
+                {
+                    // Spline and closure flags, or the mesh fields, all zero.
+                    if (type == 0x10)
+                    {
+                        p.WriteRawByte(0);
+                        p.WriteRawByte(0);
+                    }
+
+                    int meshFields = type == 0x1D ? 2 : type == 0x1E ? 6 : 0;
+                    for (int i = 0; i < meshFields; i++) p.WriteTwoBits(2);
+                    p.WriteTwoBits(countTag);
+                }, [0x64], omitOwner: true);
+            }
+
+            var doc = OpenSyntheticObjectStream(stream);
+
+            AssertVerifiedFirstPolyline(doc, reserved ? null : [7, 0]);
+        }
+    }
+
     private static void AssertVerifiedFirstPolyline(DwgDocument doc, int[]? expectedIds)
     {
         var first = Assert.Single(doc.Entities, e => e.Handle == 0x50);
@@ -1424,7 +1471,7 @@ public class PolylineVertexOrderTests
         ulong[]? childHandles = null, ulong owner = 0, bool omitOwner = true,
         ushort storedFlags = 1, ushort curveType = 0, byte declaredCount = 3,
         (double Start, double End)? defaultWidths = null, double? thickness = null, ulong layer = 0x22,
-        bool omitLastCountBit = false, bool extraBodyBit = false, bool stringsFlag = false)
+        bool omitLastCountBit = false, bool extraBodyBit = false, bool stringsFlag = false, uint? countTag = null)
     {
         childHandles ??= [0x51, 0x52, 0x53, 0x54];
         WriteEntityRecord(stream, 0x0F, handle, owner, layer, p =>
@@ -1454,8 +1501,12 @@ public class PolylineVertexOrderTests
 
             p.WriteTwoBits(0); p.WriteRawDouble(5); // Elevation.
             p.WriteBit(true); // Default OCS normal.
-            p.WriteTwoBits(1);
-            if (omitLastCountBit)
+            p.WriteTwoBits(countTag ?? 1);
+            if (countTag.HasValue)
+            {
+                // A bare tag without a payload.
+            }
+            else if (omitLastCountBit)
             {
                 // The count's low bit is absent; the reader takes the strings flag bit in its place.
                 p.WriteBits((ulong)(declaredCount >> 1), 7);
@@ -1762,7 +1813,7 @@ public class PolylineVertexOrderTests
             p.WriteRawByte(lineWeight);
             writeBody(p);
             // No string stream; from R2007 this flag ends the typed body. Only a malformed test record sets it.
-            if (typeCode is 0x0A or 0x0F) p.WriteBit(stringsFlag);
+            if (typeCode is 0x0A or 0x0F or 0x1D or 0x1E) p.WriteBit(stringsFlag);
             int handleStart = p.BitsUsed;
             if (!omitOwner)
             {
