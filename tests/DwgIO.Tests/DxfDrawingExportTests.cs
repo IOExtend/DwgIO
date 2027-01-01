@@ -792,6 +792,66 @@ public class DxfDrawingExportTests
         Assert.Equal((5, 6, 0), (minsertRecord.Number(10), minsertRecord.Number(20), minsertRecord.Number(30)));
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void Write_DoesNotIndexVerticesOfAnUnsupportedMesh(bool withPolyline)
+    {
+        const int count = 100_000;
+        const ulong meshHandle = 0x200;
+        var line = Line(0x100, 1, 2);
+        var vertices = Enumerable.Range(0, count).Select(i => new DwgEntity
+        {
+            Handle = meshHandle + (ulong)i + 1, TypeCode = 0x0C, TypeName = "VERTEX_MESH",
+            Kind = DwgEntityKind.Vertex, OwnerHandle = meshHandle, IsModelSpace = false,
+        }).ToArray();
+        var mesh = new DwgEntity
+        {
+            Handle = meshHandle, TypeCode = 0x1E, TypeName = "POLYLINE_MESH", Kind = DwgEntityKind.PolygonMesh,
+            AssembledChildHandles = [.. vertices.Select(v => v.Handle)],
+        };
+        DwgEntity[] supported = withPolyline
+            ? [line, new DwgEntity
+            {
+                Handle = 0x110, TypeCode = 0x10, TypeName = "POLYLINE_3D", Kind = DwgEntityKind.Polyline3d,
+                Geometry = [0, 1, 0, 0, 2, 0, 0], AssembledChildHandles = [0x111, 0x112],
+            }, new DwgEntity
+            {
+                Handle = 0x111, TypeCode = 0x0B, TypeName = "VERTEX_3D", Kind = DwgEntityKind.Vertex,
+                OwnerHandle = 0x110, Transparency = 0x02000080,
+            }]
+            : [line];
+        var control = Drawing(supported);
+        var document = Drawing([.. supported, mesh, .. vertices]);
+        DwgDxfExporter.Write(control, Stream.Null);
+        DwgDxfExporter.Write(document, Stream.Null);
+
+        using var controlOutput = new MemoryStream();
+        using var output = new MemoryStream();
+        long before = GC.GetAllocatedBytesForCurrentThread();
+        DwgDxfExporter.Write(control, controlOutput);
+        long controlBytes = GC.GetAllocatedBytesForCurrentThread() - before;
+        before = GC.GetAllocatedBytesForCurrentThread();
+        var result = DwgDxfExporter.Write(document, output);
+        long bytes = GC.GetAllocatedBytesForCurrentThread() - before;
+
+        Assert.Equal(withPolyline ? 2 : 1, result.Written);
+        Assert.Equal(1, result.UnsupportedByKind[DwgEntityKind.PolygonMesh]);
+        controlOutput.Position = output.Position = 0;
+        var expected = DxfReader.Read(controlOutput).Entities;
+        var actual = DxfReader.Read(output).Entities;
+        var writtenLine = Assert.Single(actual, e => e.Type == "LINE");
+        Assert.Equal((expected[0].Point(), expected[0].Point(11)), (writtenLine.Point(), writtenLine.Point(11)));
+        Assert.Equal(expected.Select(e => e.Type), actual.Select(e => e.Type));
+        if (withPolyline)
+        {
+            var polyline = Assert.Single(actual, e => e.Type == "POLYLINE");
+            Assert.Equal(["33554560", null], polyline.Children.Select(e => e.Values(440).SingleOrDefault()));
+            Assert.Equal(1, result.UnsupportedByKind[DwgEntityKind.Vertex]);
+        }
+        Assert.True(bytes - controlBytes < 256 * 1024, $"Partial DXF allocated {bytes} bytes versus {controlBytes} without the mesh.");
+    }
+
     [Fact]
     public void WriteDrawing_DoesNotAllocateEntityTextTwice()
     {

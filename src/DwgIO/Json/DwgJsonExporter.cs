@@ -573,6 +573,11 @@ public static partial class DwgJsonExporter
             writer.WriteString("trueColorRgb", $"#{trueColor:X6}");
         }
 
+        if (entity.Transparency is { } entityTransparency)
+        {
+            writer.WriteNumber("transparency", entityTransparency);
+        }
+
         if (entity.ColorBookHandle is { } bookColorHandle)
         {
             writer.WriteString("colorBookHandle", bookColorHandle.ToString("X", System.Globalization.CultureInfo.InvariantCulture));
