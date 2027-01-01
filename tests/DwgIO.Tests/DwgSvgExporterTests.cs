@@ -8,6 +8,55 @@ namespace DwgIO.Tests;
 
 public class DwgSvgExporterTests
 {
+    [Theory]
+    [InlineData(0x02000000, 0)]
+    [InlineData(0x02000080, 128)]
+    [InlineData(0x03000040, 64)]
+    [InlineData(0x020000FF, 255)]
+    [InlineData(0x01000000, 255)]
+    [InlineData(0x02000140, 255)]
+    [InlineData(0, 255)]
+    public void Write_UsesOnlyExplicitOpacityWithoutChangingBounds(int word, int alpha)
+    {
+        DwgEntity Line(uint? value) => new()
+        {
+            Handle = 1, TypeCode = 0x13, TypeName = "LINE", Kind = DwgEntityKind.Line,
+            Geometry = [0, 0, 0, 10, 0, 0], Transparency = value,
+        };
+        var control = WriteToString(CreateDocument(Line(null)));
+        var output = WriteToString(CreateDocument(Line((uint)word)));
+        var svg = System.Xml.Linq.XDocument.Parse(output);
+        var line = Assert.Single(svg.Descendants(XName("line")));
+        if (alpha == 255)
+            Assert.Equal(control, output);
+        else
+            Assert.Equal(alpha / 255d, (double)line.Attribute("opacity")!, 12);
+        Assert.Equal((string?)System.Xml.Linq.XDocument.Parse(control).Root!.Attribute("viewBox"),
+            (string?)svg.Root!.Attribute("viewBox"));
+    }
+
+    [Theory]
+    [InlineData(0x01000000, 64)]
+    [InlineData(0x02000080, 128)]
+    [InlineData(0, 255)]
+    public void Write_OnlyByBlockAttributesInheritInsertOpacity(int word, int alpha)
+    {
+        var insert = new DwgEntity
+        {
+            Handle = 1, Kind = DwgEntityKind.Insert, TypeCode = 0x07, TypeName = "INSERT",
+            Transparency = 0x03000040,
+        };
+        var attribute = new DwgEntity
+        {
+            Handle = 2, Kind = DwgEntityKind.Attrib, TypeCode = 0x02, TypeName = "ATTRIB",
+            OwnerHandle = 1, IsModelSpace = false, Transparency = (uint)word,
+            Geometry = [0, 0, 0, 2, 0], Text = "Label",
+        };
+        var svg = System.Xml.Linq.XDocument.Parse(WriteToString(CreateDocument(insert, attribute)));
+        var label = Assert.Single(svg.Descendants(XName("text")));
+        Assert.Equal(alpha / 255d, (double?)label.Attribute("opacity") ?? 1, 12);
+    }
+
     private static DwgDocument CreateDocument(params DwgEntity[] entities) =>
         new(
             "synthetic.dwg",
@@ -964,6 +1013,24 @@ public class DwgSvgExporterTests
         Assert.Contains(labels.Take(2), label => label.Attribute("transform") is null);
         Assert.All(svg.Root!.Attribute("viewBox")!.Value.Split(' '), value => Assert.True(float.IsFinite((float)Parse(value))));
         Assert.Single(svg.Descendants(XName("line")));
+    }
+
+    [Fact]
+    public void Write_WidthScaleFallbackKeepsExplicitTextOpacity()
+    {
+        // Both labels are fully transparent and use the unusable width factor from the
+        // fallback test above, so the fallback copy must carry the same opacity.
+        DwgEntity Label(ulong handle, double align) => new()
+        {
+            Handle = handle, TypeCode = 1, TypeName = "TEXT", Kind = DwgEntityKind.Text,
+            Geometry = [0, 0, 0, 1, 0, 1.5e38, 0, align, 0], Text = "W",
+            Transparency = 0x02000000,
+        };
+        var svg = System.Xml.Linq.XDocument.Parse(WriteToString(CreateDocument(Label(2, 0), Label(3, 2))));
+        var labels = svg.Descendants(XName("text")).ToArray();
+        Assert.Equal(2, labels.Length);
+        Assert.All(labels, label => Assert.Equal("0", (string?)label.Attribute("opacity")));
+        Assert.Contains(labels, label => label.Attribute("transform") is null);
     }
 
     [Fact]
