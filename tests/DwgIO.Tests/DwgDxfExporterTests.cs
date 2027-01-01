@@ -960,6 +960,26 @@ public class DwgDxfExporterTests
     }
 
     [Theory]
+    [InlineData(DwgLinetypeSource.ByBlock, null, "BYBLOCK")]
+    [InlineData(DwgLinetypeSource.Continuous, null, "CONTINUOUS")]
+    [InlineData(DwgLinetypeSource.Explicit, "Continuous", "CONTINUOUS")]
+    [InlineData(DwgLinetypeSource.Explicit, "Dashed_Test", null)]
+    [InlineData(DwgLinetypeSource.Explicit, null, null)]
+    [InlineData(DwgLinetypeSource.ByLayer, "ByLayer", null)]
+    [InlineData(null, null, null)]
+    public void Write_PreservesBuiltInEntityLinetypeOverrides(DwgLinetypeSource? source, string? name, string? expected)
+    {
+        var line = Entity(DwgEntityKind.Line, [1, 2, 3, 4, 5, 6]);
+        line.LinetypeSource = source;
+        line.Linetype = name is null ? null : new DwgLinetypeInfo { Handle = 42, Name = name };
+
+        using var dxf = new MemoryStream();
+        DwgDxfExporter.Write(CreateDrawing([line]), dxf);
+        var groups = Assert.Single(Entities(Encoding.UTF8.GetString(dxf.ToArray())));
+        Assert.Equal(expected, groups[6].SingleOrDefault());
+    }
+
+    [Theory]
     [InlineData(0d)]
     [InlineData(-2d)]
     [InlineData(double.NaN)]

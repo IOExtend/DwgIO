@@ -1476,7 +1476,17 @@ public static partial class DwgDxfExporter
         }
 
         dxf.Pair(8, layer);
-        if (dxf.Placement?.Linetype is { } linetype)
+        // The whole-drawing writer resolves names against its own table. The partial
+        // writer declares only built-ins; omit group 6 for BYLAYER and unavailable patterns.
+        string? linetype = dxf.Placement is { } placement ? placement.Linetype : entity.LinetypeSource switch
+        {
+            DwgLinetypeSource.ByBlock => "BYBLOCK",
+            DwgLinetypeSource.Continuous => "CONTINUOUS",
+            DwgLinetypeSource.Explicit when string.Equals(entity.Linetype?.Name, "Continuous", StringComparison.OrdinalIgnoreCase)
+                => "CONTINUOUS",
+            _ => null,
+        };
+        if (linetype is not null)
         {
             dxf.Pair(6, linetype);
         }
