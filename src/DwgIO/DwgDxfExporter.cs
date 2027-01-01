@@ -1511,6 +1511,12 @@ public static partial class DwgDxfExporter
             dxf.Pair(420, (int)rgb);
         }
 
+        // Only emit BYLAYER, BYBLOCK and explicit alpha. Keep unknown words in JSON.
+        if (entity.Transparency is uint transparency && transparency is 0 or 0x01000000 or >= 0x02000000 and <= 0x020000FF)
+        {
+            dxf.Pair(440, (int)transparency);
+        }
+
         if (entity.LineWeight is short weight && weight != -1)
         {
             dxf.Pair(370, weight);
