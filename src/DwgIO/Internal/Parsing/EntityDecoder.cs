@@ -112,7 +112,7 @@ internal static partial class EntityDecoder
 
         byte[] record = stream[info.BitsStart..(info.BitsStart + info.BitsLength)];
         var reader = new BitReaderMsb(record);
-        var (common, handleStreamBits) = ReadEntityPreamble(reader, info, year);
+        var (common, handleStreamBits) = ReadEntityPreamble(reader, info, year, report);
 
         int objectDataEndBit = info.BitsLength * 8;
         bool handleStreamUnreadable = false;
@@ -430,11 +430,12 @@ internal static partial class EntityDecoder
         };
     }
 
-    private static (CommonEntityData Common, ulong HandleStreamBits) ReadEntityPreamble(BitReaderMsb reader, DwgObjectInfo info, int year)
+    private static (CommonEntityData Common, ulong HandleStreamBits) ReadEntityPreamble(BitReaderMsb reader, DwgObjectInfo info, int year,
+        Action<string>? report = null)
     {
         int recordBits = info.BitsLength * 8;
         ulong handleStreamBits = ObjectRecordPreamble.ReadUpToHandle(reader, year, recordBits);
-        var common = ReadCommonEntityData(reader, year, info.Handle);
+        var common = ReadCommonEntityData(reader, year, info.Handle, report);
         if (common.ObjectSizeBits is uint objectSizeBits)
         {
             handleStreamBits = ObjectRecordPreamble.HandleStreamBits(objectSizeBits, recordBits);
@@ -929,7 +930,8 @@ internal static partial class EntityDecoder
     /// Reads from the extended data through the lineweight, leaving the reader at the first entity-specific
     /// field. The releases that store each field are those of ODA 20.2 and 20.4.1.
     /// </summary>
-    internal static CommonEntityData ReadCommonEntityData(BitReaderMsb reader, int year, ulong handle)
+    internal static CommonEntityData ReadCommonEntityData(BitReaderMsb reader, int year, ulong handle,
+        Action<string>? report = null)
     {
         SkipExtendedData(reader);
         if (reader.ReadBit())
@@ -983,7 +985,21 @@ internal static partial class EntityDecoder
             trueColorRgb = reader.ReadPackedInt() & 0x00FFFFFF;
         }
 
-        uint? transparency = (colorValue & 0x2000) != 0 ? reader.ReadPackedInt() : null;
+        uint? transparency = null;
+        if ((colorValue & 0x2000) != 0)
+        {
+            // The generic packed reader treats both 10 and 11 as zero. Only 10 is a valid zero tag.
+            int start = reader.PositionBit;
+            if (reader.ReadTwoBits() == 3)
+            {
+                report?.Invoke($"Entity {handle:X}: reserved transparency tag 11; transparency omitted.");
+            }
+            else
+            {
+                reader.SeekBit(start);
+                transparency = reader.ReadPackedInt();
+            }
+        }
 
         // ENC has no inline colour-name strings; those belong to CMC.
         double lineTypeScale = reader.ReadPackedDouble();
