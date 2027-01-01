@@ -1319,6 +1319,8 @@ public sealed partial class DwgDocument
         var polylineVerticesByOwner = new Dictionary<ulong, List<PolylineVertex>>();
         // Decoded 2D vertices whose owner could be read; null means the record stores none.
         var vertexOwners2d = new Dictionary<ulong, ulong?>();
+        // Owners of VERTEX_2D records whose body could not be decoded. Their stored ownership is still a backlink.
+        var undecodedVertexOwners2d = new List<ulong>();
         Dictionary<ulong, PolylineVertex>? legacyVertices2d = year < 2004 ? [] : null;
         var vertices3d = new Dictionary<ulong, EntityDecoder.Vertex3d>();
         var meshRecords = new Dictionary<ulong, EntityDecoder.MeshRecord>();
@@ -1447,6 +1449,8 @@ public sealed partial class DwgDocument
                         continue;
                     }
                     (_undecodedEntityOwners ??= [])[info.Handle] = owner;
+                    if (info.TypeCode == 0x0A && owner.Owner is ulong vertexOwner && vertexOwner != 0)
+                        undecodedVertexOwners2d.Add(vertexOwner);
                 }
                 catch (Exception ownerError) when (IsParseFailure(ownerError))
                 {
@@ -1577,14 +1581,16 @@ public sealed partial class DwgDocument
                         twoDimensionalTerminatorClaims.GetValueOrDefault(references.Terminator) + 1;
             }
 
-            // Count only lists consistent with the decoded vertices when testing identifier claims. Keep the
-            // separate terminator counts used by geometry assembly unchanged.
+            // Count the stored backlinks of the vertices whose body failed too: a list that omits one is incomplete.
+            // Their bodies are not valid forward targets, so they are never counted as listed vertices.
             var explicitVertexCounts = new Dictionary<ulong, int>();
             foreach (ulong? owner in vertexOwners2d.Values)
             {
                 if (owner is ulong handle)
                     explicitVertexCounts[handle] = explicitVertexCounts.GetValueOrDefault(handle) + 1;
             }
+            foreach (ulong owner in undecodedVertexOwners2d)
+                explicitVertexCounts[owner] = explicitVertexCounts.GetValueOrDefault(owner) + 1;
 
             var identifierCandidates = new List<(ulong Owner, ulong[] Handles, ulong Terminator)>();
             var identifierTerminatorClaims = new Dictionary<ulong, int>();
@@ -1703,7 +1709,7 @@ public sealed partial class DwgDocument
                     && IsPolyline2dTerminatorValid(entity.Handle, singleList.Terminator, seqEndsByHandle,
                         twoDimensionalTerminatorClaims, seqEndClaimOwners)
                     && !verts[0].OwnerReadFailed && verts[0].Widths.HasValue && verts[0].Flags.HasValue
-                    && !IdentifiersContested(singleHandles))
+                    && !IdentifiersContested(singleHandles) && HasConsistentVertexEvidence(entity.Handle, singleHandles))
                 {
                     // A complete one-vertex sequence keeps its identifier, but has too little geometry to be drawn.
                     entities[i] = WithGeometry(entity, entity.Geometry,
@@ -1748,6 +1754,7 @@ public sealed partial class DwgDocument
                         && referenceList.Handles is { } orderedHandles && orderedHandles.Length == verts.Count
                         && IsPolyline2dTerminatorValid(entity.Handle, referenceList.Terminator, seqEndsByHandle,
                             twoDimensionalTerminatorClaims, seqEndClaimOwners)
+                        && HasConsistentVertexEvidence(entity.Handle, orderedHandles)
                         && !verts.Exists(v => v.OwnerReadFailed))
                     {
                         validatedTerminator = referenceList.Terminator;

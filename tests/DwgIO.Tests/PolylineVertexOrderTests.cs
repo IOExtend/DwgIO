@@ -1304,6 +1304,51 @@ public class PolylineVertexOrderTests
     }
 
     [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void TruncatedVertexStillCountsAsBacklinkAgainstCompetingList(bool truncated)
+    {
+        var stream = NewObjectStream();
+        WriteLegacyPolyline2d(stream, 0x50, 0, childHandles: [0x51, 0x52, 0x54], declaredCount: 2, layer: 0);
+        WriteLegacyVertex2d(stream, 0x51, 0x50, 1, 2, 0.4, vertexId: 7, omitOwner: true);
+        WriteLegacyVertex2d(stream, 0x52, 0x50, 4, 2, -0.15, vertexId: 0, omitOwner: true);
+        WriteSeqEnd(stream, 0x54, 0x50);
+        // The second header lists one explicitly owned vertex and omits the other one it owns.
+        WriteLegacyPolyline2d(stream, 0x60, 0, childHandles: [0x52, 0x61, 0x64], declaredCount: 2, layer: 0);
+        WriteLegacyVertex2d(stream, 0x61, 0x60, 6, 1, 0);
+        WriteLegacyVertex2d(stream, 0x62, 0x60, 8, 1, 0.5, shortBulge: truncated);
+        WriteSeqEnd(stream, 0x64, 0x60);
+
+        var doc = OpenSyntheticObjectStream(stream);
+
+        if (truncated)
+            Assert.Equal(0x60UL, Assert.NotNull(doc.UndecodedEntityOwner(0x62)).Owner);
+        Assert.Null(Assert.Single(doc.Entities, e => e.Handle == 0x60).Polyline2dVertexIds);
+        AssertVerifiedFirstPolyline(doc, [7, 0]);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void HeaderNamedByUnlistedTruncatedVertexDoesNotPublishItsIdentifiers(bool truncated)
+    {
+        var stream = NewObjectStream();
+        WriteLegacyPolyline2d(stream, 0x50, 0, childHandles: [0x51, 0x52, 0x54], declaredCount: 2, layer: 0);
+        WriteLegacyVertex2d(stream, 0x51, 0x50, 1, 2, 0.4, vertexId: 7, omitOwner: true);
+        WriteLegacyVertex2d(stream, 0x52, 0x50, 4, 2, -0.15, vertexId: 0, omitOwner: true);
+        // The third vertex names the header, but the header's stored list does not contain it.
+        WriteLegacyVertex2d(stream, 0x62, 0x50, 8, 1, 0.5, shortBulge: truncated);
+        WriteSeqEnd(stream, 0x54, 0x50);
+
+        var doc = OpenSyntheticObjectStream(stream);
+
+        var first = Assert.Single(doc.Entities, e => e.Handle == 0x50);
+        Assert.Null(first.Polyline2dChildHandles);
+        Assert.Null(first.Polyline2dVertexIds);
+        AssertJsonVertexIds(doc, null);
+    }
+
+    [Theory]
     [InlineData(false, false, true)] // The omitted vertex is attached by record order only.
     [InlineData(true, false, false)] // B omits a vertex whose stored owner is B.
     [InlineData(true, true, true)] // B lists its explicitly owned vertex.
