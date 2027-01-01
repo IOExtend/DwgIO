@@ -51,6 +51,21 @@ public class EntityColourTests
     }
 
     [Fact]
+    public void ReservedTransparencyTagDoesNotInventZeroOrShiftGeometry()
+    {
+        var messages = new List<string>();
+        var entity = DecodeLine(writer => writer.WritePackedShortRaw(0x2100), expectTransparency: true,
+            withHandles: true, transparencyTag: 3, report: messages.Add);
+
+        Assert.Null(entity.Transparency);
+        Assert.Contains(messages, message => message.Contains("transparency", StringComparison.OrdinalIgnoreCase));
+        Assert.Equal(256, entity.ColorIndex);
+        Assert.Equal(1d, entity.LineTypeScale);
+        Assert.Equal(0x22UL, entity.LayerHandle);
+        Assert.Equal(new double[] { 1, 2, 0, 1, 2, 0 }, entity.Geometry);
+    }
+
+    [Fact]
     public void FullWidthColourWithTransparencyKeepsTheIndexByte()
     {
         // 0x2005 = transparency flag (raw bit 13) plus index 5 in the low 9 bits.
@@ -114,6 +129,7 @@ public class EntityColourTests
                 new DwgEntity { Handle = 0x2C, TypeCode = 0x13, TypeName = "LINE", Kind = DwgEntityKind.Line, Geometry = [0, 0, 0, 3, 0, 0], ColorIndex = 42, Transparency = uint.MaxValue, ColorBookHandle = 0x21, LayerHandle = 0x22 },
                 new DwgEntity { Handle = 0x2D, TypeCode = 0x13, TypeName = "LINE", Kind = DwgEntityKind.Line, Geometry = [0, 0, 0, 4, 0, 0], Transparency = 0x01000000 },
                 new DwgEntity { Handle = 0x2E, TypeCode = 0x13, TypeName = "LINE", Kind = DwgEntityKind.Line, Geometry = [0, 0, 0, 5, 0, 0], Transparency = 0x02000096 },
+                new DwgEntity { Handle = 0x2F, TypeCode = 0x13, TypeName = "LINE", Kind = DwgEntityKind.Line, Geometry = [0, 0, 0, 6, 0, 0], Transparency = 0x02000000 },
             ]);
 
         using var stream = new MemoryStream();
@@ -131,7 +147,7 @@ public class EntityColourTests
         Assert.Equal("22", entities[2].GetProperty("layerHandle").GetString());
         Assert.False(entities[2].TryGetProperty("trueColorRgb", out _));
 
-        string[] expected = ["0", "16777216", "33554582"];
+        string[] expected = ["16777216", "33554582", "33554432"];
         foreach (bool whole in new[] { false, true })
         {
             using var output = new MemoryStream();
@@ -144,7 +160,8 @@ public class EntityColourTests
     }
 
     private static DwgEntity DecodeLine(Action<RecordBitWriter> writeColour, bool expectTransparency,
-        bool withBookReference = false, IReadOnlyDictionary<ulong, DwgLayerInfo>? layers = null, bool withHandles = false, uint? word = null)
+        bool withBookReference = false, IReadOnlyDictionary<ulong, DwgLayerInfo>? layers = null, bool withHandles = false, uint? word = null,
+        uint transparencyTag = 2, Action<string>? report = null)
     {
         var writer = new RecordBitWriter();
         writer.WriteRawByte(0x00);              // R2010+ record-size VarUInt placeholder
@@ -165,7 +182,7 @@ public class EntityColourTests
         }
         else if (expectTransparency)
         {
-            writer.WriteTwoBits(2);             // transparency value: packed int tag 10 → 0
+            writer.WriteTwoBits(transparencyTag);
         }
 
         writer.WriteTwoBits(1);                 // linetype scale: packed double tag 01 → 1.0
@@ -213,7 +230,7 @@ public class EntityColourTests
             BitsLength = (writer.BitsUsed + 7) / 8,
         };
 
-        var entity = EntityDecoder.Decode(info, payload, 2018, layersByHandle: layers);
+        var entity = EntityDecoder.Decode(info, payload, 2018, out _, out _, report: report, layersByHandle: layers);
         Assert.NotNull(entity);
         Assert.Equal(DwgEntityKind.Line, entity.Kind);
         return entity;
