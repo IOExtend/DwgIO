@@ -459,6 +459,9 @@ public class HeaderLayoutTests
         public short CeColorIndex { get; init; }
         public ulong ViewportEntityHeader { get; init; } = 0x71;
         public ulong ViewportEntityHeaderControl { get; init; } = 0x70;
+        public byte EndCaps { get; init; }
+        public byte JoinStyle { get; init; }
+        public bool DisplayLineWeight { get; init; }
         public byte CeLWeight { get; init; } = 29;
         public double Latitude { get; init; } = 37.795;
         public int StringLimit { get; init; } = int.MaxValue;
@@ -611,7 +614,8 @@ public class HeaderLayoutTests
             w.H(0x9A); // undocumented
         }
 
-        w.Bl(0x2A00u | sample.CeLWeight); // flags: CELWEIGHT in the low five bits
+        w.Bl(0x2800u | (sample.DisplayLineWeight ? 0u : 0x200u) |
+            ((uint)sample.JoinStyle << 7) | ((uint)sample.EndCaps << 5) | sample.CeLWeight);
         w.Bs((ushort)DwgInsUnits.Millimeters);
         w.Bs((ushort)sample.CePsnType);
         if (sample.CePsnType == 3)
