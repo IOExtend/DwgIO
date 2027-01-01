@@ -1321,6 +1321,8 @@ public sealed partial class DwgDocument
         var vertexOwners2d = new Dictionary<ulong, ulong?>();
         // Owners of VERTEX_2D records whose body could not be decoded. Their stored ownership is still a backlink.
         var undecodedVertexOwners2d = new List<ulong>();
+        // VERTEX_2D and SEQEND records in reserved entity mode 3 state neither an owner nor that none is stored.
+        var reservedModeChildren = new HashSet<ulong>();
         Dictionary<ulong, PolylineVertex>? legacyVertices2d = year < 2004 ? [] : null;
         var vertices3d = new Dictionary<ulong, EntityDecoder.Vertex3d>();
         var meshRecords = new Dictionary<ulong, EntityDecoder.MeshRecord>();
@@ -1364,6 +1366,10 @@ public sealed partial class DwgDocument
                 if (entity is not null)
                 {
                     hasPolylines |= entity.TypeCode is 0x0F or 0x10 or 0x1D or 0x1E;
+                    if (entity.TypeCode is 0x06 or 0x0A && entity.CommonHandles?.Flags.EntityMode == 3)
+                    {
+                        reservedModeChildren.Add(entity.Handle);
+                    }
                     if (entity.TypeCode is 0x0F or 0x10)
                     {
                         activePolylineHandle = entity.Handle;
@@ -1597,7 +1603,8 @@ public sealed partial class DwgDocument
             foreach (var (claimantHandle, references) in vertexLists2d)
             {
                 if (references.Failed || references.Handles is not { } handles || references.Terminator == 0
-                    || !HasConsistentVertexEvidence(claimantHandle, handles))
+                    || !HasConsistentVertexEvidence(claimantHandle, handles)
+                    || NamesReservedModeChild([.. handles, references.Terminator]))
                 {
                     continue;
                 }
@@ -1638,7 +1645,11 @@ public sealed partial class DwgDocument
                 }
             }
 
-            bool IdentifiersContested(ulong[] sequence) => sequence.Any(handle => forwardClaims2d.GetValueOrDefault(handle) > 1);
+            bool NamesReservedModeChild(ulong[] sequence) => sequence.Any(reservedModeChildren.Contains);
+
+            // Identifiers are withheld for a shared vertex and for a sequence without readable ownership.
+            bool IdentifiersWithheld(ulong[] sequence) => NamesReservedModeChild(sequence)
+                || sequence.Any(handle => forwardClaims2d.GetValueOrDefault(handle) > 1);
 
             var sharedReferences = MeshAssembler.SharedReferences(vertexLists3d.Values);
             for (int i = 0; i < entities.Count; i++)
@@ -1709,7 +1720,8 @@ public sealed partial class DwgDocument
                     && IsPolyline2dTerminatorValid(entity.Handle, singleList.Terminator, seqEndsByHandle,
                         twoDimensionalTerminatorClaims, seqEndClaimOwners)
                     && !verts[0].OwnerReadFailed && verts[0].Widths.HasValue && verts[0].Flags.HasValue
-                    && !IdentifiersContested(singleHandles) && HasConsistentVertexEvidence(entity.Handle, singleHandles))
+                    && !IdentifiersWithheld([singleHandles[0], singleList.Terminator])
+                    && HasConsistentVertexEvidence(entity.Handle, singleHandles))
                 {
                     // A complete one-vertex sequence keeps its identifier, but has too little geometry to be drawn.
                     entities[i] = WithGeometry(entity, entity.Geometry,
@@ -1806,7 +1818,7 @@ public sealed partial class DwgDocument
                     byte[]? flags = verts.All(v => v.Flags.HasValue) ? verts.Select(v => v.Flags!.Value).ToArray() : null;
                     entities[i] = WithGeometry(entity, payload, legacyPolylineVertexWidths: widths, polyline2dVertexFlags: flags,
                         polyline2dChildHandles: verifiedChildren,
-                        polyline2dVertexIds: verifiedChildren is not null && !IdentifiersContested(verifiedChildren)
+                        polyline2dVertexIds: verifiedChildren is not null && !IdentifiersWithheld(verifiedChildren)
                             && verts.All(v => v.Id.HasValue) && verts.Any(v => v.Id != 0)
                             ? verts.Select(v => v.Id!.Value).ToArray() : null);
                     if (verifiedChildren is null)

@@ -1416,6 +1416,71 @@ public class PolylineVertexOrderTests
         }
     }
 
+    [Theory]
+    [InlineData(0x51UL)] // First vertex.
+    [InlineData(0x52UL)] // Second vertex.
+    [InlineData(0x54UL)] // SEQEND.
+    public void ReservedEntityModeIsNotIdentifierOwnershipEvidence(ulong record)
+    {
+        foreach (bool reserved in new[] { false, true })
+        {
+            var stream = NewObjectStream();
+            WriteLegacyPolyline2d(stream, 0x50, 0, childHandles: [0x51, 0x52, 0x54], declaredCount: 2, layer: 0);
+            // The control stores a null owner in mode 0; mode 3 stores no owner slot at all.
+            WriteLegacyVertex2d(stream, 0x51, record == 0x51 ? 0UL : 0x50, 1, 2, 0.4, vertexId: 7,
+                reservedMode: reserved && record == 0x51);
+            WriteLegacyVertex2d(stream, 0x52, record == 0x52 ? 0UL : 0x50, 4, 2, -0.15, vertexId: 0,
+                reservedMode: reserved && record == 0x52);
+            WriteSeqEnd(stream, 0x54, record == 0x54 ? 0UL : 0x50, reservedMode: reserved && record == 0x54);
+
+            var doc = OpenSyntheticObjectStream(stream, strict: true);
+
+            Assert.Empty(doc.Diagnostics);
+            AssertVerifiedFirstPolyline(doc, reserved ? null : [7, 0]);
+        }
+    }
+
+    [Theory]
+    [InlineData(0x61UL)] // The competing list's own vertex.
+    [InlineData(0x64UL)] // Its SEQEND.
+    public void ListWithAReservedEntityModeRecordDoesNotWithholdSharedVertexIdentifiers(ulong record)
+    {
+        foreach (bool reserved in new[] { false, true })
+        {
+            var stream = NewObjectStream();
+            WriteLegacyPolyline2d(stream, 0x50, 0, childHandles: [0x51, 0x52, 0x54], declaredCount: 2, layer: 0);
+            WriteLegacyVertex2d(stream, 0x51, 0x50, 1, 2, 0.4, vertexId: 7, omitOwner: true);
+            WriteLegacyVertex2d(stream, 0x52, 0x50, 4, 2, -0.15, vertexId: 0, omitOwner: true);
+            WriteSeqEnd(stream, 0x54, 0x50);
+            WriteLegacyPolyline2d(stream, 0x60, 0, childHandles: [0x52, 0x61, 0x64], declaredCount: 2, layer: 0);
+            WriteLegacyVertex2d(stream, 0x61, record == 0x61 ? 0UL : 0x60, 6, 1, 0, vertexId: 9,
+                reservedMode: reserved && record == 0x61);
+            WriteSeqEnd(stream, 0x64, record == 0x64 ? 0UL : 0x60, reservedMode: reserved && record == 0x64);
+
+            var doc = OpenSyntheticObjectStream(stream);
+
+            AssertVerifiedFirstPolyline(doc, reserved ? [7, 0] : null);
+            Assert.Null(Assert.Single(doc.Entities, e => e.Handle == 0x60).Polyline2dVertexIds);
+        }
+    }
+
+    [Theory]
+    [InlineData(0x51UL)] // The vertex.
+    [InlineData(0x54UL)] // SEQEND.
+    public void SingleVertexPolylineWithAReservedEntityModeRecordHasNoIdentifiers(ulong record)
+    {
+        var stream = NewObjectStream();
+        WriteLegacyPolyline2d(stream, 0x50, 0, childHandles: [0x51, 0x54], declaredCount: 1, layer: 0);
+        WriteLegacyVertex2d(stream, 0x51, 0x50, 1, 2, 0.4, vertexId: 7, reservedMode: record == 0x51);
+        WriteSeqEnd(stream, 0x54, 0x50, reservedMode: record == 0x54);
+
+        var doc = OpenSyntheticObjectStream(stream, strict: true);
+
+        Assert.Empty(doc.Diagnostics);
+        Assert.Null(Assert.Single(doc.Entities, e => e.TypeCode == 0x0F).Polyline2dVertexIds);
+        AssertJsonVertexIds(doc, null);
+    }
+
     private static void AssertVerifiedFirstPolyline(DwgDocument doc, int[]? expectedIds)
     {
         var first = Assert.Single(doc.Entities, e => e.Handle == 0x50);
@@ -1521,7 +1586,8 @@ public class PolylineVertexOrderTests
 
     internal static void WriteLegacyVertex2d(RecordBitWriter stream, ulong handle, ulong owner,
         double x, double y, double bulge, byte flags = 0, double startWidth = 0, double endWidth = 0,
-        bool badOwnerLength = false, bool omitOwner = false, bool shortBulge = false, int? vertexId = 0)
+        bool badOwnerLength = false, bool omitOwner = false, bool shortBulge = false, int? vertexId = 0,
+        bool reservedMode = false)
     {
         WriteEntityRecord(stream, 0x0A, handle, owner, 0, p =>
         {
@@ -1570,7 +1636,7 @@ public class PolylineVertexOrderTests
                 p.WriteTwoBits(3); // Reserved encoding.
             }
             p.WriteTwoBits(2); // No tangent.
-        }, [], badOwnerLength: badOwnerLength, omitOwner: omitOwner);
+        }, [], badOwnerLength: badOwnerLength, omitOwner: omitOwner || reservedMode, reservedMode: reservedMode);
     }
 
     private static List<ILookup<int, string>> DxfEntities(string text)
@@ -1770,7 +1836,8 @@ public class PolylineVertexOrderTests
         byte lineWeight = 0,
         byte ownerCode = 4,
         uint? transparency = null,
-        bool stringsFlag = false)
+        bool stringsFlag = false,
+        bool reservedMode = false)
     {
         int handleCount = (omitOwner ? 0 : 1) + 1 + extraHandles.Length;
         int handleSizeBytes = handleCount * 16 < 0x80 ? 1 : 2;
@@ -1786,7 +1853,7 @@ public class PolylineVertexOrderTests
             p.WriteHandle(0, 1, handle);
             p.WriteTwoBits(2); // No extended data.
             p.WriteBit(false); // No graphics.
-            p.WriteTwoBits(omitOwner ? 2u : 0u); // Model space or explicit owner.
+            p.WriteTwoBits(reservedMode ? 3u : omitOwner ? 2u : 0u); // Reserved, model space or explicit owner.
             p.WriteTwoBits(2); // No reactors.
             p.WriteBit(true); // No extension dictionary.
             p.WriteBit(false); // No AcDs data.
@@ -1896,8 +1963,9 @@ public class PolylineVertexOrderTests
         }, [], zeroHandleStream, badOwnerLength, omitOwner, ownerCode: ownerCode, transparency: transparency);
     }
 
-    internal static void WriteSeqEnd(RecordBitWriter stream, ulong handle, ulong owner) =>
-        WriteEntityRecord(stream, 0x06, handle, owner, 0x22, _ => { }, []);
+    internal static void WriteSeqEnd(RecordBitWriter stream, ulong handle, ulong owner, bool reservedMode = false) =>
+        WriteEntityRecord(stream, 0x06, handle, owner, 0x22, _ => { }, [], omitOwner: reservedMode,
+            reservedMode: reservedMode);
 
     /// <summary>Opens a drawing with the object stream and optional handle map and header sections.</summary>
     internal static DwgDocument OpenSyntheticObjectStream(
