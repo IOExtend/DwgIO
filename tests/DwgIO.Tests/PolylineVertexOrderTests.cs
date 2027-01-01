@@ -1328,24 +1328,56 @@ public class PolylineVertexOrderTests
     }
 
     [Theory]
-    [InlineData(false)]
-    [InlineData(true)]
-    public void HeaderNamedByUnlistedTruncatedVertexDoesNotPublishItsIdentifiers(bool truncated)
+    [InlineData(false, 0x50UL)]
+    [InlineData(true, 0x50UL)]
+    [InlineData(true, 0x60UL)]
+    public void UnlistedVertexWithholdsIdentifiersWithoutChangingStoredOrderOfReadableVertices(bool truncated, ulong owner)
     {
         var stream = NewObjectStream();
-        WriteLegacyPolyline2d(stream, 0x50, 0, childHandles: [0x51, 0x52, 0x54], declaredCount: 2, layer: 0);
-        WriteLegacyVertex2d(stream, 0x51, 0x50, 1, 2, 0.4, vertexId: 7, omitOwner: true);
-        WriteLegacyVertex2d(stream, 0x52, 0x50, 4, 2, -0.15, vertexId: 0, omitOwner: true);
-        // The third vertex names the header, but the header's stored list does not contain it.
-        WriteLegacyVertex2d(stream, 0x62, 0x50, 8, 1, 0.5, shortBulge: truncated);
+        WriteLegacyPolyline2d(stream, 0x50, 0, childHandles: [0x51, 0x52, 0x54], storedFlags: 0, declaredCount: 2, layer: 0);
+        // The two listed vertices appear in reverse physical order.
+        WriteLegacyVertex2d(stream, 0x52, 0x50, 4, 2, -0.15, vertexId: 0);
+        WriteLegacyVertex2d(stream, 0x51, 0x50, 1, 2, 0.4, vertexId: 7);
+        WriteLegacyVertex2d(stream, 0x62, owner, 8, 1, 0.5, shortBulge: truncated);
         WriteSeqEnd(stream, 0x54, 0x50);
 
         var doc = OpenSyntheticObjectStream(stream);
-
         var first = Assert.Single(doc.Entities, e => e.Handle == 0x50);
-        Assert.Null(first.Polyline2dChildHandles);
-        Assert.Null(first.Polyline2dVertexIds);
-        AssertJsonVertexIds(doc, null);
+        int[]? expectedIds = owner == 0x50 ? null : [7, 0];
+        Assert.Equal(expectedIds, first.Polyline2dVertexIds);
+        AssertJsonVertexIds(doc, expectedIds);
+        if (!truncated)
+        {
+            Assert.Null(first.Polyline2dChildHandles);
+            AssertRecordOrderReported(doc, 0x50);
+            return;
+        }
+
+        Assert.Equal(owner, Assert.NotNull(doc.UndecodedEntityOwner(0x62)).Owner);
+        double[] expectedGeometry = [0, 5, 1, 2, 0.4, 4, 2, -0.15];
+        Assert.Equal(expectedGeometry, first.Geometry!);
+        Assert.StartsWith("entity 62 @", Assert.Single(doc.Diagnostics), StringComparison.Ordinal);
+        Assert.Equal([0x51UL, 0x52UL, 0x54UL], first.Polyline2dChildHandles!);
+
+        using var json = new MemoryStream();
+        DwgIO.Json.DwgJsonExporter.Write(doc, json, DwgIO.Json.DwgJsonExportOptions.Default);
+        using var parsed = System.Text.Json.JsonDocument.Parse(json.ToArray());
+        var row = Assert.Single(parsed.RootElement.GetProperty("entities").EnumerateArray(),
+            e => e.GetProperty("handle").GetString() == "50");
+        Assert.Equal(expectedGeometry, row.GetProperty("geometry").EnumerateArray().Select(n => n.GetDouble()));
+
+        foreach (bool whole in new[] { false, true })
+        {
+            using var output = new MemoryStream();
+            if (whole) DwgDxfExporter.WriteDrawing(doc, output);
+            else DwgDxfExporter.Write(doc, output);
+            var records = DxfEntities(Encoding.UTF8.GetString(output.ToArray()));
+            Assert.Single(records, record => record[0].Single() == "POLYLINE");
+            var vertices = records.Where(record => record[0].Single() == "VERTEX").ToArray();
+            Assert.Equal(["1", "4"], vertices.Select(vertex => vertex[10].Single()));
+            Assert.Equal(["2", "2"], vertices.Select(vertex => vertex[20].Single()));
+            Assert.Equal(0.4, double.Parse(Assert.Single(vertices[0][42]), CultureInfo.InvariantCulture));
+        }
     }
 
     [Theory]

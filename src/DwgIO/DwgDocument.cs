@@ -1587,8 +1587,8 @@ public sealed partial class DwgDocument
                         twoDimensionalTerminatorClaims.GetValueOrDefault(references.Terminator) + 1;
             }
 
-            // Count the stored backlinks of the vertices whose body failed too: a list that omits one is incomplete.
-            // Their bodies are not valid forward targets, so they are never counted as listed vertices.
+            // For identifiers, count even the stored backlinks of vertices whose bodies failed.
+            // They are not valid forward targets, but omitting them makes the ownership evidence incomplete.
             var explicitVertexCounts = new Dictionary<ulong, int>();
             foreach (ulong? owner in vertexOwners2d.Values)
             {
@@ -1603,7 +1603,7 @@ public sealed partial class DwgDocument
             foreach (var (claimantHandle, references) in vertexLists2d)
             {
                 if (references.Failed || references.Handles is not { } handles || references.Terminator == 0
-                    || !HasConsistentVertexEvidence(claimantHandle, handles)
+                    || !HasConsistentIdentifierEvidence(claimantHandle, handles)
                     || NamesReservedModeChild([.. handles, references.Terminator]))
                 {
                     continue;
@@ -1614,7 +1614,7 @@ public sealed partial class DwgDocument
                     identifierTerminatorClaims.GetValueOrDefault(references.Terminator) + 1;
             }
 
-            bool HasConsistentVertexEvidence(ulong claimant, ulong[] handles)
+            bool HasConsistentIdentifierEvidence(ulong claimant, ReadOnlySpan<ulong> handles)
             {
                 var distinct = new HashSet<ulong>(handles.Length);
                 int explicitCount = 0;
@@ -1721,7 +1721,7 @@ public sealed partial class DwgDocument
                         twoDimensionalTerminatorClaims, seqEndClaimOwners)
                     && !verts[0].OwnerReadFailed && verts[0].Widths.HasValue && verts[0].Flags.HasValue
                     && !IdentifiersWithheld([singleHandles[0], singleList.Terminator])
-                    && HasConsistentVertexEvidence(entity.Handle, singleHandles))
+                    && HasConsistentIdentifierEvidence(entity.Handle, singleHandles))
                 {
                     // A complete one-vertex sequence keeps its identifier, but has too little geometry to be drawn.
                     entities[i] = WithGeometry(entity, entity.Geometry,
@@ -1766,7 +1766,6 @@ public sealed partial class DwgDocument
                         && referenceList.Handles is { } orderedHandles && orderedHandles.Length == verts.Count
                         && IsPolyline2dTerminatorValid(entity.Handle, referenceList.Terminator, seqEndsByHandle,
                             twoDimensionalTerminatorClaims, seqEndClaimOwners)
-                        && HasConsistentVertexEvidence(entity.Handle, orderedHandles)
                         && !verts.Exists(v => v.OwnerReadFailed))
                     {
                         validatedTerminator = referenceList.Terminator;
@@ -1820,6 +1819,7 @@ public sealed partial class DwgDocument
                         polyline2dChildHandles: verifiedChildren,
                         polyline2dVertexIds: verifiedChildren is not null && !IdentifiersWithheld(verifiedChildren)
                             && verts.All(v => v.Id.HasValue) && verts.Any(v => v.Id != 0)
+                            && HasConsistentIdentifierEvidence(entity.Handle, verifiedChildren.AsSpan(0, verts.Count))
                             ? verts.Select(v => v.Id!.Value).ToArray() : null);
                     if (verifiedChildren is null)
                     {
