@@ -8,6 +8,8 @@ API between minor releases.
 
 ### Added
 
+- Keep the model-space UCS and its elevation together in the partial DXF export.
+
 - Preserve the drawing’s angle base in model-space DXF export, matching whole-drawing conversion.
 
 - Preserve stored MTEXT background and frame settings in native JSON and supported background fills in DXF.

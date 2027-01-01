@@ -86,6 +86,9 @@ inherited lineweight use the DXF default. Decoded per-entity lineweights preserv
 and the standard inheritance settings.
 A finite non-zero model-space insertion base (`$INSBASE`) is kept in the DXF header
 without translating the entities; paper-space insertion data is not exported.
+The model-space UCS origin and orthonormal X and Y axes are written together with the default
+elevation along the UCS normal. An incomplete or invalid frame is omitted. This preserves header
+settings for new input, not named UCS records or viewport overrides, and does not move existing geometry.
 A finite, ordered model-space grid rectangle (`$LIMMIN`, `$LIMMAX`) and its limits-checking setting
 (`$LIMCHECK`) are preserved. They do not clip existing entities; invalid limits and paper-space limits are omitted.
 Valid linear and angular display formats and precisions are retained, as is the current layer

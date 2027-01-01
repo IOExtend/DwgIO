@@ -104,6 +104,8 @@ public static partial class DwgDxfExporter
                 dxf.Pair(30, insBase.Z);
             }
 
+            WriteModelWorkPlane(dxf, header.Variables);
+
             // Editing limits are a WCS rectangle, not the extents of the exported geometry.
             // Write the pair atomically; never enable checks against missing or invalid limits.
             var limMin = header.LimMin;
@@ -989,6 +991,59 @@ public static partial class DwgDxfExporter
         value is not { } normal
         || (double.IsFinite(normal.X) && double.IsFinite(normal.Y) && double.IsFinite(normal.Z)
             && (normal.X != 0 || normal.Y != 0 || normal.Z != 0));
+
+    // Elevation is measured along the UCS normal, not necessarily world Z. Keep the
+    // whole frame together and leave existing WCS and object coordinates alone.
+    private static void WriteModelWorkPlane(Groups dxf, IReadOnlyDictionary<string, object> variables)
+    {
+        static double Dot(DwgPoint3D a, DwgPoint3D b) => a.X * b.X + a.Y * b.Y + a.Z * b.Z;
+        const double tolerance = 1e-10;
+        if (variables.GetValueOrDefault("$UCSORG") is not DwgPoint3D origin
+            || !double.IsFinite(origin.X) || !double.IsFinite(origin.Y) || !double.IsFinite(origin.Z)
+            || variables.GetValueOrDefault("$UCSXDIR") is not DwgPoint3D x
+            || variables.GetValueOrDefault("$UCSYDIR") is not DwgPoint3D y
+            || variables.GetValueOrDefault("$ELEVATION") is not double elevation || !double.IsFinite(elevation))
+        {
+            return;
+        }
+
+        // Positive comparisons also reject NaN and overflowing vector products.
+        if (Math.Abs(Dot(x, x) - 1) <= tolerance && Math.Abs(Dot(y, y) - 1) <= tolerance
+            && Math.Abs(Dot(x, y)) <= tolerance && IsFiniteElevatedOrigin(origin, x, y, elevation))
+        {
+            dxf.Pair(9, "$UCSORG"); dxf.Point(10, origin);
+            dxf.Pair(9, "$UCSXDIR"); dxf.Point(10, x);
+            dxf.Pair(9, "$UCSYDIR"); dxf.Point(10, y);
+            dxf.Pair(9, "$ELEVATION"); dxf.Pair(40, elevation);
+        }
+    }
+
+    // Readers map UCS points with origin + elevation * unit normal, so the elevated origin must be safe
+    // for the unit normal as well as for the raw cross product that is stored in the axes.
+    private static bool IsFiniteElevatedOrigin(DwgPoint3D origin, DwgPoint3D x, DwgPoint3D y, double elevation)
+    {
+        double nx = x.Y * y.Z - x.Z * y.Y;
+        double ny = x.Z * y.X - x.X * y.Z;
+        double nz = x.X * y.Y - x.Y * y.X;
+        if (!IsFiniteElevatedPoint(origin, nx, ny, nz, elevation))
+        {
+            return false;
+        }
+
+        double length = Math.Sqrt(nx * nx + ny * ny + nz * nz);
+        return length > 0 && double.IsFinite(length)
+            && IsFiniteElevatedPoint(origin, nx / length, ny / length, nz / length, elevation);
+    }
+
+    // Readers round the normalization differently, so keep the WorldLimit room instead of trying each
+    // rounding. The offset needs it too: an origin of the opposite sign can hide an offset at the limit.
+    private static bool IsFiniteElevatedPoint(DwgPoint3D origin, double nx, double ny, double nz, double elevation)
+    {
+        static bool Fits(double start, double offset) =>
+            Math.Abs(offset) <= WorldLimit && Math.Abs(start + offset) <= WorldLimit;
+
+        return Fits(origin.X, elevation * nx) && Fits(origin.Y, elevation * ny) && Fits(origin.Z, elevation * nz);
+    }
 
     private static void WriteTables(Groups dxf, Dictionary<string, DwgLayerInfo>.ValueCollection layers)
     {

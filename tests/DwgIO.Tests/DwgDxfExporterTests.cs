@@ -189,6 +189,120 @@ public class DwgDxfExporterTests
         Assert.Equal(60, double.Parse(written[51].Single(), CultureInfo.InvariantCulture), 10);
     }
 
+    [Theory]
+    [InlineData(1, 0, -7.5, true)]
+    [InlineData(1, 0, 0, true)]
+    [InlineData(1, 0, double.PositiveInfinity, false)]
+    [InlineData(1, double.NaN, 0, false)]
+    [InlineData(0, 1, 3, false)]
+    [InlineData(2, 0, 3, false)]
+    [InlineData(0, 0, 3, false)]
+    public void Write_WorkPlaneKeepsElevationWithItsAxes(double z, double x, double elevation, bool valid)
+    {
+        var header = new DwgHeaderVariables
+        {
+            DecodedVariables = new Dictionary<string, object>
+            {
+                ["$UCSORG"] = new DwgPoint3D(21, -40, 8),
+                ["$UCSXDIR"] = new DwgPoint3D(1, 0, 0),
+                ["$UCSYDIR"] = new DwgPoint3D(x, 0, z),
+                ["$ELEVATION"] = elevation,
+                ["$PELEVATION"] = 101,
+            },
+        };
+        using var stream = new MemoryStream();
+        DwgDxfExporter.Write(CreateDrawing([Entity(DwgEntityKind.Line, [1, 2, 3, 4, 5, 6])], header), stream);
+        string text = Encoding.UTF8.GetString(stream.ToArray());
+        Assert.DoesNotContain("$PELEVATION", text, StringComparison.Ordinal);
+        foreach (string name in new[] { "$UCSORG", "$UCSXDIR", "$UCSYDIR", "$ELEVATION" })
+            Assert.Equal(valid, text.Contains(name, StringComparison.Ordinal));
+        if (valid)
+        {
+            Assert.Contains("$UCSORG\r\n10\r\n21\r\n20\r\n-40\r\n30\r\n8\r\n", text, StringComparison.Ordinal);
+            Assert.Contains("$UCSYDIR\r\n10\r\n0\r\n20\r\n0\r\n30\r\n1\r\n", text, StringComparison.Ordinal);
+            Assert.Contains($"$ELEVATION\r\n40\r\n{elevation.ToString("R", CultureInfo.InvariantCulture)}\r\n", text, StringComparison.Ordinal);
+        }
+        var line = Assert.Single(Entities(text), e => e[0].Single() == "LINE");
+        Assert.Equal(("1", "2", "3"), (line[10].Single(), line[20].Single(), line[30].Single()));
+    }
+
+    [Theory]
+    [InlineData(-1e308, 1e308, false)] // Origin Y + elevation * normal Y overflows to -Infinity.
+    [InlineData(-1e308, 1e307, true)]  // The same frame stays finite at -1.1e308.
+    public void Write_WorkPlaneRejectsElevatedOriginOverflow(double originY, double elevation, bool valid)
+    {
+        var header = new DwgHeaderVariables
+        {
+            DecodedVariables = new Dictionary<string, object>
+            {
+                ["$UCSORG"] = new DwgPoint3D(21, originY, 8),
+                ["$UCSXDIR"] = new DwgPoint3D(1, 0, 0),
+                ["$UCSYDIR"] = new DwgPoint3D(0, 0, 1),
+                ["$ELEVATION"] = elevation,
+            },
+        };
+        using var stream = new MemoryStream();
+        DwgDxfExporter.Write(CreateDrawing([Entity(DwgEntityKind.Line, [1, 2, 3, 4, 5, 6])], header), stream);
+        string text = Encoding.UTF8.GetString(stream.ToArray());
+        foreach (string name in new[] { "$UCSORG", "$UCSXDIR", "$UCSYDIR", "$ELEVATION" })
+            Assert.Equal(valid, text.Contains(name, StringComparison.Ordinal));
+    }
+
+    [Theory]
+    [InlineData(1e308, false)] // Raw Y stays finite, but origin Y + elevation * unit normal Y overflows.
+    [InlineData(1e307, true)]
+    public void Write_WorkPlaneRejectsNearUnitElevatedOriginOverflow(double elevation, bool valid)
+    {
+        double nearUnitX = 1 - Math.Pow(2, -36);
+        var header = new DwgHeaderVariables
+        {
+            DecodedVariables = new Dictionary<string, object>
+            {
+                ["$UCSORG"] = new DwgPoint3D(21, -7.9769313487e307, 8),
+                ["$UCSXDIR"] = new DwgPoint3D(nearUnitX, 0, 0),
+                ["$UCSYDIR"] = new DwgPoint3D(0, 0, 1),
+                ["$ELEVATION"] = elevation,
+            },
+        };
+        using var stream = new MemoryStream();
+        DwgDxfExporter.Write(CreateDrawing([Entity(DwgEntityKind.Line, [1, 2, 3, 4, 5, 6])], header), stream);
+        string text = Encoding.UTF8.GetString(stream.ToArray());
+        foreach (string name in new[] { "$UCSORG", "$UCSXDIR", "$UCSYDIR", "$ELEVATION" })
+            Assert.Equal(valid, text.Contains(name, StringComparison.Ordinal));
+    }
+
+    [Theory]
+    // A reader that multiplies by the reciprocal length rounds the unit normal up, and X overflows.
+    [InlineData(1.1076936335331292e308, 0.9139254639240532, 0.40588205958555834, 1.7e308, false)]
+    // The offset is at the limit even though the origin of the opposite sign brings the sum back.
+    [InlineData(-1e308, 0, 1, double.MaxValue, false)]
+    [InlineData(1.1e308, 0.9139254639240532, 0.40588205958555834, 1.7e308, true)]
+    public void Write_WorkPlaneLeavesRoomForReaderRounding(double originX, double axisX, double axisY, double elevation, bool valid)
+    {
+        var header = new DwgHeaderVariables
+        {
+            DecodedVariables = new Dictionary<string, object>
+            {
+                ["$UCSORG"] = new DwgPoint3D(originX, 0, 0),
+                ["$UCSXDIR"] = new DwgPoint3D(axisX, axisY, 0),
+                ["$UCSYDIR"] = new DwgPoint3D(0, 0, 1),
+                ["$ELEVATION"] = elevation,
+            },
+        };
+        using var stream = new MemoryStream();
+        DwgDxfExporter.Write(CreateDrawing([Entity(DwgEntityKind.Line, [1, 2, 3, 4, 5, 6])], header), stream);
+        var written = DxfReader.Parse(Encoding.UTF8.GetString(stream.ToArray())).Header;
+        foreach (string name in new[] { "$UCSORG", "$UCSXDIR", "$UCSYDIR", "$ELEVATION" })
+            Assert.Equal(valid, written.ContainsKey(name));
+        if (valid)
+        {
+            DxfPoint origin = written["$UCSORG"].Point(), x = written["$UCSXDIR"].Point(), y = written["$UCSYDIR"].Point();
+            double nx = x.Y * y.Z - x.Z * y.Y, ny = x.Z * y.X - x.X * y.Z, nz = x.X * y.Y - x.Y * y.X;
+            double inverseLength = 1 / Math.Sqrt(nx * nx + ny * ny + nz * nz);
+            Assert.True(double.IsFinite(origin.X + written["$ELEVATION"].Double(40) * (nx * inverseLength)));
+        }
+    }
+
     [Fact]
     public void Write_WithoutHeaderDoesNotInventEditingFlags()
     {
