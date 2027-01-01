@@ -183,6 +183,28 @@ public class HeaderLayoutTests
 
     [Theory]
     [InlineData(2004)]
+    [InlineData(2018)]
+    public void SyntheticHeader_ReservedLineWeightCodesFallBackToDefaultAsUndecoded(int year)
+    {
+        // Codes 24 and 28 are not in the lineweight table; the fallback must not look like a stored DEFAULT.
+        foreach (byte reserved in (byte[])[24, 28])
+        {
+            var parsed = HeaderParser.Parse(
+                BuildHeader(year, Sample with { CeLWeight = reserved }), year, codepage: 30, maintenanceVersion: 6);
+            Assert.Equal((short)-3, parsed.CeLWeight);
+            Assert.Equal((short)-3, parsed.Variables["$CELWEIGHT"]);
+            Assert.False(parsed.CeLWeightDecoded);
+        }
+
+        var genuine = HeaderParser.Parse(
+            BuildHeader(year, Sample with { CeLWeight = 31 }), year, codepage: 30, maintenanceVersion: 6);
+        Assert.Equal((short)-3, genuine.CeLWeight);
+        Assert.Equal((short)-3, genuine.Variables["$CELWEIGHT"]);
+        Assert.True(genuine.CeLWeightDecoded);
+    }
+
+    [Theory]
+    [InlineData(2004)]
     [InlineData(2007)]
     [InlineData(2010)]
     [InlineData(2013)]
@@ -437,6 +459,9 @@ public class HeaderLayoutTests
         public short CeColorIndex { get; init; }
         public ulong ViewportEntityHeader { get; init; } = 0x71;
         public ulong ViewportEntityHeaderControl { get; init; } = 0x70;
+        public byte EndCaps { get; init; }
+        public byte JoinStyle { get; init; }
+        public bool DisplayLineWeight { get; init; }
         public byte CeLWeight { get; init; } = 29;
         public double Latitude { get; init; } = 37.795;
         public int StringLimit { get; init; } = int.MaxValue;
@@ -589,7 +614,8 @@ public class HeaderLayoutTests
             w.H(0x9A); // undocumented
         }
 
-        w.Bl(0x2A00u | sample.CeLWeight); // flags: CELWEIGHT in the low five bits
+        w.Bl(0x2800u | (sample.DisplayLineWeight ? 0u : 0x200u) |
+            ((uint)sample.JoinStyle << 7) | ((uint)sample.EndCaps << 5) | sample.CeLWeight);
         w.Bs((ushort)DwgInsUnits.Millimeters);
         w.Bs((ushort)sample.CePsnType);
         if (sample.CePsnType == 3)

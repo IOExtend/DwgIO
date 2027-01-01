@@ -489,7 +489,7 @@ public class TextEntitiesTests
         int dxfFlags, int aci, int? rgb)
     {
         var bytes = BuildSyntheticMTextStream(0x60, 10, 20, 0, 1, 0, 30, 2, 1, "Mask",
-            bgFlags: flags, bgColor: color, bgScale: scale);
+            bgFlags: flags, bgColor: color, bgScale: scale, bgTransparency: 0x020000C2u);
         var info = new DwgObjectInfo
         {
             StreamOffset = 0, SizeBytes = (uint)bytes.Length, TypeCode = 0x2C, Handle = 0x60,
@@ -527,10 +527,12 @@ public class TextEntitiesTests
             {
                 Assert.False(text.Has(90));
                 Assert.False(text.Has(421));
+                Assert.False(text.Has(441));
             }
             else
             {
                 Assert.Equal(dxfFlags, text.Int(90));
+                Assert.Equal(0x020000C2, text.Int(441));
                 Assert.Equal(scale, text.Double(45));
                 Assert.Equal(aci, text.Int(63));
                 Assert.Equal(rgb, text.Has(421) ? (int?)text.Int(421) : null);
@@ -570,6 +572,7 @@ public class TextEntitiesTests
             var text = Assert.Single(DxfReader.Read(output).Entities, e => e.Type == "MTEXT");
             Assert.Equal(3, text.Int(90));
             Assert.Equal(1.5, text.Double(45));
+            Assert.False(text.Has(441));
             Assert.Equal(7, text.Int(63));
             Assert.False(text.Has(421));
         }
@@ -695,6 +698,8 @@ public class TextEntitiesTests
     [InlineData(1, 2, 0, false, null, null, false)] // the body ends after "G"
     [InlineData(2, 0, 3, true, null, null, false)]
     [InlineData(3, 1, 3, true, "G", null, false)]
+    [InlineData(1, 1, 0, true, "G", null, true, 0u)]
+    [InlineData(1, 1, 0, true, "G", null, true, 0x80000001u)]
     [InlineData(1, 1, 0, true, "G", null, true, 0x020000C2u)]
     [InlineData(1, 2, 0, true, null, null, false, 0x020000C2u)]
     [InlineData(2, 0, 1, true, null, "B", true, 0x020000C2u)]
@@ -770,6 +775,19 @@ public class TextEntitiesTests
         Assert.Equal(readsTransparency, raw.TryGetProperty("transparency", out _));
         Assert.Equal(name is not null, raw.TryGetProperty("colorName", out _));
         Assert.Equal(book is not null, raw.TryGetProperty("colorBook", out _));
+
+        foreach (bool whole in new[] { false, true })
+        {
+            using var output = new MemoryStream();
+            if (whole) DwgDxfExporter.WriteDrawing(drawing, output);
+            else DwgDxfExporter.Write(drawing, output);
+            output.Position = 0;
+            var text = Assert.Single(DxfReader.Read(output).Entities, e => e.Type == "MTEXT");
+            Assert.Equal(1, text.Int(90));
+            Assert.Equal(readsTransparency, text.Has(441));
+            if (readsTransparency)
+                Assert.Equal(packedTransparency, unchecked((uint)text.Int(441)));
+        }
     }
 
     private static byte[] BuildSyntheticMTextStream(

@@ -2,6 +2,7 @@ using System.Buffers;
 using System.Collections.ObjectModel;
 using System.Globalization;
 using System.Text;
+using DwgIO.Internal.Parsing;
 using DwgIO.Model;
 
 namespace DwgIO.Dxf;
@@ -64,6 +65,11 @@ public static partial class DwgDxfExporter
 
         layers.TryAdd("0", new DwgLayerInfo { Handle = 0, Name = "0" });
         ulong extraVertexHandles = 0;
+        // Only verified sequences consume child records in the skip counts. An assembled
+        // 3D fallback can still supply vertex properties without consuming those records.
+        var consumedPolyline3dChildren = new HashSet<ulong>();
+        var consumedPolyline2dChildren = new HashSet<ulong>();
+        HashSet<ulong>? fallbackPolyline3dVertices = null;
         foreach (var entity in document.Entities)
         {
             if (IsModelSpace(entity) && IsSupported(entity) && LayerName(entity, layersByHandle) is { } name)
@@ -72,16 +78,36 @@ public static partial class DwgDxfExporter
                 if (entity.Kind == DwgEntityKind.Polyline3d && entity.Geometry is { Length: >= 7 } vertices)
                 {
                     extraVertexHandles += (ulong)((vertices.Length - 1) / 3);
+                    if ((entity.Polyline3dChildHandles ?? entity.AssembledChildHandles) is { } children
+                        && IsValidGeometry(entity, out _))
+                    {
+                        if (entity.Polyline3dChildHandles is not null)
+                            consumedPolyline3dChildren.UnionWith(children);
+                        else
+                            (fallbackPolyline3dVertices ??= []).UnionWith(children);
+                    }
                 }
                 else if (entity.TypeCode == 0x0F && entity.Geometry is { Length: >= 8 } vertices2d)
                 {
                     extraVertexHandles += (ulong)((vertices2d.Length - 2) / 3);
+                    if (entity.Polyline2dChildHandles is { } children && IsValidGeometry(entity, out _)
+                        && TryPreparePolylineNormal(entity, out _))
+                    {
+                        consumedPolyline2dChildren.UnionWith(children);
+                    }
                 }
             }
         }
 
         using var writer = new StreamWriter(output, Utf8, bufferSize: 8192, leaveOpen: true) { NewLine = "\r\n" };
-        var dxf = new Groups(writer);
+        var dxf = new Groups(writer)
+        {
+            Entities = consumedPolyline2dChildren.Count == 0 && consumedPolyline3dChildren.Count == 0 && fallbackPolyline3dVertices is null
+                ? []
+                : CurrentRecords.SelectEntities(document.Entities.Where(e => e.Kind == DwgEntityKind.Vertex
+                    && (consumedPolyline2dChildren.Contains(e.Handle) || consumedPolyline3dChildren.Contains(e.Handle)
+                        || fallbackPolyline3dVertices?.Contains(e.Handle) == true)), document.HandleMap),
+        };
 
         dxf.Section("HEADER");
         dxf.Pair(9, "$ACADVER"); dxf.Pair(1, "AC1021");
@@ -103,6 +129,8 @@ public static partial class DwgDxfExporter
                 dxf.Pair(20, insBase.Y);
                 dxf.Pair(30, insBase.Z);
             }
+
+            WriteModelWorkPlane(dxf, header.Variables);
 
             // Editing limits are a WCS rectangle, not the extents of the exported geometry.
             // Write the pair atomically; never enable checks against missing or invalid limits.
@@ -135,6 +163,15 @@ public static partial class DwgDxfExporter
             }
 
             // Editing settings are independent of existing angles, text and polyline entity flags.
+            if (header.Variables.GetValueOrDefault("$ANGBASE") is double radians)
+            {
+                double degrees = radians * (180 / Math.PI);
+                if (double.IsFinite(degrees))
+                {
+                    dxf.Pair(9, "$ANGBASE"); dxf.Pair(50, degrees);
+                }
+            }
+
             // Explicit false values are necessary because DXF readers may use different defaults.
             dxf.Pair(9, "$ANGDIR"); dxf.Pair(70, header.AngDir ? 1 : 0);
             dxf.Pair(9, "$MIRRTEXT"); dxf.Pair(70, header.MirrText ? 1 : 0);
@@ -165,6 +202,37 @@ public static partial class DwgDxfExporter
             if (double.IsFinite(header.PdSize))
             {
                 dxf.Pair(9, "$PDSIZE"); dxf.Pair(40, header.PdSize);
+            }
+
+            // Group 62 cannot represent true colour, and an unrecognized colour method leaves an index the file does
+            // not store. Only a decoded index or BYBLOCK/BYLAYER setting is written as the current colour.
+            if (header.CeColorDecoded && header.CeTrueColorRgb is null && header.CeColorIndex is >= 0 and <= 256)
+            {
+                dxf.Pair(9, "$CECOLOR"); dxf.Pair(62, header.CeColorIndex);
+            }
+
+            // DXF uses hundredths of a millimetre or a sentinel, not the packed DWG lineweight index. A reserved
+            // packed code is not the DEFAULT it falls back to, so the variable is left out and BYLAYER applies.
+            if (header.CeLWeightDecoded && header.CeLWeight is -3 or -2 or -1 or 0 or 5 or 9 or 13 or 15 or 18 or 20 or 25 or 30 or 35
+                or 40 or 50 or 53 or 60 or 70 or 80 or 90 or 100 or 106 or 120 or 140 or 158 or 200 or 211)
+            {
+                dxf.Pair(9, "$CELWEIGHT"); dxf.Pair(370, header.CeLWeight);
+            }
+
+            // These flags share a DWG word with CELWEIGHT but remain valid even if its index is reserved.
+            if (header.Variables.GetValueOrDefault("$ENDCAPS") is short caps and >= 0 and <= 3)
+            {
+                dxf.Pair(9, "$ENDCAPS"); dxf.Pair(280, caps);
+            }
+
+            if (header.Variables.GetValueOrDefault("$JOINSTYLE") is short join and >= 0 and <= 3)
+            {
+                dxf.Pair(9, "$JOINSTYLE"); dxf.Pair(280, join);
+            }
+
+            if (header.Variables.GetValueOrDefault("$LWDISPLAY") is bool display)
+            {
+                dxf.Pair(9, "$LWDISPLAY"); dxf.Pair(290, display ? 1 : 0);
             }
 
             // Editing defaults do not replace the scales or heights already stored on entities.
@@ -251,26 +319,6 @@ public static partial class DwgDxfExporter
         WriteSpaceBlock(dxf, ModelRecord, "*Model_Space", "1D", "1E");
         WriteSpaceBlock(dxf, PaperRecord, "*Paper_Space", "1F", "20");
         dxf.EndSection();
-
-        // The vertex and SEQEND records folded into a written polyline are part of its written sequence.
-        // Only the exact records that were validated and assembled into it are consumed.
-        var consumedPolyline3dChildren = new HashSet<ulong>();
-        var consumedPolyline2dChildren = new HashSet<ulong>();
-        foreach (var entity in document.Entities)
-        {
-            if (entity.Kind == DwgEntityKind.Polyline3d && entity.Polyline3dChildHandles is { } children
-                && IsModelSpace(entity) && IsSupported(entity)
-                && LayerName(entity, layersByHandle) is not null && IsValidGeometry(entity, out _))
-            {
-                consumedPolyline3dChildren.UnionWith(children);
-            }
-            if (entity.Polyline2dChildHandles is { } children2d && IsModelSpace(entity)
-                && IsSupported(entity) && LayerName(entity, layersByHandle) is not null
-                && IsValidGeometry(entity, out _) && TryPreparePolylineNormal(entity, out _))
-            {
-                consumedPolyline2dChildren.UnionWith(children2d);
-            }
-        }
 
         int written = 0;
         int outsideModelSpace = 0;
@@ -579,6 +627,11 @@ public static partial class DwgDxfExporter
             : color.ColorIndex is >= 1 and <= 255 ? (int)color.ColorIndex : 7);
         if (!window && rgb)
             dxf.Pair(421, (int)color.Rgb);
+
+        // Group 441 stores the background value, not entity transparency (440).
+        // Preserve all 32 bits and distinguish an explicit zero from an unread tail.
+        if (fill.Transparency is uint transparency)
+            dxf.Pair(441, unchecked((int)transparency));
     }
 
     // AutoCAD's default border offset for an MTEXT background fill. Used only when the record stores no scale.
@@ -981,6 +1034,59 @@ public static partial class DwgDxfExporter
         || (double.IsFinite(normal.X) && double.IsFinite(normal.Y) && double.IsFinite(normal.Z)
             && (normal.X != 0 || normal.Y != 0 || normal.Z != 0));
 
+    // Elevation is measured along the UCS normal, not necessarily world Z. Keep the
+    // whole frame together and leave existing WCS and object coordinates alone.
+    private static void WriteModelWorkPlane(Groups dxf, IReadOnlyDictionary<string, object> variables)
+    {
+        static double Dot(DwgPoint3D a, DwgPoint3D b) => a.X * b.X + a.Y * b.Y + a.Z * b.Z;
+        const double tolerance = 1e-10;
+        if (variables.GetValueOrDefault("$UCSORG") is not DwgPoint3D origin
+            || !double.IsFinite(origin.X) || !double.IsFinite(origin.Y) || !double.IsFinite(origin.Z)
+            || variables.GetValueOrDefault("$UCSXDIR") is not DwgPoint3D x
+            || variables.GetValueOrDefault("$UCSYDIR") is not DwgPoint3D y
+            || variables.GetValueOrDefault("$ELEVATION") is not double elevation || !double.IsFinite(elevation))
+        {
+            return;
+        }
+
+        // Positive comparisons also reject NaN and overflowing vector products.
+        if (Math.Abs(Dot(x, x) - 1) <= tolerance && Math.Abs(Dot(y, y) - 1) <= tolerance
+            && Math.Abs(Dot(x, y)) <= tolerance && IsFiniteElevatedOrigin(origin, x, y, elevation))
+        {
+            dxf.Pair(9, "$UCSORG"); dxf.Point(10, origin);
+            dxf.Pair(9, "$UCSXDIR"); dxf.Point(10, x);
+            dxf.Pair(9, "$UCSYDIR"); dxf.Point(10, y);
+            dxf.Pair(9, "$ELEVATION"); dxf.Pair(40, elevation);
+        }
+    }
+
+    // Readers map UCS points with origin + elevation * unit normal, so the elevated origin must be safe
+    // for the unit normal as well as for the raw cross product that is stored in the axes.
+    private static bool IsFiniteElevatedOrigin(DwgPoint3D origin, DwgPoint3D x, DwgPoint3D y, double elevation)
+    {
+        double nx = x.Y * y.Z - x.Z * y.Y;
+        double ny = x.Z * y.X - x.X * y.Z;
+        double nz = x.X * y.Y - x.Y * y.X;
+        if (!IsFiniteElevatedPoint(origin, nx, ny, nz, elevation))
+        {
+            return false;
+        }
+
+        double length = Math.Sqrt(nx * nx + ny * ny + nz * nz);
+        return length > 0 && double.IsFinite(length)
+            && IsFiniteElevatedPoint(origin, nx / length, ny / length, nz / length, elevation);
+    }
+
+    // Readers round the normalization differently, so keep the WorldLimit room instead of trying each
+    // rounding. The offset needs it too: an origin of the opposite sign can hide an offset at the limit.
+    private static bool IsFiniteElevatedPoint(DwgPoint3D origin, double nx, double ny, double nz, double elevation)
+    {
+        static bool Fits(double start, double offset) =>
+            Math.Abs(offset) <= WorldLimit && Math.Abs(start + offset) <= WorldLimit;
+
+        return Fits(origin.X, elevation * nx) && Fits(origin.Y, elevation * ny) && Fits(origin.Z, elevation * nz);
+    }
+
     private static void WriteTables(Groups dxf, Dictionary<string, DwgLayerInfo>.ValueCollection layers)
     {
         // Navisworks expects the standard tables even in a geometry-only AC1021 drawing.
@@ -1310,9 +1416,11 @@ public static partial class DwgDxfExporter
         if (normal is { } extrusion)
             dxf.Vector(210, extrusion.X, extrusion.Y, extrusion.Z);
 
+        var children = entity.Polyline2dChildHandles ?? entity.AssembledChildHandles;
         for (int i = 2; i < geometry.Length; i += 3)
         {
-            BeginOwnedEntity(dxf, "VERTEX", polylineHandle, layer);
+            BeginOwnedEntity(dxf, "VERTEX", polylineHandle, layer,
+                SourceVertex(dxf, entity, children, (i - 2) / 3)?.Transparency);
             dxf.Pair(100, "AcDbVertex"); dxf.Pair(100, "AcDb2dVertex");
             dxf.Vector(10, geometry[i], geometry[i + 1], 0);
             var widths = entity.PolylineVertexWidths?[(i - 2) / 3] ?? default;
@@ -1335,9 +1443,11 @@ public static partial class DwgDxfExporter
         dxf.Vector(10, 0, 0, 0);
         dxf.Pair(70, 8 | (int)geometry[0]);
 
+        var children = entity.Polyline3dChildHandles ?? entity.AssembledChildHandles;
         for (int i = 1; i < geometry.Length; i += 3)
         {
-            BeginOwnedEntity(dxf, "VERTEX", polylineHandle, layer);
+            BeginOwnedEntity(dxf, "VERTEX", polylineHandle, layer,
+                SourceVertex(dxf, entity, children, (i - 1) / 3)?.Transparency);
             dxf.Pair(100, "AcDbVertex"); dxf.Pair(100, "AcDb3dPolylineVertex");
             dxf.Vector(10, geometry[i], geometry[i + 1], geometry[i + 2]);
             dxf.Pair(70, 32);
@@ -1347,7 +1457,7 @@ public static partial class DwgDxfExporter
     }
 
     /// <summary>Starts a VERTEX, ATTRIB or SEQEND record that belongs to another entity.</summary>
-    private static void BeginOwnedEntity(Groups dxf, string type, ulong owner, string layer)
+    private static void BeginOwnedEntity(Groups dxf, string type, ulong owner, string layer, uint? transparency = null)
     {
         dxf.Pair(0, type); dxf.Handle(5, dxf.NewHandle()); dxf.Handle(330, owner);
         dxf.Pair(100, "AcDbEntity");
@@ -1357,6 +1467,33 @@ public static partial class DwgDxfExporter
         }
 
         dxf.Pair(8, layer);
+        WriteTransparency(dxf, transparency);
+    }
+
+    /// <summary>
+    /// The VERTEX record at <paramref name="index"/> of the child list of <paramref name="parent"/>,
+    /// or null when it is not known.
+    /// </summary>
+    private static DwgEntity? SourceVertex(Groups dxf, DwgEntity parent, ulong[]? children, int index) =>
+        children is not null && index < children.Length && dxf.Entities.TryGetValue(children[index], out var child)
+            && child.Kind == DwgEntityKind.Vertex && (child.OwnerHandle is null || child.OwnerHandle == parent.Handle)
+            ? child
+            : null;
+
+    private static void WriteTransparency(Groups dxf, uint? stored)
+    {
+        // DWG ENC method 3 has the same opacity byte as DXF method 2.
+        if (stored is >= 0x03000000 and <= 0x030000FF)
+        {
+            stored = 0x02000000u | (stored.Value & 0xFFu);
+        }
+
+        // BYLAYER is the absence of group 440. A literal zero can render as fully transparent.
+        // Preserve BYBLOCK and explicit alpha, including explicit alpha zero.
+        if (stored is uint transparency && transparency is 0x01000000 or >= 0x02000000 and <= 0x020000FF)
+        {
+            dxf.Pair(440, (int)transparency);
+        }
     }
 
     private static void BeginModelEntity(Groups dxf, DwgEntity entity, string layer, ulong handle, string type)
@@ -1381,7 +1518,17 @@ public static partial class DwgDxfExporter
         }
 
         dxf.Pair(8, layer);
-        if (dxf.Placement?.Linetype is { } linetype)
+        // The whole-drawing writer resolves names against its own table. The partial
+        // writer declares only built-ins; omit group 6 for BYLAYER and unavailable patterns.
+        string? linetype = dxf.Placement is { } placement ? placement.Linetype : entity.LinetypeSource switch
+        {
+            DwgLinetypeSource.ByBlock => "BYBLOCK",
+            DwgLinetypeSource.Continuous => "CONTINUOUS",
+            DwgLinetypeSource.Explicit when string.Equals(entity.Linetype?.Name, "Continuous", StringComparison.OrdinalIgnoreCase)
+                => "CONTINUOUS",
+            _ => null,
+        };
+        if (linetype is not null)
         {
             dxf.Pair(6, linetype);
         }
@@ -1400,6 +1547,8 @@ public static partial class DwgDxfExporter
         {
             dxf.Pair(420, (int)rgb);
         }
+
+        WriteTransparency(dxf, entity.Transparency);
 
         if (entity.LineWeight is short weight && weight != -1)
         {
@@ -2174,6 +2323,9 @@ public static partial class DwgDxfExporter
 
         public EntityPlacement? Placement { get; set; }
         public bool EscapeSupplementaryCharacters { get; init; }
+
+        /// <summary>The source entities by handle, for the VERTEX records of an assembled polyline or mesh.</summary>
+        public required Dictionary<ulong, DwgEntity> Entities { get; init; }
 
         public ulong NewHandle()
         {

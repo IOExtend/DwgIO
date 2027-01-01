@@ -252,9 +252,17 @@ public sealed class DwgHeaderVariables
     /// <summary>Current entity true colour as 0xRRGGBB, or null when <c>$CECOLOR</c> is not a true colour.</summary>
     public uint? CeTrueColorRgb { get; init; }
 
+    /// <summary>False when the stored <c>$CECOLOR</c> colour method is not recognized; <see cref="CeColorIndex"/>
+    /// then holds an index the file does not store, so it must not be written as the current colour.</summary>
+    internal bool CeColorDecoded { get; init; } = true;
+
     /// <summary>Current entity lineweight (<c>$CELWEIGHT</c>) in hundredths of a millimetre;
     /// -1=BYLAYER, -2=BYBLOCK, -3=DEFAULT.</summary>
     public short CeLWeight { get; init; }
+
+    /// <summary>False when the stored lineweight code is reserved and did not decode; <see cref="CeLWeight"/> then
+    /// holds the DEFAULT fallback that the file does not store.</summary>
+    internal bool CeLWeightDecoded { get; init; } = true;
 
     /// <summary>Drawing creation timestamp in UTC (<c>$TDCREATE</c>), when valid.</summary>
     public DateTime? CreatedUtc { get; init; }

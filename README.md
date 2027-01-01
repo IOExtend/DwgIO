@@ -84,8 +84,13 @@ entity planes are kept, along with supported insertion units, layer names, colou
 and explicit decoded layer lineweights (for example 0.50 mm). Layers with the default or an
 inherited lineweight use the DXF default. Decoded per-entity lineweights preserve explicit values
 and the standard inheritance settings.
+Both DXF exports preserve BYBLOCK and explicit entity opacity, translating DWG ENC method 3 to DXF group 440's
+explicit-alpha encoding. BYLAYER omits group 440; JSON keeps the original DWG word.
 A finite non-zero model-space insertion base (`$INSBASE`) is kept in the DXF header
 without translating the entities; paper-space insertion data is not exported.
+The model-space UCS origin and orthonormal X and Y axes are written together with the default
+elevation along the UCS normal. An incomplete or invalid frame is omitted. This preserves header
+settings for new input, not named UCS records or viewport overrides, and does not move existing geometry.
 A finite, ordered model-space grid rectangle (`$LIMMIN`, `$LIMMAX`) and its limits-checking setting
 (`$LIMCHECK`) are preserved. They do not clip existing entities; invalid limits and paper-space limits are omitted.
 Valid linear and angular display formats and precisions are retained, as is the current layer
@@ -155,14 +160,23 @@ its world-coordinate insertion, baseline, normal, character height, reference wi
 valid stored direction (1, 3 or 5) and line-spacing style (1 or 2) settings.
 Other rich formatting (including the newer strike-through codes), fields, other control tokens and undocumented layout codes
 are skipped and reported as unsupported rather than truncated; unsafe placement is counted as invalid.
-Supported indexed, RGB and drawing-window MTEXT background fills are preserved in DXF. Text frames and
-background transparency are not reconstructed. Both text types use the Standard style; original fonts,
+Supported indexed, RGB and drawing-window MTEXT background fills are preserved in DXF. When present, the raw
+background transparency is written as group 441; viewers may ignore it. Text frames are not
+reconstructed. Both text types use the Standard style; original fonts,
 MTEXT columns and block attributes are not reconstructed.
 Finite positive global and current-entity linetype scales (`$LTSCALE`, `$CELTSCALE`) and default text height
 (`$TEXTSIZE`) are retained, along with a built-in current linetype (`$CELTYPE`) when unambiguously identified.
-These are editing defaults; existing entity heights and scales are unchanged, and custom linetypes are not reconstructed.
+Current indexed colour (`$CECOLOR`, including BYBLOCK and BYLAYER) and standard lineweight
+(`$CELWEIGHT`, including DEFAULT, BYBLOCK and BYLAYER) are retained. A true-colour current
+setting is omitted rather than substituting its fallback index.
+The lineweight display switch (`$LWDISPLAY`) and the end cap and join styles for new objects
+(`$ENDCAPS`, `$JOINSTYLE`) are preserved independently of the current lineweight.
+Individual entities keep BYBLOCK and CONTINUOUS overrides rather than reverting to BYLAYER.
+Existing entity heights and scales are unchanged, and custom linetypes are not reconstructed.
 The finite non-zero signed drawing thickness (`$THICKNESS`) and positive default polyline width
 (`$PLINEWID`) are also retained without applying them to existing entities.
+The angle base (`$ANGBASE`) is converted from radians to degrees when the result is finite.
+It sets the zero direction for angle input without rotating existing geometry.
 The angular direction, mirrored-text and default continuous polyline linetype settings
 (`$ANGDIR`, `$MIRRTEXT`, `$PLINEGEN`) retain their explicit on/off values, without changing existing entities.
 The stored orthogonal input, fill, quick-text and paper-space linetype-scaling flags

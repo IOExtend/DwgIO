@@ -55,6 +55,23 @@ public class BlockTableTests
         }
     }
 
+    [Theory]
+    [InlineData(2010, 0, 2, true)]
+    [InlineData(2018, 1, 2, true)]
+    [InlineData(2018, 1, 200, false)]
+    [InlineData(2018, 2, 2, false)]
+    public void SettingsFollowThePreviewWithoutChangingReferences(int year, int mode, byte length, bool valid)
+    {
+        byte[] payload = BuildBlock(year, BlockReferences, description: "Door", scaling: mode, previewLength: length);
+        var record = BlockRecordParser.Parse(Info(payload, BlockRecordParser.BlockRecordTypeCode, Block),
+            payload, year, 30, KnownLayouts);
+        Assert.Equal(valid ? 6 : (int?)null, record.Info.InsertionUnits);
+        Assert.Equal(valid ? false : (bool?)null, record.Info.IsExplodable);
+        Assert.Equal(valid ? mode : (int?)null, record.Info.ScalingMode);
+        Assert.Equal("Door", record.Info.Description);
+        Assert.Equal(Layout, record.Info.LayoutHandle);
+    }
+
     [Fact]
     public void JsonIncludesOnlySavedDescriptions()
     {
@@ -195,6 +212,460 @@ public class BlockTableTests
             overlong, year, 30, KnownLayouts);
         Assert.True(damaged.DescriptionDamaged);
         Assert.Null(damaged.Info.Description);
+    }
+
+    [Theory]
+    [InlineData(2007)]
+    [InlineData(2018)]
+    public void AWideZeroPreviewWithoutTheCountTerminatorDoesNotShiftTheSettings(int year)
+    {
+        // Two INSERTs, a zero preview with a full-width length, and inches as a full-width short. Without the count
+        // terminator the first eight preview bits read as the zero that ends the count, and the shifted tail still
+        // ends exactly at the body end. The shifted units would be a byte-form zero, which is not canonical.
+        byte[] intact = BuildBlock(year, BlockReferences, description: "Door type B", scaling: 1, units: 1,
+            preview: [], previewLength: 0, previewWide: true);
+        var stored = BlockRecordParser.Parse(Info(intact, BlockRecordParser.BlockRecordTypeCode, Block),
+            intact, year, 30, KnownLayouts);
+        Assert.Equal(1, stored.Info.InsertionUnits);
+        Assert.Equal(false, stored.Info.IsExplodable);
+        Assert.Equal(1, stored.Info.ScalingMode);
+
+        byte[] unterminated = BuildBlock(year, BlockReferences, description: "Door type B", scaling: 1, units: 1,
+            preview: [], previewLength: 0, previewWide: true, terminated: false);
+        var damaged = BlockRecordParser.Parse(Info(unterminated, BlockRecordParser.BlockRecordTypeCode, Block),
+            unterminated, year, 30, KnownLayouts);
+        Assert.Equal([0x47UL, 0x48UL], damaged.Inserts.Select(r => r.Target));
+        Assert.NotEqual(0, damaged.Info.InsertionUnits);
+        Assert.Null(damaged.Info.InsertionUnits);
+        Assert.Null(damaged.Info.IsExplodable);
+        Assert.Null(damaged.Info.ScalingMode);
+    }
+
+    [Theory]
+    [InlineData(2007)]
+    [InlineData(2010)]
+    [InlineData(2013)]
+    [InlineData(2018)]
+    public void ADamagedPathDoesNotHideTheInsertsOrTheSettings(int year)
+    {
+        // Only the empty path's declared length is wrong. The count and the typed body are intact; the strings are not.
+        byte[] payload = BuildBlock(year, BlockReferences, description: "Door type B", scaling: 1, units: 6,
+            pathLength: 256);
+        var record = BlockRecordParser.Parse(Info(payload, BlockRecordParser.BlockRecordTypeCode, Block),
+            payload, year, 30, KnownLayouts);
+
+        Assert.True(record.DescriptionDamaged);
+        Assert.Null(record.Info.Description);
+        Assert.Equal([0x47UL, 0x48UL], record.Inserts.Select(r => r.Target));
+        Assert.Equal([0x44UL, 0x45UL], record.Info.OwnedEntityHandles);
+        Assert.Equal(Layout, record.Info.LayoutHandle);
+        Assert.Equal(6, record.Info.InsertionUnits);
+        Assert.Equal(false, record.Info.IsExplodable);
+        Assert.Equal(1, record.Info.ScalingMode);
+    }
+
+    [Theory]
+    [InlineData(2007)]
+    [InlineData(2018)]
+    public void AnInvalidLayoutCodeKeepsTheStoredSettingsAndIsReported(int year)
+    {
+        // The LAYOUT slot is fully read; only its reference code is unassigned.
+        byte[] payload = BuildBlock(year, [.. BlockReferences[..^1], (7, Layout)], description: "Door type B",
+            scaling: 1, units: 6);
+        var record = BlockRecordParser.Parse(Info(payload, BlockRecordParser.BlockRecordTypeCode, Block),
+            payload, year, 30, KnownLayouts);
+
+        Assert.True(record.IsComplete);
+        Assert.True(record.Layout!.Value.IsInvalid);
+        Assert.Null(record.Info.LayoutHandle);
+        Assert.Equal([0x47UL, 0x48UL], record.Inserts.Select(r => r.Target));
+        Assert.Equal(6, record.Info.InsertionUnits);
+        Assert.Equal(false, record.Info.IsExplodable);
+        Assert.Equal(1, record.Info.ScalingMode);
+    }
+
+    [Fact]
+    public void AnInvalidLayoutCodeIsReportedInTheDocument()
+    {
+        byte[] payload = BuildBlock(2018, [.. BlockReferences[..^1], (7, Layout)], description: "Door type B",
+            scaling: 1, units: 6);
+
+        var doc = OpenDrawing(payload);
+
+        Assert.Equal(6, Assert.Single(doc.Blocks).InsertionUnits);
+        Assert.Contains("block 40 @4: the layout reference is invalid and is ignored.", doc.Diagnostics);
+    }
+
+    [Theory]
+    [InlineData(21, 0)] // US survey feet exist only from AC1027 on; AC1021 gets the unitless fallback
+    [InlineData(24, 0)]
+    [InlineData(20, 20)]
+    [InlineData(4, 4)]
+    public void DxfBlockUnitsAreLimitedToTheAc1021Codes(int units, int dxfUnits)
+    {
+        byte[] payload = BuildBlock(2018, BlockReferences, name: "Door", description: "Door1", scaling: 1, units: units);
+        var doc = OpenDrawing(payload);
+        var block = Assert.Single(doc.Blocks);
+        Assert.Equal(units, block.InsertionUnits);
+
+        using var json = new MemoryStream();
+        DwgIO.Json.DwgJsonExporter.Write(doc, json, DwgIO.Json.DwgJsonExportOptions.Default);
+        using var parsed = System.Text.Json.JsonDocument.Parse(json.ToArray());
+        Assert.Equal(units, parsed.RootElement.GetProperty("blocks")[0].GetProperty("insertionUnits").GetInt32());
+
+        using var output = new MemoryStream();
+        DwgDxfExporter.WriteDrawing(doc, output);
+        output.Position = 0;
+        var record = Assert.Single(DxfReader.Read(output).Records("BLOCK_RECORD"), r => r.Name == "Door");
+        Assert.Equal(dxfUnits, record.Int(70));
+    }
+
+    [Theory]
+    [InlineData(2007)]
+    [InlineData(2018)]
+    public void AMissingInsertCountTerminatorDoesNotPublishTheTailAsSettings(int year)
+    {
+        // Two INSERTs, then a four-byte preview. The stored settings are 0/false/1. Without the terminator the unary
+        // count runs on into the preview and stops at its zero bytes, and the shifted tail then ends exactly at the
+        // body end and decodes to settings that were never stored.
+        byte[] preview = [0x66, 0xA7, 0x34, 0x02];
+        byte[] intact = BuildBlock(year, BlockReferences, description: "Door type B", scaling: 1, units: 0,
+            preview: preview, previewLength: 4);
+        var record = BlockRecordParser.Parse(Info(intact, BlockRecordParser.BlockRecordTypeCode, Block),
+            intact, year, 30, KnownLayouts);
+        Assert.Equal(0, record.Info.InsertionUnits);
+        Assert.Equal(false, record.Info.IsExplodable);
+        Assert.Equal(1, record.Info.ScalingMode);
+
+        // Without the terminator the same bytes can be read as a shorter count and a shifted tail.
+        byte[] unterminated = BuildBlock(year, BlockReferences, description: "Door type B", scaling: 1, units: 0,
+            preview: preview, previewLength: 4, terminated: false);
+        var damaged = BlockRecordParser.Parse(Info(unterminated, BlockRecordParser.BlockRecordTypeCode, Block),
+            unterminated, year, 30, KnownLayouts);
+        Assert.Null(damaged.Info.InsertionUnits);
+        Assert.Null(damaged.Info.IsExplodable);
+        Assert.Null(damaged.Info.ScalingMode);
+    }
+
+    [Theory]
+    [InlineData(2007)]
+    [InlineData(2010)]
+    [InlineData(2013)]
+    [InlineData(2018)]
+    public void SettingsSurviveADamagedDescription(int year)
+    {
+        // The string stream declares six code units for "Door1". The typed body and the insert count are intact.
+        byte[] payload = BuildBlock(year, BlockReferences, description: "Door1", descriptionLength: 6, units: 6,
+            scaling: 1);
+        var record = BlockRecordParser.Parse(Info(payload, BlockRecordParser.BlockRecordTypeCode, Block),
+            payload, year, 30, KnownLayouts);
+
+        Assert.True(record.DescriptionDamaged);
+        Assert.Null(record.Info.Description);
+        Assert.Equal(6, record.Info.InsertionUnits);
+        Assert.Equal(false, record.Info.IsExplodable);
+        Assert.Equal(1, record.Info.ScalingMode);
+        Assert.Equal([0x44UL, 0x45UL], record.Info.OwnedEntityHandles);
+    }
+
+    [Theory]
+    [InlineData(2007, 6)]
+    [InlineData(2010, 2)]
+    [InlineData(2013, 10)]
+    [InlineData(2018, 14)]
+    [InlineData(2018, 18)]
+    [InlineData(2018, 22)]
+    [InlineData(2007, 1)] // the bits left after these units do not form a tail at all
+    [InlineData(2018, 4)]
+    public void APreviewShorterThanItsLengthPublishesNoSettings(int year, int units)
+    {
+        byte[] Build(int stored) => BuildBlock(year, BlockReferences, description: "Door", scaling: 1, units: units,
+            preview: new byte[stored], previewLength: 44, byteUnits: true);
+
+        byte[] intact = Build(44);
+        var control = BlockRecordParser.Parse(Info(intact, BlockRecordParser.BlockRecordTypeCode, Block),
+            intact, year, 30, KnownLayouts);
+        // When the byte-form value ends in 10, it could be a preview byte followed by compact unitless units.
+        bool ambiguous = units % 4 == 2;
+        Assert.Equal(ambiguous, control.SettingsDamaged);
+        Assert.Equal(ambiguous ? null : (int?)units, control.Info.InsertionUnits);
+        Assert.Equal(ambiguous ? null : (bool?)false, control.Info.IsExplodable);
+        Assert.Equal(ambiguous ? null : (int?)1, control.Info.ScalingMode);
+
+        // Only the last preview byte is missing; the skip now takes the first eight bits of the units.
+        byte[] truncated = Build(43);
+        var record = BlockRecordParser.Parse(Info(truncated, BlockRecordParser.BlockRecordTypeCode, Block),
+            truncated, year, 30, KnownLayouts);
+        Assert.True(record.SettingsDamaged);
+        Assert.Null(record.Info.InsertionUnits);
+        Assert.Null(record.Info.IsExplodable);
+        Assert.Null(record.Info.ScalingMode);
+        Assert.Equal("Door", record.Info.Description);
+        Assert.Equal([0x47UL, 0x48UL], record.Inserts.Select(r => r.Target));
+        Assert.Equal(Layout, record.Info.LayoutHandle);
+    }
+
+    [Theory]
+    [InlineData(0x00, true)]
+    [InlineData(0x3F, true)]
+    [InlineData(0x40, false)]
+    [InlineData(0x45, false)]
+    [InlineData(0x46, true)]
+    [InlineData(0xFF, true)]
+    public void UnitlessIsPublishedOnlyWhenAShortPreviewCannotProduceIt(int lastByte, bool published)
+    {
+        byte[] payload = BuildBlock(2018, BlockReferences, scaling: 1, units: 0, preview: [0x28, (byte)lastByte],
+            previewLength: 2, byteUnits: true);
+        var record = BlockRecordParser.Parse(Info(payload, BlockRecordParser.BlockRecordTypeCode, Block),
+            payload, 2018, 30, KnownLayouts);
+
+        Assert.Equal(!published, record.SettingsDamaged);
+        Assert.Equal(published ? 0 : (int?)null, record.Info.InsertionUnits);
+    }
+
+    [Theory]
+    [InlineData(2007)]
+    [InlineData(2018)]
+    public void APreviewLongerThanItsLengthPublishesNoSettings(int year)
+    {
+        var preview = new byte[45];
+        preview[^1] = 0x41;
+        byte[] Build(byte length) => BuildBlock(year, BlockReferences, name: "Door", scaling: 1, units: 0,
+            preview: preview, previewLength: length, byteUnits: true);
+
+        // The same bytes are ambiguous from either boundary: the final preview byte and compact unitless tag also
+        // spell byte-form metres. The explodability bit and scaling byte are unchanged.
+        foreach (byte length in new byte[] { 45, 44 })
+        {
+            byte[] payload = Build(length);
+            var record = BlockRecordParser.Parse(Info(payload, BlockRecordParser.BlockRecordTypeCode, Block),
+                payload, year, 30, KnownLayouts);
+            Assert.Null(record.Info.InsertionUnits);
+            Assert.Null(record.Info.IsExplodable);
+            Assert.Null(record.Info.ScalingMode);
+            Assert.True(record.SettingsDamaged);
+            Assert.Equal([0x47UL, 0x48UL], record.Inserts.Select(r => r.Target));
+            if (year == 2018)
+                AssertInvalidSettings(payload);
+        }
+    }
+
+    [Fact]
+    public void ACompactZeroPreviewLengthKeepsByteFormMetres()
+    {
+        var doc = OpenDrawing(strict: true, BuildBlock(2018, BlockReferences, name: "Door", scaling: 1,
+            units: 6, preview: [], byteUnits: true, compactPreviewLength: true));
+        var block = Assert.Single(doc.Blocks);
+        Assert.Equal(6, block.InsertionUnits);
+        Assert.Equal(false, block.IsExplodable);
+        Assert.Equal(1, block.ScalingMode);
+    }
+
+    [Theory]
+    [InlineData(6, 44, true)]
+    [InlineData(6, 45, false)]
+    [InlineData(0, 44, true)]
+    [InlineData(0, 43, false)]
+    public void AnUncompressedBitmapCorroboratesThePreviewBoundary(int units, byte length, bool valid)
+    {
+        // BITMAPINFOHEADER followed by one 24-bit pixel on a four-byte row. The last row byte can also
+        // be read as part of byte-form units when the preview ends one byte early.
+        var preview = new byte[44];
+        preview[0] = 40;
+        preview[4] = preview[8] = preview[12] = 1;
+        preview[14] = 24;
+        preview[20] = 4;
+        preview[^1] = 0x41;
+        byte[] payload = BuildBlock(2018, BlockReferences, name: "Door", scaling: 1, units: units,
+            preview: preview, previewLength: length, byteUnits: true);
+
+        if (!valid)
+        {
+            AssertInvalidSettings(payload);
+            return;
+        }
+
+        var doc = OpenDrawing(strict: true, payload);
+        var block = Assert.Single(doc.Blocks);
+        Assert.Equal(units, block.InsertionUnits);
+        Assert.Equal(false, block.IsExplodable);
+        Assert.Equal(1, block.ScalingMode);
+    }
+
+    [Fact]
+    public void AShortPreviewIsReportedAndKeepsSettingsOutOfJsonAndDxf()
+    {
+        byte[] payload = BuildBlock(2018, BlockReferences, name: "Door", scaling: 1, units: 6,
+            preview: new byte[43], previewLength: 44, byteUnits: true);
+        AssertInvalidSettings(payload);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void InvalidSettingsAreReportedAfterAZeroLengthPreview(bool compact)
+    {
+        byte[] Build(int scaling) => BuildBlock(2018, BlockReferences, name: "Door", scaling: scaling, units: 6,
+            preview: [], previewLength: 0, byteUnits: compact, compactPreviewLength: compact);
+
+        var valid = OpenDrawing(strict: true, Build(1));
+        var block = Assert.Single(valid.Blocks);
+        Assert.Equal(6, block.InsertionUnits);
+        Assert.Equal(false, block.IsExplodable);
+        Assert.Equal(1, block.ScalingMode);
+        AssertInvalidSettings(Build(3));
+    }
+
+    [Fact]
+    public void AReservedPreviewLengthTagIsReported()
+    {
+        byte[] Build(uint tag) => BuildBlock(2018, BlockReferences, name: "Door", scaling: 1, previewLengthTag: tag);
+
+        var valid = OpenDrawing(strict: true, Build(1));
+        Assert.Equal(6, Assert.Single(valid.Blocks).InsertionUnits);
+        AssertInvalidSettings(Build(3));
+    }
+
+    [Fact]
+    public void ATruncatedPreviewLengthIsNotAnAbsentTail()
+    {
+        byte[] Build(uint tag) => BuildBlock(2018, BlockReferences, name: "Door", previewLengthTag: tag);
+
+        var absent = OpenDrawing(strict: true, Build(2));
+        Assert.Empty(absent.Diagnostics);
+        Assert.Null(Assert.Single(absent.Blocks).InsertionUnits);
+        AssertInvalidSettings(Build(1)); // the tag announces a length byte, but the body ends immediately after it
+    }
+
+    private static void AssertInvalidSettings(byte[] payload)
+    {
+        const string message = "block 40 @4: the stored block settings cannot be confirmed after the preview and are omitted.";
+        var doc = OpenDrawing(payload);
+
+        Assert.Equal(message, Assert.Single(doc.Diagnostics));
+        using var json = new MemoryStream();
+        DwgIO.Json.DwgJsonExporter.Write(doc, json, DwgIO.Json.DwgJsonExportOptions.Default);
+        using var parsed = System.Text.Json.JsonDocument.Parse(json.ToArray());
+        var block = parsed.RootElement.GetProperty("blocks")[0];
+        Assert.False(block.TryGetProperty("insertionUnits", out _));
+        Assert.False(block.TryGetProperty("isExplodable", out _));
+        Assert.False(block.TryGetProperty("scalingMode", out _));
+        using var output = new MemoryStream();
+        DwgDxfExporter.WriteDrawing(doc, output);
+        output.Position = 0;
+        var record = Assert.Single(DxfReader.Read(output).Records("BLOCK_RECORD"), r => r.Name == "Door");
+        Assert.False(record.Has(70));
+        Assert.False(record.Has(280));
+        Assert.False(record.Has(281));
+        Assert.Contains(message, Assert.Throws<DwgException>(() => OpenDrawing(strict: true, payload)).Message,
+            StringComparison.Ordinal);
+    }
+
+    [Theory]
+    [InlineData(2007, 256)]
+    [InlineData(2010, 12)] // fits the record but not the string area
+    [InlineData(2013, 256)]
+    [InlineData(2018, 12)]
+    [InlineData(2018, 256)]
+    public void ADamagedExternalPathKeepsTheBlockItsSettingsAndReferences(int year, int pathLength)
+    {
+        (byte, ulong)[] references = [(5, 0), (3, 0x43), (3, 0x46), (4, 0x47), (4, 0x48), (5, 0)];
+        byte[] Build(int? declared) => BuildBlock(year, references, xrefPath: "A.dwg", scaling: 1, units: 6,
+            pathLength: declared);
+
+        byte[] intact = Build(null);
+        var control = BlockRecordParser.Parse(Info(intact, BlockRecordParser.BlockRecordTypeCode, Block),
+            intact, year, 30, KnownLayouts);
+        Assert.False(control.XrefPathDamaged);
+        Assert.Equal("A.dwg", control.Info.XrefPath);
+        Assert.Equal(6, control.Info.InsertionUnits);
+
+        byte[] damaged = Build(pathLength);
+        var record = BlockRecordParser.Parse(Info(damaged, BlockRecordParser.BlockRecordTypeCode, Block),
+            damaged, year, 30, KnownLayouts);
+        Assert.True(record.XrefPathDamaged);
+        Assert.True(record.DescriptionDamaged);
+        Assert.True(record.IsComplete);
+        Assert.True(record.Info.IsXref);
+        Assert.Null(record.Info.XrefPath);
+        Assert.Null(record.Info.Description); // its position is lost: the path characters are not read as text
+        Assert.Equal(6, record.Info.InsertionUnits);
+        Assert.Equal(false, record.Info.IsExplodable);
+        Assert.Equal(1, record.Info.ScalingMode);
+        Assert.Equal([0x47UL, 0x48UL], record.Inserts.Select(r => r.Target));
+    }
+
+    [Fact]
+    public void ADamagedExternalPathIsReportedAndTheBlockReachesJsonAndDxf()
+    {
+        byte[] payload = BuildBlock(2018, [(5, 0), (3, 0x43), (3, 0x46), (4, 0x47), (4, 0x48), (5, 0)],
+            name: "Ref", xrefPath: "A.dwg", scaling: 1, units: 6, pathLength: 256);
+
+        var doc = OpenDrawing(payload);
+
+        Assert.Contains("block 40 @4: the stored external reference path cannot be read and is omitted.",
+            doc.Diagnostics);
+        using var json = new MemoryStream();
+        DwgIO.Json.DwgJsonExporter.Write(doc, json, DwgIO.Json.DwgJsonExportOptions.Default);
+        using var parsed = System.Text.Json.JsonDocument.Parse(json.ToArray());
+        Assert.Equal(6, parsed.RootElement.GetProperty("blocks")[0].GetProperty("insertionUnits").GetInt32());
+        using var output = new MemoryStream();
+        DwgDxfExporter.WriteDrawing(doc, output);
+        output.Position = 0;
+        var record = Assert.Single(DxfReader.Read(output).Records("BLOCK_RECORD"), r => r.Name == "Ref");
+        Assert.Equal(6, record.Int(70));
+        Assert.Throws<DwgException>(() => OpenDrawing(strict: true, payload));
+    }
+
+    [Theory]
+    [InlineData(0, false, 0, false, true)] // stored zero and false are written, not omitted
+    [InlineData(6, true, 1, false, true)]
+    [InlineData(6, false, 1, true, true)] // a damaged description keeps the stored settings and is reported
+    [InlineData(6, false, 1, false, false)] // no settings stored: the fields are omitted
+    public void BlockSettingsReachJsonAndDxfOnlyWhenStored(int units, bool explodable, int scaling,
+        bool damagedDescription, bool stored)
+    {
+        byte[] payload = BuildBlock(2018, BlockReferences, name: "Door", description: "Door1",
+            descriptionLength: damagedDescription ? 6 : null, scaling: stored ? scaling : null, units: units,
+            explodable: explodable);
+        var doc = OpenDrawing(payload);
+        var block = Assert.Single(doc.Blocks);
+        Assert.Equal(damagedDescription ? null : "Door1", block.Description);
+        Assert.Equal(damagedDescription, doc.Diagnostics.Any(d => d.Contains("description", StringComparison.Ordinal)));
+
+        using var json = new MemoryStream();
+        DwgIO.Json.DwgJsonExporter.Write(doc, json, DwgIO.Json.DwgJsonExportOptions.Default);
+        using var parsed = System.Text.Json.JsonDocument.Parse(json.ToArray());
+        var jsonBlock = parsed.RootElement.GetProperty("blocks")[0];
+        if (stored)
+        {
+            Assert.Equal(units, jsonBlock.GetProperty("insertionUnits").GetInt32());
+            Assert.Equal(explodable, jsonBlock.GetProperty("isExplodable").GetBoolean());
+            Assert.Equal(scaling, jsonBlock.GetProperty("scalingMode").GetInt32());
+        }
+        else
+        {
+            Assert.False(jsonBlock.TryGetProperty("insertionUnits", out _));
+            Assert.False(jsonBlock.TryGetProperty("isExplodable", out _));
+            Assert.False(jsonBlock.TryGetProperty("scalingMode", out _));
+        }
+
+        using var output = new MemoryStream();
+        DwgDxfExporter.WriteDrawing(doc, output);
+        output.Position = 0;
+        var record = Assert.Single(DxfReader.Read(output).Records("BLOCK_RECORD"), r => r.Name == "Door");
+        if (stored)
+        {
+            Assert.Equal(units, record.Int(70));
+            Assert.Equal(explodable ? 1 : 0, record.Int(280));
+            Assert.Equal(scaling, record.Int(281));
+        }
+        else
+        {
+            Assert.False(record.Has(70));
+            Assert.False(record.Has(280));
+            Assert.False(record.Has(281));
+        }
     }
 
     [Fact]
@@ -807,7 +1278,9 @@ public class BlockTableTests
         int year, (byte, ulong)[] references, bool hasExtensionDictionary = false, bool flag64 = false,
         string? xrefPath = null, byte ownedCount = 2, byte insertCount = 2, string name = "*U", ulong handle = Block,
         bool overlay = false, bool unloaded = false, string? description = "", int? descriptionLength = null,
-        bool terminated = true)
+        bool terminated = true, int? scaling = null, byte previewLength = 2, int units = 6, bool explodable = false,
+        byte[]? preview = null, int? pathLength = null, bool previewWide = false, bool byteUnits = false,
+        bool compactPreviewLength = false, uint? previewLengthTag = null)
     {
         (byte, ulong)[] all = hasExtensionDictionary
             ? [(4, Control), (3, 0x42), .. references]
@@ -855,9 +1328,51 @@ public class BlockTableTests
                 return;
             }
             WriteInlineString(w, year, description);
-            w.WriteTwoBits(2); // no preview
+            if (scaling is not int mode)
+            {
+                w.WriteTwoBits(previewLengthTag ?? 2); // no preview or settings
+                return;
+            }
+            if (compactPreviewLength)
+            {
+                w.WriteTwoBits(2); // compact zero has no length payload
+            }
+            else if (previewWide)
+            {
+                w.WriteTwoBits(0); // full-width length
+                w.WriteRawUInt32(previewLength);
+            }
+            else
+            {
+                w.WriteTwoBits(previewLengthTag ?? 1);
+                w.WriteRawByte(previewLength);
+            }
+
+            foreach (byte value in preview ?? new byte[] { 123, 234 })
+            {
+                w.WriteRawByte(value);
+            }
+
+            if (!byteUnits)
+            {
+                w.WritePackedShortRaw((ushort)units);
+            }
+            else if (units == 0)
+            {
+                w.WriteTwoBits(2); // the shortest form, as stored by AutoCAD
+            }
+            else
+            {
+                w.WriteTwoBits(1);
+                w.WriteRawByte((byte)units);
+            }
+
+            w.WriteBit(explodable);
+            w.WriteRawByte((byte)mode);
         }, [name, xrefPath ?? string.Empty, description ?? string.Empty], all,
-            descriptionLength is { } declared ? new[] { name.Length, (xrefPath ?? string.Empty).Length, declared } : null);
+            pathLength is null && descriptionLength is null ? null
+                : new[] { name.Length, pathLength ?? (xrefPath ?? string.Empty).Length,
+                    descriptionLength ?? (description ?? string.Empty).Length });
     }
 
     private static BlockControl ParseControl(int year, byte count, params (byte, ulong)[] references)

@@ -40,7 +40,7 @@ change in any release and is visible only to the test project through `Internals
 | `DwgLayerInfo` | One layer record (`0x33`) from `AcDb:AcDbObjects`: `Handle`, `Name`, `ColorIndex`, `TrueColorRgb`, `IsFrozen`, `IsOff`/`IsOn`, `IsLocked`, `IsPlottable`, `LineWeight` and `IsVisible`. |
 | `DwgLinetypeInfo`, `DwgLinetypeDash` | One linetype record (`0x39`): `Handle`, `Name`, `Description`, `PatternLength` and the `Dashes` with their length and optional text or shape. `ByLayer` and `ByBlock` are listed like any other linetype. |
 | `DwgTextStyleInfo` | One text style record (`0x35`): `Handle`, `Name`, `FontFile`, `BigFontFile`, `FixedHeight`, `WidthFactor`, `ObliqueAngleRadians` and orientation flags. `IsShapeFile` marks a shape file loaded for linetypes. |
-| `DwgBlockInfo`, `DwgSpace` | One block record (`0x31`): `Handle`, `Name`, optional `Description` (also in drawing JSON and DXF BLOCK group 4; omitted with a diagnostic when its stored length is damaged), base point, external reference data, `LayoutHandle`, `OwnedEntityHandles` and `Space` (`Model`, `Paper`, `BlockDefinition` or `Unknown`). `IsLoaded` is true for an external reference that the host does not mark as unloaded; it does not check the referenced file. |
+| `DwgBlockInfo`, `DwgSpace` | One block record (`0x31`): `Handle`, `Name`, optional `Description` (also in drawing JSON and DXF BLOCK group 4; omitted with a diagnostic when its stored length is damaged; JSON retains text exceeding the DXF limit of 2,049 encoded bytes), optional R2007+ `InsertionUnits`, `IsExplodable` and `ScalingMode` (JSON and full DXF BLOCK_RECORD groups 70, 280 and 281; the DXF group 70 is 0 for a source code above 20 (Parsecs), because AC1021 defines no US survey units; geometry is not rescaled; omitted without a diagnostic when absent, and reported when the preview length or settings tail is malformed or the settings are ambiguous), base point, external reference data (an R2007+ path that cannot be read is omitted with a diagnostic), `LayoutHandle`, `OwnedEntityHandles` and `Space` (`Model`, `Paper`, `BlockDefinition` or `Unknown`). `IsLoaded` is true for an external reference that the host does not mark as unloaded; it does not check the referenced file. |
 | `DwgEntity`, `DwgEntityKind` | A decoded entity with its handle, type, colour (`ColorIndex`, `TrueColorRgb`, optional `ColorBookHandle` identifying a referenced DBCOLOR object without resolving its RGB, and BYLAYER-resolved `EffectiveColorIndex`/`EffectiveTrueColorRgb`), layer (`Layer`, `LayerHandle`, `LayerName`), linetype (`Linetype`, `EffectiveLinetype`, `LinetypeSource`), owner and space (`OwnerHandle`, `Space`), linetype scale (`LineTypeScale`; finite positive non-default values also in native JSON and DXF), decoded lineweight (`LineWeight`, nullable), LINE/POINT signed thickness and extrusion direction (`LinePointThickness`, `LinePointExtrusion`), POINT display rotation in radians (`PointRotation`), `IsModelSpace` and stored `IsInvisible` flags, `Text`/`PlainText` and decoded `Geometry` for LINE, CIRCLE, ARC, POINT, LWPOLYLINE, ELLIPSE, SOLID/TRACE, 3DFACE, RAY, XLINE, TEXT, MTEXT, ATTRIB and ATTDEF. |
 | `DwgSplineData` | The stored definition of a SPLINE (`DwgEntity.Spline`): degree, the rational, closed and periodic flags, and either knots, control points, optional weights and two tolerances, or fit points with their tolerance and end tangents. AutoCAD 2013 and later drawings also give the raw spline flags and knot parameterization code. Points and tangents are in world coordinates. |
 | `DwgDocument.AppInfoHistory` | Decompressed bytes of `AcDb:AppInfoHistory` when available. May contain personal data. |
@@ -66,8 +66,11 @@ reports a diagnostic and keeps the fill without its names or transparency.
 For multiline ATTRIB and ATTDEF, an incomplete embedded MTEXT fill is diagnosed and the attribute is
 not decoded, since the tag and any prompt follow the embedded text fields.
 Whole-drawing and model-space DXF preserve supported indexed and RGB fills and drawing-window fills;
-the output is AC1021, so the later frame flag, named color books and background transparency are not
-exported. SVG and scene previews do not render these masks.
+a decoded background transparency is written as a signed 32-bit group 441, including explicit zero.
+Missing values stay absent. This preserves data, not a rendering guarantee:
+[Autodesk lists group 441 as unimplemented](https://help.autodesk.com/cloudhelp/2020/ENU/AutoCAD-DXF/files/GUID-5E5DB93B-F8D3-4433-ADF7-E92E250D2BAB.htm).
+The AC1021 output omits the later frame flag and named color books.
+SVG and scene previews do not render these masks.
 
 For MTEXT, `PlainText` turns `\P`, `\N` and `\X` into line breaks, converts the caret codes `^I` (tab),
 `^J` (line break), `^M` (dropped) and `^ ` (literal caret), strips recognized paragraph properties and
@@ -239,6 +242,15 @@ Native JSON adds three members to each `INSERT` and `MINSERT` entry (`dwgio enti
 `type`, `handle`, `kind` and `colorIndex` are always written. `kind` is the discriminator; there is no `$type`
 member. A single type-specific value, including a point, is a top-level member. Grouped data is one nested object
 named after its API property. The examples come from `DwgJsonExporter`, with line breaks changed.
+
+When present, `DwgEntity.Transparency` is exported as the unsigned top-level `transparency` word,
+including flags and explicit zero. An absent word is omitted. This is not an opacity percentage or
+the separate MTEXT background transparency. No layer or block inheritance is applied to this value.
+Both DXF exports omit group 440 for BYLAYER (0) to preserve layer inheritance. They write BYBLOCK
+(0x01000000) and explicit alpha (0x02000000 through 0x020000FF), including fully transparent alpha zero.
+Each VERTEX of a rebuilt polyline or mesh takes the word of its own source record, not that of the POLYLINE header,
+and has no group 440 when that record or its word is unknown.
+Unknown words are omitted from DXF. A reserved packed integer tag is diagnosed and supplies no value.
 
 A LINE from `primitives-ac1032.dwg`. It has no type-specific members because its thickness and extrusion
 are the defaults:
@@ -445,10 +457,14 @@ A 2D POLYLINE with a damaged vertex sequence is still written, with the vertices
 Not kept, because the reader does not decode it: dimension styles and multileader styles (dimensions and leaders refer to
 a style `Standard`, which has the current dimension variables of the drawing, the current arrowhead blocks and the
 dimension text fill colour), multiline styles (so `$CMLSTYLE` is left out), plot settings and plot style objects (so
-`$CEPSNTYPE` is left out when it names a plot style by object), transparency, MTEXT columns, colour
+`$CEPSNTYPE` is left out when it names a plot style by object), MTEXT columns, colour
 book names, groups and extended data. A multiline attribute value is written on one line, preserving literal percent runs.
-Also not kept, although the reader decodes them: the dimension linetypes `$DIMLTYPE`, `$DIMLTEX1` and `$DIMLTEX2` (in the
-header and in the style `Standard`), and `$DIMJOGANG` in that style.
+
+The dimension line and its two extension lines retain their linetypes when the references resolve.
+The header uses the exported names in `$DIMLTYPE`, `$DIMLTEX1` and `$DIMLTEX2`; the style `Standard` uses the
+matching LTYPE handles (345, 346 and 347). Unresolved references are omitted. For jogged radius dimensions, the
+header stores `$DIMJOGANG` in radians and the style stores group 50 in degrees. Missing angles and values
+outside the 5–90 degree range are omitted from both.
 
 A spline that has only fit points is written as fit points and tangents. AC1021 has no place for the knot
 parameterization that AutoCAD 2013 and later store. The DXF reader of Navisworks assumes chord length, so it

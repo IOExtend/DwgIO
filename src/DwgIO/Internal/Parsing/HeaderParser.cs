@@ -183,7 +183,7 @@ internal static class HeaderParser
 
         f.RecordIfPresent("$TDINDWG", ToDuration(f.Bl(), f.Bl()));
         f.RecordIfPresent("$TDUSRTIMER", ToDuration(f.Bl(), f.Bl()));
-        var (ceColorIndex, ceColorRgb) = f.Cmc("$CECOLOR");
+        var (ceColorIndex, ceColorRgb, ceColorDecoded) = f.Cmc("$CECOLOR");
 
         // HANDSEED stays in the data stream in every release, unlike the handle references below.
         ulong handseed = f.HandseedInDataStream();
@@ -311,7 +311,8 @@ internal static class HeaderParser
         }
 
         uint flags = f.Bl();
-        short ceLWeight = LayerParser.DecodeEntityLineWeight((byte)(flags & 0x001F)) ?? -3;
+        short? decodedLineWeight = LayerParser.DecodeEntityLineWeight((byte)(flags & 0x001F));
+        short ceLWeight = decodedLineWeight ?? -3;
         f.Record("$CELWEIGHT", ceLWeight);
         f.Record("$ENDCAPS", (short)((flags & 0x0060) >> 5));
         f.Record("$JOINSTYLE", (short)((flags & 0x0180) >> 7));
@@ -392,7 +393,9 @@ internal static class HeaderParser
             DimScale = dimScale,
             CeColorIndex = ceColorIndex,
             CeTrueColorRgb = ceColorRgb,
+            CeColorDecoded = ceColorDecoded,
             CeLWeight = ceLWeight,
+            CeLWeightDecoded = decodedLineWeight is not null,
             CreatedUtc = created,
             ModifiedUtc = modified,
             Handseed = handseed,
@@ -675,10 +678,11 @@ internal static class HeaderParser
 
         /// <summary>CMC colour: the index, and from R2004 on the RGB word, a flag byte and optional names.
         /// From R2004 the stored index is 0 and the top byte of the RGB word says what the colour is.</summary>
-        public (short Index, uint? TrueColorRgb) Cmc(string name)
+        public (short Index, uint? TrueColorRgb, bool Decoded) Cmc(string name)
         {
             short index = Bs();
             uint? trueColor = null;
+            bool decoded = true;
             if (_year >= 2004)
             {
                 uint rgb = Bl();
@@ -709,12 +713,16 @@ internal static class HeaderParser
                     case 0xC3:
                         index = (short)(rgb & 0xFF);
                         break;
+                    default:
+                        // The stored index is unused for an unknown method; it is not a colour.
+                        decoded = false;
+                        break;
                 }
             }
 
             Record(name, index);
             RecordIfPresent(name + "_RGB", trueColor);
-            return (index, trueColor);
+            return (index, trueColor, decoded);
         }
 
         public void Bits(params string[] names)

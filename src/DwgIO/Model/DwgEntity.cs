@@ -138,6 +138,7 @@ public sealed class DwgEntity
         public ulong[]? Polyline3dChildHandles;
         public ulong[]? Polyline2dChildHandles;
         public ulong[]? AssembledChildHandles;
+        public uint? Transparency;
         public ulong? ColorBookHandle;
         public ulong? AttributeOwnerHandle;
         public ulong? ResolvedOwnerHandle;
@@ -431,6 +432,9 @@ public sealed class DwgEntity
 
     /// <summary>Optional 24-bit true colour (<c>0x00RRGGBB</c>) from the common preamble when stored.</summary>
     public uint? TrueColorRgb { get; init; }
+
+    /// <summary>Raw common entity transparency word, including its flags. Null when absent; zero is a stored value.</summary>
+    public uint? Transparency { get => _rare?.Transparency; init { if (_rare is not null || value is not null) Rare.Transparency = value; } }
 
     /// <summary>Handle of the referenced colour-book DBCOLOR object when present. Its RGB value is not decoded here.</summary>
     public ulong? ColorBookHandle { get => _rare?.ColorBookHandle; init { if (_rare is not null || value is not null) Rare.ColorBookHandle = value; } }

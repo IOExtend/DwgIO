@@ -83,6 +83,33 @@ public class PolylineVertexOrderTests
     }
 
     [Fact]
+    public void Polyline3dVerticesKeepTheirOwnTransparencyInBothDxfExports()
+    {
+        // The vertex records are stored in reverse, so only the header's child order places the values.
+        var stream = NewObjectStream();
+        WritePolyline3d(stream, 2, [0x31, 0x32, 0x34], layer: 0, omitOwner: true, transparency: 0x02000096);
+        WriteVertex3d(stream, 0x32, 4, 5, 6);
+        WriteVertex3d(stream, 0x31, 1, 2, 3, transparency: 0x02000040);
+        WriteSeqEnd(stream, 0x34, 0x30);
+        var doc = OpenSyntheticObjectStream(stream, strict: true);
+
+        foreach (bool whole in new[] { false, true })
+        {
+            using var output = new MemoryStream();
+            if (whole) DwgDxfExporter.WriteDrawing(doc, output);
+            else DwgDxfExporter.Write(doc, output);
+            var records = DxfEntities(Encoding.UTF8.GetString(output.ToArray()));
+
+            var header = Assert.Single(records, record => record[0].Single() == "POLYLINE");
+            Assert.Equal("33554582", Assert.Single(header[440]));
+            var vertices = records.Where(record => record[0].Single() == "VERTEX").ToArray();
+            Assert.Equal(["1", "4"], vertices.Select(vertex => vertex[10].Single()));
+            Assert.Equal("33554496", Assert.Single(vertices[0][440]));
+            Assert.Empty(vertices[1][440]);
+        }
+    }
+
+    [Fact]
     public void DocumentAssemblesPolyline3dOnlyWithItsSeqEnd()
     {
         var stream = NewObjectStream();
@@ -1602,7 +1629,8 @@ public class PolylineVertexOrderTests
         bool omitOwner = false,
         byte layerCode = 5,
         byte lineWeight = 0,
-        byte ownerCode = 4)
+        byte ownerCode = 4,
+        uint? transparency = null)
     {
         int handleCount = (omitOwner ? 0 : 1) + 1 + extraHandles.Length;
         int handleSizeBytes = handleCount * 16 < 0x80 ? 1 : 2;
@@ -1622,7 +1650,17 @@ public class PolylineVertexOrderTests
             p.WriteTwoBits(2); // No reactors.
             p.WriteBit(true); // No extension dictionary.
             p.WriteBit(false); // No AcDs data.
-            p.WritePackedShortTag3();
+            if (transparency is uint word)
+            {
+                p.WritePackedShortRaw(0x2100); // Colour BYLAYER, followed by a transparency word.
+                p.WriteTwoBits(0);
+                p.WriteRawUInt32(word);
+            }
+            else
+            {
+                p.WritePackedShortTag3();
+            }
+
             p.WriteTwoBits(1); // Linetype scale 1.
             p.WriteTwoBits(0); // Default linetype.
             p.WriteTwoBits(0); // Default plotstyle.
@@ -1669,7 +1707,7 @@ public class PolylineVertexOrderTests
     private static void WritePolyline3d(RecordBitWriter stream, byte declaredCount, ulong[] handles,
         bool omitLastCountBit = false, ulong handle = 0x30, ulong owner = 0x20, ulong layer = 0x22,
         bool zeroHandleStream = false, bool badOwnerLength = false, byte splineFlags = 0,
-        byte closedFlags = 1, bool omitOwner = false, byte lineWeight = 0)
+        byte closedFlags = 1, bool omitOwner = false, byte lineWeight = 0, uint? transparency = null)
     {
         WriteEntityRecord(stream, 0x10, handle, owner, layer, p =>
         {
@@ -1684,12 +1722,13 @@ public class PolylineVertexOrderTests
             {
                 p.WriteRawByte(declaredCount);
             }
-        }, handles, zeroHandleStream, badOwnerLength, omitOwner, lineWeight: lineWeight);
+        }, handles, zeroHandleStream, badOwnerLength, omitOwner, lineWeight: lineWeight, transparency: transparency);
     }
 
     private static void WriteVertex3d(RecordBitWriter stream, ulong handle, double x, double y, double z,
         ulong owner = 0x30, bool omitLastZBit = false, bool zeroHandleStream = false,
-        bool badOwnerLength = false, bool omitOwner = false, byte flags = 0, byte ownerCode = 4)
+        bool badOwnerLength = false, bool omitOwner = false, byte flags = 0, byte ownerCode = 4,
+        uint? transparency = null)
     {
         WriteEntityRecord(stream, 0x0B, handle, owner, 0x22, p =>
         {
@@ -1713,7 +1752,7 @@ public class PolylineVertexOrderTests
             {
                 p.WriteRawDouble(z);
             }
-        }, [], zeroHandleStream, badOwnerLength, omitOwner, ownerCode: ownerCode);
+        }, [], zeroHandleStream, badOwnerLength, omitOwner, ownerCode: ownerCode, transparency: transparency);
     }
 
     internal static void WriteSeqEnd(RecordBitWriter stream, ulong handle, ulong owner) =>

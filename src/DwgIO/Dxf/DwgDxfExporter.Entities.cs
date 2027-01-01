@@ -324,6 +324,7 @@ public static partial class DwgDxfExporter
             IsInvisible = source.IsInvisible,
             ColorIndex = source.ColorIndex,
             TrueColorRgb = source.TrueColorRgb,
+            Transparency = source.Transparency,
             LineWeight = source.LineWeight,
             LineTypeScale = source.LineTypeScale,
         };
@@ -361,18 +362,21 @@ public static partial class DwgDxfExporter
             _dxf.Pair(70, 64);
             _dxf.Pair(71, mesh.Vertices.Count);
             _dxf.Pair(72, mesh.Faces.Count);
-            foreach (var vertex in mesh.Vertices)
+            var vertexRecords = SourceRecords(entity, 0x0D, mesh.Vertices.Count);
+            for (int i = 0; i < mesh.Vertices.Count; i++)
             {
-                BeginOwnedEntity(_dxf, "VERTEX", handle, layer);
+                BeginOwnedEntity(_dxf, "VERTEX", handle, layer, vertexRecords.ElementAtOrDefault(i)?.Transparency);
                 _dxf.Pair(100, "AcDbVertex");
                 _dxf.Pair(100, "AcDbPolyFaceMeshVertex");
-                _dxf.Point(10, vertex);
+                _dxf.Point(10, mesh.Vertices[i]);
                 _dxf.Pair(70, 192);
             }
 
-            foreach (var face in mesh.Faces)
+            var faceRecords = SourceRecords(entity, 0x0E, mesh.Faces.Count);
+            for (int i = 0; i < mesh.Faces.Count; i++)
             {
-                BeginOwnedEntity(_dxf, "VERTEX", handle, layer);
+                var face = mesh.Faces[i];
+                BeginOwnedEntity(_dxf, "VERTEX", handle, layer, faceRecords.ElementAtOrDefault(i)?.Transparency);
                 _dxf.Pair(100, "AcDbFaceRecord");
                 _dxf.Vector(10, 0, 0, 0);
                 _dxf.Pair(70, 128);
@@ -402,9 +406,10 @@ public static partial class DwgDxfExporter
             _dxf.Pair(73, mesh.MDensity);
             _dxf.Pair(74, mesh.NDensity);
             _dxf.Pair(75, mesh.CurveType);
+            var vertexRecords = SourceRecords(entity, 0x0C, mesh.Vertices.Count);
             for (int i = 0; i < mesh.Vertices.Count; i++)
             {
-                BeginOwnedEntity(_dxf, "VERTEX", handle, layer);
+                BeginOwnedEntity(_dxf, "VERTEX", handle, layer, vertexRecords.ElementAtOrDefault(i)?.Transparency);
                 _dxf.Pair(100, "AcDbVertex");
                 _dxf.Pair(100, "AcDbPolygonMeshVertex");
                 _dxf.Point(10, mesh.Vertices[i]);
@@ -412,6 +417,18 @@ public static partial class DwgDxfExporter
             }
 
             BeginOwnedEntity(_dxf, "SEQEND", handle, layer);
+        }
+
+        /// <summary>
+        /// The source records of one type in the order of the child list of <paramref name="mesh"/>. Empty unless all
+        /// <paramref name="count"/> of them are known, so that a value is never taken from a neighbouring record.
+        /// </summary>
+        private DwgEntity[] SourceRecords(DwgEntity mesh, ushort typeCode, int count)
+        {
+            var children = mesh.AssembledChildHandles ?? [];
+            var records = children.Select((_, i) => SourceVertex(_dxf, mesh, children, i))
+                .OfType<DwgEntity>().Where(record => record.TypeCode == typeCode).ToArray();
+            return records.Length == count ? records : [];
         }
 
         private ulong BeginMesh(DwgEntity entity, string subclass)

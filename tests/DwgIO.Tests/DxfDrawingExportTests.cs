@@ -529,6 +529,98 @@ public class DxfDrawingExportTests
         Assert.Null(dxf.Header("$TEXTSIZE")); // zero is not a valid size
     }
 
+    [Theory]
+    [InlineData("dimensions-ac1032.dwg", 45)]
+    [InlineData("ac1021/basic-entities-ac1021.dwg", 90)]
+    public void WriteDrawing_RadiusJogAngleUsesRadiansInHeaderAndDegreesInStyle(string file, double degrees)
+    {
+        var (dxf, _) = Export(DwgDocument.Open(TestFiles.PublicDrawing(file)));
+        double radians = double.Parse(dxf.Header("$DIMJOGANG")!, CultureInfo.InvariantCulture);
+        Assert.Equal(degrees * Math.PI / 180, radians, 10);
+        Assert.Equal(degrees, dxf.Single("DIMSTYLE").Number(50), 10);
+    }
+
+    [Theory]
+    [InlineData(Math.PI / 36, 5)]
+    [InlineData(Math.PI / 3, 60)]
+    [InlineData(Math.PI / 2, 90)]
+    [InlineData(0, null)]
+    [InlineData(Math.PI / 40, null)]
+    [InlineData(Math.PI, null)]
+    [InlineData(double.MaxValue, null)]
+    [InlineData(double.NaN, null)]
+    public void WriteDrawing_OnlyWritesValidJogAngles(double radians, int? degrees)
+    {
+        var (dxf, _) = Export(Drawing([], header: new DwgHeaderVariables
+        {
+            DecodedVariables = new Dictionary<string, object> { ["$DIMJOGANG"] = radians },
+        }));
+
+        var style = dxf.Single("DIMSTYLE");
+        if (degrees is int expected)
+        {
+            Assert.Equal(radians, double.Parse(dxf.Header("$DIMJOGANG")!, CultureInfo.InvariantCulture), 12);
+            Assert.Equal(expected, style.Number(50), 10);
+        }
+        else
+        {
+            Assert.Null(dxf.Header("$DIMJOGANG"));
+            Assert.False(style.Has(50));
+        }
+    }
+
+    [Fact]
+    public void WriteDrawing_DimensionLinetypesReferToExportedRecords()
+    {
+        var (dxf, _) = Export(Drawing([],
+            linetypes:
+            [
+                new DwgLinetypeInfo { Handle = 0x51, Name = "Dash" },
+                new DwgLinetypeInfo { Handle = 0x52, Name = "Dot" },
+                new DwgLinetypeInfo { Handle = 0x53, Name = "ByLayer" },
+                new DwgLinetypeInfo { Handle = 0x54, Name = "BYLAYER" },
+            ],
+            header: new DwgHeaderVariables
+            {
+                DecodedVariables = new Dictionary<string, object>
+                {
+                    ["$DIMLTYPE"] = 0x51UL,
+                    ["$DIMLTEX1"] = 0x52UL,
+                    ["$DIMLTEX2"] = 0x54UL, // consolidated with the first ByLayer
+                },
+            }));
+
+        AssertStructure(dxf);
+        var style = dxf.Single("DIMSTYLE");
+        foreach (var (variable, code, name) in new[] { ("$DIMLTYPE", 345, "Dash"), ("$DIMLTEX1", 346, "Dot"), ("$DIMLTEX2", 347, "ByLayer") })
+        {
+            Assert.Equal(name, dxf.Header(variable));
+            var record = dxf.Records.Single(r => r.Type == "LTYPE" && r[2] == name);
+            Assert.Equal(record.Handle.ToString("X", CultureInfo.InvariantCulture), Assert.Single(style.Values(code)));
+        }
+    }
+
+    [Fact]
+    public void WriteDrawing_DoesNotInventDimensionLinetypesForMissingReferences()
+    {
+        var (dxf, _) = Export(Drawing([], header: new DwgHeaderVariables
+        {
+            DecodedVariables = new Dictionary<string, object>
+            {
+                ["$DIMLTYPE"] = 0UL,
+                ["$DIMLTEX1"] = 0xFFFFUL,
+            },
+        }));
+
+        var style = dxf.Single("DIMSTYLE");
+        Assert.Null(dxf.Header("$DIMLTYPE"));
+        Assert.Null(dxf.Header("$DIMLTEX1"));
+        Assert.Null(dxf.Header("$DIMLTEX2"));
+        Assert.False(style.Has(345));
+        Assert.False(style.Has(346));
+        Assert.False(style.Has(347));
+    }
+
     [Fact]
     public void WriteDrawing_WritesDimensionReferencesFillColorAndHeaderVariables()
     {
@@ -698,6 +790,66 @@ public class DxfDrawingExportTests
         Assert.Equal("Door", minsertRecord[2]);
         Assert.Equal(("3", "2", "10", "20"), (minsertRecord[70], minsertRecord[71], minsertRecord[44], minsertRecord[45]));
         Assert.Equal((5, 6, 0), (minsertRecord.Number(10), minsertRecord.Number(20), minsertRecord.Number(30)));
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void Write_DoesNotIndexVerticesOfAnUnsupportedMesh(bool withPolyline)
+    {
+        const int count = 100_000;
+        const ulong meshHandle = 0x200;
+        var line = Line(0x100, 1, 2);
+        var vertices = Enumerable.Range(0, count).Select(i => new DwgEntity
+        {
+            Handle = meshHandle + (ulong)i + 1, TypeCode = 0x0C, TypeName = "VERTEX_MESH",
+            Kind = DwgEntityKind.Vertex, OwnerHandle = meshHandle, IsModelSpace = false,
+        }).ToArray();
+        var mesh = new DwgEntity
+        {
+            Handle = meshHandle, TypeCode = 0x1E, TypeName = "POLYLINE_MESH", Kind = DwgEntityKind.PolygonMesh,
+            AssembledChildHandles = [.. vertices.Select(v => v.Handle)],
+        };
+        DwgEntity[] supported = withPolyline
+            ? [line, new DwgEntity
+            {
+                Handle = 0x110, TypeCode = 0x10, TypeName = "POLYLINE_3D", Kind = DwgEntityKind.Polyline3d,
+                Geometry = [0, 1, 0, 0, 2, 0, 0], AssembledChildHandles = [0x111, 0x112],
+            }, new DwgEntity
+            {
+                Handle = 0x111, TypeCode = 0x0B, TypeName = "VERTEX_3D", Kind = DwgEntityKind.Vertex,
+                OwnerHandle = 0x110, Transparency = 0x02000080,
+            }]
+            : [line];
+        var control = Drawing(supported);
+        var document = Drawing([.. supported, mesh, .. vertices]);
+        DwgDxfExporter.Write(control, Stream.Null);
+        DwgDxfExporter.Write(document, Stream.Null);
+
+        using var controlOutput = new MemoryStream();
+        using var output = new MemoryStream();
+        long before = GC.GetAllocatedBytesForCurrentThread();
+        DwgDxfExporter.Write(control, controlOutput);
+        long controlBytes = GC.GetAllocatedBytesForCurrentThread() - before;
+        before = GC.GetAllocatedBytesForCurrentThread();
+        var result = DwgDxfExporter.Write(document, output);
+        long bytes = GC.GetAllocatedBytesForCurrentThread() - before;
+
+        Assert.Equal(withPolyline ? 2 : 1, result.Written);
+        Assert.Equal(1, result.UnsupportedByKind[DwgEntityKind.PolygonMesh]);
+        controlOutput.Position = output.Position = 0;
+        var expected = DxfReader.Read(controlOutput).Entities;
+        var actual = DxfReader.Read(output).Entities;
+        var writtenLine = Assert.Single(actual, e => e.Type == "LINE");
+        Assert.Equal((expected[0].Point(), expected[0].Point(11)), (writtenLine.Point(), writtenLine.Point(11)));
+        Assert.Equal(expected.Select(e => e.Type), actual.Select(e => e.Type));
+        if (withPolyline)
+        {
+            var polyline = Assert.Single(actual, e => e.Type == "POLYLINE");
+            Assert.Equal(["33554560", null], polyline.Children.Select(e => e.Values(440).SingleOrDefault()));
+            Assert.Equal(1, result.UnsupportedByKind[DwgEntityKind.Vertex]);
+        }
+        Assert.True(bytes - controlBytes < 256 * 1024, $"Partial DXF allocated {bytes} bytes versus {controlBytes} without the mesh.");
     }
 
     [Fact]

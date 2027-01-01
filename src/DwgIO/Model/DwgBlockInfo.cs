@@ -35,6 +35,15 @@ public sealed class DwgBlockInfo
     /// <summary>Saved block description, or null when empty or unavailable.</summary>
     public string? Description { get; init; }
 
+    /// <summary>Stored insertion unit code (DXF 70), or null when unavailable. Does not rescale geometry.</summary>
+    public int? InsertionUnits { get; init; }
+
+    /// <summary>Whether the block may be exploded (DXF 280), or null when unavailable.</summary>
+    public bool? IsExplodable { get; init; }
+
+    /// <summary>Stored block scaling mode (DXF 281): 0 for any scaling, 1 for uniform scaling, or null when unavailable.</summary>
+    public int? ScalingMode { get; init; }
+
     /// <summary>Base point subtracted when inserting this block's entities as stored in the <c>BLOCK_RECORD</c>.</summary>
     public DwgPoint3D BasePoint { get; init; }
 
