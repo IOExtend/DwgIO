@@ -193,6 +193,22 @@ public static partial class DwgDxfExporter
                 dxf.Pair(9, "$CELWEIGHT"); dxf.Pair(370, header.CeLWeight);
             }
 
+            // These flags share a DWG word with CELWEIGHT but remain valid even if its index is reserved.
+            if (header.Variables.GetValueOrDefault("$ENDCAPS") is short caps and >= 0 and <= 3)
+            {
+                dxf.Pair(9, "$ENDCAPS"); dxf.Pair(280, caps);
+            }
+
+            if (header.Variables.GetValueOrDefault("$JOINSTYLE") is short join and >= 0 and <= 3)
+            {
+                dxf.Pair(9, "$JOINSTYLE"); dxf.Pair(280, join);
+            }
+
+            if (header.Variables.GetValueOrDefault("$LWDISPLAY") is bool display)
+            {
+                dxf.Pair(9, "$LWDISPLAY"); dxf.Pair(290, display ? 1 : 0);
+            }
+
             // Editing defaults do not replace the scales or heights already stored on entities.
             if (header.LtScale > 0 && double.IsFinite(header.LtScale))
             {

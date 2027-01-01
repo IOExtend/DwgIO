@@ -166,7 +166,9 @@ Finite positive global and current-entity linetype scales (`$LTSCALE`, `$CELTSCA
 Current indexed colour (`$CECOLOR`, including BYBLOCK and BYLAYER) and standard lineweight
 (`$CELWEIGHT`, including DEFAULT, BYBLOCK and BYLAYER) are retained. A true-colour current
 setting is omitted rather than substituting its fallback index.
-These are editing defaults; existing entity heights and scales are unchanged, and custom linetypes are not reconstructed.
+The lineweight display switch (`$LWDISPLAY`) and the end cap and join styles for new objects
+(`$ENDCAPS`, `$JOINSTYLE`) are preserved independently of the current lineweight.
+Existing entity heights and scales are unchanged, and custom linetypes are not reconstructed.
 The finite non-zero signed drawing thickness (`$THICKNESS`) and positive default polyline width
 (`$PLINEWID`) are also retained without applying them to existing entities.
 The angle base (`$ANGBASE`) is converted from radians to degrees when the result is finite.

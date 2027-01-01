@@ -224,6 +224,40 @@ public class DwgDxfExporterTests
         Assert.Contains("9\r\n$CECOLOR\r\n62\r\n1\r\n", WriteHeaderText(HeaderParser.Parse(indexed, year, codepage: 30, maintenanceVersion: 6)), StringComparison.Ordinal);
     }
 
+    [Theory]
+    [InlineData(2004, 0, 3, false)]
+    [InlineData(2010, 1, 2, true)]
+    [InlineData(2013, 2, 1, false)]
+    [InlineData(2018, 3, 0, true)]
+    public void Write_RetainsPackedLineWeightSettingsEvenWithReservedWeight(int year, byte caps, byte join, bool display)
+    {
+        var bytes = HeaderLayoutTests.BuildHeader(year, new HeaderLayoutTests.HeaderSample
+        {
+            CeLWeight = 24, EndCaps = caps, JoinStyle = join, DisplayLineWeight = display,
+        });
+        string text = WriteHeaderText(HeaderParser.Parse(bytes, year, codepage: 30, maintenanceVersion: 6));
+        Assert.DoesNotContain("$CELWEIGHT", text, StringComparison.Ordinal);
+        Assert.Contains($"9\r\n$ENDCAPS\r\n280\r\n{caps}\r\n", text, StringComparison.Ordinal);
+        Assert.Contains($"9\r\n$JOINSTYLE\r\n280\r\n{join}\r\n", text, StringComparison.Ordinal);
+        Assert.Contains($"9\r\n$LWDISPLAY\r\n290\r\n{(display ? 1 : 0)}\r\n", text, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void Write_DoesNotInventMissingOrInvalidLineWeightSettings()
+    {
+        string text = WriteHeaderText(new DwgHeaderVariables
+        {
+            DecodedVariables = new Dictionary<string, object>
+            {
+                ["$ENDCAPS"] = (short)-1,
+                ["$JOINSTYLE"] = (short)4,
+            },
+        });
+        Assert.DoesNotContain("$ENDCAPS", text, StringComparison.Ordinal);
+        Assert.DoesNotContain("$JOINSTYLE", text, StringComparison.Ordinal);
+        Assert.DoesNotContain("$LWDISPLAY", text, StringComparison.Ordinal);
+    }
+
     private static string WriteHeaderText(DwgHeaderVariables header)
     {
         using var stream = new MemoryStream();
