@@ -532,6 +532,9 @@ public static class DwgSvgExporter
                 continue;
             }
 
+            // Resolve opacity before building shapes so a width-scaled text label and its
+            // Unscaled fallback copy carry the same value.
+            byte opacity = ResolveOpacity(entity, insert);
             int firstShape = shapes.Count;
             switch (entity.Kind, entity.Geometry)
             {
@@ -731,6 +734,7 @@ public static class DwgSvgExporter
                         {
                             Projection = projection,
                             HasObliqueShear = sheared,
+                            Opacity = opacity,
                             // DXF group 44 scales the nominal 5/3-height baseline distance.
                             // Variable-height AtLeast and non-horizontal flow still use the preview approximation.
                             LineSpacing = entity.Kind == DwgEntityKind.MText &&
@@ -789,19 +793,22 @@ public static class DwgSvgExporter
                     break;
             }
 
-            // Only a BYBLOCK attribute takes its owning INSERT's transparency. A missing
-            // or BYLAYER value has no decoded layer opacity to resolve here.
-            var word = entity.Transparency == 0x01000000 ? insert?.Transparency : entity.Transparency;
-            if (word is >= 0x02000000 and <= 0x020000FF or >= 0x03000000 and <= 0x030000FF)
-            {
-                byte opacity = (byte)(word.Value & 0xFF);
-                if (opacity != byte.MaxValue)
-                    for (int i = firstShape; i < shapes.Count; i++)
-                        shapes[i] = shapes[i] with { Opacity = opacity };
-            }
+            if (opacity != byte.MaxValue)
+                for (int i = firstShape; i < shapes.Count; i++)
+                    shapes[i] = shapes[i] with { Opacity = opacity };
         }
 
         return shapes;
+    }
+
+    // Only a BYBLOCK attribute takes its owning INSERT's transparency. A missing
+    // or BYLAYER value has no decoded layer opacity to resolve here.
+    private static byte ResolveOpacity(DwgEntity entity, DwgEntity? insert)
+    {
+        var word = entity.Transparency == 0x01000000 ? insert?.Transparency : entity.Transparency;
+        return word is >= 0x02000000 and <= 0x020000FF or >= 0x03000000 and <= 0x030000FF
+            ? (byte)(word!.Value & 0xFF)
+            : byte.MaxValue;
     }
 
     private static bool TryBuildVertexStrip(double[] g, double scale, DwgEntity entity, bool allowClosed, out SvgPath path)

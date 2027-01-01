@@ -1016,6 +1016,24 @@ public class DwgSvgExporterTests
     }
 
     [Fact]
+    public void Write_WidthScaleFallbackKeepsExplicitTextOpacity()
+    {
+        // Both labels are fully transparent and use the unusable width factor from the
+        // fallback test above, so the fallback copy must carry the same opacity.
+        DwgEntity Label(ulong handle, double align) => new()
+        {
+            Handle = handle, TypeCode = 1, TypeName = "TEXT", Kind = DwgEntityKind.Text,
+            Geometry = [0, 0, 0, 1, 0, 1.5e38, 0, align, 0], Text = "W",
+            Transparency = 0x02000000,
+        };
+        var svg = System.Xml.Linq.XDocument.Parse(WriteToString(CreateDocument(Label(2, 0), Label(3, 2))));
+        var labels = svg.Descendants(XName("text")).ToArray();
+        Assert.Equal(2, labels.Length);
+        Assert.All(labels, label => Assert.Equal("0", (string?)label.Attribute("opacity")));
+        Assert.Contains(labels, label => label.Attribute("transform") is null);
+    }
+
+    [Fact]
     public void Write_DoesNotRoundNarrowTextWidthAxisToZero()
     {
         var label = new DwgEntity
