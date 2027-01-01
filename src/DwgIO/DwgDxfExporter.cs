@@ -65,6 +65,11 @@ public static partial class DwgDxfExporter
 
         layers.TryAdd("0", new DwgLayerInfo { Handle = 0, Name = "0" });
         ulong extraVertexHandles = 0;
+        // Only verified sequences consume child records in the skip counts. An assembled
+        // 3D fallback can still supply vertex properties without consuming those records.
+        var consumedPolyline3dChildren = new HashSet<ulong>();
+        var consumedPolyline2dChildren = new HashSet<ulong>();
+        HashSet<ulong>? fallbackPolyline3dVertices = null;
         foreach (var entity in document.Entities)
         {
             if (IsModelSpace(entity) && IsSupported(entity) && LayerName(entity, layersByHandle) is { } name)
@@ -73,10 +78,23 @@ public static partial class DwgDxfExporter
                 if (entity.Kind == DwgEntityKind.Polyline3d && entity.Geometry is { Length: >= 7 } vertices)
                 {
                     extraVertexHandles += (ulong)((vertices.Length - 1) / 3);
+                    if ((entity.Polyline3dChildHandles ?? entity.AssembledChildHandles) is { } children
+                        && IsValidGeometry(entity, out _))
+                    {
+                        if (entity.Polyline3dChildHandles is not null)
+                            consumedPolyline3dChildren.UnionWith(children);
+                        else
+                            (fallbackPolyline3dVertices ??= []).UnionWith(children);
+                    }
                 }
                 else if (entity.TypeCode == 0x0F && entity.Geometry is { Length: >= 8 } vertices2d)
                 {
                     extraVertexHandles += (ulong)((vertices2d.Length - 2) / 3);
+                    if (entity.Polyline2dChildHandles is { } children && IsValidGeometry(entity, out _)
+                        && TryPreparePolylineNormal(entity, out _))
+                    {
+                        consumedPolyline2dChildren.UnionWith(children);
+                    }
                 }
             }
         }
@@ -84,8 +102,11 @@ public static partial class DwgDxfExporter
         using var writer = new StreamWriter(output, Utf8, bufferSize: 8192, leaveOpen: true) { NewLine = "\r\n" };
         var dxf = new Groups(writer)
         {
-            Entities = CurrentRecords.SelectEntities(
-                document.Entities.Where(e => e.Kind == DwgEntityKind.Vertex), document.HandleMap),
+            Entities = consumedPolyline2dChildren.Count == 0 && consumedPolyline3dChildren.Count == 0 && fallbackPolyline3dVertices is null
+                ? []
+                : CurrentRecords.SelectEntities(document.Entities.Where(e => e.Kind == DwgEntityKind.Vertex
+                    && (consumedPolyline2dChildren.Contains(e.Handle) || consumedPolyline3dChildren.Contains(e.Handle)
+                        || fallbackPolyline3dVertices?.Contains(e.Handle) == true)), document.HandleMap),
         };
 
         dxf.Section("HEADER");
@@ -298,26 +319,6 @@ public static partial class DwgDxfExporter
         WriteSpaceBlock(dxf, ModelRecord, "*Model_Space", "1D", "1E");
         WriteSpaceBlock(dxf, PaperRecord, "*Paper_Space", "1F", "20");
         dxf.EndSection();
-
-        // The vertex and SEQEND records folded into a written polyline are part of its written sequence.
-        // Only the exact records that were validated and assembled into it are consumed.
-        var consumedPolyline3dChildren = new HashSet<ulong>();
-        var consumedPolyline2dChildren = new HashSet<ulong>();
-        foreach (var entity in document.Entities)
-        {
-            if (entity.Kind == DwgEntityKind.Polyline3d && entity.Polyline3dChildHandles is { } children
-                && IsModelSpace(entity) && IsSupported(entity)
-                && LayerName(entity, layersByHandle) is not null && IsValidGeometry(entity, out _))
-            {
-                consumedPolyline3dChildren.UnionWith(children);
-            }
-            if (entity.Polyline2dChildHandles is { } children2d && IsModelSpace(entity)
-                && IsSupported(entity) && LayerName(entity, layersByHandle) is not null
-                && IsValidGeometry(entity, out _) && TryPreparePolylineNormal(entity, out _))
-            {
-                consumedPolyline2dChildren.UnionWith(children2d);
-            }
-        }
 
         int written = 0;
         int outsideModelSpace = 0;
