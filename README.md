@@ -168,6 +168,7 @@ Current indexed colour (`$CECOLOR`, including BYBLOCK and BYLAYER) and standard 
 setting is omitted rather than substituting its fallback index.
 The lineweight display switch (`$LWDISPLAY`) and the end cap and join styles for new objects
 (`$ENDCAPS`, `$JOINSTYLE`) are preserved independently of the current lineweight.
+Individual entities keep BYBLOCK and CONTINUOUS overrides rather than reverting to BYLAYER.
 Existing entity heights and scales are unchanged, and custom linetypes are not reconstructed.
 The finite non-zero signed drawing thickness (`$THICKNESS`) and positive default polyline width
 (`$PLINEWID`) are also retained without applying them to existing entities.
