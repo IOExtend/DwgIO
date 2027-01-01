@@ -1511,8 +1511,9 @@ public static partial class DwgDxfExporter
             dxf.Pair(420, (int)rgb);
         }
 
-        // Only emit BYLAYER, BYBLOCK and explicit alpha. Keep unknown words in JSON.
-        if (entity.Transparency is uint transparency && transparency is 0 or 0x01000000 or >= 0x02000000 and <= 0x020000FF)
+        // BYLAYER is the absence of group 440. A literal zero can render as fully transparent.
+        // Preserve BYBLOCK and explicit alpha, including explicit alpha zero.
+        if (entity.Transparency is uint transparency && transparency is 0x01000000 or >= 0x02000000 and <= 0x020000FF)
         {
             dxf.Pair(440, (int)transparency);
         }
