@@ -536,6 +536,38 @@ public class DxfDrawingExportTests
         Assert.Null(dxf.Header("$CELWEIGHT"));
     }
 
+    [Theory]
+    [InlineData(1, 0, 0, 0, 0, 0)]
+    [InlineData(5, 8, 4, 8, 1, 1)]
+    [InlineData(0, -1, -1, -1, -1, -1)]
+    [InlineData(6, 9, 5, 9, 2, 65536)]
+    [InlineData(4, 9, 5, 3, 1, 0)]
+    public void WriteDrawing_ChecksUnitSettingsIndependently(int linear, int linearPrecision,
+        int angular, int angularPrecision, int mode, int measurement)
+    {
+        var (dxf, _) = Export(Drawing([], header: new DwgHeaderVariables
+        {
+            InsUnits = DwgInsUnits.Inches,
+            LUnits = (short)linear,
+            LUprec = (short)linearPrecision,
+            AUnits = (short)angular,
+            AUprec = (short)angularPrecision,
+            Measurement = measurement,
+            DecodedVariables = new Dictionary<string, object> { ["$UNITMODE"] = (short)mode },
+        }));
+
+        Assert.Equal("1", dxf.Header("$INSUNITS"));
+        Check("$LUNITS", linear, 1, 5);
+        Check("$LUPREC", linearPrecision, 0, 8);
+        Check("$AUNITS", angular, 0, 4);
+        Check("$AUPREC", angularPrecision, 0, 8);
+        Check("$UNITMODE", mode, 0, 1);
+        Check("$MEASUREMENT", measurement, 0, 1);
+
+        void Check(string name, int value, int min, int max) =>
+            Assert.Equal(value >= min && value <= max ? value.ToString(CultureInfo.InvariantCulture) : null, dxf.Header(name));
+    }
+
     [Fact]
     public void WriteDrawing_WritesHeaderVariables()
     {
