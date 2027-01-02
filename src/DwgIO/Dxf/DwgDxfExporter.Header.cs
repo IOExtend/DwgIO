@@ -197,6 +197,9 @@ public static partial class DwgDxfExporter
             short mode when name == "$UNITMODE" => mode is 0 or 1,
             int measurement when name == "$MEASUREMENT" => measurement is 0 or 1,
             short setting when code == 70 => IsValidEditingSetting(name, setting),
+            double increment when name == "$SKETCHINC" => double.IsFinite(increment) && increment > 0,
+            double length when name is "$PLINEWID" or "$FILLETRAD" or "$CHAMFERA" or "$CHAMFERB" or "$CHAMFERC"
+                => double.IsFinite(length) && length >= 0,
             // AutoCAD accepts jog angles from 5 through 90 degrees.
             double angle when name == "$DIMJOGANG" => angle >= Math.PI / 36 && angle <= Math.PI / 2,
             double number => double.IsFinite(number) && (code == 40 || (code == 50 && IsFiniteAngle(number))),
