@@ -333,6 +333,46 @@ public class DwgDxfExporterTests
         Assert.DoesNotContain("$SURFTAB1", text, StringComparison.Ordinal);
     }
 
+    [Fact]
+    public void Write_OmitsOutOfDomainSplineAndSurfaceSettingsOnly()
+    {
+        string text = WriteHeaderText(new DwgHeaderVariables
+        {
+            DecodedVariables = new Dictionary<string, object>
+            {
+                ["$SPLINESEGS"] = (short)-12,
+                ["$SURFTYPE"] = (short)7,
+                ["$SURFU"] = (short)9,
+                ["$SURFV"] = (short)201,
+            },
+        });
+        Assert.Contains("9\r\n$SPLINESEGS\r\n70\r\n-12\r\n", text, StringComparison.Ordinal);
+        Assert.Contains("9\r\n$SURFU\r\n70\r\n9\r\n", text, StringComparison.Ordinal);
+        Assert.DoesNotContain("$SURFTYPE", text, StringComparison.Ordinal);
+        Assert.DoesNotContain("$SURFV", text, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void Write_OmitsZeroSplineSegmentsAndNegativeDensities()
+    {
+        string text = WriteHeaderText(new DwgHeaderVariables
+        {
+            DecodedVariables = new Dictionary<string, object>
+            {
+                ["$SPLINESEGS"] = (short)0,
+                ["$SPLINETYPE"] = (short)7,
+                ["$SURFTYPE"] = (short)8,
+                ["$SURFU"] = (short)-1,
+                ["$SURFV"] = (short)200,
+            },
+        });
+        Assert.DoesNotContain("$SPLINESEGS", text, StringComparison.Ordinal);
+        Assert.DoesNotContain("$SPLINETYPE", text, StringComparison.Ordinal);
+        Assert.DoesNotContain("$SURFU", text, StringComparison.Ordinal);
+        Assert.Contains("9\r\n$SURFTYPE\r\n70\r\n8\r\n", text, StringComparison.Ordinal);
+        Assert.Contains("9\r\n$SURFV\r\n70\r\n200\r\n", text, StringComparison.Ordinal);
+    }
+
     private static string WriteHeaderText(DwgHeaderVariables header)
     {
         using var stream = new MemoryStream();

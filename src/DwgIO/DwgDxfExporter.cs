@@ -167,7 +167,8 @@ public static partial class DwgDxfExporter
             }
             foreach (string name in new[] { "$SPLINETYPE", "$SPLINESEGS", "$SURFTYPE", "$SURFU", "$SURFV", "$SURFTAB1", "$SURFTAB2" })
             {
-                if (header.Variables.GetValueOrDefault(name) is short value)
+                // Skip a slot whose value is outside the setting's domain rather than writing it verbatim.
+                if (header.Variables.GetValueOrDefault(name) is short value && IsValidEditingSetting(name, value))
                 {
                     dxf.Pair(9, name); dxf.Pair(70, value);
                 }
@@ -404,6 +405,17 @@ public static partial class DwgDxfExporter
         bool IsModelSpace(DwgEntity entity) =>
             entity.IsModelSpace || (document.Version.Year < 2000 && entity.Space == DwgSpace.Model);
     }
+
+    // Domains of the spline and smooth settings: SURFTYPE codes are 0, 5, 6 and 8 (7 is not a mode),
+    // SPLINETYPE is 5 or 6, densities are 0-200, and a spline segment count of zero is not meaningful.
+    private static bool IsValidEditingSetting(string name, short value) => name switch
+    {
+        "$SPLINETYPE" => value is 5 or 6,
+        "$SPLINESEGS" => value != 0,
+        "$SURFTYPE" => value is 0 or 5 or 6 or 8,
+        "$SURFU" or "$SURFV" => value is >= 0 and <= 200,
+        _ => true,
+    };
 
     private static bool IsLayerName(string name)
     {
