@@ -500,6 +500,42 @@ public class DxfDrawingExportTests
         Assert.Equal("Dash", dxf.Header("$CELTYPE"));
     }
 
+    [Theory]
+    [InlineData(2004)]
+    [InlineData(2018)]
+    public void WriteDrawing_DistinguishesCurrentAppearanceFromDecoderFallbacks(int year)
+    {
+        DwgHeaderVariables Decode(uint color, byte weight)
+        {
+            var sample = new HeaderLayoutTests.HeaderSample { CeColor = color, CeColorIndex = 5, CeLWeight = weight };
+            return HeaderParser.Parse(HeaderLayoutTests.BuildHeader(year, sample), year, codepage: 30, maintenanceVersion: 6);
+        }
+
+        var (rgb, _) = Export(Drawing([], header: Decode(0xC2123456, 7)));
+        Assert.Null(rgb.Header("$CECOLOR"));
+        Assert.Equal("25", rgb.Header("$CELWEIGHT"));
+
+        var (reserved, _) = Export(Drawing([], header: Decode(0xC3000001, 24)));
+        Assert.Equal("1", reserved.Header("$CECOLOR"));
+        Assert.Null(reserved.Header("$CELWEIGHT"));
+
+        var (unknown, _) = Export(Drawing([], header: Decode(0xFF000000, 28)));
+        Assert.Null(unknown.Header("$CECOLOR"));
+        Assert.Null(unknown.Header("$CELWEIGHT"));
+
+        var (explicitSettings, _) = Export(Drawing([], header: Decode(0xC1000000, 31)));
+        Assert.Equal("0", explicitSettings.Header("$CECOLOR"));
+        Assert.Equal("-3", explicitSettings.Header("$CELWEIGHT"));
+    }
+
+    [Fact]
+    public void WriteDrawing_OmitsNonstandardCurrentAppearanceValues()
+    {
+        var (dxf, _) = Export(Drawing([], header: new DwgHeaderVariables { CeColorIndex = 257, CeLWeight = 24 }));
+        Assert.Null(dxf.Header("$CECOLOR"));
+        Assert.Null(dxf.Header("$CELWEIGHT"));
+    }
+
     [Fact]
     public void WriteDrawing_WritesHeaderVariables()
     {
