@@ -406,6 +406,10 @@ The file has:
   3DFACE, SOLID, TRACE, TEXT, MTEXT, ATTDEF, INSERT and MINSERT with ATTRIB, DIMENSION, ARC_DIMENSION, LEADER,
   MULTILEADER, HATCH and VIEWPORT.
 
+In the header, trace width and sketch increment must be positive. Default polyline width, fillet radius
+and chamfer distances may also be zero. Invalid lengths are omitted individually, without changing
+signed thickness, point display size or existing geometry.
+
 Numbers have all their digits and stay in drawing units. Entities, layers, linetypes, text styles, blocks and layouts
 keep their handles; vertices, `SEQEND` records and the second piece of a split ARC or ELLIPSE get new ones.
 When an ELLIPSE parameter lies outside the first turn, a start and end stored a whole number of turns apart
