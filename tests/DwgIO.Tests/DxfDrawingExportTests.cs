@@ -537,6 +537,43 @@ public class DxfDrawingExportTests
     }
 
     [Theory]
+    [InlineData(5, -8, 8, 0, 200, 2, 32766)]
+    [InlineData(6, 12, 5, 200, 0, 32766, 2)]
+    [InlineData(7, -1, 0, 201, 12, 1, 8)]
+    [InlineData(5, 0, 6, 8, -1, 20, 32767)]
+    public void WriteDrawing_ChecksSplineAndMeshSettingsIndependently(int spline, int segments, int surface,
+        int u, int v, int tab1, int tab2)
+    {
+        var document = Drawing([], header: new DwgHeaderVariables
+        {
+            DecodedVariables = new Dictionary<string, object>
+            {
+                ["$SPLFRAME"] = true,
+                ["$SPLINETYPE"] = (short)spline,
+                ["$SPLINESEGS"] = (short)segments,
+                ["$SURFTYPE"] = (short)surface,
+                ["$SURFU"] = (short)u,
+                ["$SURFV"] = (short)v,
+                ["$SURFTAB1"] = (short)tab1,
+                ["$SURFTAB2"] = (short)tab2,
+            },
+        });
+        var (dxf, _) = Export(document);
+
+        Assert.Equal("1", dxf.Header("$SPLFRAME"));
+        Check("$SPLINETYPE", spline, spline is 5 or 6);
+        Check("$SPLINESEGS", segments, segments != 0);
+        Check("$SURFTYPE", surface, surface is 5 or 6 or 8);
+        Check("$SURFU", u, u is >= 0 and <= 200);
+        Check("$SURFV", v, v is >= 0 and <= 200);
+        Check("$SURFTAB1", tab1, tab1 is >= 2 and <= 32766);
+        Check("$SURFTAB2", tab2, tab2 is >= 2 and <= 32766);
+
+        void Check(string name, int value, bool valid) =>
+            Assert.Equal(valid ? value.ToString(CultureInfo.InvariantCulture) : null, dxf.Header(name));
+    }
+
+    [Theory]
     [InlineData(1, 0, 0, 0, 0, 0)]
     [InlineData(5, 8, 4, 8, 1, 1)]
     [InlineData(0, -1, -1, -1, -1, -1)]
