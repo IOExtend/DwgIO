@@ -388,6 +388,58 @@ public class DwgDxfExporterTests
         Assert.Contains("9\r\n$SURFU\r\n70\r\n8\r\n", text, StringComparison.Ordinal);
     }
 
+    [Fact]
+    public void Write_OmitsInvalidTabulationCountButKeepsValidNeighbor()
+    {
+        string text = WriteHeaderText(new DwgHeaderVariables
+        {
+            DecodedVariables = new Dictionary<string, object>
+            {
+                ["$SURFTAB1"] = (short)0,
+                ["$SURFTAB2"] = (short)6,
+            },
+        });
+        Assert.DoesNotContain("$SURFTAB1", text, StringComparison.Ordinal);
+        Assert.Contains("9\r\n$SURFTAB2\r\n70\r\n6\r\n", text, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void Write_KeepsTabulationCountBoundsAndOmitsOutOfRangeCounts()
+    {
+        string text = WriteHeaderText(new DwgHeaderVariables
+        {
+            DecodedVariables = new Dictionary<string, object>
+            {
+                ["$SURFTAB1"] = (short)2,
+                ["$SURFTAB2"] = (short)32766,
+            },
+        });
+        Assert.Contains("9\r\n$SURFTAB1\r\n70\r\n2\r\n", text, StringComparison.Ordinal);
+        Assert.Contains("9\r\n$SURFTAB2\r\n70\r\n32766\r\n", text, StringComparison.Ordinal);
+
+        string low = WriteHeaderText(new DwgHeaderVariables
+        {
+            DecodedVariables = new Dictionary<string, object>
+            {
+                ["$SURFTAB1"] = (short)1,
+                ["$SURFTAB2"] = (short)3,
+            },
+        });
+        Assert.DoesNotContain("$SURFTAB1", low, StringComparison.Ordinal);
+        Assert.Contains("9\r\n$SURFTAB2\r\n70\r\n3\r\n", low, StringComparison.Ordinal);
+
+        string high = WriteHeaderText(new DwgHeaderVariables
+        {
+            DecodedVariables = new Dictionary<string, object>
+            {
+                ["$SURFTAB1"] = (short)32767,
+                ["$SURFTAB2"] = (short)-1,
+            },
+        });
+        Assert.DoesNotContain("$SURFTAB1", high, StringComparison.Ordinal);
+        Assert.DoesNotContain("$SURFTAB2", high, StringComparison.Ordinal);
+    }
+
     private static string WriteHeaderText(DwgHeaderVariables header)
     {
         using var stream = new MemoryStream();
