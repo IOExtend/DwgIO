@@ -118,7 +118,8 @@ public static partial class DwgDxfExporter
                 }
             }
 
-            WriteName("$CLAYER", 8, _layersByHandle.GetValueOrDefault(header.Handles.CurrentLayer, "0"));
+            WriteName("$CLAYER", 8, _layerIndexByHandle.TryGetValue(header.Handles.CurrentLayer, out int layerIndex)
+                ? _layers[layerIndex].Name : "0");
             WriteName("$CELTYPE", 6, header.Handles.CurrentLinetype == 0 ? BuiltInLinetype(ByLayer)
                 : _linetypesByHandle.GetValueOrDefault(header.Handles.CurrentLinetype, BuiltInLinetype(ByLayer)));
             WriteName("$TEXTSTYLE", 7, StyleOf(header.Handles.CurrentTextStyle).Name);
