@@ -298,6 +298,148 @@ public class DwgDxfExporterTests
         Assert.DoesNotContain("$USERR4", text, StringComparison.Ordinal);
     }
 
+    [Theory]
+    [InlineData(2004)]
+    [InlineData(2018)]
+    public void Write_PreservesDecodedSplineAndSurfaceSettings(int year)
+    {
+        var bytes = HeaderLayoutTests.BuildHeader(year, new HeaderLayoutTests.HeaderSample());
+        string text = WriteHeaderText(HeaderParser.Parse(bytes, year, codepage: 30, maintenanceVersion: 6));
+        Assert.Contains("9\r\n$SPLINESEGS\r\n70\r\n8\r\n", text, StringComparison.Ordinal);
+        foreach (string name in new[] { "$SPLINETYPE", "$SURFU", "$SURFV", "$SURFTYPE", "$SURFTAB1", "$SURFTAB2" })
+        {
+            Assert.Contains($"9\r\n{name}\r\n70\r\n6\r\n", text, StringComparison.Ordinal);
+        }
+    }
+
+    [Fact]
+    public void Write_KeepsSignedSplineSegmentsAndIndependentSurfaceDensities()
+    {
+        string text = WriteHeaderText(new DwgHeaderVariables
+        {
+            DecodedVariables = new Dictionary<string, object>
+            {
+                ["$SPLFRAME"] = false,
+                ["$SPLINESEGS"] = (short)-12,
+                ["$SURFU"] = (short)9,
+                ["$SURFV"] = (short)17,
+            },
+        });
+        Assert.Contains("9\r\n$SPLFRAME\r\n70\r\n0\r\n", text, StringComparison.Ordinal);
+        Assert.Contains("9\r\n$SPLINESEGS\r\n70\r\n-12\r\n", text, StringComparison.Ordinal);
+        Assert.Contains("9\r\n$SURFU\r\n70\r\n9\r\n", text, StringComparison.Ordinal);
+        Assert.Contains("9\r\n$SURFV\r\n70\r\n17\r\n", text, StringComparison.Ordinal);
+        Assert.DoesNotContain("$SPLINETYPE", text, StringComparison.Ordinal);
+        Assert.DoesNotContain("$SURFTAB1", text, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void Write_OmitsOutOfDomainSplineAndSurfaceSettingsOnly()
+    {
+        string text = WriteHeaderText(new DwgHeaderVariables
+        {
+            DecodedVariables = new Dictionary<string, object>
+            {
+                ["$SPLINESEGS"] = (short)-12,
+                ["$SURFTYPE"] = (short)7,
+                ["$SURFU"] = (short)9,
+                ["$SURFV"] = (short)201,
+            },
+        });
+        Assert.Contains("9\r\n$SPLINESEGS\r\n70\r\n-12\r\n", text, StringComparison.Ordinal);
+        Assert.Contains("9\r\n$SURFU\r\n70\r\n9\r\n", text, StringComparison.Ordinal);
+        Assert.DoesNotContain("$SURFTYPE", text, StringComparison.Ordinal);
+        Assert.DoesNotContain("$SURFV", text, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void Write_OmitsZeroSplineSegmentsAndNegativeDensities()
+    {
+        string text = WriteHeaderText(new DwgHeaderVariables
+        {
+            DecodedVariables = new Dictionary<string, object>
+            {
+                ["$SPLINESEGS"] = (short)0,
+                ["$SPLINETYPE"] = (short)7,
+                ["$SURFTYPE"] = (short)8,
+                ["$SURFU"] = (short)-1,
+                ["$SURFV"] = (short)200,
+            },
+        });
+        Assert.DoesNotContain("$SPLINESEGS", text, StringComparison.Ordinal);
+        Assert.DoesNotContain("$SPLINETYPE", text, StringComparison.Ordinal);
+        Assert.DoesNotContain("$SURFU", text, StringComparison.Ordinal);
+        Assert.Contains("9\r\n$SURFTYPE\r\n70\r\n8\r\n", text, StringComparison.Ordinal);
+        Assert.Contains("9\r\n$SURFV\r\n70\r\n200\r\n", text, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void Write_OmitsUnsmoothedSurfaceTypeButKeepsValidDensity()
+    {
+        string text = WriteHeaderText(new DwgHeaderVariables
+        {
+            DecodedVariables = new Dictionary<string, object>
+            {
+                ["$SURFTYPE"] = (short)0,
+                ["$SURFU"] = (short)8,
+            },
+        });
+        Assert.DoesNotContain("$SURFTYPE", text, StringComparison.Ordinal);
+        Assert.Contains("9\r\n$SURFU\r\n70\r\n8\r\n", text, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void Write_OmitsInvalidTabulationCountButKeepsValidNeighbor()
+    {
+        string text = WriteHeaderText(new DwgHeaderVariables
+        {
+            DecodedVariables = new Dictionary<string, object>
+            {
+                ["$SURFTAB1"] = (short)0,
+                ["$SURFTAB2"] = (short)6,
+            },
+        });
+        Assert.DoesNotContain("$SURFTAB1", text, StringComparison.Ordinal);
+        Assert.Contains("9\r\n$SURFTAB2\r\n70\r\n6\r\n", text, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void Write_KeepsTabulationCountBoundsAndOmitsOutOfRangeCounts()
+    {
+        string text = WriteHeaderText(new DwgHeaderVariables
+        {
+            DecodedVariables = new Dictionary<string, object>
+            {
+                ["$SURFTAB1"] = (short)2,
+                ["$SURFTAB2"] = (short)32766,
+            },
+        });
+        Assert.Contains("9\r\n$SURFTAB1\r\n70\r\n2\r\n", text, StringComparison.Ordinal);
+        Assert.Contains("9\r\n$SURFTAB2\r\n70\r\n32766\r\n", text, StringComparison.Ordinal);
+
+        string low = WriteHeaderText(new DwgHeaderVariables
+        {
+            DecodedVariables = new Dictionary<string, object>
+            {
+                ["$SURFTAB1"] = (short)1,
+                ["$SURFTAB2"] = (short)3,
+            },
+        });
+        Assert.DoesNotContain("$SURFTAB1", low, StringComparison.Ordinal);
+        Assert.Contains("9\r\n$SURFTAB2\r\n70\r\n3\r\n", low, StringComparison.Ordinal);
+
+        string high = WriteHeaderText(new DwgHeaderVariables
+        {
+            DecodedVariables = new Dictionary<string, object>
+            {
+                ["$SURFTAB1"] = (short)32767,
+                ["$SURFTAB2"] = (short)-1,
+            },
+        });
+        Assert.DoesNotContain("$SURFTAB1", high, StringComparison.Ordinal);
+        Assert.DoesNotContain("$SURFTAB2", high, StringComparison.Ordinal);
+    }
+
     private static string WriteHeaderText(DwgHeaderVariables header)
     {
         using var stream = new MemoryStream();

@@ -160,6 +160,20 @@ public static partial class DwgDxfExporter
                 }
             }
 
+            // Preserve editing settings, not a request to refit the exported geometry.
+            if (header.Variables.GetValueOrDefault("$SPLFRAME") is bool frame)
+            {
+                dxf.Pair(9, "$SPLFRAME"); dxf.Pair(70, frame ? 1 : 0);
+            }
+            foreach (string name in new[] { "$SPLINETYPE", "$SPLINESEGS", "$SURFTYPE", "$SURFU", "$SURFV", "$SURFTAB1", "$SURFTAB2" })
+            {
+                // Skip a slot whose value is outside the setting's domain rather than writing it verbatim.
+                if (header.Variables.GetValueOrDefault(name) is short value && IsValidEditingSetting(name, value))
+                {
+                    dxf.Pair(9, name); dxf.Pair(70, value);
+                }
+            }
+
             // Display formats and precision are independent of stored drawing coordinates and INSUNITS.
             if (header.LUnits is >= 1 and <= 5)
             {
@@ -390,6 +404,20 @@ public static partial class DwgDxfExporter
         bool IsModelSpace(DwgEntity entity) =>
             entity.IsModelSpace || (document.Version.Year < 2000 && entity.Space == DwgSpace.Model);
     }
+
+    // Domains of the spline and smooth settings: SURFTYPE codes are 5, 6 and 8 (the unsmoothed
+    // POLYLINE group 75 code 0 is not a drawing-wide PEDIT mode), SPLINETYPE is 5 or 6, densities
+    // are 0-200, mesh tabulation counts are 2-32766, and a spline segment count of zero is not
+    // meaningful.
+    private static bool IsValidEditingSetting(string name, short value) => name switch
+    {
+        "$SPLINETYPE" => value is 5 or 6,
+        "$SPLINESEGS" => value != 0,
+        "$SURFTYPE" => value is 5 or 6 or 8,
+        "$SURFU" or "$SURFV" => value is >= 0 and <= 200,
+        "$SURFTAB1" or "$SURFTAB2" => value is >= 2 and <= 32766,
+        _ => true,
+    };
 
     private static bool IsLayerName(string name)
     {
