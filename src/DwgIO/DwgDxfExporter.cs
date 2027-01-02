@@ -406,13 +406,14 @@ public static partial class DwgDxfExporter
             entity.IsModelSpace || (document.Version.Year < 2000 && entity.Space == DwgSpace.Model);
     }
 
-    // Domains of the spline and smooth settings: SURFTYPE codes are 0, 5, 6 and 8 (7 is not a mode),
-    // SPLINETYPE is 5 or 6, densities are 0-200, and a spline segment count of zero is not meaningful.
+    // Domains of the spline and smooth settings: SURFTYPE codes are 5, 6 and 8 (the unsmoothed
+    // POLYLINE group 75 code 0 is not a drawing-wide PEDIT mode), SPLINETYPE is 5 or 6, densities
+    // are 0-200, and a spline segment count of zero is not meaningful.
     private static bool IsValidEditingSetting(string name, short value) => name switch
     {
         "$SPLINETYPE" => value is 5 or 6,
         "$SPLINESEGS" => value != 0,
-        "$SURFTYPE" => value is 0 or 5 or 6 or 8,
+        "$SURFTYPE" => value is 5 or 6 or 8,
         "$SURFU" or "$SURFV" => value is >= 0 and <= 200,
         _ => true,
     };

@@ -373,6 +373,21 @@ public class DwgDxfExporterTests
         Assert.Contains("9\r\n$SURFV\r\n70\r\n200\r\n", text, StringComparison.Ordinal);
     }
 
+    [Fact]
+    public void Write_OmitsUnsmoothedSurfaceTypeButKeepsValidDensity()
+    {
+        string text = WriteHeaderText(new DwgHeaderVariables
+        {
+            DecodedVariables = new Dictionary<string, object>
+            {
+                ["$SURFTYPE"] = (short)0,
+                ["$SURFU"] = (short)8,
+            },
+        });
+        Assert.DoesNotContain("$SURFTYPE", text, StringComparison.Ordinal);
+        Assert.Contains("9\r\n$SURFU\r\n70\r\n8\r\n", text, StringComparison.Ordinal);
+    }
+
     private static string WriteHeaderText(DwgHeaderVariables header)
     {
         using var stream = new MemoryStream();
