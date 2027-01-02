@@ -195,6 +195,7 @@ public static partial class DwgDxfExporter
             short precision when name is "$LUPREC" or "$AUPREC" => precision is >= 0 and <= 8,
             short mode when name == "$UNITMODE" => mode is 0 or 1,
             int measurement when name == "$MEASUREMENT" => measurement is 0 or 1,
+            short setting when code == 70 => IsValidEditingSetting(name, setting),
             // AutoCAD accepts jog angles from 5 through 90 degrees.
             double angle when name == "$DIMJOGANG" => angle >= Math.PI / 36 && angle <= Math.PI / 2,
             double number => double.IsFinite(number) && (code == 40 || (code == 50 && IsFiniteAngle(number))),
