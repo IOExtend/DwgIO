@@ -167,6 +167,13 @@ public static partial class DwgDxfExporter
 
             void WriteVariable(string source, string name, int code)
             {
+                // The variables map also contains fallback values for unrepresentable current settings.
+                if ((source == "$CECOLOR" && !CanWriteCurrentColor(header))
+                    || (source == "$CELWEIGHT" && !CanWriteCurrentLineWeight(header)))
+                {
+                    return;
+                }
+
                 if (header.Variables.TryGetValue(source, out object? value) && IsWritable(source, value, code))
                 {
                     _dxf.Pair(9, name);
