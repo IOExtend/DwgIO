@@ -160,6 +160,19 @@ public static partial class DwgDxfExporter
                 }
             }
 
+            // Preserve editing settings, not a request to refit the exported geometry.
+            if (header.Variables.GetValueOrDefault("$SPLFRAME") is bool frame)
+            {
+                dxf.Pair(9, "$SPLFRAME"); dxf.Pair(70, frame ? 1 : 0);
+            }
+            foreach (string name in new[] { "$SPLINETYPE", "$SPLINESEGS", "$SURFTYPE", "$SURFU", "$SURFV", "$SURFTAB1", "$SURFTAB2" })
+            {
+                if (header.Variables.GetValueOrDefault(name) is short value)
+                {
+                    dxf.Pair(9, name); dxf.Pair(70, value);
+                }
+            }
+
             // Display formats and precision are independent of stored drawing coordinates and INSUNITS.
             if (header.LUnits is >= 1 and <= 5)
             {
