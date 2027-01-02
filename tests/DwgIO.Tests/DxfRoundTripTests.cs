@@ -55,6 +55,262 @@ public class DxfRoundTripTests
         Assert.True(failures.Count == 0, string.Join(Environment.NewLine, failures));
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void HeaderWithUnrepresentableDefaults_ReadsBackWithValidNeighbours(bool fallback)
+    {
+        Compare(DxfDrawingExportTests.Drawing([], header: new DwgHeaderVariables
+        {
+            LUnits = 0, LUprec = 9, AUnits = 5, AUprec = 8, Measurement = 2,
+            CeColorIndex = fallback ? (short)256 : (short)257,
+            CeLWeight = fallback ? (short)-3 : (short)24,
+            CeColorDecoded = !fallback, CeLWeightDecoded = !fallback,
+            DecodedVariables = new Dictionary<string, object>
+            {
+                ["$UNITMODE"] = (short)2, ["$SPLINETYPE"] = (short)7, ["$SPLINESEGS"] = (short)0,
+                ["$SURFTYPE"] = (short)0, ["$SURFU"] = (short)-1, ["$SURFV"] = (short)200,
+                ["$SURFTAB1"] = (short)1, ["$SURFTAB2"] = (short)32767,
+                ["$CHAMFERD"] = -0.25, ["$DIMJOGANG"] = 0.0,
+            },
+        }));
+    }
+
+    [Fact]
+    public void TrueColourDoesNotRequireAnIndexedFallbackInHeader() =>
+        Compare(DxfDrawingExportTests.Drawing([], header: new DwgHeaderVariables
+        {
+            LUnits = 2, CeTrueColorRgb = 0x123456, CeColorIndex = 7, CeLWeight = 25,
+        }));
+
+    [Fact]
+    public void ComparisonRejectsWritingAnIndexedFallbackForTrueColour()
+    {
+        var source = DxfDrawingExportTests.Drawing([], header: new DwgHeaderVariables
+        {
+            LUnits = 2, CeTrueColorRgb = 0x123456, CeColorIndex = 7,
+        });
+        var indexed = DxfDrawingExportTests.Drawing([], header: new DwgHeaderVariables { LUnits = 2, CeColorIndex = 7 });
+        using var stream = new MemoryStream();
+        var result = DwgDxfExporter.WriteDrawing(indexed, stream);
+        stream.Position = 0;
+        var dxf = DxfReader.Read(stream);
+        new RoundTrip(indexed, result, dxf).Compare();
+        var error = Assert.ThrowsAny<Xunit.Sdk.XunitException>(() => new RoundTrip(source, result, dxf).Compare());
+        Assert.Contains("$CECOLOR", error.Message, StringComparison.Ordinal);
+    }
+
+    [Theory]
+    [InlineData("$DIMJOGANG")]
+    [InlineData("$CHAMFERD")]
+    [InlineData("$ANGBASE")]
+    [InlineData("$PLINEWID")]
+    [InlineData("$SKETCHINC")]
+    [InlineData("$LUNITS")]
+    [InlineData("$AUPREC")]
+    [InlineData("$MEASUREMENT")]
+    [InlineData("$CECOLOR")]
+    [InlineData("$CELWEIGHT")]
+    [InlineData("$SURFU")]
+    [InlineData("$SURFTAB1")]
+    [InlineData("$SPLINESEGS")]
+    [InlineData("$CEPSNTYPE")]
+    [InlineData("$EXTMIN")]
+    [InlineData("$LIMMIN")]
+    public void ComparisonRejectsLossOfValidHeaderVariable(string name)
+    {
+        var document = DxfDrawingExportTests.Drawing([], header: new DwgHeaderVariables
+        {
+            LUnits = 5, AUprec = 8, Measurement = 0, CeColorIndex = 256, CeLWeight = -3,
+            PlineWid = 0, SketchInc = 0.125, ChamferB = -1,
+            ExtMin = new(-10, -20, 5), LimMin = new(-5, -4),
+            DecodedVariables = new Dictionary<string, object>
+            {
+                ["$DIMJOGANG"] = Math.PI / 2, ["$CHAMFERD"] = -0.25, ["$ANGBASE"] = 0.25, ["$SURFU"] = (short)0,
+                ["$SURFTAB1"] = (short)32766, ["$SPLINESEGS"] = (short)-8, ["$CEPSNTYPE"] = (short)2,
+            },
+        });
+        using var stream = new MemoryStream();
+        var result = DwgDxfExporter.WriteDrawing(document, stream);
+        stream.Position = 0;
+        var dxf = DxfReader.Read(stream);
+        new RoundTrip(document, result, dxf).Compare();
+
+        // Remove just one valid variable from the readback, preserving everything else.
+        var header = new Dictionary<string, DxfRecord>(dxf.Header);
+        Assert.True(header.Remove(name));
+        var missing = new DxfDrawing
+        {
+            Header = header, Sections = dxf.Sections, Tables = dxf.Tables, Blocks = dxf.Blocks, Entities = dxf.Entities,
+        };
+        var error = Assert.ThrowsAny<Xunit.Sdk.XunitException>(() => new RoundTrip(document, result, missing).Compare());
+        Assert.Contains(name, error.Message, StringComparison.Ordinal);
+        AssertRejectsOtherGroup(document, result, dxf, name);
+    }
+
+    // The same variable in another group is a different file, even when that group could carry its value.
+    private static void AssertRejectsOtherGroup(DwgDocument document, DwgDxfDrawingResult result, DxfDrawing dxf, string name)
+    {
+        var record = dxf.Header[name];
+        var right = record.Pairs[0];
+        var other = right.Code switch
+        {
+            40 => right with { Code = 50, Value = Scaled(right.Value, 180 / Math.PI) }, // the value as an angle
+            50 => right with { Code = 40, Value = Scaled(right.Value, Math.PI / 180) }, // the value in radians
+            70 => right with { Code = 280 },
+            _ => right with { Code = 70 },
+        };
+
+        // In place of the right group, and next to it.
+        foreach (List<DxfPair> pairs in (List<DxfPair>[])[[other, .. record.Pairs.Skip(1)], [.. record.Pairs, other]])
+        {
+            var header = new Dictionary<string, DxfRecord>(dxf.Header) { [name] = new DxfRecord(record.Type, record.Line, pairs) };
+            var wrongGroup = new DxfDrawing
+            {
+                Header = header, Sections = dxf.Sections, Tables = dxf.Tables, Blocks = dxf.Blocks, Entities = dxf.Entities,
+            };
+            var error = Assert.ThrowsAny<Xunit.Sdk.XunitException>(() => new RoundTrip(document, result, wrongGroup).Compare());
+            Assert.Contains(name, error.Message, StringComparison.Ordinal);
+        }
+
+        static string Scaled(string value, double factor) =>
+            (double.Parse(value, CultureInfo.InvariantCulture) * factor).ToString("R", CultureInfo.InvariantCulture);
+    }
+
+    [Theory]
+    [InlineData((short)-1)]
+    [InlineData((short)3)]
+    [InlineData((short)4)]
+    public void HeaderWithUnsupportedPlotStyleMode_ReadsBackWithoutIt(short mode) =>
+        Compare(DxfDrawingExportTests.Drawing([], header: new DwgHeaderVariables
+        {
+            LUnits = 2,
+            DecodedVariables = new Dictionary<string, object> { ["$CEPSNTYPE"] = mode },
+        }));
+
+    // Each component of a 2D and a 3D point is non-finite in one of these.
+    [Fact]
+    public void HeaderWithNonFinitePoints_ReadsBackWithValidNeighbours() =>
+        Compare(DxfDrawingExportTests.Drawing([], header: new DwgHeaderVariables
+        {
+            LUnits = 2,
+            ExtMin = new(-10, -20, double.PositiveInfinity), ExtMax = new(double.NaN, 20, 5),
+            PExtMin = new(-10, double.NegativeInfinity, 0), PExtMax = new(10, 20, 5),
+            LimMin = new(-5, double.NaN), LimMax = new(double.PositiveInfinity, 4),
+        }));
+
+    [Fact]
+    public void HeaderWithUnrepresentableAngleBase_ReadsBackWithoutIt() =>
+        Compare(DxfDrawingExportTests.Drawing([], header: new DwgHeaderVariables
+        {
+            LUnits = 2,
+            DecodedVariables = new Dictionary<string, object> { ["$ANGBASE"] = 1e308 }, // overflows when converted to degrees
+        }));
+
+    [Fact]
+    public void HeaderWithNonFiniteRealSettings_ReadsBackWithValidNeighbours() =>
+        Compare(DxfDrawingExportTests.Drawing([], header: new DwgHeaderVariables
+        {
+            LUnits = 2,
+            Thickness = double.PositiveInfinity,
+            DecodedVariables = new Dictionary<string, object>
+            {
+                ["$USERR1"] = double.NaN, ["$USERR2"] = 1.5,
+            },
+        }));
+
+    [Theory]
+    [InlineData("$THICKNESS")]
+    [InlineData("$USERR2")]
+    public void ComparisonRejectsLossOfFiniteRealSetting(string name)
+    {
+        var document = DxfDrawingExportTests.Drawing([], header: new DwgHeaderVariables
+        {
+            LUnits = 2,
+            Thickness = 2.5,
+            DecodedVariables = new Dictionary<string, object>
+            {
+                ["$USERR1"] = double.NaN, ["$USERR2"] = 1.5,
+            },
+        });
+        using var stream = new MemoryStream();
+        var result = DwgDxfExporter.WriteDrawing(document, stream);
+        stream.Position = 0;
+        var dxf = DxfReader.Read(stream);
+        new RoundTrip(document, result, dxf).Compare();
+
+        // Remove just one finite setting from the readback; the NaN setting stays omitted.
+        var header = new Dictionary<string, DxfRecord>(dxf.Header);
+        Assert.True(header.Remove(name));
+        var missing = new DxfDrawing
+        {
+            Header = header, Sections = dxf.Sections, Tables = dxf.Tables, Blocks = dxf.Blocks, Entities = dxf.Entities,
+        };
+        var error = Assert.ThrowsAny<Xunit.Sdk.XunitException>(() => new RoundTrip(document, result, missing).Compare());
+        Assert.Contains(name, error.Message, StringComparison.Ordinal);
+        AssertRejectsOtherGroup(document, result, dxf, name);
+    }
+
+    [Theory]
+    [InlineData("$DIMJOGANG", 0.25)]
+    [InlineData("$CHAMFERD", -0.25)]
+    public void ComparisonRejectsDegreesInPlaceOfRadians(string name, double radians)
+    {
+        var document = DxfDrawingExportTests.Drawing([], header: new DwgHeaderVariables
+        {
+            LUnits = 2,
+            DecodedVariables = new Dictionary<string, object> { [name] = radians },
+        });
+        using var stream = new MemoryStream();
+        var result = DwgDxfExporter.WriteDrawing(document, stream);
+        stream.Position = 0;
+        var dxf = DxfReader.Read(stream);
+        new RoundTrip(document, result, dxf).Compare();
+
+        // Same setting, but the readback gives the value in degrees in group 50 instead of radians in group 40.
+        var record = dxf.Header[name];
+        var pairs = record.Pairs.Select(pair => pair.Code == 40
+            ? new DxfPair(50, (radians * (180 / Math.PI)).ToString("R", CultureInfo.InvariantCulture), pair.Line)
+            : pair).ToList();
+        var header = new Dictionary<string, DxfRecord>(dxf.Header) { [name] = new DxfRecord(record.Type, record.Line, pairs) };
+        var wrongGroup = new DxfDrawing
+        {
+            Header = header, Sections = dxf.Sections, Tables = dxf.Tables, Blocks = dxf.Blocks, Entities = dxf.Entities,
+        };
+        var error = Assert.ThrowsAny<Xunit.Sdk.XunitException>(() => new RoundTrip(document, result, wrongGroup).Compare());
+        Assert.Contains(name, error.Message, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void ComparisonRejectsRadiansInPlaceOfDegrees()
+    {
+        const string name = "$ANGBASE";
+        const double radians = 0.25;
+        var document = DxfDrawingExportTests.Drawing([], header: new DwgHeaderVariables
+        {
+            LUnits = 2,
+            DecodedVariables = new Dictionary<string, object> { [name] = radians },
+        });
+        using var stream = new MemoryStream();
+        var result = DwgDxfExporter.WriteDrawing(document, stream);
+        stream.Position = 0;
+        var dxf = DxfReader.Read(stream);
+        new RoundTrip(document, result, dxf).Compare();
+
+        // Same setting, but the readback gives the value in radians in group 40 instead of degrees in group 50.
+        var record = dxf.Header[name];
+        var pairs = record.Pairs.Select(pair => pair.Code == 50
+            ? new DxfPair(40, radians.ToString("R", CultureInfo.InvariantCulture), pair.Line)
+            : pair).ToList();
+        var header = new Dictionary<string, DxfRecord>(dxf.Header) { [name] = new DxfRecord(record.Type, record.Line, pairs) };
+        var wrongGroup = new DxfDrawing
+        {
+            Header = header, Sections = dxf.Sections, Tables = dxf.Tables, Blocks = dxf.Blocks, Entities = dxf.Entities,
+        };
+        var error = Assert.ThrowsAny<Xunit.Sdk.XunitException>(() => new RoundTrip(document, result, wrongGroup).Compare());
+        Assert.Contains(name, error.Message, StringComparison.Ordinal);
+    }
+
     [Fact]
     public void HeaderWithOmittedEditingLengths_ReadBackWithValidNeighbours()
     {
@@ -1013,6 +1269,8 @@ public class DxfRoundTripTests
 
                 try
                 {
+                    if (header.Variables.TryGetValue(name, out object? value))
+                        Assert.False(ShouldOmitDefault(header, name, value), "unrepresentable default was written");
                     compared.Add(CompareVariable(header, name, record));
                 }
                 catch (Exception exception) when (exception is Xunit.Sdk.XunitException or KeyNotFoundException)
@@ -1024,32 +1282,69 @@ public class DxfRoundTripTests
             // Handles name other objects, file and menu names are private, and these colours have no DXF variable.
             var missing = header.Variables
                 .Where(v => !compared.Contains(v.Key) && v.Value is not ulong && !v.Key.EndsWith("_RGB", StringComparison.Ordinal))
-                // Zero is not a meaningful value for these scales and sizes, so the file leaves it out.
-                .Where(v => !(v.Value is <= 0.0 && v.Key is "$LTSCALE" or "$CELTSCALE" or "$TEXTSIZE" or "$TRACEWID"))
-                // Invalid editing lengths are left out; valid ones in the same header are still compared.
-                .Where(v => !IsOmittedEditingLength(v.Key, v.Value))
-                // A plot style set by object (3) needs a variable that the reader does not decode.
-                .Where(v => !(v.Key == "$CEPSNTYPE" && v.Value is (short)3))
+                .Where(v => !ShouldOmitDefault(header, v.Key, v.Value))
                 .Select(v => v.Key).Order(StringComparer.Ordinal);
             string unexpected = string.Join(' ', missing.Except(NotWritten, StringComparer.OrdinalIgnoreCase));
             Assert.True(unexpected.Length == 0, $"Header variables of the drawing that the file lacks: {unexpected}");
         }
 
-        /// <summary>
-        /// Whether the file leaves out this editing length because its value is invalid: a sketch increment that is
-        /// not positive, or a width, fillet radius or chamfer distance that is negative or not finite. Zero widths and
-        /// radii are valid and are written.
-        /// </summary>
-        private static bool IsOmittedEditingLength(string name, object value)
+        // The decoder can expose a substitute index/weight alongside a failed decode.
+        // Compare only representable settings, independently of the writer's predicates.
+        private static bool ShouldOmitDefault(DwgHeaderVariables header, string name, object value) => (name, value) switch
         {
-            if (value is not double length)
-                return false;
+            ("$CECOLOR", short index) => !header.CeColorDecoded || header.CeTrueColorRgb.HasValue || index is < 0 or > 256,
+            ("$CELWEIGHT", short weight) => !header.CeLWeightDecoded || weight is not
+                (-3 or -2 or -1 or 0 or 5 or 9 or 13 or 15 or 18 or 20 or 25 or 30 or 35 or 40 or 50 or 53 or 60 or 70
+                or 80 or 90 or 100 or 106 or 120 or 140 or 158 or 200 or 211),
+            ("$LUNITS", short units) => units is < 1 or > 5,
+            ("$AUNITS", short units) => units is < 0 or > 4,
+            ("$LUPREC" or "$AUPREC", short precision) => precision is < 0 or > 8,
+            ("$UNITMODE", short mode) => mode is not (0 or 1),
+            ("$MEASUREMENT", int system) => system is not (0 or 1),
+            ("$SPLINETYPE", short type) => type is not (5 or 6),
+            ("$SPLINESEGS", short segments) => segments == 0,
+            ("$SURFTYPE", short type) => type is not (5 or 6 or 8),
+            ("$SURFU" or "$SURFV", short density) => density is < 0 or > 200,
+            ("$SURFTAB1" or "$SURFTAB2", short count) => count is < 2 or > 32766,
+            ("$LTSCALE" or "$CELTSCALE" or "$TEXTSIZE" or "$TRACEWID" or "$SKETCHINC", double size)
+                => !double.IsFinite(size) || size <= 0,
+            ("$PLINEWID" or "$FILLETRAD" or "$CHAMFERA" or "$CHAMFERB" or "$CHAMFERC", double distance)
+                => !double.IsFinite(distance) || distance < 0,
+            // CHAMFERD is an angle, not a distance. A negative finite value is still written.
+            ("$CHAMFERD", double angle) => !double.IsFinite(angle),
+            ("$DIMJOGANG", double angle) => !double.IsFinite(angle) || angle < Math.PI / 36 || angle > Math.PI / 2,
+            // $ANGBASE is written in degrees, so a radian value too large for degrees is left out.
+            ("$ANGBASE", double angle) => !double.IsFinite(angle * (180 / Math.PI)),
+            // Every other real-valued setting is written only when finite; NaN and infinity are left out.
+            (_, double number) => !double.IsFinite(number),
+            // A point is written only when all of its components are finite.
+            (_, DwgPoint2D point) => !double.IsFinite(point.X) || !double.IsFinite(point.Y),
+            (_, DwgPoint3D point) => !double.IsFinite(point.X) || !double.IsFinite(point.Y) || !double.IsFinite(point.Z),
+            // Plot style modes are 0 to 3; by object (3) needs a variable that the reader does not decode.
+            ("$CEPSNTYPE", short mode) => mode is < 0 or > 2,
+            _ => false,
+        };
 
-            return name == "$SKETCHINC"
-                ? !(double.IsFinite(length) && length > 0)
-                : name is "$PLINEWID" or "$FILLETRAD" or "$CHAMFERA" or "$CHAMFERB" or "$CHAMFERC" or "$CHAMFERD"
-                    && !(double.IsFinite(length) && length >= 0);
-        }
+        // The group of each setting's value, listed here independently of the writer's table.
+        private static int ExpectedGroup(string name, object value) => name switch
+        {
+            "$ANGBASE" => 50,
+            "$CECOLOR" or "$INTERFERECOLOR" => 62,
+            "$CELWEIGHT" => 370,
+            "$CEPSNTYPE" => 380,
+            "$FINGERPRINTGUID" or "$VERSIONGUID" => 2,
+            "$OBSLTYPE" or "$ENDCAPS" or "$JOINSTYLE" or "$SORTENTS" or "$INDEXCTL" or "$HIDETEXT" or "$HALOGAP"
+                or "$INTERSECTIONDISPLAY" or "$DIMASSOC" or "$LOFTNORMALS" or "$LIGHTGLYPHDISPLAY" or "$TILEMODELIGHTSYNCH"
+                or "$SOLIDHIST" or "$SHOWHIST" or "$DWFFRAME" or "$DGNFRAME" or "$CSHADOW" => 280,
+            "$LWDISPLAY" or "$XEDIT" or "$PSTYLEMODE" or "$EXTNAMES" or "$OLESTARTUP" or "$CAMERADISPLAY" or "$XCLIPFRAME" => 290,
+            _ => value switch
+            {
+                double or TimeSpan => 40,
+                DwgPoint2D or DwgPoint3D => 10,
+                string => 1,
+                _ => 70,
+            },
+        };
 
         /// <summary>Returns the name of the source variable that was compared.</summary>
         private string CompareVariable(DwgHeaderVariables header, string name, DxfRecord record)
@@ -1094,10 +1389,20 @@ public class DxfRoundTripTests
             }
 
             Assert.True(header.Variables.TryGetValue(source, out object? value), "not a variable of the drawing");
+            // The file must not choose how its value is read: each setting is written in exactly its own groups.
+            int group = ExpectedGroup(name, value);
+            int[] groups = value switch
+            {
+                DwgPoint2D => [group, group + 10],
+                DwgPoint3D => [group, group + 10, group + 20],
+                _ => [group],
+            };
+            Assert.Equal(groups, record.Pairs.Select(pair => pair.Code));
+
             switch (value)
             {
-                case double number when record.Has(50):
-                    NearAngle(number, record.Double(50));
+                case double radians when name == "$ANGBASE":
+                    NearAngle(radians, record.Double(50));
                     break;
                 case double number:
                     Near(number, record.Double(40));
@@ -1112,7 +1417,7 @@ public class DxfRoundTripTests
                     Near(Point(point), record.Point(10));
                     break;
                 case string text:
-                    Assert.Equal(text, Decode(record.Value(record.Has(1) ? 1 : 2)));
+                    Assert.Equal(text, Decode(record.Pairs[0].Value));
                     break;
                 case DwgInsUnits units:
                     // AC1021 has no US survey units.
