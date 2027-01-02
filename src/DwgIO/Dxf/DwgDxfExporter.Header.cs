@@ -189,6 +189,12 @@ public static partial class DwgDxfExporter
 
         private static bool IsWritable(string name, object value, int code) => value switch
         {
+            // An invalid display setting must not change insertion units or suppress its valid neighbours.
+            short format when name == "$LUNITS" => format is >= 1 and <= 5,
+            short format when name == "$AUNITS" => format is >= 0 and <= 4,
+            short precision when name is "$LUPREC" or "$AUPREC" => precision is >= 0 and <= 8,
+            short mode when name == "$UNITMODE" => mode is 0 or 1,
+            int measurement when name == "$MEASUREMENT" => measurement is 0 or 1,
             // AutoCAD accepts jog angles from 5 through 90 degrees.
             double angle when name == "$DIMJOGANG" => angle >= Math.PI / 36 && angle <= Math.PI / 2,
             double number => double.IsFinite(number) && (code == 40 || (code == 50 && IsFiniteAngle(number))),
