@@ -18,6 +18,8 @@ API between minor releases.
 
 ### Changed
 
+- Look up frozen layers by handle in whole-drawing DXF export instead of scanning the layer table for each viewport reference.
+
 - Use about half the memory for drawings with hundreds of thousands of entities: `ReleaseSectionBuffers` also drops the references only the reader needs, rarely used entity data takes space only where it is set, and sheet viewports project the lines of the scene instead of a copy of every segment.
 
 ### Fixed
