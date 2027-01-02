@@ -114,16 +114,20 @@ public class DxfRoundTripTests
     [InlineData("$SURFU")]
     [InlineData("$SURFTAB1")]
     [InlineData("$SPLINESEGS")]
+    [InlineData("$CEPSNTYPE")]
+    [InlineData("$EXTMIN")]
+    [InlineData("$LIMMIN")]
     public void ComparisonRejectsLossOfValidHeaderVariable(string name)
     {
         var document = DxfDrawingExportTests.Drawing([], header: new DwgHeaderVariables
         {
             LUnits = 5, AUprec = 8, Measurement = 0, CeColorIndex = 256, CeLWeight = -3,
             PlineWid = 0, SketchInc = 0.125, ChamferB = -1,
+            ExtMin = new(-10, -20, 5), LimMin = new(-5, -4),
             DecodedVariables = new Dictionary<string, object>
             {
                 ["$DIMJOGANG"] = Math.PI / 2, ["$CHAMFERD"] = -0.25, ["$ANGBASE"] = 0.25, ["$SURFU"] = (short)0,
-                ["$SURFTAB1"] = (short)32766, ["$SPLINESEGS"] = (short)-8,
+                ["$SURFTAB1"] = (short)32766, ["$SPLINESEGS"] = (short)-8, ["$CEPSNTYPE"] = (short)2,
             },
         });
         using var stream = new MemoryStream();
@@ -142,6 +146,28 @@ public class DxfRoundTripTests
         var error = Assert.ThrowsAny<Xunit.Sdk.XunitException>(() => new RoundTrip(document, result, missing).Compare());
         Assert.Contains(name, error.Message, StringComparison.Ordinal);
     }
+
+    [Theory]
+    [InlineData((short)-1)]
+    [InlineData((short)3)]
+    [InlineData((short)4)]
+    public void HeaderWithUnsupportedPlotStyleMode_ReadsBackWithoutIt(short mode) =>
+        Compare(DxfDrawingExportTests.Drawing([], header: new DwgHeaderVariables
+        {
+            LUnits = 2,
+            DecodedVariables = new Dictionary<string, object> { ["$CEPSNTYPE"] = mode },
+        }));
+
+    // Each component of a 2D and a 3D point is non-finite in one of these.
+    [Fact]
+    public void HeaderWithNonFinitePoints_ReadsBackWithValidNeighbours() =>
+        Compare(DxfDrawingExportTests.Drawing([], header: new DwgHeaderVariables
+        {
+            LUnits = 2,
+            ExtMin = new(-10, -20, double.PositiveInfinity), ExtMax = new(double.NaN, 20, 5),
+            PExtMin = new(-10, double.NegativeInfinity, 0), PExtMax = new(10, 20, 5),
+            LimMin = new(-5, double.NaN), LimMax = new(double.PositiveInfinity, 4),
+        }));
 
     [Fact]
     public void HeaderWithUnrepresentableAngleBase_ReadsBackWithoutIt() =>
@@ -1226,8 +1252,6 @@ public class DxfRoundTripTests
             var missing = header.Variables
                 .Where(v => !compared.Contains(v.Key) && v.Value is not ulong && !v.Key.EndsWith("_RGB", StringComparison.Ordinal))
                 .Where(v => !ShouldOmitDefault(header, v.Key, v.Value))
-                // A plot style set by object (3) needs a variable that the reader does not decode.
-                .Where(v => !(v.Key == "$CEPSNTYPE" && v.Value is (short)3))
                 .Select(v => v.Key).Order(StringComparer.Ordinal);
             string unexpected = string.Join(' ', missing.Except(NotWritten, StringComparer.OrdinalIgnoreCase));
             Assert.True(unexpected.Length == 0, $"Header variables of the drawing that the file lacks: {unexpected}");
@@ -1262,6 +1286,11 @@ public class DxfRoundTripTests
             ("$ANGBASE", double angle) => !double.IsFinite(angle * (180 / Math.PI)),
             // Every other real-valued setting is written only when finite; NaN and infinity are left out.
             (_, double number) => !double.IsFinite(number),
+            // A point is written only when all of its components are finite.
+            (_, DwgPoint2D point) => !double.IsFinite(point.X) || !double.IsFinite(point.Y),
+            (_, DwgPoint3D point) => !double.IsFinite(point.X) || !double.IsFinite(point.Y) || !double.IsFinite(point.Z),
+            // Plot style modes are 0 to 3; by object (3) needs a variable that the reader does not decode.
+            ("$CEPSNTYPE", short mode) => mode is < 0 or > 2,
             _ => false,
         };
 
