@@ -151,6 +151,36 @@ public class DxfRoundTripTests
             DecodedVariables = new Dictionary<string, object> { ["$ANGBASE"] = 1e308 }, // overflows when converted to degrees
         }));
 
+    [Theory]
+    [InlineData("$DIMJOGANG", 0.25)]
+    [InlineData("$CHAMFERD", -0.25)]
+    public void ComparisonRejectsDegreesInPlaceOfRadians(string name, double radians)
+    {
+        var document = DxfDrawingExportTests.Drawing([], header: new DwgHeaderVariables
+        {
+            LUnits = 2,
+            DecodedVariables = new Dictionary<string, object> { [name] = radians },
+        });
+        using var stream = new MemoryStream();
+        var result = DwgDxfExporter.WriteDrawing(document, stream);
+        stream.Position = 0;
+        var dxf = DxfReader.Read(stream);
+        new RoundTrip(document, result, dxf).Compare();
+
+        // Same setting, but the readback gives the value in degrees in group 50 instead of radians in group 40.
+        var record = dxf.Header[name];
+        var pairs = record.Pairs.Select(pair => pair.Code == 40
+            ? new DxfPair(50, (radians * (180 / Math.PI)).ToString("R", CultureInfo.InvariantCulture), pair.Line)
+            : pair).ToList();
+        var header = new Dictionary<string, DxfRecord>(dxf.Header) { [name] = new DxfRecord(record.Type, record.Line, pairs) };
+        var wrongGroup = new DxfDrawing
+        {
+            Header = header, Sections = dxf.Sections, Tables = dxf.Tables, Blocks = dxf.Blocks, Entities = dxf.Entities,
+        };
+        var error = Assert.ThrowsAny<Xunit.Sdk.XunitException>(() => new RoundTrip(document, result, wrongGroup).Compare());
+        Assert.Contains(name, error.Message, StringComparison.Ordinal);
+    }
+
     [Fact]
     public void HeaderWithOmittedEditingLengths_ReadBackWithValidNeighbours()
     {
@@ -1205,6 +1235,11 @@ public class DxfRoundTripTests
             Assert.True(header.Variables.TryGetValue(source, out object? value), "not a variable of the drawing");
             switch (value)
             {
+                case double radians when name is "$CHAMFERD" or "$DIMJOGANG":
+                    // These two are group 40 radians; a degree value in group 50 is a different file.
+                    Assert.False(record.Has(50), "a degree value in group 50 instead of radians in group 40");
+                    Near(radians, record.Double(40));
+                    break;
                 case double number when record.Has(50):
                     NearAngle(number, record.Double(50));
                     break;
