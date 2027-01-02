@@ -619,6 +619,38 @@ public class DxfDrawingExportTests
             Assert.Equal(value >= min && value <= max ? value.ToString(CultureInfo.InvariantCulture) : null, dxf.Header(name));
     }
 
+    [Theory]
+    [InlineData(-1.25, null)]
+    [InlineData(0, "0")]
+    [InlineData(1.25, "1.25")]
+    [InlineData(double.NaN, null)]
+    [InlineData(double.PositiveInfinity, null)]
+    public void WriteDrawing_FiltersEditingLengthsWithoutChangingSignedDefaults(double value, string? expected)
+    {
+        var (dxf, _) = Export(Drawing([], header: new DwgHeaderVariables
+        {
+            TraceWid = value,
+            SketchInc = value,
+            PlineWid = value,
+            FilletRad = value,
+            ChamferA = value,
+            ChamferB = value,
+            ChamferC = value,
+            Thickness = -2.5,
+            PdSize = -5,
+        }));
+
+        Assert.Equal(value > 0 ? expected : null, dxf.Header("$TRACEWID"));
+        Assert.Equal(value > 0 ? expected : null, dxf.Header("$SKETCHINC"));
+        Assert.Equal(expected, dxf.Header("$PLINEWID"));
+        Assert.Equal(expected, dxf.Header("$FILLETRAD"));
+        Assert.Equal(expected, dxf.Header("$CHAMFERA"));
+        Assert.Equal(expected, dxf.Header("$CHAMFERB"));
+        Assert.Equal(expected, dxf.Header("$CHAMFERC"));
+        Assert.Equal("-2.5", dxf.Header("$THICKNESS"));
+        Assert.Equal("-5", dxf.Header("$PDSIZE"));
+    }
+
     [Fact]
     public void WriteDrawing_WritesHeaderVariables()
     {
