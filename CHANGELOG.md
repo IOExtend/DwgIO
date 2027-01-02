@@ -22,6 +22,8 @@ API between minor releases.
 
 ### Fixed
 
+- Omit invalid spline and mesh editing defaults from whole-drawing DXF headers, as in the partial export. Valid settings, including negative `$SPLINESEGS`, are preserved.
+
 - Draw polyface meshes whose triangles repeat the third vertex index in the fourth one, as `3DFACE` does. The scene adapter left such a mesh without geometry.
 
 - Leave the vertex and face records of polyface and polygon meshes out of the scene, as those of other polylines. They counted as content of the paper layout, so a viewer opened an empty sheet instead of the model.
