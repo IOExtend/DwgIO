@@ -473,6 +473,20 @@ public class DxfDrawingExportTests
     }
 
     [Fact]
+    public void WriteDrawing_SkipsReservedSuffixesAndKeepsLayerReferences()
+    {
+        string[] names = ["Wall_1", "Wall", "WALL", "wall_2", "Wall_4", "wall", "WALL", "Wall_2", "Wall_2_1"];
+        var layers = names.Select((name, i) => new DwgLayerInfo { Handle = (ulong)(0x10 + i), Name = name }).ToArray();
+        var lines = layers.Select((layer, i) => Line((ulong)(0x100 + i), i, 0, layerHandle: layer.Handle)).ToArray();
+
+        var (dxf, _) = Export(Drawing(lines, layers: layers));
+
+        string[] expected = ["Wall_1", "Wall", "WALL_2", "wall_2_1", "Wall_4", "wall_3", "WALL_5", "Wall_2_2", "Wall_2_1_1"];
+        Assert.Equal(expected.Append("0"), dxf.Names("LAYER"));
+        Assert.Equal(expected, dxf.In("ENTITIES").Where(r => r.Type == "LINE").Select(r => r[8]));
+    }
+
+    [Fact]
     public void WriteDrawing_MakesTableNamesUniqueAndKeepsReferencesConsistent()
     {
         var linetypes = new[]
