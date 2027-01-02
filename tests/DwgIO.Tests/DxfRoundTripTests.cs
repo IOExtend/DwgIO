@@ -145,6 +145,36 @@ public class DxfRoundTripTests
         };
         var error = Assert.ThrowsAny<Xunit.Sdk.XunitException>(() => new RoundTrip(document, result, missing).Compare());
         Assert.Contains(name, error.Message, StringComparison.Ordinal);
+        AssertRejectsOtherGroup(document, result, dxf, name);
+    }
+
+    // The same variable in another group is a different file, even when that group could carry its value.
+    private static void AssertRejectsOtherGroup(DwgDocument document, DwgDxfDrawingResult result, DxfDrawing dxf, string name)
+    {
+        var record = dxf.Header[name];
+        var right = record.Pairs[0];
+        var other = right.Code switch
+        {
+            40 => right with { Code = 50, Value = Scaled(right.Value, 180 / Math.PI) }, // the value as an angle
+            50 => right with { Code = 40, Value = Scaled(right.Value, Math.PI / 180) }, // the value in radians
+            70 => right with { Code = 280 },
+            _ => right with { Code = 70 },
+        };
+
+        // In place of the right group, and next to it.
+        foreach (List<DxfPair> pairs in (List<DxfPair>[])[[other, .. record.Pairs.Skip(1)], [.. record.Pairs, other]])
+        {
+            var header = new Dictionary<string, DxfRecord>(dxf.Header) { [name] = new DxfRecord(record.Type, record.Line, pairs) };
+            var wrongGroup = new DxfDrawing
+            {
+                Header = header, Sections = dxf.Sections, Tables = dxf.Tables, Blocks = dxf.Blocks, Entities = dxf.Entities,
+            };
+            var error = Assert.ThrowsAny<Xunit.Sdk.XunitException>(() => new RoundTrip(document, result, wrongGroup).Compare());
+            Assert.Contains(name, error.Message, StringComparison.Ordinal);
+        }
+
+        static string Scaled(string value, double factor) =>
+            (double.Parse(value, CultureInfo.InvariantCulture) * factor).ToString("R", CultureInfo.InvariantCulture);
     }
 
     [Theory]
@@ -218,6 +248,7 @@ public class DxfRoundTripTests
         };
         var error = Assert.ThrowsAny<Xunit.Sdk.XunitException>(() => new RoundTrip(document, result, missing).Compare());
         Assert.Contains(name, error.Message, StringComparison.Ordinal);
+        AssertRejectsOtherGroup(document, result, dxf, name);
     }
 
     [Theory]
@@ -1294,6 +1325,27 @@ public class DxfRoundTripTests
             _ => false,
         };
 
+        // The group of each setting's value, listed here independently of the writer's table.
+        private static int ExpectedGroup(string name, object value) => name switch
+        {
+            "$ANGBASE" => 50,
+            "$CECOLOR" or "$INTERFERECOLOR" => 62,
+            "$CELWEIGHT" => 370,
+            "$CEPSNTYPE" => 380,
+            "$FINGERPRINTGUID" or "$VERSIONGUID" => 2,
+            "$OBSLTYPE" or "$ENDCAPS" or "$JOINSTYLE" or "$SORTENTS" or "$INDEXCTL" or "$HIDETEXT" or "$HALOGAP"
+                or "$INTERSECTIONDISPLAY" or "$DIMASSOC" or "$LOFTNORMALS" or "$LIGHTGLYPHDISPLAY" or "$TILEMODELIGHTSYNCH"
+                or "$SOLIDHIST" or "$SHOWHIST" or "$DWFFRAME" or "$DGNFRAME" or "$CSHADOW" => 280,
+            "$LWDISPLAY" or "$XEDIT" or "$PSTYLEMODE" or "$EXTNAMES" or "$OLESTARTUP" or "$CAMERADISPLAY" or "$XCLIPFRAME" => 290,
+            _ => value switch
+            {
+                double or TimeSpan => 40,
+                DwgPoint2D or DwgPoint3D => 10,
+                string => 1,
+                _ => 70,
+            },
+        };
+
         /// <summary>Returns the name of the source variable that was compared.</summary>
         private string CompareVariable(DwgHeaderVariables header, string name, DxfRecord record)
         {
@@ -1337,20 +1389,20 @@ public class DxfRoundTripTests
             }
 
             Assert.True(header.Variables.TryGetValue(source, out object? value), "not a variable of the drawing");
+            // The file must not choose how its value is read: each setting is written in exactly its own groups.
+            int group = ExpectedGroup(name, value);
+            int[] groups = value switch
+            {
+                DwgPoint2D => [group, group + 10],
+                DwgPoint3D => [group, group + 10, group + 20],
+                _ => [group],
+            };
+            Assert.Equal(groups, record.Pairs.Select(pair => pair.Code));
+
             switch (value)
             {
-                case double radians when name is "$CHAMFERD" or "$DIMJOGANG":
-                    // These two are group 40 radians; a degree value in group 50 is a different file.
-                    Assert.False(record.Has(50), "a degree value in group 50 instead of radians in group 40");
-                    Near(radians, record.Double(40));
-                    break;
                 case double radians when name == "$ANGBASE":
-                    // $ANGBASE is group 50 degrees; a radian value in group 40 is a different file.
-                    Assert.False(record.Has(40), "a radian value in group 40 instead of degrees in group 50");
                     NearAngle(radians, record.Double(50));
-                    break;
-                case double number when record.Has(50):
-                    NearAngle(number, record.Double(50));
                     break;
                 case double number:
                     Near(number, record.Double(40));
@@ -1365,7 +1417,7 @@ public class DxfRoundTripTests
                     Near(Point(point), record.Point(10));
                     break;
                 case string text:
-                    Assert.Equal(text, Decode(record.Value(record.Has(1) ? 1 : 2)));
+                    Assert.Equal(text, Decode(record.Pairs[0].Value));
                     break;
                 case DwgInsUnits units:
                     // AC1021 has no US survey units.
