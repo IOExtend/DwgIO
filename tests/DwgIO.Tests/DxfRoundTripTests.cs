@@ -103,6 +103,7 @@ public class DxfRoundTripTests
     [Theory]
     [InlineData("$DIMJOGANG")]
     [InlineData("$CHAMFERD")]
+    [InlineData("$ANGBASE")]
     [InlineData("$PLINEWID")]
     [InlineData("$SKETCHINC")]
     [InlineData("$LUNITS")]
@@ -121,7 +122,7 @@ public class DxfRoundTripTests
             PlineWid = 0, SketchInc = 0.125, ChamferB = -1,
             DecodedVariables = new Dictionary<string, object>
             {
-                ["$DIMJOGANG"] = Math.PI / 2, ["$CHAMFERD"] = -0.25, ["$SURFU"] = (short)0,
+                ["$DIMJOGANG"] = Math.PI / 2, ["$CHAMFERD"] = -0.25, ["$ANGBASE"] = 0.25, ["$SURFU"] = (short)0,
                 ["$SURFTAB1"] = (short)32766, ["$SPLINESEGS"] = (short)-8,
             },
         });
@@ -141,6 +142,14 @@ public class DxfRoundTripTests
         var error = Assert.ThrowsAny<Xunit.Sdk.XunitException>(() => new RoundTrip(document, result, missing).Compare());
         Assert.Contains(name, error.Message, StringComparison.Ordinal);
     }
+
+    [Fact]
+    public void HeaderWithUnrepresentableAngleBase_ReadsBackWithoutIt() =>
+        Compare(DxfDrawingExportTests.Drawing([], header: new DwgHeaderVariables
+        {
+            LUnits = 2,
+            DecodedVariables = new Dictionary<string, object> { ["$ANGBASE"] = 1e308 }, // overflows when converted to degrees
+        }));
 
     [Fact]
     public void HeaderWithOmittedEditingLengths_ReadBackWithValidNeighbours()
@@ -1146,6 +1155,8 @@ public class DxfRoundTripTests
             // CHAMFERD is an angle, not a distance. A negative finite value is still written.
             ("$CHAMFERD", double angle) => !double.IsFinite(angle),
             ("$DIMJOGANG", double angle) => !double.IsFinite(angle) || angle < Math.PI / 36 || angle > Math.PI / 2,
+            // $ANGBASE is written in degrees, so a radian value too large for degrees is left out.
+            ("$ANGBASE", double angle) => !double.IsFinite(angle * (180 / Math.PI)),
             _ => false,
         };
 
