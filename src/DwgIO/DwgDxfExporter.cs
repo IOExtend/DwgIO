@@ -222,15 +222,14 @@ public static partial class DwgDxfExporter
 
             // Group 62 cannot represent true colour, and an unrecognized colour method leaves an index the file does
             // not store. Only a decoded index or BYBLOCK/BYLAYER setting is written as the current colour.
-            if (header.CeColorDecoded && header.CeTrueColorRgb is null && header.CeColorIndex is >= 0 and <= 256)
+            if (CanWriteCurrentColor(header))
             {
                 dxf.Pair(9, "$CECOLOR"); dxf.Pair(62, header.CeColorIndex);
             }
 
             // DXF uses hundredths of a millimetre or a sentinel, not the packed DWG lineweight index. A reserved
             // packed code is not the DEFAULT it falls back to, so the variable is left out and BYLAYER applies.
-            if (header.CeLWeightDecoded && header.CeLWeight is -3 or -2 or -1 or 0 or 5 or 9 or 13 or 15 or 18 or 20 or 25 or 30 or 35
-                or 40 or 50 or 53 or 60 or 70 or 80 or 90 or 100 or 106 or 120 or 140 or 158 or 200 or 211)
+            if (CanWriteCurrentLineWeight(header))
             {
                 dxf.Pair(9, "$CELWEIGHT"); dxf.Pair(370, header.CeLWeight);
             }
@@ -1049,6 +1048,13 @@ public static partial class DwgDxfExporter
         value is not { } normal
         || (double.IsFinite(normal.X) && double.IsFinite(normal.Y) && double.IsFinite(normal.Z)
             && (normal.X != 0 || normal.Y != 0 || normal.Z != 0));
+
+    private static bool CanWriteCurrentColor(DwgHeaderVariables header) =>
+        header.CeColorDecoded && header.CeTrueColorRgb is null && header.CeColorIndex is >= 0 and <= 256;
+
+    private static bool CanWriteCurrentLineWeight(DwgHeaderVariables header) =>
+        header.CeLWeightDecoded && header.CeLWeight is -3 or -2 or -1 or 0 or 5 or 9 or 13 or 15 or 18 or 20 or 25 or 30 or 35
+            or 40 or 50 or 53 or 60 or 70 or 80 or 90 or 100 or 106 or 120 or 140 or 158 or 200 or 211;
 
     // Elevation is measured along the UCS normal, not necessarily world Z. Keep the
     // whole frame together and leave existing WCS and object coordinates alone.
