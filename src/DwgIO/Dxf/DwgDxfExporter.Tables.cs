@@ -15,7 +15,8 @@ public static partial class DwgDxfExporter
         private readonly List<(DwgLayerInfo Layer, string Name, ulong Handle)> _layers = [];
         private readonly List<(DwgLinetypeInfo Linetype, string Name, ulong Handle)> _linetypes = [];
         private readonly List<(DwgTextStyleInfo Style, string Name, ulong Handle)> _styles = [];
-        private readonly Dictionary<ulong, string> _layersByHandle = [], _linetypesByHandle = [];
+        private readonly Dictionary<ulong, int> _layerIndexByHandle = [];
+        private readonly Dictionary<ulong, string> _linetypesByHandle = [];
         private readonly Dictionary<string, string> _layersByName = new(StringComparer.OrdinalIgnoreCase);
         private readonly Dictionary<ulong, (string Name, ulong Handle, bool IsShapeFile)> _stylesByHandle = [];
 
@@ -94,7 +95,7 @@ public static partial class DwgDxfExporter
             AddLayer(new DwgLayerInfo { Handle = 0, Name = "0" });
             foreach (var entity in _entities)
             {
-                if (entity.LayerName is { } name && !_layersByHandle.ContainsKey(entity.LayerHandle ?? 0))
+                if (entity.LayerName is { } name && !_layerIndexByHandle.ContainsKey(entity.LayerHandle ?? 0))
                 {
                     AddLayer(new DwgLayerInfo { Handle = 0, Name = name });
                 }
@@ -140,7 +141,7 @@ public static partial class DwgDxfExporter
 
             void AddLayer(DwgLayerInfo layer)
             {
-                if ((layer.Handle != 0 && _layersByHandle.ContainsKey(layer.Handle))
+                if ((layer.Handle != 0 && _layerIndexByHandle.ContainsKey(layer.Handle))
                     || (layer.Handle == 0 && _layersByName.ContainsKey(layer.Name)))
                 {
                     return;
@@ -151,7 +152,7 @@ public static partial class DwgDxfExporter
                 _layersByName.TryAdd(layer.Name, name);
                 if (layer.Handle != 0)
                 {
-                    _layersByHandle.Add(layer.Handle, name);
+                    _layerIndexByHandle.Add(layer.Handle, _layers.Count - 1);
                 }
             }
         }
@@ -418,7 +419,7 @@ public static partial class DwgDxfExporter
         }
 
         private string LayerNameOf(DwgEntity entity) =>
-            entity.LayerHandle is ulong handle && _layersByHandle.TryGetValue(handle, out string? name) ? name
+            entity.LayerHandle is ulong handle && _layerIndexByHandle.TryGetValue(handle, out int index) ? _layers[index].Name
                 : _layersByName.GetValueOrDefault(entity.LayerName ?? "0", "0");
 
         /// <summary>Null when the entity takes the linetype of its layer, which DXF does not store.</summary>

@@ -1600,7 +1600,7 @@ public class DxfDrawingExportTests
     [Fact]
     public void WriteDrawing_WritesViewportGeometryTwistAndFrozenLayer()
     {
-        const ulong FrozenLayer = 0x12, ViewportHandle = 0x130;
+        const ulong FrozenLayer = 0x12, ViewportHandle = 0x130, RemappedLayer = 1UL << 61;
         var viewport = new DwgEntity
         {
             Handle = ViewportHandle, TypeCode = 0x22, TypeName = "VIEWPORT", Kind = DwgEntityKind.Viewport,
@@ -1609,7 +1609,7 @@ public class DxfDrawingExportTests
             {
                 Center = new(5, 6, 0), Width = 10, Height = 8, ViewTarget = new(1, 2, 3), ViewDirection = new(0, 0, 1),
                 ViewCenter = new(2, 3), ViewHeight = 20, TwistAngleRadians = Math.PI / 2, LensLength = 0, StatusFlags = 0,
-                FrozenLayerHandles = [FrozenLayer],
+                FrozenLayerHandles = [RemappedLayer, 0, 0xDEAD, FrozenLayer],
             },
         };
         var (dxf, result) = Export(Drawing(
@@ -1620,7 +1620,11 @@ public class DxfDrawingExportTests
                 Block(Paper, "*Paper_Space", DwgSpace.Paper, ViewportHandle),
             ],
             layouts: [new() { Handle = 0x24, Name = "Sheet", BlockHeaderHandle = Paper, OverallViewportHandle = ViewportHandle }],
-            layers: [new DwgLayerInfo { Handle = FrozenLayer, Name = "Frozen" }]));
+            layers:
+            [
+                new DwgLayerInfo { Handle = FrozenLayer, Name = "Frozen" },
+                new DwgLayerInfo { Handle = RemappedLayer, Name = "Other" },
+            ]));
 
         AssertStructure(dxf);
         Assert.Equal(1, result.Written);
@@ -1637,7 +1641,9 @@ public class DxfDrawingExportTests
         Assert.Equal(50, record.Number(42));
         Assert.Equal(20, record.Number(45));
         Assert.Equal(90, record.Number(51));
-        Assert.Equal("12", record[331]);
+        var other = dxf.Records.Single(r => r.Type == "LAYER" && r[2] == "Other");
+        Assert.NotEqual(RemappedLayer, other.Handle);
+        Assert.Equal([other[5], "12"], record.Values(331));
     }
 
     [Theory]

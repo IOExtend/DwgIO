@@ -124,7 +124,7 @@ public static partial class DwgDxfExporter
                 && (entity.TypeCode == 0x0F || entity.Kind is DwgEntityKind.Line or DwgEntityKind.Arc or DwgEntityKind.Circle
                     or DwgEntityKind.Point or DwgEntityKind.Solid or DwgEntityKind.Face3d or DwgEntityKind.Text
                     or DwgEntityKind.Attrib or DwgEntityKind.AttDef or DwgEntityKind.Insert)
-                && entity.LayerHandle is ulong layer && layer != 0 && !_layersByHandle.ContainsKey(layer))
+                && entity.LayerHandle is ulong layer && layer != 0 && !_layerIndexByHandle.ContainsKey(layer))
             {
                 throw new DxfSkipException(DwgDxfSkipReason.MissingReference,
                     "The referenced layer is not in the drawing, so the entity is not written on a guessed layer.");
@@ -616,9 +616,9 @@ public static partial class DwgDxfExporter
             _dxf.Pair(72, 100);
             foreach (ulong frozen in view.FrozenLayerHandles)
             {
-                if (_layers.Find(l => l.Layer.Handle == frozen && frozen != 0) is { Handle: not 0 } layer)
+                if (_layerIndexByHandle.TryGetValue(frozen, out int index))
                 {
-                    _dxf.Handle(331, layer.Handle);
+                    _dxf.Handle(331, _layers[index].Handle);
                 }
             }
 
