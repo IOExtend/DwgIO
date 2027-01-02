@@ -55,6 +55,24 @@ public class DxfRoundTripTests
         Assert.True(failures.Count == 0, string.Join(Environment.NewLine, failures));
     }
 
+    [Fact]
+    public void HeaderWithOmittedEditingLengths_ReadBackWithValidNeighbours()
+    {
+        // Invalid lengths are left out; the valid zero width and the valid chamfer in the same header are written and compared.
+        var document = DxfDrawingExportTests.Drawing([], header: new DwgHeaderVariables
+        {
+            LUnits = 2,
+            SketchInc = 0,
+            FilletRad = -1,
+            PlineWid = 0,
+            ChamferA = 2.5,
+            ChamferB = -3,
+            ChamferC = 1.75,
+        });
+
+        Compare(document);
+    }
+
     /// <summary>Public drawings hold few of these: a tilted or mirrored plane for each kind that stores one.</summary>
     [Fact]
     public void TiltedAndMirroredEntities_ReadBackWithTheirExtrusion()
@@ -1008,11 +1026,29 @@ public class DxfRoundTripTests
                 .Where(v => !compared.Contains(v.Key) && v.Value is not ulong && !v.Key.EndsWith("_RGB", StringComparison.Ordinal))
                 // Zero is not a meaningful value for these scales and sizes, so the file leaves it out.
                 .Where(v => !(v.Value is <= 0.0 && v.Key is "$LTSCALE" or "$CELTSCALE" or "$TEXTSIZE" or "$TRACEWID"))
+                // Invalid editing lengths are left out; valid ones in the same header are still compared.
+                .Where(v => !IsOmittedEditingLength(v.Key, v.Value))
                 // A plot style set by object (3) needs a variable that the reader does not decode.
                 .Where(v => !(v.Key == "$CEPSNTYPE" && v.Value is (short)3))
                 .Select(v => v.Key).Order(StringComparer.Ordinal);
             string unexpected = string.Join(' ', missing.Except(NotWritten, StringComparer.OrdinalIgnoreCase));
             Assert.True(unexpected.Length == 0, $"Header variables of the drawing that the file lacks: {unexpected}");
+        }
+
+        /// <summary>
+        /// Whether the file leaves out this editing length because its value is invalid: a sketch increment that is
+        /// not positive, or a width, fillet radius or chamfer distance that is negative or not finite. Zero widths and
+        /// radii are valid and are written.
+        /// </summary>
+        private static bool IsOmittedEditingLength(string name, object value)
+        {
+            if (value is not double length)
+                return false;
+
+            return name == "$SKETCHINC"
+                ? !(double.IsFinite(length) && length > 0)
+                : name is "$PLINEWID" or "$FILLETRAD" or "$CHAMFERA" or "$CHAMFERB" or "$CHAMFERC" or "$CHAMFERD"
+                    && !(double.IsFinite(length) && length >= 0);
         }
 
         /// <summary>Returns the name of the source variable that was compared.</summary>
