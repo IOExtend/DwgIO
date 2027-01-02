@@ -406,18 +406,28 @@ public static partial class DwgDxfExporter
     /// <summary>Unique names of one table. DXF names are not case-sensitive.</summary>
     private sealed class NameSet(bool escapeSupplementaryCharacters)
     {
-        private readonly HashSet<string> _used = new(StringComparer.OrdinalIgnoreCase);
+        // Names are never released. A generated name also starts its own suffix sequence.
+        private readonly Dictionary<string, int> _nextSuffix = new(StringComparer.OrdinalIgnoreCase);
 
         /// <summary>Reserves the name, or one made from it when it is empty or taken.</summary>
         public string Add(string? preferred, string fallback)
         {
             string name = string.IsNullOrWhiteSpace(preferred) ? fallback : EncodeString(preferred.Trim(), escapeSupplementaryCharacters);
-            string unique = name;
-            for (int i = 1; !_used.Add(unique); i++)
+            if (_nextSuffix.TryAdd(name, 1))
             {
-                unique = string.Create(CultureInfo.InvariantCulture, $"{name}_{i}");
+                return name;
             }
 
+            int suffix = _nextSuffix[name];
+            string unique;
+            do
+            {
+                unique = string.Create(CultureInfo.InvariantCulture, $"{name}_{suffix}");
+                suffix++;
+            }
+            while (!_nextSuffix.TryAdd(unique, 1));
+
+            _nextSuffix[name] = suffix;
             return unique;
         }
     }
