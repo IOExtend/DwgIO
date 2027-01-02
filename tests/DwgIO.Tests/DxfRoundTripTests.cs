@@ -151,6 +151,49 @@ public class DxfRoundTripTests
             DecodedVariables = new Dictionary<string, object> { ["$ANGBASE"] = 1e308 }, // overflows when converted to degrees
         }));
 
+    [Fact]
+    public void HeaderWithNonFiniteRealSettings_ReadsBackWithValidNeighbours() =>
+        Compare(DxfDrawingExportTests.Drawing([], header: new DwgHeaderVariables
+        {
+            LUnits = 2,
+            Thickness = double.PositiveInfinity,
+            DecodedVariables = new Dictionary<string, object>
+            {
+                ["$USERR1"] = double.NaN, ["$USERR2"] = 1.5,
+            },
+        }));
+
+    [Theory]
+    [InlineData("$THICKNESS")]
+    [InlineData("$USERR2")]
+    public void ComparisonRejectsLossOfFiniteRealSetting(string name)
+    {
+        var document = DxfDrawingExportTests.Drawing([], header: new DwgHeaderVariables
+        {
+            LUnits = 2,
+            Thickness = 2.5,
+            DecodedVariables = new Dictionary<string, object>
+            {
+                ["$USERR1"] = double.NaN, ["$USERR2"] = 1.5,
+            },
+        });
+        using var stream = new MemoryStream();
+        var result = DwgDxfExporter.WriteDrawing(document, stream);
+        stream.Position = 0;
+        var dxf = DxfReader.Read(stream);
+        new RoundTrip(document, result, dxf).Compare();
+
+        // Remove just one finite setting from the readback; the NaN setting stays omitted.
+        var header = new Dictionary<string, DxfRecord>(dxf.Header);
+        Assert.True(header.Remove(name));
+        var missing = new DxfDrawing
+        {
+            Header = header, Sections = dxf.Sections, Tables = dxf.Tables, Blocks = dxf.Blocks, Entities = dxf.Entities,
+        };
+        var error = Assert.ThrowsAny<Xunit.Sdk.XunitException>(() => new RoundTrip(document, result, missing).Compare());
+        Assert.Contains(name, error.Message, StringComparison.Ordinal);
+    }
+
     [Theory]
     [InlineData("$DIMJOGANG", 0.25)]
     [InlineData("$CHAMFERD", -0.25)]
@@ -1217,6 +1260,8 @@ public class DxfRoundTripTests
             ("$DIMJOGANG", double angle) => !double.IsFinite(angle) || angle < Math.PI / 36 || angle > Math.PI / 2,
             // $ANGBASE is written in degrees, so a radian value too large for degrees is left out.
             ("$ANGBASE", double angle) => !double.IsFinite(angle * (180 / Math.PI)),
+            // Every other real-valued setting is written only when finite; NaN and infinity are left out.
+            (_, double number) => !double.IsFinite(number),
             _ => false,
         };
 
